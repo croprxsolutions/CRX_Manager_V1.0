@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import Button from '../ui/Button';
 import MixerInputRows from './MixerInputRows';
-import { MISSED_HEADING, addMissedLine, addUnplanned, addedProblems, addsNeedPlan, missedLines, pickInCorrection } from './mixerCorrectionRows';
-import { currentInputs, draftFromInputs, draftProblems, needsPlan, toRequest, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
+import { MISSED_HEADING, lineProblems, missedLines, needsLines, pickProduct, type TankLines } from './mixerTankLines';
+import { currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, newKey, toRequest, unplannedInput, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
 
 interface MixerCorrectionFormProps {
@@ -92,22 +92,24 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
   const plans = useJobPlans(load);
   // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again restores
   // the line and its source (Codex App P2).
-  const rows = typedRows.map((row) => (needsPlan([row]) ? withPlannedProduct(row, plans.plan, warehouses) : row));
+  const withLine = (row: DraftInput) => (needsPlan([row]) ? withPlannedProduct(row, plans.plan, warehouses) : row);
+  const rows = typedRows.map(withLine);
+  const start = opened.map(withLine);
+  // The acres this tank covered are not known here, so no planned total is worked out.
+  const tank: TankLines = { start, saved: start, plan: draftFromRecipe(plans.plan, 0, warehouses), warehouses };
   const jobLabel = (jobId: string | null) => {
     const job = load.jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
   };
-  const missedBeside = (others: DraftInput[]) => missedLines(others, opened, plans.plan, warehouses);
-  const missed = missedBeside(rows);
   // A line someone substituted for is accounted for, so it is not offered; picking its product still finds it.
-  const offered = missed.filter((line) => !line.job_chemical_id || !rows.some((row) => row.substitute_for === line.job_chemical_id));
+  const offered = missedLines(rows, tank).filter((line) => !line.job_chemical_id || !rows.some((row) => row.substitute_for === line.job_chemical_id));
   const problems = [...new Set([
     ...(reason.trim() ? [] : ['Enter why the load is being corrected.']),
     ...draftProblems(rows, true),
-    ...addedProblems(rows, opened, missed, plans.plan),
+    ...lineProblems(rows, tank),
   ])];
   // A plan read that failed while a row still needs it: saving waits for a read that works (mr-c).
-  const planNeeded = (plans.failed && needsPlan(rows)) || ((plans.failed || plans.closed) && addsNeedPlan(rows, opened));
+  const planNeeded = (plans.failed && needsPlan(rows)) || ((plans.failed || plans.closed) && needsLines(rows, tank));
   // A closed job's plan this login cannot read: a substitute may change its amount, but not its product.
   const productLocked = plans.closed && rows.some((row) => needsPlan([row]) && opened.find((o) => o.key === row.key)?.product_id !== row.product_id);
   const locked = saving || plans.loading;
@@ -117,9 +119,9 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
       <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
       <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={locked}
-        onPick={(row, product) => pickInCorrection(row, product, missedBeside(rows.filter((r) => r.key !== row.key)), warehouses)}
-        newRow={() => addUnplanned(warehouses)}
-        beforeAdd={<MissedProducts lines={offered} jobLabel={jobLabel} disabled={locked} onAdd={(line) => setRows([...rows, addMissedLine(line)])} />} />
+        onPick={(row, product) => pickProduct(row, product, rows, tank)}
+        newRow={() => ({ ...unplannedInput(warehouses), added: true })}
+        beforeAdd={<MissedProducts lines={offered} jobLabel={jobLabel} disabled={locked} onAdd={(line) => setRows([...rows, { ...line, key: newKey(), amount: '', added: true }])} />} />
       {planNeeded && (
         <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
           The job plan could not be read, and a product below needs it. Try again before saving.{' '}

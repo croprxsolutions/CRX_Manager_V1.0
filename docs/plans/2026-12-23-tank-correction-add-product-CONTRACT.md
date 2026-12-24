@@ -19,17 +19,25 @@ Read in the newest bodies: `correct_field_load` (`20270502010000`), `_field_load
 ## Rules on the screen
 
 1. **The same row as a new tank** (`MixerInputRows`) with the same checks (`draftProblems`). An added product needs more than 0, as on a new tank. A saved row may still go to 0.
-2. **A planned product keeps its job line.** The database reads the source from the line a row names, and treats a row that names none as CRX stock. A customer's own product added without its line would take CRX stock. So the form lists what the jobs planned and the tank does not have, one tap each, and picking such a product from the full list links the line too. A product planned for two jobs on the tank must be tapped by job.
-3. **Any other product** is unplanned CRX stock, as on a new tank.
+2. **Every row is saved as what the screen shows, or the form stops it and says why.** This one rule covers all rows on the form, saved, changed or added (`mixerTankLines.ts`). The database reads a row's source from the job line it names, and treats a row that names none as CRX stock. So:
+   - A product with one planned line that no row has yet becomes that line, whether it is tapped, picked on a new row, or picked on a saved row. A product planned for two jobs must be tapped by job.
+   - Otherwise a saved planned row changed to another product is a substitute for its own first line, as on a new tank, and any other product is unplanned CRX stock.
+   - A correction is also matched to the saved tank. A row that finds an earlier row of the same product takes that row's source. The form works out the same match and stops a row that would take another source, a row the database cannot place (a third warehouse), and a set of rows the next correction could not tell apart (the same warehouse twice).
+3. **What a person set stays.** Picking a product never replaces a warehouse, unit or amount already entered. Only untouched boxes follow the plan. Putting a substituted row back to its planned product still restores that line's warehouse, the older rule mr-e.
 4. **The plan must be readable** before a product outside it can be saved, because the form cannot tell otherwise. "Try again" rereads it. On a closed job the office's correction reads the job's lines directly, which its login already may.
-5. **A product already on the saved tank.** The database gives an extra unlinked row the source of the row already there. The form therefore refuses a second row from the same warehouse (put the total on one row) and any extra row where one of them is the customer's own (stock would be wrong). An extra row from another warehouse is fine when both are CRX stock.
+5. **CRX stock beside the customer's own jug already on the saved tank** stays stopped until Mason decides.
 6. **Nothing typed is lost** when a save is refused or gets no reply. The retry sends the same key, and the message says the save may have gone through and is safe to repeat.
 
 ## Left out
 
-- Mixing two sources of one product in a correction (rule 5) needs a database change.
+- Adding a second source, or a second planned line, of a product the saved tank already lists (rule 5) needs a database change.
 - The new-tank form does not link a removed planned product when it is added back from the full list. Unchanged here.
 
 ## Proof
 
 Component tests for add, remove, duplicate, no unit, refused save, lost reply and retry. A browser run on the local database for the tank, stock rows, retry and the next tank's carried-in mix: `scripts/local-app/e2e/mixer-tank-correction-add.spec.ts`.
+
+## Settled for Luna
+
+- **Second planned line not offered (Luna r1 MED 2): refuted.** Naming the second line does not save it as that line. After reading it, `_field_load_store_inputs` looks for the same product on the same job in the saved tank and overwrites the line, source and rate with that row's (`20270413210000`, the block that sets `v_line_id := v_previous_input.originating_job_chemical_id`). Offering it would file a customer's jug as CRX stock, or the reverse. Both lines are offered when the saved tank has neither. The second test in `mixer-tank-correction-add.spec.ts` shows the overwrite.
+- **CRX stock beside a customer line added in the same correction (Luna r1 MED 3): fixed only where it breaks.** The database keeps the two apart by rate, now and in the next correction. They become ambiguous only when the planned line has no rate, and the form stops that. The same test shows both cases.

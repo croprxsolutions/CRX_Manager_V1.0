@@ -223,3 +223,62 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   expect(contents(loadB)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 6.000 gal = 6.000 unplanned; Herbicide 0.000 gal = 0.000');
   expect(onHand('adjuvant')).toBe('100.000');
 });
+
+// The form's rule copies how the database matches a correction to the saved tank. These are the cases it leans on: if the
+// database ever changes them, this fails and src/components/field-app/mixerTankLines.ts must follow. No screen is used.
+test('how the database files a second line, a customer line beside CRX stock, and a third warehouse', () => {
+  const key = (name: string) => id(`db-${name}`);
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.customers (id, farm_name, account_number) VALUES (${key('cust')}, 'Invented Match Farm ${tag}', 'MAT-${tag}');
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES (${key('two')}, 'Two-line ${tag}', 'liquid', 'Gal'), (${key('jug')}, 'Jug ${tag}', 'liquid', 'Gal');
+    INSERT INTO public.warehouses (id, name, is_active) VALUES (${key('w2')}, 'Second ${tag}', true), (${key('w3')}, 'Third ${tag}', true);
+    INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${key('rig')}, 'Match Rig ${tag}', 'ground', 'active');
+    INSERT INTO public.ground_crews (id, name) VALUES (${key('crew')}, 'Match Crew ${tag}');
+    INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${key('crew')}, 'Lee ${tag}');
+    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, total_acres, stock_path) VALUES (${key('job')}, 'MAT-${tag}', ${key('cust')}, 'scheduled', current_date, 40, 'batch');
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id) VALUES
+      (${key('crx')}, ${key('job')}, ${key('two')}, 1, 'gal', 0.25, 'gal/ac', 0, 'Main Warehouse', false, NULL),
+      (${key('own')}, ${key('job')}, ${key('two')}, 1, 'gal', 0.25, 'gal/ac', 1, 'Main Warehouse', true, (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)),
+      (${key('jugline')}, ${key('job')}, ${key('jug')}, 1, 'gal', 0.1, 'gal/ac', 2, 'Main Warehouse', true, (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1));
+    COMMIT;`);
+  const input = (p: string, amount: number, fields = '') => `jsonb_build_object('product_id', ${key(p)}, 'amount', ${amount}, 'unit', 'gal'${fields})`;
+  const on = (l: string) => `, 'job_id', ${key('job')}, 'job_chemical_id', ${key(l)}`;
+  const from = (w: string) => `, 'warehouse_id', ${key(w)}`;
+  const mix = (load: string, inputs: string[]) => asOffice(`SELECT public.confirm_field_load('${load}', ${key('rig')}, 'Lee ${tag}', 300, 290, NULL, NULL, ARRAY[${key('job')}], jsonb_build_array(${inputs.join(', ')}), 'confirm-${load}') \\g /dev/null`);
+  const fix = (load: string, inputs: string[]) => asOffice(`SELECT public.correct_field_load('${load}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${load}'), 'Match', jsonb_build_array(${inputs.join(', ')}), 'fix-${randomUUID()}') \\g /dev/null`);
+  const rows = (load: string) => localSql(`SELECT string_agg(i.input_amount::numeric(10,0) || CASE WHEN i.source_customer_supplied THEN ' customer' ELSE ' crx' END || CASE i.originating_job_chemical_id
+      WHEN ${key('crx')} THEN ' crx-line' WHEN ${key('own')} THEN ' own-line' WHEN ${key('jugline')} THEN ' jug-line' ELSE ' no line' END, '; ' ORDER BY i.input_amount)
+    FROM public.field_load_inputs i JOIN public.field_loads l ON l.current_revision_id = i.revision_id WHERE l.id = '${load}'`);
+
+  // A second planned line of a product already on the tank is filed under the first line, as CRX stock.
+  const second = randomUUID();
+  mix(second, [input('two', 5, on('crx'))]);
+  fix(second, [input('two', 5, on('crx')), input('two', 7, on('own') + from('w2'))]);
+  expect(rows(second)).toBe('5 crx crx-line; 7 crx crx-line');
+  // Neither on the tank: each is filed as its own line.
+  const neither = randomUUID();
+  mix(neither, [input('jug', 1, on('jugline'))]);
+  fix(neither, [input('jug', 1, on('jugline')), input('two', 5, on('crx')), input('two', 7, on('own'))]);
+  expect(rows(neither)).toBe('1 customer jug-line; 5 crx crx-line; 7 customer own-line');
+
+  // CRX stock beside the customer's jug, both new: filed apart, and still apart in the next correction.
+  const beside = randomUUID();
+  mix(beside, [input('two', 5, on('crx'))]);
+  fix(beside, [input('two', 5, on('crx')), input('jug', 6, on('jugline')), input('jug', 7)]);
+  expect(rows(beside)).toBe('5 crx crx-line; 6 customer jug-line; 7 crx no line');
+  fix(beside, [input('two', 5, on('crx')), input('jug', 6, on('jugline')), input('jug', 8)]);
+  expect(rows(beside)).toBe('5 crx crx-line; 6 customer jug-line; 8 crx no line');
+  // With no rate on the planned line, the next correction cannot tell them apart.
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.job_chemicals SET rate_per_acre = NULL, rate_unit = NULL WHERE id = ${key('jugline')}; COMMIT;`);
+  const noRate = randomUUID();
+  mix(noRate, [input('jug', 6, on('jugline')), input('jug', 7)]);
+  expect(() => fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8)])).toThrow(/FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS/);
+
+  // One product from two warehouses can be corrected; a third warehouse cannot be matched.
+  const places = randomUUID();
+  mix(places, [input('two', 5, on('crx'))]);
+  fix(places, [input('two', 5, on('crx')), input('two', 6, from('w2'))]);
+  expect(rows(places)).toBe('5 crx crx-line; 6 crx no line');
+  expect(() => fix(places, [input('two', 5, on('crx')), input('two', 6, `, 'job_id', ${key('job')}` + from('w2')), input('two', 7, from('w3'))])).toThrow(/FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS/);
+  expect(rows(places)).toBe('5 crx crx-line; 6 crx no line');
+});

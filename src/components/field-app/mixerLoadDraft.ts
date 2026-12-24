@@ -25,6 +25,8 @@ export interface DraftInput {
   plan_hint: string | null;
   /** Put on by hand in a correction: it needs an amount above 0, and picking again starts it over. */
   added?: boolean;
+  /** What a person set on this row themselves; picking a product never replaces it. */
+  chosen?: { unit?: boolean; warehouse?: boolean };
 }
 
 let nextKey = 0;

@@ -8,7 +8,7 @@ vi.mock('../../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcRes
 
 import MixerCorrectionForm from './MixerCorrectionForm';
 
-const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-shed', name: 'Shed' }];
+const warehouses = [{ id: 'w-main', name: 'Main Warehouse' }, { id: 'w-shed', name: 'Shed' }, { id: 'w-east', name: 'East' }];
 const products = [{ id: 'p-1', name: 'Herbicide' }, { id: 'p-2', name: 'Adjuvant' }, { id: 'p-3', name: 'Dye' }];
 const saved = (patch: Partial<MixInput> = {}): MixInput => ({
   product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 0.25, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
@@ -42,6 +42,10 @@ function pickProduct(row: ReturnType<typeof lastRow>, name: string) {
   fireEvent.click(row.getByRole('option', { name }));
 }
 const add = () => { fireEvent.click(screen.getByRole('button', { name: 'Add a product' })); return lastRow(); };
+const place = (row: ReturnType<typeof lastRow>, name: string) => {
+  fireEvent.click(row.getByRole('button', { name: /Warehouse/ }));
+  fireEvent.click(screen.getByRole('option', { name }));
+};
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
 const sent = () => onCorrect.mock.lastCall?.[1];
 
@@ -190,5 +194,99 @@ describe('MixerCorrectionForm: a product left off the tank (#4649)', () => {
     await open(new Error('JOB_NOT_MIXABLE: This job is not an open batch job.'));
     expect(api.loadClosedRecipe).toHaveBeenCalledWith('job-1');
     expect(screen.getByRole('button', { name: /Adjuvant · J-1 · Acme · Source: \(customer\)/ })).toBeEnabled();
+  });
+
+  // One rule (Luna r1 MED 1-5): a row is what the database will file it as, over every row on the form.
+  it('a saved row changed to a planned product becomes that line, not a CRX substitute, and can go back', async () => {
+    await open([line(), customerAdjuvant]);
+    const row = lastRow();
+    pickProduct(row, 'Adjuvant');
+    expect(row.getByText(/Source: \(customer\)/)).toBeVisible();
+    save();
+    expect(sent()).toEqual([{ product_id: 'p-2', amount: 10, unit: 'gal', warehouse_id: 'w-main', job_id: 'job-1', job_chemical_id: 'line-2', rate_per_acre: 0.1, rate_unit: 'gal/ac' }]);
+    // A product no job planned is a substitute for the row's own first line, not for the one just picked.
+    pickProduct(row, 'Dye');
+    save();
+    expect(sent()?.[0]).toMatchObject({ product_id: 'p-3', substitute_for: 'line-1' });
+    pickProduct(row, 'Herbicide');
+    save();
+    expect(sent()?.[0]).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1' });
+    expect(sent()?.[0]).not.toHaveProperty('substitute_for');
+  });
+
+  it('a saved row changed to a product two jobs planned must be tapped by job', async () => {
+    const two = [line(), line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }), { ...customerAdjuvant, id: 'b2', job_id: 'job-2' }];
+    await open(two, tank([saved()], [job(1), job(2)]));
+    pickProduct(lastRow(), 'Adjuvant');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is planned for a job on this tank.');
+    expect(onCorrect).not.toHaveBeenCalled();
+  });
+
+  it("two planned lines of one product: the missing customer's line is not offered as something the database would file under the other", async () => {
+    await open([line(), line({ id: 'line-1b', customer_supplied: true, source_label: '(customer)' })]);
+    expect(screen.queryByText('Planned for this tank, but not listed')).toBeNull();
+    const row = add();
+    pickProduct(row, 'Herbicide');
+    type(row, 'Tank amount', '3');
+    type(row, 'Unit', 'gal');
+    place(row, 'Shed');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent("some is the customer's own");
+  });
+
+  it('two planned lines of one product can both be added when the tank has neither', async () => {
+    await open([line(), line({ id: 'line-1b', customer_supplied: true, source_label: '(customer)' })], tank([saved({ product_id: 'p-3', product_name: 'Dye', originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null })]));
+    fireEvent.click(screen.getByRole('button', { name: /Herbicide · J-1 · Acme$/ }));
+    type(lastRow(), 'Tank amount', '3');
+    fireEvent.click(screen.getByRole('button', { name: /Herbicide · J-1 · Acme · Source/ }));
+    type(lastRow(), 'Tank amount', '4');
+    save();
+    expect(sent()?.slice(1).map((i) => [i.job_chemical_id, i.amount])).toEqual([['line-1', 3], ['line-1b', 4]]);
+  });
+
+  it("stops CRX stock beside a customer line added in the same correction when the two could not be told apart later", async () => {
+    await open([line(), { ...customerAdjuvant, rate_per_acre: null, rate_unit: null }]);
+    fireEvent.click(screen.getByRole('button', { name: /Adjuvant · J-1/ }));
+    type(lastRow(), 'Tank amount', '4');
+    const row = add();
+    pickProduct(row, 'Adjuvant');
+    type(row, 'Tank amount', '2');
+    type(row, 'Unit', 'gal');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent("some is the customer's own");
+    expect(onCorrect).not.toHaveBeenCalled();
+  });
+
+  it('stops a third warehouse of a product the tank has from two: the database cannot match it', async () => {
+    await open([line()], tank([saved(), saved({ originating_job_chemical_id: null, warehouse: 'Shed', warehouse_id: 'w-shed' })]));
+    const row = add();
+    pickProduct(row, 'Herbicide');
+    type(row, 'Tank amount', '3');
+    type(row, 'Unit', 'gal');
+    place(row, 'East');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent('Herbicide: this tank already lists it from more than one warehouse');
+    expect(onCorrect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the warehouse and unit chosen before the product was picked', async () => {
+    await open([line(), customerAdjuvant]);
+    const row = add();
+    place(row, 'Shed');
+    type(row, 'Unit', 'qt');
+    pickProduct(row, 'Adjuvant');
+    type(row, 'Tank amount', '4');
+    save();
+    expect(sent()?.[1]).toMatchObject({ job_chemical_id: 'line-2', warehouse_id: 'w-shed', unit: 'qt' });
+  });
+
+  it('an untouched warehouse still follows the planned line', async () => {
+    await open([line(), { ...customerAdjuvant, warehouse: 'Shed' }]);
+    const row = add();
+    pickProduct(row, 'Adjuvant');
+    type(row, 'Tank amount', '4');
+    save();
+    expect(sent()?.[1]).toMatchObject({ job_chemical_id: 'line-2', warehouse_id: 'w-shed' });
   });
 });

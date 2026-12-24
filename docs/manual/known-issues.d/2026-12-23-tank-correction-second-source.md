@@ -4,10 +4,8 @@
 **Owner:** unassigned. **Tracked:** #4649.
 
 If a saved tank lists the customer's own jug of a product and some CRX stock of the same product also went in, a
-correction cannot add the CRX part. `_field_load_store_inputs` gives an extra row that names no job line the source of
-the row already there, so the CRX part would be saved as the customer's and take no stock. The tablet stops that row and
-says to tell the office. A new tank can hold both. Fix: let a correction row say it is CRX stock, in a database change.
-Rules: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`, rule 5.
-
-The new-tank form has a related gap: a planned product removed from the tank and added back from the full list is saved as
-unplanned CRX stock, not under its job line. The correction form already links it (`pickInCorrection`).
+correction cannot add the CRX part, or the reverse. `_field_load_store_inputs` files an extra row of a product under the
+row already on the saved tank, with that row's source, even when the new row names its own planned line. The tablet stops
+that row and says to tell the office. It also stops a third warehouse of one product, which the database cannot match.
+A new tank can hold all of these. Fix: let a correction row keep the line and source it names, in a database change.
+Rules: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`, rules 2 and 5.

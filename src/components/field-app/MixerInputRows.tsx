@@ -76,11 +76,11 @@ export default function MixerInputRows({
                 <MixerField label="Tank amount" numeric value={row.amount} disabled={disabled}
                   onChange={(amount) => update(row.key, (r) => ({ ...r, amount }))} />
                 <MixerField label="Unit" placeholder="gal" value={row.unit} disabled={disabled}
-                  onChange={(unit) => update(row.key, (r) => ({ ...r, unit }))} />
+                  onChange={(unit) => update(row.key, (r) => ({ ...r, unit, chosen: { ...r.chosen, unit: unit.trim() !== '' } }))} />
                 <Dropdown
                   label="Warehouse"
                   value={row.warehouse_id || null}
-                  onChange={(id) => update(row.key, (r) => ({ ...r, warehouse_id: id }))}
+                  onChange={(id) => update(row.key, (r) => ({ ...r, warehouse_id: id, chosen: { ...r.chosen, warehouse: true } }))}
                   options={warehouseOptions}
                   placeholder="Pick a warehouse"
                   disabled={disabled}

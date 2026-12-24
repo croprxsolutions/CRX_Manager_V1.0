@@ -236,4 +236,19 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).not.toHaveValue(8.5);
   });
+
+  it('item 5: Use answers for two lines in one batch both land', async () => {
+    localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+      customerId: 'cust-1', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false,
+      items: [line(7.25), { ...line(7.25), _key: 'k2', product_id: 'prod-2', product_name: 'Atrazine 4L' }],
+    } }));
+    render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Use the quoted $8.50 for Atrazine 4L' }, { timeout: 3000 });
+    const replies: ((q: unknown) => void)[] = [];
+    H.lookup.mockImplementation(() => new Promise((r) => { replies.push(r); }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Atrazine 4L' }));
+    await act(async () => { replies.forEach((r) => r(QUOTE)); });
+    await waitFor(() => expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' }).map((b) => (b as HTMLInputElement).value)).toEqual(['8.5', '8.5']), { timeout: 3000 });
+  });
 });

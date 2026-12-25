@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Plus, Trash2, Save, Send, SlidersHorizontal, Calculator, Info, Ban,
@@ -77,7 +77,7 @@ interface LineDraft {
   description: string;
   quantity: string; // chemical: total applied quantity
   serviceAcres: string; // service: total applied acres (optional; server defaults to sum of fields)
-  serviceAcresNote?: string; // why the acres typed here were cleared, shown until some are typed again
+  removedNote?: string; // a field was removed after this line's amount was typed: said until the amount is typed again
   unitPriceDollars: string; // chemical: dollars/unit (only sent when overridePrice)
   overridePrice: boolean; // chemical: when false, the server resolves the price (quote → tier)
   flatDollars: string; // flat_fee: dollars (stored as cents)
@@ -85,6 +85,7 @@ interface LineDraft {
   customized: boolean; // when true, send an explicit COMPLETE shares vector
   splitReason: string; // #L: optional "why" for a customized split
   shares: ShareDraft[];
+  growersNote?: boolean; // the growers under a split made by hand changed: said until a percent is edited or the line is reset
 }
 
 interface FieldPick {
@@ -144,11 +145,15 @@ function defaultSharesFromMembers(members: Member[]): ShareDraft[] {
   }));
 }
 
-/** A custom split follows its growers: one no longer on the split leaves the line, and a new one comes in at its default percent, so a
- *  total other than 100% is said before the save. What was typed for the others stays. */
-function sharesForMembers(shares: ShareDraft[], members: Member[]): ShareDraft[] {
-  const kept = defaultSharesFromMembers(members).map((d) => shares.find((s) => s.customer_id === d.customer_id) ?? d);
-  return kept.length === 1 ? [{ ...kept[0], pct: '100' }] : kept;
+/** Puts a line on the growers of a newly resolved split. One split by hand keeps what was typed for the growers still on it; one left
+ *  off goes, and a new one comes in at its default percent. With a single grower left there is no split to keep, only their price. */
+function lineForMembers(l: LineDraft, members: Member[]): LineDraft {
+  const defaults = defaultSharesFromMembers(members);
+  if (!l.customized) return { ...l, shares: defaults };
+  const shares = defaults.map((d) => l.shares.find((s) => s.customer_id === d.customer_id) ?? d);
+  if (shares.length === 1) return { ...l, shares: [{ ...shares[0], pct: '100' }], customized: shares[0].override, splitReason: '', growersNote: false };
+  const same = shares.length === l.shares.length && shares.every((s) => l.shares.includes(s));
+  return { ...l, shares, growersNote: l.growersNote || !same };
 }
 
 function dollarsToCents(raw: string): number | null {
@@ -256,23 +261,28 @@ function FieldAppSplitInvoiceEditor() {
   const [addFieldPick, setAddFieldPick] = useState<FieldSearchResult | null>(null);
 
   // Resolved default split + customer names
-  const [members, setMembers] = useState<Member[]>([]);
-  const resolveSeqRef = useRef(0);
+  // The one rule for the default split: it belongs to the fields and acres it was worked out from. Once they differ it is out of
+  // date and not shown, Save asks for it again, and a late answer or error for the earlier ones is dropped.
+  const splitFor = JSON.stringify(fields.map((f) => [f.field_id, f.applied_acres]));
+  const splitForRef = useRef(splitFor);
+  useEffect(() => { splitForRef.current = splitFor; }, [splitFor]);
+  const [resolved, setResolved] = useState<{ splitFor: string; members: Member[] } | null>(null);
+  const [resolvingFor, setResolvingFor] = useState<string | null>(null);
+  const members = useMemo(() => (resolved?.splitFor === splitFor ? resolved.members : []), [resolved, splitFor]);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
   // Read by loadResults without depending on it, so names arriving (or missing) never start the split's read again.
   const customerNamesRef = useRef(customerNames);
   useEffect(() => { customerNamesRef.current = customerNames; }, [customerNames]);
-  const [resolving, setResolving] = useState(false);
   /** What the source job's spray record holds: shown beside the boxes, and a different number is said. It never holds up a save. */
   const [sprayed, setSprayed] = useState<SprayedOnJob | null>(null);
   useEffect(() => {
     setSprayed(null);
     if (!sourceJobId) return;
-    const read = new AbortController();
-    readSprayedOnJob(sourceJobId, read.signal).then((found) => { if (!read.signal.aborted) setSprayed(found); }, (err) => {
-      if (!read.signal.aborted) Sentry.captureException(err, { extra: { context: 'split_billing_spray_record' } });
+    let cancelled = false;
+    readSprayedOnJob(sourceJobId).then((found) => { if (!cancelled) setSprayed(found); }, (err) => {
+      if (!cancelled) Sentry.captureException(err, { extra: { context: 'split_billing_spray_record' } });
     });
-    return () => read.abort();
+    return () => { cancelled = true; };
   }, [sourceJobId]);
 
   // Lines
@@ -398,10 +408,10 @@ function FieldAppSplitInvoiceEditor() {
     [customerNames],
   );
 
-  // Keep every line's shares on the resolved growers.
-  useEffect(() => {
+  // Keep every line's shares on the resolved growers, before the new split can be seen or saved.
+  useLayoutEffect(() => {
     if (members.length === 0) return;
-    setLines((prev) => prev.map((l) => ({ ...l, shares: l.customized ? sharesForMembers(l.shares, members) : defaultSharesFromMembers(members) })));
+    setLines((prev) => prev.map((l) => lineForMembers(l, members)));
   }, [members]);
 
   // ── Field selection ──────────────────────────────────────────────────────
@@ -416,18 +426,17 @@ function FieldAppSplitInvoiceEditor() {
     setAddFieldPick(null);
   };
 
-  // What was worked out or typed for the fields together no longer holds: the default split is resolved again, and acres typed on a
-  // service line are cleared, with a note on the line. Left as they were, the line would still bill the field taken off.
+  // An amount typed for the fields together stays where it is and says so; acres on a service line have to be typed again, because left
+  // blank they would bill every field, and left as they were the one taken off.
   const removeField = (field: FieldPick) => {
-    const rest = fields.filter((f) => f.field_id !== field.field_id);
-    setFields(rest);
-    setLines((prev) => prev.map((l) => (l.serviceAcres.trim() === '' ? l : { ...l, serviceAcres: '',
-      serviceAcresNote: `${l.serviceAcres} acres were typed here before ${field.field_name} was removed. Left blank, this line bills all the acres above.` })));
-    resolveSeqRef.current += 1;
-    setResolving(false);
-    if (members.length === 0) return;
-    setMembers([]);
-    if (rest.length > 0 && rest.every((f) => parseFloat(f.applied_acres) > 0)) void resolveVector(rest);
+    setFields((prev) => prev.filter((f) => f.field_id !== field.field_id));
+    setLines((prev) => prev.map((l) => {
+      const typed = { service: l.serviceAcres, chemical: l.quantity, flat_fee: l.flatDollars }[l.line_kind].trim();
+      if (typed === '') return l;
+      return l.line_kind === 'service'
+        ? { ...l, serviceAcres: '', removedNote: `${typed} acres were typed here before ${field.field_name} was removed. Enter the acres again.` }
+        : { ...l, removedNote: `This was typed before ${field.field_name} was removed. The growers left now pay all of it.` };
+    }));
   };
   const setFieldAcres = (fieldId: string, acres: string) =>
     setFields((prev) => prev.map((f) => (f.field_id === fieldId ? { ...f, applied_acres: acres } : f)));
@@ -438,18 +447,18 @@ function FieldAppSplitInvoiceEditor() {
   );
 
   // ── Resolve the default split vector from the SQL engine ──────────────────
-  const resolveVector = async (from: FieldPick[] = fields) => {
+  const resolveVector = async () => {
     if (!profile?.id) {
       toast('error', 'Your sign-in could not be verified. Refresh and try again.');
       return;
     }
-    const validFields = from.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
+    const validFields = fields.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
     if (validFields.length === 0) {
       toast('error', 'Add at least one field and enter its applied acres first.');
       return;
     }
-    const seq = ++resolveSeqRef.current; // an answer for fields since changed is dropped
-    setResolving(true);
+    const outOfDate = () => splitForRef.current !== splitFor;
+    setResolvingFor(splitFor);
     try {
       const acresMap: Record<string, number> = {};
       validFields.forEach((f) => { acresMap[f.field_id] = parseFloat(f.applied_acres); });
@@ -458,11 +467,11 @@ function FieldAppSplitInvoiceEditor() {
         p_source_job_id: sourceJobId || null,
         p_applied_acres_map: acresMap,
       });
-      if (resolveSeqRef.current !== seq) return;
       if (error) throw error;
       const vector = assertRpcResult<Array<{ customer_id: string; micro_pct: number }>>(data, 'resolve_line_split_vector');
       const nextMembers = vector.map((v) => ({ customer_id: v.customer_id, micro_pct: Number(v.micro_pct) }));
-      setMembers(nextMembers);
+      if (outOfDate()) return;
+      setResolved({ splitFor, members: nextMembers });
 
       // Fetch farm names for the resolved members.
       const ids = nextMembers.map((m) => m.customer_id);
@@ -472,11 +481,11 @@ function FieldAppSplitInvoiceEditor() {
         ((custs as Array<{ id: string; farm_name: string | null }> | null) ?? []).forEach((c) => { map[c.id] = c.farm_name || ''; });
         setCustomerNames((prev) => ({ ...prev, ...map }));
       }
-      toast('success', `Default split resolved for ${nextMembers.length} customer${nextMembers.length === 1 ? '' : 's'}.`);
+      if (!outOfDate()) toast('success', `Default split resolved for ${nextMembers.length} customer${nextMembers.length === 1 ? '' : 's'}.`);
     } catch (err) {
-      toast('error', splitBackendError(err));
+      if (!outOfDate()) toast('error', splitBackendError(err));
     } finally {
-      if (resolveSeqRef.current === seq) setResolving(false);
+      setResolvingFor((now) => (now === splitFor ? null : now));
     }
   };
 
@@ -517,13 +526,14 @@ function FieldAppSplitInvoiceEditor() {
         return {
           ...l,
           customized: true,
+          growersNote: false,
           shares: shares.map((s) => (s.customer_id === customerId ? { ...s, ...patch } : s)),
         };
       }),
     );
 
   const resetLineToDefault = (uid: string) =>
-    patchLine(uid, { customized: false, shares: defaultSharesFromMembers(members) });
+    patchLine(uid, { customized: false, splitReason: '', growersNote: false, shares: defaultSharesFromMembers(members) });
 
   // Pre-save SOURCE estimate for a line (flat only). NOT authoritative.
   // Chemical prices are resolved server-side (quote → tier) with a rate→sold-unit
@@ -590,6 +600,7 @@ function FieldAppSplitInvoiceEditor() {
         }
       } else if (l.line_kind === 'service') {
         if (!l.application_service_id) return 'A service line has no application service selected.';
+        if (l.removedNote && l.serviceAcres.trim() === '') return 'A field was removed after the acres on a service line were typed. Enter the acres again.';
         // Codex round-6 P1: service acres are the billable basis. If the user TYPED a value it must
         // be a positive number — otherwise buildLinesPayload silently omits source_acres and the RPC
         // bills the FULL field acreage (overbilling on a mistaken 0 / negative / "abc"). A blank is
@@ -1140,7 +1151,7 @@ function FieldAppSplitInvoiceEditor() {
       )}
 
       {/* Invoice header + source job */}
-      {!isReopen && (<>
+      {!isReopen && (<fieldset disabled={saving} className="m-0 min-w-0 space-y-6 border-0 p-0">
       <Card>
         <CardHeader title="Application" />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1211,8 +1222,10 @@ function FieldAppSplitInvoiceEditor() {
           <div className="space-y-2">
             {fields.map((f) => (
               <div key={f.field_id} className="flex items-center gap-3">
-                <span className="flex-1 text-sm text-nav-dark">{f.field_name}</span>
-                {sprayed?.fields.has(f.field_id) && <span className="text-xs text-secondary">Sprayed: {acresText(sprayed.fields.get(f.field_id)!)}</span>}
+                <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                  <span className="text-sm text-nav-dark">{f.field_name}</span>
+                  {sprayed?.fields.has(f.field_id) && <span className="text-xs text-secondary">Sprayed: {acresText(sprayed.fields.get(f.field_id)!)}</span>}
+                </div>
                 <label className="flex items-center gap-2">
                   <span className="text-xs text-secondary">Applied acres</span>
                   <input
@@ -1234,7 +1247,7 @@ function FieldAppSplitInvoiceEditor() {
         )}
 
         <div className="mt-4">
-          <Button variant="secondary" icon={<Calculator className="w-4 h-4" />} showChevron={false} loading={resolving} onClick={() => void resolveVector()}>
+          <Button variant="secondary" icon={<Calculator className="w-4 h-4" />} showChevron={false} loading={resolvingFor === splitFor} onClick={() => void resolveVector()}>
             Resolve default split
           </Button>
         </div>
@@ -1268,7 +1281,7 @@ function FieldAppSplitInvoiceEditor() {
           }
         />
         {members.length === 0 && (
-          <p className="text-sm text-amber-700 mb-3">Resolve the default split first so each line has members to split across.</p>
+          <p className="text-sm text-amber-700 mb-3">{resolved ? 'The fields or acres changed, so the default split is out of date. Press Resolve default split again.' : 'Resolve the default split first so each line has members to split across.'}</p>
         )}
         {lines.length === 0 ? (
           <p className="text-sm text-secondary">No lines yet. Add a chemical, service, or flat-fee line.</p>
@@ -1324,7 +1337,7 @@ function FieldAppSplitInvoiceEditor() {
                         </div>
                         <label className="block">
                           <span className="text-xs font-medium text-secondary">Total quantity</span>
-                          <input type="number" min="0" step="0.0001" value={l.quantity} onChange={(e) => patchLine(l.uid, { quantity: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                          <input type="number" min="0" step="0.0001" value={l.quantity} onChange={(e) => patchLine(l.uid, { quantity: e.target.value, removedNote: undefined })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                         </label>
                         <div className="block">
                           <span className="block text-xs font-medium text-secondary mb-1">Rate unit</span>
@@ -1375,10 +1388,9 @@ function FieldAppSplitInvoiceEditor() {
                         </label>
                         <label className="block">
                           <span className="text-xs font-medium text-secondary">Total acres (optional)</span>
-                          <input type="number" min="0" step="0.01" value={l.serviceAcres} onChange={(e) => patchLine(l.uid, { serviceAcres: e.target.value, serviceAcresNote: undefined })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" placeholder={`defaults to ${totalAppliedAcres.toFixed(2)}`} />
+                          <input type="number" min="0" step="0.01" value={l.serviceAcres} onChange={(e) => patchLine(l.uid, { serviceAcres: e.target.value, removedNote: undefined })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" placeholder={`defaults to ${totalAppliedAcres.toFixed(2)}`} />
                         </label>
                         {sprayed && <p className="text-xs text-secondary sm:col-span-2">Sprayed: {acresText(sprayed.total)}</p>}
-                        {l.serviceAcresNote && <p role="status" className="text-xs text-amber-700 sm:col-span-2">{l.serviceAcresNote}</p>}
                         <p className="text-xs text-secondary sm:col-span-2">The service rate defaults to the application service's configured rate on save.</p>
                       </>
                     )}
@@ -1390,7 +1402,7 @@ function FieldAppSplitInvoiceEditor() {
                         </label>
                         <label className="block">
                           <span className="text-xs font-medium text-secondary">Amount ($)</span>
-                          <input type="number" min="0" step="0.01" value={l.flatDollars} onChange={(e) => patchLine(l.uid, { flatDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                          <input type="number" min="0" step="0.01" value={l.flatDollars} onChange={(e) => patchLine(l.uid, { flatDollars: e.target.value, removedNote: undefined })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                         </label>
                       </>
                     )}
@@ -1401,6 +1413,8 @@ function FieldAppSplitInvoiceEditor() {
                       </label>
                     )}
                   </div>
+
+                  {l.removedNote && <p role="status" className="mt-3 text-xs text-amber-700">{l.removedNote}</p>}
 
                   {/* Estimate (clearly non-authoritative) */}
                   {estimate != null && (
@@ -1424,6 +1438,7 @@ function FieldAppSplitInvoiceEditor() {
                           </button>
                         )}
                       </div>
+                      {l.growersNote && <p role="status" className="mb-2 text-xs text-amber-700">The growers on this split changed. Check the percents on this line.</p>}
                       <div className="space-y-2">
                         {l.shares.map((s) => (
                           <div key={s.customer_id} className="flex flex-wrap items-center gap-2">
@@ -1498,7 +1513,7 @@ function FieldAppSplitInvoiceEditor() {
           </div>
         )}
       </Card>
-      </>)}
+      </fieldset>)}
 
       {/* Authoritative results after save */}
       {!reopenBusy && resultInvoices.length > 0 && (

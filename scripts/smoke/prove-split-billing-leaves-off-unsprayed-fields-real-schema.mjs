@@ -12,7 +12,7 @@
  *   CHANGED JOB:  a field without a row on the record, a sprayed field taken off the job, chemicals changed, nothing sprayed: refused.
  *   ORDER:        the field at 0 acres is named before grower-share and payer checks, after role, ownership and already billed.
  *   WITH 20270502120000: saving a draft again, the answer to a repeated save, posting, Cancel draft and what follows it.
- *   REVERSE:      the earlier body is back.
+ *   REVERSE:      refused, it leaves the change in place, whether or not psql stops on errors; run, the earlier body is back.
  *
  * Run: node scripts/smoke/prove-split-billing-leaves-off-unsprayed-fields-real-schema.mjs   (needs Docker; never touches live)
  * Prints SPLIT_BILLING_UNSPRAYED_PROOF_PASS on success.
@@ -27,15 +27,19 @@ const CANDIDATE = '20270503150000_split_billing_leaves_off_unsprayed_fields.sql'
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8').replaceAll('\r\n', '\n');
 const MIGRATION = read(`supabase/migrations/${CANDIDATE}`);
 const REVERSE = read('scripts/smoke/split-billing-leaves-off-unsprayed-fields-reverse.sql');
+// The read-only queries of the release order are run from the migration record itself.
+const QUERIES = [...read(`docs/reference/migrations.d/${CANDIDATE.replace('.sql', '.md')}`).matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]);
 const SMOKE = read('scripts/smoke/smoke-split-billing-leaves-off-unsprayed-fields.sql');
 const BEFORE = '64acc9fc21ce7d251c34cefde4ac3ff9', AFTER = '043a77efad50e8c77c931c6a0973ab7f';
 const IMPL = 'public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)';
 
-function applyFile(text, name, { oneTransaction = true } = {}) {
+/** Runs the undo file as it is meant to be run: psql -f, no -1. With `carryOn` psql does not stop on errors. */
+const undo = (text, carryOn = false) => applyFile(text, 'undo.sql', { oneTransaction: false, carryOn });
+function applyFile(text, name, { oneTransaction = true, carryOn = false } = {}) {
   const host = path.join(tmpdir(), `suf-${process.pid}-${name}`);
   writeFileSync(host, text, 'utf8');
   try { docker(['cp', host, `${NAME}:/tmp/suf-${name}`]); } finally { unlinkSync(host); }
-  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', `ON_ERROR_STOP=${carryOn ? 0 : 1}`,
     ...(oneTransaction ? ['-1'] : []), '-f', `/tmp/suf-${name}`], { allowFailure: true });
   return { status: r.status, out: `${r.stdout}\n${r.stderr}` };
 }
@@ -126,14 +130,20 @@ try {
   assert.equal(billed(early[0]), 'Jones 5715 draft, Smith 4286 draft');
 
   // ── Refusals and apply ────────────────────────────────────────────────────
+  assert.equal(QUERIES.length, 3);
   // The phone job's draft is not counted: its record kept no acres.
   for (const left of [2, 1]) {
+    assert.equal(scalar(QUERIES[0]), String(left));
+    // Two invoices each: the whole split is cleared, not only the grower at 0 acres.
+    assert.equal(docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t'], { input: QUERIES[1] }).stdout.trim().split('\n').length, left * 2);
     assert.match(applyFile(MIGRATION, 'drafts.sql').out, new RegExp(`PREFLIGHT: ${left} open draft split\\(s\\) hold a field`));
     assert.throws(() => applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE)), new RegExp(`${left} open draft split`));
     assert.equal(body(), BEFORE);
     assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '20270503150000';"), '0');
     cancelDraft(earlySets[left - 1], `suf-ec${left}`);
   }
+  assert.equal(scalar(QUERIES[0]), '0');
+  assert.match(scalar(QUERIES[2].replace('<time the apply finished>', 'now')), /^\d+$/);
   console.log('[drafts] with 2, then 1 open draft holding the field at 0 acres the file does not apply and says how many; after Cancel draft it does');
   assert.match(applyFile(MIGRATION, 'auto.sql', { oneTransaction: false }).out, /SPLIT_UNSPRAYED_NOT_IN_TRANSACTION/);
   for (const [from, to, why] of [[BEFORE, '0'.repeat(32), /PREFLIGHT: public\._save_field_app_split_invoice_impl\(.*is not the reviewed/], [AFTER, '0'.repeat(32), /POSTFLIGHT: the split save/],
@@ -141,7 +151,8 @@ try {
     assert.ok(MIGRATION.includes(from), from);
     assert.match(applyFile(MIGRATION.replace(from, to), 'drift.sql').out, why);
   }
-  assert.match(applyFile(REVERSE, 'early.sql').out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
+  // The undo is a transaction of its own: refused, it changes nothing, also when psql goes on after an error.
+  for (const carryOn of [false, true]) assert.match(undo(REVERSE, carryOn).out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
   assert.equal(body(), BEFORE);
   applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
   assert.equal(body(), AFTER);
@@ -229,15 +240,22 @@ try {
   console.log(`[post] ${billed(posted)}; with Jones at 10 acres, leaving Jones off is refused and both are billed: ${billed(sprayed)}`);
 
   // ── Reverse ───────────────────────────────────────────────────────────────
-  assert.match(applyFile(REVERSE, 'rev-auto.sql', { oneTransaction: false }).out, /SPLIT_UNSPRAYED_REVERSE_NOT_IN_TRANSACTION/);
+  const drifted = REVERSE.replace(AFTER, '0'.repeat(32));
+  assert.notEqual(drifted, REVERSE);
+  for (const [text, why] of [[drifted, /REVERSE_PREFLIGHT/], [REVERSE.replace(BEFORE, '0'.repeat(32)), /REVERSE_POSTFLIGHT/]]) {
+    for (const carryOn of [false, true]) assert.match(undo(text, carryOn).out, why);
+    assert.equal(body(), AFTER);
+    assert.equal(access(), wasAccess);
+  }
   const rows = billed(posted);
-  const rev = applyFile(REVERSE, 'reverse.sql');
+  const rev = undo(REVERSE);
   assert.equal(rev.status, 0, rev.out);
   assert.equal(body(), BEFORE);
   assert.equal(access(), wasAccess);
   assert.equal(billed(posted), rows);
   assert.match(runSmoke(SMOKE), /SMOKE_FAIL: job 1, refusal 1: accepted/);
-  assert.match(applyFile(REVERSE, 'reverse-again.sql').out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
+  assert.match(undo(REVERSE, true).out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
+  assert.equal(body(), BEFORE);
   console.log('[reverse] the earlier body, owner and grants are back, no invoice changed, a second undo is refused');
 
   console.log('\nSPLIT_BILLING_UNSPRAYED_PROOF_PASS');

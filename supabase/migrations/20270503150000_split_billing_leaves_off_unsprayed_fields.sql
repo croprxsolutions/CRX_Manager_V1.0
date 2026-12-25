@@ -25,8 +25,8 @@
 --   owner, grants, SECURITY DEFINER, search_path and every row.
 --
 -- REFUSES TO APPLY while an open draft split holds a field its job's record has at 0 acres, and says how many: a saved draft can be
---   posted without being saved again. Cancel those drafts first. A save already running under the earlier body can still finish
---   after the check, so count again after the apply.
+--   posted without being saved again. How to find and clear them, and when to count again: docs/reference/migrations.d/20270503150000_split_billing_leaves_off_unsprayed_fields.md. A save already running
+--   under the earlier body can still finish after the check, so count again once those saves have finished.
 --
 -- ORDERING: after 20270502120000 (Cancel draft) and 20270502210000 (date sprayed). Both check the earlier body when they are
 --   applied, so they must be applied first. Not re-runnable.
@@ -79,7 +79,7 @@ BEGIN
      AND EXISTS (SELECT 1 FROM public.invoices i WHERE i.field_app_billing_set_id = s.id AND i.invoice_group_id = s.invoice_group_id
                     AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted'));
   IF v_drafts > 0 THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % open draft split(s) hold a field their job''s spray record has at 0 acres. An admin cancels them first (Cancel draft); then apply this file.', v_drafts;
+    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % open draft split(s) hold a field their job''s spray record has at 0 acres. Clear them first, as its migration record says; then apply this file.', v_drafts;
   END IF;
 END
 $preflight$;

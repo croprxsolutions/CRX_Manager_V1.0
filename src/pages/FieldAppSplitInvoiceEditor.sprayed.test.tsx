@@ -105,7 +105,7 @@ it('Smith and Jones: 40 typed for 30 sprayed is said with both numbers, and is s
   expect(warned).toEqual(['Home quarter: 40 acres typed, 30 sprayed.', 'Ground: 50 acres typed, 40 sprayed.', 'Invented Max: 10 Gal typed, 8 Gal sprayed.']);
   expect(sent).toMatchObject(SENT);
   // The job-level record that kept its acres, the oldest one: the one Transfer to Invoice bills from.
-  expect(H.asked.mock.calls.filter(([name]) => name !== 'select' && name !== 'abortSignal')).toEqual([['eq', 'source_type', 'job'], ['eq', 'source_id', 'job-1'],
+  expect(H.asked.mock.calls.filter(([name]) => name !== 'select')).toEqual([['eq', 'source_type', 'job'], ['eq', 'source_id', 'job-1'],
     ['is', 'job_applied_record_id', null], ['not', 'sprayed_revision', 'is', null], ['order', 'created_at'], ['order', 'id'], ['limit', 1]]);
 }, 15_000);
 

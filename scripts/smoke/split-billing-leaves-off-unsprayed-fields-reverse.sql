@@ -1,24 +1,15 @@
--- Reverse of 20270503150000_split_billing_leaves_off_unsprayed_fields. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270503150000_split_billing_leaves_off_unsprayed_fields. One transaction of its own: run it with psql -f. A failed check
+-- undoes and stops everything, whether or not psql stops on errors. (To apply it through the migration runner instead, leave out the
+-- BEGIN and COMMIT lines: the runner adds its own.)
 -- Puts the 20270224130000 body of the split save back. Touches no row: splits saved while it was on stay as they are. Saving one
 -- of those again is then refused (SPLIT_JOB_FIELDS_INCOMPLETE) when it leaves off a field of the job; an admin can still cancel it.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays; deal with it as its own approved step before
 -- applying 20270503150000 again.
--- A refusal stops the file, whatever psql was told on the command line.
-\set ON_ERROR_STOP on
+BEGIN;
 SET LOCAL lock_timeout = '5s';
-
-CREATE TEMP TABLE split_unsprayed_reverse_tx ON COMMIT DROP AS
-SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
 BEGIN
-  -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
-  IF to_regclass('pg_temp.split_unsprayed_reverse_tx') IS NULL THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
-  END IF;
-  IF (SELECT transaction_id FROM pg_temp.split_unsprayed_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
-  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)')
                     AND md5(replace(p.prosrc, chr(13), '')) = '043a77efad50e8c77c931c6a0973ab7f'
@@ -1423,3 +1414,4 @@ BEGIN
   RAISE NOTICE 'REVERSE_OK';
 END
 $postflight$;
+COMMIT;

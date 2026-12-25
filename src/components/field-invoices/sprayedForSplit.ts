@@ -28,7 +28,7 @@ const total = (list: string[]) => plain(sumAcresExact(list.map((acres_to_treat) 
 export const acresText = (amount: string) => `${amount} ${amount === '1' ? 'acre' : 'acres'}`;
 
 /** Null when the job has no record that kept its acres. Field work keeps them on a record per pass. */
-export async function readSprayedOnJob(jobId: string, signal: AbortSignal): Promise<SprayedOnJob | null> {
+export async function readSprayedOnJob(jobId: string): Promise<SprayedOnJob | null> {
   const { data, error } = await supabase
     .from('application_records')
     .select('product_data, application_record_fields(field_id, acres::text)')
@@ -39,7 +39,6 @@ export async function readSprayedOnJob(jobId: string, signal: AbortSignal): Prom
     .order('created_at')
     .order('id')
     .limit(1)
-    .abortSignal(signal)
     .maybeSingle();
   if (error) throw error;
   const record = data as unknown as RecordRead | null;

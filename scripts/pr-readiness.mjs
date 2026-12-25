@@ -6,7 +6,7 @@
 // decide (`.claude/commands/ship.md` Step 8). There is deliberately no overall
 // READY line: this script does not check everything the gates do (Sol, 2026-11-08).
 // Exit 0 means every PR was read, not that any is ready.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
@@ -311,17 +311,30 @@ export function findSolProof({ view, dirs, gh, now = Date.now() }) {
     }
   }
   const proofs = found.map(({ data }) => data);
-  const rootProofs = proofs.some(usesCarriedSkip) ? found.filter(({ stateDir, f }) => {
-    const tracked = trackedNamesIn(stateDir);
-    return tracked !== null && !tracked.has(f);
-  }).map(({ data }) => data) : [];
+  // Read only for a proof that lists owner acceptances, and traced only to "owner_accepted" proofs (rootFound), so
+  // git is asked about those folders alone, once each. One `git ls-files` per proof file took minutes (2026-12-24).
+  let roots = null;
+  const rootProofs = () => {
+    if (roots) return roots;
+    const names = new Map();
+    const trackedIn = (dir) => {
+      if (!names.has(dir)) names.set(dir, trackedNamesIn(dir));
+      return names.get(dir);
+    };
+    roots = proofs.some(usesCarriedSkip) ? found.filter(({ data, stateDir, f }) => {
+      if (data?.carry?.mode !== "owner_accepted") return false;
+      const tracked = trackedIn(stateDir);
+      return tracked !== null && !tracked.has(f);
+    }).map(({ data }) => data) : [];
+    return roots;
+  };
   const orNull = (read) => { try { return read(); } catch { return null; } };
   const isAncestor = (ancestor, descendant) => orNull(() => headContainsBaseOnGitHub({ baseSha: ancestor, headSha: descendant, repo: REPO, gh }));
   const mergeBase = (a, b) => orNull(() => mergeBaseOnGitHub({ baseSha: b, headSha: a, repo: REPO, gh }));
   const prCommits = new Set((view.commits || []).map((c) => String(c?.oid || "").toLowerCase()));
   return firstAcceptedProof(proofs, headSha, (data, exactHead) =>
     proofValidForMerge({ data, headSha, nowMs: now, baseSha: String(view.baseRefOid || "").trim(), isAncestor, mergeBase, prCommits, baseRef: String(view.baseRefName || "").trim().toLowerCase() })
-    && ownerAcceptedForPr(data, { number: view.number, url: view.url, exactHead, proofs: rootProofs })
+    && ownerAcceptedForPr(data, { number: view.number, url: view.url, exactHead, proofs: data.owner_accepted === undefined ? [] : rootProofs() })
     && (exactHead || !solRiskOnGitHub({ baseSha: data.head_sha, headSha, repo: REPO, gh }).risky));
 }
 
@@ -348,33 +361,110 @@ export function headRuns(view, gh) {
   } catch { return {}; }
 }
 
+// GitHub reads are slow (about 1.5 s each) and mostly independent, so they are fetched side by side, a few at a
+// time for GitHub's rate limits. The report is then built by the same synchronous code, which finds them here.
+const MAX_PARALLEL = 6;
+const PRS_AHEAD = 3; // only this many PRs are fetched before their turn, so a long list is not read minutes early
+const ahead = new Map();
+const argsKey = (args) => JSON.stringify(args);
+
+export function limiter(max) {
+  let active = 0;
+  const waiting = [];
+  const next = () => {
+    if (active >= max || !waiting.length) return;
+    active++;
+    const { task, resolve, reject } = waiting.shift();
+    // Started from a promise, so a task that throws at once still gives its slot back.
+    Promise.resolve().then(task).then(resolve, reject).finally(() => { active--; next(); });
+  };
+  return (task) => new Promise((resolve, reject) => { waiting.push({ task, resolve, reject }); next(); });
+}
+
+// The arguments a library read would hand to gh, without running it, so the same read can be fetched ahead.
+export function firstGhArgs(read) {
+  let seen = null;
+  try { read((args) => { seen ??= args; throw new Error("recording only"); }); } catch {}
+  return seen;
+}
+
+function runAsync(command, args) {
+  return new Promise((resolve) => {
+    const out = [];
+    const err = [];
+    const done = (status, error) => resolve({ status, error, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", (error) => done(null, error));
+    child.on("close", (status) => done(status));
+  });
+}
+
 function gh(args) {
+  const fetched = ahead.get(argsKey(args));
+  if (fetched !== undefined) return fetched;
   const run = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (run.status !== 0) throw new Error((run.stderr || "gh failed").trim());
   return run.stdout;
 }
 
+const viewArgs = (n) => ["pr", "view", n, "--repo", REPO, "--json",
+  "title,state,author,headRefOid,headRefName,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels,number,url,baseRefName,baseRefOid,commits,body"];
+const threadArgs = (n, baseRefName, after) => ["api", "graphql", "-F", `n=${n}`, "-F", `limit=${baseRefName === "staging" ? 20 : 1}`,
+  "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])];
+const solArgs = (n) => [fileURLToPath(new URL("./sol-needed.mjs", import.meta.url)), n];
+const TEAMMATE_REPO = { owner: "croprxsolutions", name: "CRX_Manager_V1.0" };
+
+// Only a successful read is kept: a failed or missing one is read again, in order, by the report code, which
+// then says UNREADABLE as it always did. Never throws. Returns sol-needed's run, or null.
+async function fetchAhead(n, limit) {
+  const fetch = (args) => args && limit(async () => {
+    const run = await runAsync("gh", args);
+    if (run.status === 0) ahead.set(argsKey(args), run.stdout);
+  });
+  try {
+    await fetch(viewArgs(n));
+    const stored = ahead.get(argsKey(viewArgs(n)));
+    if (stored === undefined) return null;
+    const view = JSON.parse(stored);
+    const staging = view.baseRefName === "staging";
+    const [sol] = await Promise.all([
+      limit(() => runAsync(process.execPath, solArgs(n))),
+      fetch(threadArgs(n, view.baseRefName, null)),
+      fetch(firstGhArgs((read) => readTeammateComments(read, { ...TEAMMATE_REPO, number: Number(n) }))),
+      fetch(staging ? firstGhArgs((read) => prFilesOnGitHub({ repo: REPO, gh: read, number: Number(n), headSha: view.headRefOid })) : null),
+      fetch(firstGhArgs((read) => geminiReport(n, view, undefined, null, read))),
+      fetch(firstGhArgs((read) => headRuns(view, read))),
+    ]);
+    return sol;
+  } catch { return null; }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const prs = process.argv.slice(2);
+  const prs = [...new Set(process.argv.slice(2))]; // a number given twice is read and printed once
   if (!prs.length || !prs.every((n) => /^\d+$/.test(n))) {
     console.error("usage: npm run pr-readiness -- <pr-number> [<pr-number> ...]");
     process.exit(2);
   }
   let failed = false;
-  for (const n of prs) {
+  const limit = limiter(MAX_PARALLEL);
+  const early = []; // several PRs are read at once; they print below in the order asked
+  for (const [index, n] of prs.entries()) {
+    while (early.length < Math.min(index + PRS_AHEAD, prs.length)) early.push(fetchAhead(prs[early.length], limit));
+    const solEarly = await early[index];
     try {
-      const view = JSON.parse(gh(["pr", "view", n, "--repo", REPO, "--json",
-        "title,state,author,headRefOid,headRefName,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels,number,url,baseRefName,baseRefOid,commits,body"]));
+      const view = JSON.parse(gh(viewArgs(n)));
       const threads = { nodes: [] };
       for (let after = null, page; !page || page.pageInfo.hasNextPage; after = page.pageInfo.endCursor) {
-        const response = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-F", `limit=${view.baseRefName === "staging" ? 20 : 1}`,
-          "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]));
+        const response = JSON.parse(gh(threadArgs(n, view.baseRefName, after)));
         if (response.errors?.length) threads.incomplete = true;
         page = response.data.repository.pullRequest.reviewThreads;
         threads.nodes.push(...page.nodes);
       }
       // sol-needed exits 1 for SOL NEEDED, so read its output, not its exit code.
-      const solRun = spawnSync(process.execPath, [fileURLToPath(new URL("./sol-needed.mjs", import.meta.url)), n], { encoding: "utf8" });
+      const solRun = [0, 1].includes(solEarly?.status) && /^(NO )?SOL NEEDED: /.test(solEarly.stdout)
+        ? solEarly : spawnSync(process.execPath, solArgs(n), { encoding: "utf8" });
       const sol = String(solRun.stdout || "").trim();
       // sol-needed also exits 1 when it cannot read the PR, printing its reason to stderr only.
       if (![0, 1].includes(solRun.status) || !/^(NO )?SOL NEEDED: /.test(sol)) {
@@ -382,7 +472,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       }
       let teammates = null;
       try {
-        teammates = readTeammateComments(gh, { owner: "croprxsolutions", name: "CRX_Manager_V1.0", number: Number(n) });
+        teammates = readTeammateComments(gh, { ...TEAMMATE_REPO, number: Number(n) });
       } catch {} // stays null: printed as UNREADABLE, never as 0
       const files = view.baseRefName === "staging" ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }) : null;
       const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {

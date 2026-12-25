@@ -324,4 +324,62 @@ code_review:
   assert.match(planChallengeLine([{ filename: plan }], () => { throw new Error("404"); }), /could not read/);
   assert.match(planChallengeLine(null, () => ""), /UNREADABLE/);
 }
+// Sol proofs in a real temporary folder: a carried skip traces only to an UNTRACKED owner acceptance, also
+// though the folder's tracked names are now read lazily and once per folder.
+{
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { scratchHookEnvironment } = await import("../.claude/hooks/git-test-env.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "prr-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { env: scratchHookEnvironment(repo), stdio: "ignore" });
+    git("init", "-q");
+    const BASE = "b".repeat(40), ROOT_HEAD = "c".repeat(40), now = Date.now(), at = new Date(now - 60_000).toISOString();
+    const url = "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/7";
+    const skip = { n: 1, severity: "HIGH", ref: "a".repeat(12), accepted_at: at, pull_request: 7, pull_request_url: url };
+    const proof = (head_sha, mode, entry) => ({
+      verdict: "clean", model: "gpt-6.2-sol", reasoning_effort: "high", codex_ran: false, carried_forward: true,
+      head_sha, base_sha: BASE, timestamp: at, owner_accepted: [entry],
+      carry: { mode, from_head: "d".repeat(40), from_base: BASE,
+        root_review: { head_sha: "d".repeat(40), base_sha: BASE, timestamp: at, owner_accepted: true } },
+    });
+    const carried = { ...skip, carried_from: { head_sha: ROOT_HEAD, ref: skip.ref, n: 1, accepted_at: at, severity: "HIGH" } };
+    const fixture = (name) => `codex-review-${name}.json`;
+    writeFileSync(join(repo, fixture("fixture-head")), JSON.stringify(proof(HEAD, "owner_accepted_carried", carried)));
+    writeFileSync(join(repo, fixture("fixture-root")), JSON.stringify(proof(ROOT_HEAD, "owner_accepted", skip)));
+    const view = { headRefOid: HEAD, baseRefOid: BASE, baseRefName: "staging", number: 7, url, commits: [] };
+    const find = () => findSolProof({ view, dirs: [repo], gh: () => "0", now });
+    assert.equal(find()?.head_sha, HEAD);
+    git("add", fixture("fixture-root"));
+    assert.equal(find(), null);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+// Reads fetched ahead: never more than the cap at once, and a failure does not stop the rest.
+{
+  const { firstGhArgs, limiter } = await import("./pr-readiness.mjs");
+  const run = limiter(2);
+  let active = 0, most = 0;
+  const task = (i) => run(async () => {
+    most = Math.max(most, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    if (i === 1) throw new Error("x");
+    return i;
+  });
+  const results = await Promise.allSettled([0, 1, 2, 3, 4].map(task));
+  assert.equal(most, 2);
+  assert.deepEqual(results.map((r) => r.value ?? r.status), [0, "rejected", 2, 3, 4]);
+  // A task that throws before it returns a promise is a failure too, and gives its slot back.
+  const one = limiter(1);
+  const thrown = await Promise.allSettled([one(() => { throw new Error("at once"); }), one(async () => "next")]);
+  assert.deepEqual(thrown.map((r) => r.value ?? r.reason.message), ["at once", "next"]);
+  // The args of a library read, captured without running anything; a read that makes no call gives null.
+  assert.deepEqual(firstGhArgs((read) => { try { read(["a", "1"]); } catch {} read(["b"]); }), ["a", "1"]);
+  assert.equal(firstGhArgs(() => {}), null);
+}
 console.log("pr-readiness.test: all assertions passed");

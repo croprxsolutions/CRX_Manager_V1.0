@@ -10,7 +10,7 @@
 --      A plain save that names only invoice_type does not move an older draft either.
 --   5. A job with no completion record keeps the date sent; so do an invoice with no job and another invoice type.
 --   6. The record that kept the sprayed acres wins over an older one without them, and an unposted draft follows too.
--- This chain consumes invoice- and record-number sequences even on rollback.
+-- Invoice numbers come from a sequence, so this chain skips some even on rollback. Record numbers are not used up.
 -- ============================================================================
 DO $smoke$
 DECLARE

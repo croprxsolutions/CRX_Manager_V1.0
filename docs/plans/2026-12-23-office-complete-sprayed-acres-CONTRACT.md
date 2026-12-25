@@ -264,9 +264,8 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   above, the activity line, fuller checks before and after each apply, and undo files that refuse a changed or still used function.
 
 **Review round 7 (Sol, 2026-12-25).** The date rule drew no serious finding.
-- **HIGH, Split Billing and a field filed at 0 acres: decided by Mason on 2026-12-25 ("Leave Jones off"). Built as its own piece, not here.** The split screen and its save want
-  more than 0 acres on every field of the job. The phone form can already file such a job, so the gap is older than this work.
-  Transfer to Invoice leaves the field out, as it should.
+- **HIGH, Split Billing and a field filed at 0 acres: decided by Mason on 2026-12-25 ("Leave Jones off"). Built as its own piece, not here.** Split
+  Billing leaves such a field off the bill, as Transfer to Invoice already does.
 - **Product without planned acres, on the server.** `complete_job` now refuses it itself when a day is sent
   (`SPRAYED_ON_NEEDS_PLAN`), with the form's rule: fields, a product amount above 0, and planned acres that add up to 0. The
   check reads the record just filed and undoes it, so the body's own refusals come first (round 8 extends that to every answer
@@ -294,10 +293,13 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   there and to split the fields into smaller jobs. It covers fields, products, payers, dispatches, passes and their lines.
 - **"Not authorized" comes before any answer about the day, for every kind of job.** What is wrong with the day, the acres or the plan
   is raised after the body behind `complete_job` has run, and undoes it.
-- **Clear entries always goes back to the day the form first suggested,** also after this form's own Start and a refused Complete.
-  The form's own Start says nothing about when the job was sprayed.
-- **"Less than the acres logged" compares every decimal** and shows the logged acres in full.
-- **The undo of the invoice date migration** also refuses a trigger that is not the one it removes.
+- **Clear entries always goes back to the first day the open form suggested.** That day is kept from when it is shown until the form is
+  closed, and nothing else changes it: not this form's own Start, not someone else's, not a refused Complete. A form opened again
+  starts from what the job suggests then.
+- **"Less than the acres logged" compares every decimal** and shows both totals in full.
+- **The undo of the invoice date migration** also refuses a trigger that is not the one it removes, down to the function it calls.
+- **Accepted:** a refused day can skip an invoice number when invoices are drafted on completion, because those come from a sequence.
+  Record numbers do not skip: `next_application_record_number()` takes the highest one on file plus one, under a lock.
 - Not built, listed in `docs/manual/known-issues.d/2026-12-25-spray-notice-and-completion-followups.md`: a notice recorded before a
   correction, the completion's retry key when the page is left, and the three older items of this review.
 

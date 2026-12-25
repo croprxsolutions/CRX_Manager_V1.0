@@ -10,7 +10,7 @@
 --   4. Without sprayed_on a sent start time is stored as sent.
 --   5. A day sent without the acres of every field is refused, and nothing is saved.
 --   6. A job with product and no planned acres is refused when a day is sent, and nothing is saved.
--- This chain consumes record-number sequences even on rollback.
+-- No record number is used up: next_application_record_number() is the highest number on file plus one, under a lock.
 -- ============================================================================
 DO $smoke$
 DECLARE
@@ -72,7 +72,7 @@ BEGIN
     v_first := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{"sprayed_on": null}'::jsonb ELSE v_acres || jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
     v_again := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE v_acres || jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
     BEGIN
-      PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today - 5), v_admin, 'smoke-cds-' || v_job);
+      PERFORM public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE v_acres END || jsonb_build_object('sprayed_on', v_today - 5), v_admin, 'smoke-cds-' || v_job);
       v_err := 'accepted';
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
     END;

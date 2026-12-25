@@ -4251,7 +4251,7 @@ export default function JobDetail() {
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
   const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean) => {
     if ((err instanceof CompletionReviewChangedError && err.closed) || (sentAndRefused && repeated)) {
-      setShowCompleteModal(false);
+      closeCompleteForm();
       fetchJob();
     } else if (sentAndRefused) {
       void completionAcres.load();

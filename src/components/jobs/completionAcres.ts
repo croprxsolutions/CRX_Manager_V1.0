@@ -351,9 +351,8 @@ export function confirmAcresMessage(review: CompletionReview, checked: CheckedAc
     return `${day} Complete this job${review.customerName ? ` for ${review.customerName}` : ''}? This will deduct inventory and create application records.`;
   }
   const each = checked.payload.map((p, i) => `${review.fields[i].name}: ${p.acres_applied}`).join('; ');
-  const short = review.hasPasses && units(checked.totalExact) < units(review.loggedExact)
-    ? ` This is less than the ${review.loggedExact} acres logged.` : '';
-  return `${day} Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short} `
+  const short = review.hasPasses && units(checked.totalExact) < units(review.loggedExact);
+  return `${day} Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${short ? checked.totalExact : formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short ? ` This is less than the ${review.loggedExact} acres logged.` : ''} `
     + 'The spray record, stock and bill will use these acres. Complete this job?';
 }
 

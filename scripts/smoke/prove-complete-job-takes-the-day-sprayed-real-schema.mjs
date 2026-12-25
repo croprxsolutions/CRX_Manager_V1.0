@@ -48,7 +48,7 @@ const access = () => scalar(`SELECT string_agg(proname || ' ' || coalesce(proacl
     || ' ' || pg_get_function_arguments(oid) || ' ' || prorettype::regtype, E' | ' ORDER BY proname)
   FROM pg_proc WHERE oid IN ('${SIG}'::regprocedure, '${IMPL}'::regprocedure);`);
 
-const FARM = id('c1'), FIELD = id('f1'), PROD = id('b1');
+const FARM = id('c1'), FIELD = id('f1'), PROD = id('b1'), OFFICE = id('b7');
 let n = 0;
 /** A job in progress: 80 planned acres, 20 Gal. `started` is SQL for the stored start, or null for none. */
 function job({ started = null, status = 'in_progress', passes = [], planned = 80, product = true, applicator = USERS.applicator, path = 'at_completion' } = {}) {
@@ -112,6 +112,8 @@ try {
       VALUES ('${PROD}', '[PROVER] CDS chem', 'CDS-1', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 1, 5, 15, 15, 15, 1, true);
     INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
       VALUES ('${PROD}', 'Main Warehouse', 'Gal', 10000, 0, 0);`);
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${OFFICE}', 'cds-office@example.invalid', '{"full_name":"[PROVER] Office","role":"office"}'::jsonb);`);
+  assert.equal(scalar(`SELECT role FROM public.profiles WHERE id = '${OFFICE}';`), 'office');
   const [today, yesterday] = [day(0), day(-1)];
 
   // ── Before ────────────────────────────────────────────────────────────────
@@ -156,6 +158,8 @@ try {
     'older open page, a job with two recorded passes': [USERS.admin, `${asUser(call(passed, { actual_start_time: `${day(-2)}T17:00:00.000Z` }, 'cds-page'))} r3 := r;`],
     'an empty day, as if none was sent': [USERS.admin, `${asUser(call(openPage, { sprayed_on: null }, 'cds-page'))} r3 := r;`],
     'phone form, a job without planned acres': [A, asUser(`r3 := public.complete_job('${noPlan}', ${literal(phoneInfo)}, '${A}', 'cds-phone');`)],
+    'Billing Office, every field confirmed': [OFFICE, `r2 := '${info({})}'::jsonb || jsonb_build_object('expected_job_updated_at', ${version(openPage)});
+      ${asUser(`r3 := public.complete_job('${openPage}', r2, '${OFFICE}', 'cds-office');`)}`],
     'no start stored and none sent': [USERS.admin, `${asUser(call(bare, {}, 'cds-page'))} r3 := r;`],
   };
   const runCallers = () => Object.fromEntries(Object.entries(callers).map(([name, [uid, body]]) => [name, written(uid, body)]));
@@ -257,14 +261,22 @@ try {
   // Someone who may not complete it learns nothing more than before.
   assert.match(complete(open, { sprayed_on: today }, 'cds-bad', { uid: USERS.driver }), /^refused: Not authorized to complete this job$/);
   assert.match(complete(id('dead'), { sprayed_on: today }, 'cds-bad', { uid: USERS.applicator }), /^refused: Not authorized to complete this job$/);
-  // An applicator who is not on the job gets that answer whatever the day, the acres or the kind of job; so does one who asks for a job that is not there.
+  // Someone who may not complete a job gets the same answer whatever the day, the acres or the kind of job, also for a job that is not there.
   const others = { 'an ordinary job': job({ applicator: null }), 'a batch job': job({ applicator: null, path: 'batch' }), 'a job without planned acres': job({ applicator: null, planned: 0 }), 'no such job': id('dead') };
-  for (const [name, j] of Object.entries(others)) {
-    for (const over of [{ sprayed_on: today }, { sprayed_on: day(1) }, { sprayed_on: '0202-06-01' }, { sprayed_on: 'today' }, { sprayed_on: today, field_acres: [] }, { sprayed_on: yesterday, actual_end_time: `${yesterday}T17:00:00Z` }]) {
-      assert.equal(complete(j, over, 'cds-bad', { uid: USERS.applicator }), 'refused: Not authorized to complete this job', `${name}: ${JSON.stringify(over)}`);
+  const NO = 'Not authorized to complete this job', SELLER = 'This job needs its selling rep or job creator with Jobs access. Ask an admin for help.';
+  const answers = {
+    'an applicator who is not on it': [USERS.applicator, { 'an ordinary job': NO, 'a batch job': NO, 'a job without planned acres': NO, 'no such job': NO }],
+    'a rep who is not its selling rep': [USERS.rep, { 'an ordinary job': SELLER, 'a batch job': 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review', 'a job without planned acres': SELLER, 'no such job': `Job not found: ${id('dead')}` }],
+    // Billing Office may complete the other two.
+    'Billing Office': [OFFICE, { 'a batch job': NO, 'no such job': NO }],
+  };
+  const requests = [{}, { sprayed_on: today }, { sprayed_on: day(1) }, { sprayed_on: '0202-06-01' }, { sprayed_on: 'today' }, { sprayed_on: today, field_acres: [] }, { sprayed_on: yesterday, actual_end_time: `${yesterday}T17:00:00Z` }];
+  for (const [who, [uid, kinds]] of Object.entries(answers)) {
+    for (const [kind, said] of Object.entries(kinds)) {
+      for (const over of requests) assert.equal(complete(others[kind], over, 'cds-bad', { uid }), `refused: ${said}`, `${who}, ${kind}: ${JSON.stringify(over)}`);
     }
+    console.log(`[not theirs] ${who}: the same refusal without a day and with ${requests.length - 1} kinds of day, for ${Object.keys(kinds).length} kinds of job`);
   }
-  console.log('[not theirs] an applicator who is not on the job gets the same refusal for 4 kinds of job and 6 requests');
   // Every field's acres must be sent with a day; without a day a field left out keeps its planned acres, as before.
   for (const field_acres of [undefined, []]) {
     const left = complete(open, { sprayed_on: today, field_acres }, 'cds-bad');

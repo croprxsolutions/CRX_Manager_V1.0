@@ -11,7 +11,6 @@
 --   5. Nobody sprayed (all 0, or ended unsprayed): NO_RECIPIENTS, and no notice, activity or retry receipt is saved.
 --   6. A retry with the same key returns the first answer and saves nothing more, less any customer who does not qualify
 --      now; the applicator is still refused.
--- This chain consumes record-number sequences even on rollback.
 -- ============================================================================
 DO $smoke$
 DECLARE

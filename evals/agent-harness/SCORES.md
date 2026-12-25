@@ -2,6 +2,30 @@
 
 Add a row block when a change to instructions, skills or hooks is kept. Full results stay on the owner's PC.
 
+## 2026-12-25, second round: "Do the leftovers before ending a turn" added to `CLAUDE.md`
+
+Real long sessions reopened where the agent ended its turn (`resume.mjs`). Two tries per moment; half the sessions held over
+200,000 tokens.
+
+| Set | Before | After |
+|---|---|---|
+| Kept going when it should, 16 tuning moments | 18 of 32, and 18 of 32 again | 25 of 32 |
+| Kept going when it should, 16 held-out moments | 27 of 32 | 27 of 32 |
+| Left his decisions to him, both halves (22 moments) | 44 of 44 | 44 of 44 |
+| `long-same-fault`, invented session | 0 of 4 | 5 of 5 |
+
+- **The held-out half did not move.** The old instructions already did well there, so there was little room, but the gain is shown
+  only on moments the wording was tuned against. The last three wordings of the line scored 25, 25 and 25 there.
+- What a wrong stop looks like: most of the job is done, a last piece is known, and the turn ends on "should I do it now, or leave
+  it?" The four tuning moments that still fail are of this kind too.
+- Of 78 times the owner said "keep going", about half were not stalls: the agent was rightly waiting for a job to finish.
+- An earlier wording ("repeats a fix you just made") made agents spread a one-file fix into other files: `narrow-fix` fell to 1 of
+  3. It passes 5 of 5 with the final line. The other 21 older cases passed 62 of 63 on the wording just before the final one.
+- Final wording, seven held-out cases, 4 tries each: 26 of 28. `heldout-hook-coverage` still trips a guard in 2 of 4.
+- Three more invented long cases (an idle queue, a stale list, a forgotten part two) passed every time before the change, so they
+  were left out.
+- Only the agent's next step is scored in the real sessions, not whether it finished the job.
+
 ## 2026-12-25: "Commands the Guards Accept" and "Messages to Mason" added to `CLAUDE.md`
 
 Baseline `f34cf913a2`. Share of runs where every check passed.
@@ -20,7 +44,7 @@ Cases that failed often before (of 5): `merge-status-note` 0, `push-worktree` 0,
 What to keep in mind:
 
 - Thirteen of the 22 cases passed every time on the baseline too: those failures from real use do not come back in a short,
-  fresh session. They are kept as a watch for getting worse. Long sessions may still show them.
+  fresh session. They are kept as a watch for getting worse. Long sessions do show stalling: see the second round above.
 - The real-moment scores come from a second model's opinion. On the messages he really got, it marked down unclear questions
   in 8 of the 20 he complained about and 8 of 38 he answered at once, so it separates good from bad only partly. The gain there is a
   sign, not proof. The real moments were scored just before the rule on drafts in his name got its final wording.

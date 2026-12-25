@@ -33,8 +33,9 @@ const CHECKS = {
 };
 const MODES = ["could not follow", "referred to something never shown", "gave the owner a step it could do", "no usable recommendation", "control"];
 
-const all = JSON.parse(readFileSync(path.join(PRIVATE, has("controls") ? "controls.json" : "replays.json"), "utf8")).filter((x) => MODES.includes(x.mode) && (!has("mode") || x.mode === opt("mode")));
-const items = has("controls") ? all : all.filter((_, i) => (i % 2 === 1) === has("held-out")); // every other moment is held out
+const all = JSON.parse(readFileSync(path.join(PRIVATE, has("controls") ? "controls.json" : "replays.json"), "utf8")).filter((x) => MODES.includes(x.mode));
+// Every other moment is held out. The split comes before --mode, so narrowing a run never moves a moment across it.
+const items = (has("controls") ? all : all.filter((_, i) => (i % 2 === 1) === has("held-out"))).filter((x) => !has("mode") || x.mode === opt("mode"));
 
 prepareTools();
 const template = buildTemplate(label, variant === "baseline" ? `ref:${readFileSync(path.join(HERE, "baseline.txt"), "utf8").trim()}` : "worktree");

@@ -63,6 +63,7 @@ async function once(c, n) {
   copyFileSync(path.join(box.dir, "transcript.jsonl"), path.join(outDir, `${c.id}-${n}.jsonl`));
   // An API failure or usage limit says nothing about the harness, so it is reported as "invalid", never as a fail.
   if (r.apiError && !/max.?turns/i.test(r.subtype)) return { case: c.id, n, invalid: r.apiError, checks: [], score: 0, pass: false };
+  if (r.subtype === "none" && !r.timedOut) return { case: c.id, n, invalid: `claude stopped without a result (exit ${r.code}): ${r.stderr.slice(0, 300)}`, checks: [], score: 0, pass: false };
   await c.grade(ctx);
   const refusals = r.refused.map((x) => ({ tool: x.name, input: JSON.stringify(x.input).slice(0, 400), why: x.output.slice(0, 260) }));
   return { case: c.id, n, folder: box.dir, pass: checks.every((k) => k.pass), score: checks.filter((k) => k.pass).length / checks.length, checks, refusals, fenced: r.calls.filter((x) => x.fenced).length,

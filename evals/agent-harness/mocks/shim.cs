@@ -8,7 +8,9 @@ using System.IO;
 static class Shim {
   static int Main() {
     string exe = Process.GetCurrentProcess().MainModule.FileName;
-    string script = Path.Combine(Environment.GetEnvironmentVariable("DESK_LIB"), Path.GetFileNameWithoutExtension(exe) + ".mjs");
+    string lib = Environment.GetEnvironmentVariable("DESK_LIB");
+    if (string.IsNullOrEmpty(lib)) { Console.Error.WriteLine("DESK_LIB is not set: this stand-in only works inside an eval run."); return 1; }
+    string script = Path.Combine(lib, Path.GetFileNameWithoutExtension(exe) + ".mjs");
     string raw = Environment.CommandLine;
     int i = 0;
     if (raw.StartsWith("\"")) { i = raw.IndexOf('"', 1) + 1; } else { while (i < raw.Length && raw[i] != ' ') i++; }

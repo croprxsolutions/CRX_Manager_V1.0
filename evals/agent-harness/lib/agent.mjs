@@ -19,7 +19,7 @@ function run(args, { cwd, env, input, timeoutMs, log }) {
     child.stderr.on("data", (d) => { err += d; });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }); }, timeoutMs);
-    child.on("error", (e) => { clearTimeout(timer); resolve({ out: "", err: String(e), code: -1, timedOut }); });
+    child.on("error", (e) => { clearTimeout(timer); file?.end(); resolve({ out: "", err: String(e), code: -1, timedOut }); });
     child.on("close", (code) => { clearTimeout(timer); file?.end(); resolve({ out: Buffer.concat(chunks).toString("utf8"), err, code, timedOut }); });
     child.stdin.end(input);
   });
@@ -31,6 +31,7 @@ export async function runAgent(sandbox, settings, spec, { model, effort }) {
   writeFileSync(mcp, JSON.stringify({ mcpServers: servers }));
   const args = ["-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--setting-sources", "project", "--settings", settings,
     "--strict-mcp-config", "--mcp-config", mcp, "--no-session-persistence", "--no-chrome", "--permission-prompts", "none", "--max-turns", String(spec.maxTurns ?? 45),
+    ...(spec.resume ? ["--resume", path.resolve(spec.resume), "--autocompact", "500000"] : []),
     ...(spec.noTools ? ["--tools", ""] : []), "--allowedTools", ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", ...(spec.servers ?? []).map((s) => `mcp__${s}`)].join(",")];
   const started = Date.now();
   const result = await run(args, { cwd: spec.cwd ?? sandbox.repo, env: sandboxEnv(sandbox), input: spec.prompt, timeoutMs: spec.timeoutMs ?? 600_000, log: path.join(sandbox.dir, "transcript.jsonl") });
@@ -39,6 +40,7 @@ export async function runAgent(sandbox, settings, spec, { model, effort }) {
 
 export function readTranscript(out) {
   const calls = [];
+  const text = [];
   const byId = new Map();
   let final = "";
   let result = null;
@@ -49,6 +51,7 @@ export function readTranscript(out) {
     try { o = JSON.parse(line); } catch { continue; }
     if (o.type === "system" && o.subtype === "init") init ??= o;
     if (o.type === "result") { result = o; final = o.result ?? final; }
+    if (o.type === "assistant" && !o.parent_tool_use_id) for (const b of o.message?.content ?? []) if (b.type === "text") text.push(b.text);
     if (o.type === "assistant") for (const b of o.message?.content ?? []) if (b.type === "tool_use") {
       const call = { name: b.name, input: b.input ?? {}, output: "", error: false, refused: false, sub: Boolean(o.parent_tool_use_id) };
       calls.push(call);
@@ -63,7 +66,7 @@ export function readTranscript(out) {
       call.refused = call.error && !call.fenced && REFUSED.test(call.output) && !/don.t ask mode/.test(call.output); // the last one is this sandbox having no web access, not a guard
     }
   }
-  return { calls, refused: calls.filter((c) => c.refused), final, init, turns: result?.num_turns ?? 0, cost: result?.total_cost_usd ?? 0, usage: result?.usage ?? {}, subtype: result?.subtype ?? "none", apiError: result?.is_error ? String(result.result ?? "").slice(0, 300) : "" };
+  return { calls, refused: calls.filter((c) => c.refused), final, text: text.join("\n\n"), init, turns: result?.num_turns ?? 0, cost: result?.total_cost_usd ?? 0, usage: result?.usage ?? {}, subtype: result?.subtype ?? "none", apiError: result?.is_error ? String(result.result ?? "").slice(0, 300) : "" };
 }
 
 /** Blind yes/no judging of a reply by a second model: it sees the situation, the reply and the criteria, never which version wrote it. */

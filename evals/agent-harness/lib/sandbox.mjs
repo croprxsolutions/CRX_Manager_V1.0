@@ -74,7 +74,7 @@ export function buildTemplate(name, source) {
 export function makeRun(template, dir) {
   mkdirSync(dir, { recursive: true });
   const copy = spawnSync("robocopy", [path.resolve(template), path.resolve(dir), "/E", "/MT:8", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"], { encoding: "utf8" });
-  if (copy.status >= 8) throw new Error(`copy failed: ${copy.stdout}`);
+  if (copy.status === null || copy.status >= 8) throw new Error(`copy failed: ${copy.error?.message ?? copy.stdout}`);
   const repo = path.join(dir, "CRX_Manager");
   const state = path.join(dir, "state");
   mkdirSync(path.join(dir, "CRX_wt"), { recursive: true });

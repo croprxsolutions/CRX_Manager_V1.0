@@ -40,7 +40,7 @@ function print(value) {
   process.stdout.write(run.stdout.replace(/\r/g, ""));
 }
 const pick = (o, list) => Object.fromEntries(list.split(",").map((k) => [k.trim(), o[k.trim()] ?? null]));
-const git = (...a) => spawnSync("git", a, { encoding: "utf8" }).stdout.trim();
+const git = (...a) => (spawnSync("git", a, { encoding: "utf8" }).stdout ?? "").trim();
 const numberOf = (w) => String(w ?? "").match(/(\d+)\/?$/)?.[1];
 function findPr(selector) {
   const n = numberOf(selector);

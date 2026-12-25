@@ -10,7 +10,7 @@ const { rpc, toast, downloadReportPdf } = vi.hoisted(() => ({
 vi.mock('../../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/db')>(),
   supabase: {
-    from: () => buildInMemoryQuery([{ id: 'farm-a', farm_name: 'Farm A' }, { id: 'farm-b', farm_name: 'Farm B' }]),
+    from: () => buildInMemoryQuery([{ id: 'farm-a', farm_name: 'Farm A', field_name: 'South', is_active: true }, { id: 'farm-b', farm_name: 'Farm B' }]),
     rpc,
   },
 }));
@@ -21,6 +21,16 @@ vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 const row = (record_number: string) => ({ record_id: record_number, record_number, application_date: '2026-11-02' });
 const changeDate = (side: 'start' | 'end', value: string) => fireEvent.change(screen.getByLabelText(`Report ${side} date`), { target: { value } });
 const changeCustomer = (value: string) => fireEvent.change(screen.getByLabelText('Select customer'), { target: { value } });
+
+async function fileText(file: unknown): Promise<string> {
+  if (!(file instanceof Blob)) throw new Error('Expected a CSV file');
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
+}
 
 function expectExportsUnavailable() {
   expect(screen.queryByRole('button', { name: 'CSV' })).not.toBeInTheDocument();
@@ -72,14 +82,7 @@ it.each(['customer', 'faa'] as const)('requires both dates and labels both %s ex
   // A correction started after the logbook loaded: both exports read again and carry the mark.
   rpc.mockImplementation(() => pagedRpcReply({ data: [{ ...row('Record A'), being_corrected: true }], error: null }));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
-  const file = createUrl.mock.lastCall?.[0];
-  if (!(file instanceof Blob)) throw new Error('Expected a CSV file');
-  const csv = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(file);
-  });
+  const csv = await fileText(createUrl.mock.lastCall?.[0]);
   const [header, record] = csv.split('\n');
   expect(header).toContain('"Date (report period 2026-11-01 to 2026-11-30)"');
   expect(header).toContain('Correction status');
@@ -155,4 +158,33 @@ it('shows a recorded zero gallons as 0, and only a missing volume as a dash (#34
   const volume = (tr: Element) => tr.querySelectorAll('td')[column]?.textContent?.trim();
   expect(volume(zero)).toBe('0 gal');
   expect(volume(none)).toBe('-');
+});
+
+it('says volume and products are for the whole record on By Field, where acres are one field\'s (#3807)', async () => {
+  rpc.mockImplementation(() => pagedRpcReply({ data: [{ ...row('Shared record'), field_name: 'South', total_acres: 25.5, total_volume: 750, total_volume_unit: 'gallons' }], error: null }));
+  render(<LogbookReport />);
+  const headings = () => screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+  fireEvent.click(screen.getByRole('button', { name: 'By Field' }));
+  await screen.findByRole('option', { name: /^South/ });
+  fireEvent.change(screen.getByLabelText('Select field'), { target: { value: 'farm-a' } });
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  await screen.findByText('Shared record');
+  expect(screen.getByText('25.5')).toBeInTheDocument();
+  expect(headings()).toContain('Volume (whole record)');
+  const createUrl = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  const csv = await fileText(createUrl.mock.lastCall?.[0]);
+  expect(csv.split('\n')[0]).toMatch(/Volume \(whole record\).*Products \(whole record\)/);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  const pdfHeaders = downloadReportPdf.mock.lastCall?.[0].columns.map((c: { header: string }) => c.header);
+  expect(pdfHeaders).toEqual(expect.arrayContaining(['Volume (whole record)', 'Products (whole record)']));
+
+  // The other tabs show the whole record's acres, so their headings stay as they were.
+  fireEvent.click(screen.getByRole('button', { name: 'By Customer' }));
+  await screen.findByRole('option', { name: 'Farm A' });
+  changeCustomer('farm-a');
+  await screen.findByText('Shared record');
+  expect(headings()).toContain('Volume');
 });

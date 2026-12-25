@@ -1,0 +1,66 @@
+# One job on several fields: each field's logbook and dashboard (#3807)
+
+Read at `origin/Dev` `6841202170`. Business rule (Mason's request, 2026-12-25): each field sprayed shows the application with that field's own acres.
+
+## Outcome
+
+When one job or blend ticket covers several fields, its filing is still one record. The By Field logbook and the Field Dashboard show that record under every field that was sprayed, each with its own acres. The By Customer, By Applicator and FAA logbooks still list it once with its total acres and now name every field. Read-only: no stored value, permission, table, function name, input or returned column changes.
+
+Files: one migration that re-creates five existing functions, its reverse, its proof, and a column heading in `src/components/reports/LogbookReport.tsx`.
+
+## Facts
+
+- `application_records.field_id` holds only the first field (marked deprecated in 20260430150000). `application_record_fields` holds each field's acres, one row per field (unique on record and field), acres never null or negative.
+- Newest bodies of all five functions: `20270502010000`. No later migration on `Dev`, on `staging` or in an open pull request replaces them.
+- Writers: job completion writes one row per job field; a blend ticket writes one row per ticket field; field-app closing writes one record per pass and field, with exactly one row. A correction updates the same row.
+- Job completion stores 0 acres for a field on the job that was not sprayed, and marks the record with `sprayed_revision`. Billing already leaves those fields out (`_job_sprayed_shares_20270418`, `acres > 0`). On a record without that mark a 0 can also mean "acres not known" (a blend ticket with no acres).
+- A one-field blend ticket can hold a ticket total that differs from its field row, which falls back to the whole field's size.
+- The four logbooks run as the caller; row security lets admins and sales reps read every field row. `_require_page_access('reports')` and `require_admin_or_sales_rep()` are the gates and stay as they are.
+- `application_records` and `application_record_fields` have no direct writes from signed-in users.
+- Production held 0 application records on 2026-12-25 (read-only count), so no filed record changes how it reads on release day.
+- No screen or export uses `field_legal_description`.
+
+## Rules
+
+1. **Which fields.** A record with field rows appears under each field in those rows, once per field. A record with no field rows appears under `field_id`, as today.
+2. **Not sprayed.** On a record of two or more fields marked with `sprayed_revision`, a field with 0 acres was not sprayed: it does not show the record and is not named in the other logbooks. Without that mark a 0-acre field stays, showing 0, because the stored 0 cannot be told from "not known" and a missing treatment is the worse mistake.
+3. **Acres.** The number of field rows stored with the record decides. Two or more: a field shows its own row's acres, as filed, even when they do not add up to the record's total. One, or none: it shows the record's total, as today (the row's acres only when the total is blank).
+4. **Dashboard season figures.** Applications, acres and distinct products count exactly the records listed, with the acres listed.
+5. **Volume and product amounts** stay as filed, for the whole record. The record keeps no volume per field, and working one out would print a figure nobody recorded. So nobody reads them against one field's acres, the By Field tab and its exports head those columns "(whole record)". The Field Dashboard shows neither figure.
+6. **Other logbooks.** One row per record, total acres unchanged. Field names in the job's field order, separated by commas; two fields with one name are both listed. Legal descriptions as "field: description", leaving out fields with none. The FAA county and state list each value once; when the fields are in more than one state, each county carries its state. A one-field record reads as today. A record with no field at all still lists, with a blank field.
+7. **Marks.** `being_corrected`, reversed records (the reversal deletes them) and invoice numbers behave as today.
+
+## Delivery
+
+Database and heading ship together; signatures and columns do not change, so an open older tab keeps working and only lacks the clearer heading until it reloads. The migration refuses unless all five functions are exactly the reviewed ones, and the reverse refuses unless they are exactly this migration's. Before a production apply, count multi-field records again. Reverse: `scripts/smoke/logbook-multi-field-reverse.sql` puts the five earlier bodies back.
+
+## Proof cases
+
+Run by `scripts/smoke/prove-logbook-multi-field-real-schema.mjs` on a disposable database built from the production baseline and every earlier migration, calling as the real roles.
+
+- When a job on three fields is completed with 40, 25.5 and 10 acres, then before the change only the first field shows it, with 75.5 acres; after it, each field shows it once with 40, 25.5 and 10, in the logbook and on the dashboard with matching season figures.
+- When one field of a job got 0 acres, then that field shows nothing and is not named; when it was the job's first field, the fields that were sprayed still show it.
+- When a blend ticket's field row holds 0 acres because they are not known, then the field still shows it.
+- When a record has one field row, or none, then every one of the five answers is identical before and after.
+- When the other three logbooks list the three-field record, then it is one row, 75.5 acres, with all three names.
+- When a record is being corrected, then every field's row carries the mark.
+- When a correction moves a record from one field to another, then only the new field shows it; when an admin reverses the record, then no field shows it.
+- When the caller is an admin or a sales rep, then they read it; a driver, an applicator and a signed-out caller are refused with the same message as before. A sales rep with Reports hidden is refused the logbooks and keeps the dashboard, as before.
+- When the reverse file runs, then the five functions, settings and grants equal the originals; when the migration runs twice or over a changed body, it refuses and changes nothing.
+- When the By Field tab is open, then its headings read "Volume (whole record)" and "Products (whole record)" in exports; other tabs are unchanged.
+
+## Open business decisions
+
+None block this change. One question for Mason afterwards: should the By Field logbook also work out each field's share of the gallons and product amounts? Recommended for now: no, show what was filed.
+
+## Challenge
+
+Astra (`gpt-6.3-astra`, high), 2026-12-25, on this contract before any code: 65 items (17 defects, 17 decisions, 28 missing evidence, 3 suggestions by its own labels, approximate). Settled as follows.
+
+- **Corrected above:** which rule wins for a one-field record holding 0 acres; how many fields a record has is counted before unsprayed fields are left out; the dashboard does not follow the Reports switch; counties in two states; ties in field order; exact-version checks on the migration and its reverse; correction and reversal proof cases.
+- **Field rows that do not add up to the record's total** (a blend ticket with no field acres stores each field's full size): the row is what was filed as that field's acres, which is the rule asked for. The filing itself is unchanged and tracked separately.
+- **Ground work, tickets with no applicator, name-based product counts, historical field names, date order, sizes and rounding on screen:** existing filters and behavior, unchanged.
+- **Access:** `20270420150100` and `20270429140000` removed every direct write to both record tables; the owner-run dashboard already returns the full filing to the same office roles.
+- **Late replies and exports:** `LogbookReport.tsx` drops an older reply and reads again before each export; `LogbookReport.test.tsx` covers it.
+- **Smaller design (two functions only):** declined, because naming every field in the other logbooks was asked for and fits the existing columns.
+- No second challenge: the corrections narrow or clarify the rules above.

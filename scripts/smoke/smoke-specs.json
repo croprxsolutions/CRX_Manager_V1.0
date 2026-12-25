@@ -2854,6 +2854,12 @@
       "covers": ["_require_page_access", "get_customer_balance_listing", "get_chemical_history", "get_batch_year_end_summaries", "get_customer_year_end_summary", "get_logbook_faa", "get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_sales_summary_report", "get_sales_detail_report"],
       "area": ["regression"]
     },
+    "logbook_multi_field": {
+      "chain": "smoke-logbook-multi-field.sql",
+      "description": "REQUIRES 20270503140000 (#3807). As a real active admin under RLS: one application on three fields (40, 25.5 and 10 acres) shows once under each field with that field's own acres in the By Field logbook and on the Field Dashboard, and once with 75.5 acres and all three names in the By Customer and By Applicator logbooks. Fails before the migration (the second field shows nothing). Terminal rollback.",
+      "covers": ["get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_logbook_faa", "get_field_dashboard"],
+      "area": ["regression"]
+    },
     "vehicle_logbook_registration": {
       "chain": "smoke-vehicle-logbook-registration.sql",
       "psql_only": true,

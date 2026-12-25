@@ -62,6 +62,8 @@ export default function LogbookReport() {
   const currentLoad = load?.selectionKey === selectionKey ? load : null;
   const currentData = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
   const canExport = currentData.length > 0;
+  // By Field shows one field's acres, but volume and products are filed for the whole record, which can cover several fields (#3807).
+  const wholeRecord = tab === 'field' ? ' (whole record)' : '';
 
   // Load entity options when tab changes
   useEffect(() => {
@@ -243,9 +245,9 @@ export default function LogbookReport() {
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
         { key: 'total_acres', header: 'Acres' },
-        { key: 'total_volume', header: 'Volume' },
+        { key: 'total_volume', header: `Volume${wholeRecord}` },
         { key: 'vehicle_name', header: 'Vehicle' },
-        { key: 'product_data', header: 'Products', format: (v) => formatProducts(v as ApplicationProduct[]) },
+        { key: 'product_data', header: `Products${wholeRecord}`, format: (v) => formatProducts(v as ApplicationProduct[]) },
         { key: 'weather_conditions', header: 'Weather', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
       ], `logbook_by_${tab}`);
     }
@@ -277,9 +279,9 @@ export default function LogbookReport() {
           { header: 'Applicator', key: 'applicator_name' },
           { header: 'Field', key: 'field_name' },
           { header: 'Acres', key: 'total_acres', align: 'right' },
-          { header: 'Volume', key: 'total_volume', align: 'right' },
+          { header: `Volume${wholeRecord}`, key: 'total_volume', align: 'right' },
           { header: 'Vehicle', key: 'vehicle_name' },
-          { header: 'Products', key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
+          { header: `Products${wholeRecord}`, key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
           { header: 'Weather', key: 'weather_conditions', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
         ];
 
@@ -312,7 +314,7 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Applicator', sortable: true, render: (r) => r.applicator_name || '-' },
     { key: 'field_name', header: 'Field', sortable: true, render: (r) => r.field_name || '-' },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
-    { key: 'total_volume', header: 'Volume', render: (r) => r.total_volume != null ? `${r.total_volume} ${r.total_volume_unit || ''}` : '-' },
+    { key: 'total_volume', header: `Volume${wholeRecord}`, render: (r) => r.total_volume != null ? `${r.total_volume} ${r.total_volume_unit || ''}` : '-' },
     { key: 'vehicle_name', header: 'Vehicle', render: (r) => r.vehicle_name || '-' },
     { key: 'product_data', header: 'Products', render: (r) => {
       const prods = r.product_data as ApplicationProduct[];

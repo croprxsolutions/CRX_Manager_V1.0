@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  SUITE_REF: f34cf913a2a9299f74d79a8cbf287afdfb6fe540
-  SUITE_LABEL: before
+  SUITE_REF: 87264d3b21430aa73020a11ebb4a544ad0656cce
+  SUITE_LABEL: after
 
 jobs:
   unit:

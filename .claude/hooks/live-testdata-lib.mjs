@@ -48,19 +48,18 @@ function liveTables() {
   } catch { /* unreadable registry: null */ }
   return registryTables;
 }
-// Words that follow UPDATE where it is not a statement (`DO UPDATE SET`, `FOR UPDATE OF`).
-// Only read when the registry could not be.
-const NOT_A_TARGET = new Set(["set", "of", "on", "skip", "nowait", "from", "as", "cascade", "restrict"]);
 // `target` is a possibly qualified, possibly quoted name. Returns the live table it
-// names, or null for a pg_temp table or a name the registry does not know.
+// names, or null for a pg_temp table or a name the registry does not know. A quoted
+// schema keeps its case, as in PostgreSQL. With no registry the word after a locking
+// read's FOR UPDATE counts as a table too: a refused read, never a missed write.
 export function liveTableName(target, tables = liveTables()) {
-  const parts = target.match(/"[^"]*"|[^\s."]+/g).map((part) => part.replace(/"/g, "").toLowerCase());
-  const table = parts.pop();
-  const schema = parts.pop();
+  const parts = target.match(/"[^"]*"|[^\s."]+/g);
+  const table = parts.pop().replace(/"/g, "").toLowerCase();
+  const rawSchema = parts.pop();
+  const schema = rawSchema?.startsWith('"') ? rawSchema.slice(1, -1) : rawSchema?.toLowerCase();
   if (/^pg_temp(?:_\d+)?$/.test(schema ?? "")) return null;
   if (schema !== undefined && schema !== "public") return `${schema}.${table}`;
-  if (!tables) return schema === undefined && !target.includes('"') && NOT_A_TARGET.has(table) ? null : table;
-  return tables.has(table) ? table : null;
+  return !tables || tables.has(table) ? table : null;
 }
 
 // A table name in any valid SQL form: bare, qualified (`public.t`, `db.public.t`),

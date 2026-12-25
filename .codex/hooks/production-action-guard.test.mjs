@@ -572,6 +572,8 @@ try {
     "vercel --scope team-example --yes promote https://example.vercel.app",
     "vercel.cmd rollback",
     "vc promote dpl_example",
+    "vc --cwd \"C:\\Program Files\\CRX\" rollback dpl_example",
+    "vercel --cwd 'a & b' rollback",
     "vercel \\\n  rollback dpl_example",
     "bash -c 'vercel rollback'",
   ]) {
@@ -588,6 +590,7 @@ try {
     "vercel ls",
     "vercel inspect dpl_example",
     "vercel --scope promote-team ls",
+    "vercel --yes ls | grep rollback",
     "npm run test -- vercel-rollback",
     "git commit -m 'docs: what Vercel shows after we promote or roll back'",
     "rg -n 'vercel rollback' docs",

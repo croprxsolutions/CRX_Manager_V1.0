@@ -27,8 +27,9 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
     const verdict = hookOutput?.permissionDecision ?? (parsed?.decision === "ask" ? "ask" : undefined);
     if (verdict !== undefined && verdict !== "allow" && verdict !== "deny") {
       const why = String(hookOutput?.permissionDecisionReason ?? parsed?.reason ?? "This step needs a person's approval.").trim();
+      const systemMessage = parsed.systemMessage ?? hookOutput?.systemMessage;
       return JSON.stringify({
-        ...(typeof parsed.systemMessage === "string" ? { systemMessage: parsed.systemMessage } : {}),
+        ...(typeof systemMessage === "string" && systemMessage ? { systemMessage } : {}),
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",

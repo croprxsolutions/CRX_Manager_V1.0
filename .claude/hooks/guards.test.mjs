@@ -395,7 +395,9 @@ for (const sql of [
 // With no readable registry every table counts as real, a temp one aside.
 eq(liveTableName("some_log_table", null), "some_log_table", "no registry: an unknown table counts as real");
 eq(liveTableName("pg_temp.scratch", null), null, "no registry: a pg_temp table is still scratch space");
-eq(liveTableName("SET", null), null, "no registry: DO UPDATE SET names no table");
+eq(liveTableName("skip", null), "skip", "no registry: no table name is set aside as a keyword");
+eq(liveTableName('"PG_TEMP".orders'), "PG_TEMP.orders", "a quoted schema keeps its case, so this is not the temporary schema");
+eq(liveTableName("PG_TEMP.orders"), null, "an unquoted schema folds to lower case");
 eq(liveTableName("some_log_table"), null, "with the registry an unknown name is not a live table");
 // The dollar-quote scanner matches PostgreSQL's: a non-ASCII or long tag opens a
 // string (so the `--` inside it is data, not a comment hiding the DELETE after it),

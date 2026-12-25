@@ -25,7 +25,7 @@ export function chainScript(scripts, name) {
 }
 
 export function chainConcurrency(chain, env = process.env, cores = os.availableParallelism()) {
-  if (!chain) return DEFAULT_CONCURRENCY;
+  if (chain !== 'test:agent-workflows') return DEFAULT_CONCURRENCY;
   return env.CI ? 1 : Math.min(LOCAL_CHAIN_CONCURRENCY, cores);
 }
 

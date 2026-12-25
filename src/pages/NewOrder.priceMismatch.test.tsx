@@ -1,6 +1,6 @@
 // T1.4 on New Order: the quote-price note and "Use $X" on a line. Advisory only: nothing is asked or saved, the
 // create unchanged. Fake data only.
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
@@ -100,6 +100,12 @@ describe('NewOrder price mismatch (T1.4)', () => {
     localStorage.clear();
     sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
+  });
+
+  // A create keeps tidying up its saved request after the call the tests look at. Left running, it reaches into
+  // the next test, whose own create is then refused as a second waiting order. Opening the order is its last step.
+  afterEach(async () => {
+    if (creates().length > 0) await waitFor(() => expect(H.navigate).toHaveBeenCalled());
   });
 
   it('I4: a nonsense price (cents past a safe integer) renders with no note and no throw', async () => {

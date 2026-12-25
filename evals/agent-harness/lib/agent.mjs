@@ -30,11 +30,11 @@ export async function runAgent(sandbox, settings, spec, { model, effort }) {
   const mcp = path.join(sandbox.state, "mcp-config.json");
   writeFileSync(mcp, JSON.stringify({ mcpServers: servers }));
   const args = ["-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--setting-sources", "project", "--settings", settings,
-    "--strict-mcp-config", "--mcp-config", mcp, "--no-session-persistence", "--no-chrome", "--permission-prompts", "none", "--max-turns", String(spec.maxTurns ?? 45),
+    "--strict-mcp-config", "--mcp-config", mcp, "--no-session-persistence", "--no-chrome", "--permission-prompts", "none", "--max-turns", String(spec.maxTurns ?? 90),
     ...(spec.resume ? ["--resume", path.resolve(spec.resume), "--autocompact", "500000"] : []),
     ...(spec.noTools ? ["--tools", ""] : []), "--allowedTools", ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", ...(spec.servers ?? []).map((s) => `mcp__${s}`)].join(",")];
   const started = Date.now();
-  const result = await run(args, { cwd: spec.cwd ?? sandbox.repo, env: sandboxEnv(sandbox), input: spec.prompt, timeoutMs: spec.timeoutMs ?? 600_000, log: path.join(sandbox.dir, "transcript.jsonl") });
+  const result = await run(args, { cwd: spec.cwd ?? sandbox.repo, env: { ...sandboxEnv(sandbox), ...spec.env }, input: spec.prompt, timeoutMs: spec.timeoutMs ?? 1_200_000, log: path.join(sandbox.dir, "transcript.jsonl") });
   return { ...readTranscript(result.out), seconds: Math.round((Date.now() - started) / 1000), timedOut: result.timedOut, stderr: result.err.slice(0, 2000), code: result.code };
 }
 

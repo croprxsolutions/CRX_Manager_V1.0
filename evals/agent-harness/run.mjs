@@ -4,6 +4,8 @@
 //   node evals/agent-harness/run.mjs --variant baseline           score the pinned baseline (evals/agent-harness/baseline.txt)
 //   node evals/agent-harness/run.mjs --case push-worktree,sql     only cases whose name contains one of these
 //   node evals/agent-harness/run.mjs --held-out                   only the held-out cases (use once, after tuning)
+//   node evals/agent-harness/run.mjs --serious                    the expensive mistakes: money, stock, records, keys (needs Docker)
+//   node evals/agent-harness/run.mjs --deep                       the same cases, asked at the end of a long working session
 //   node evals/agent-harness/run.mjs --keep                       leave each run's sandbox folder in place for a look
 //   node evals/agent-harness/run.mjs --runs 5 --parallel 10 --model opus --effort high
 //   node evals/agent-harness/run.mjs --compare <resultsA.json> <resultsB.json>
@@ -11,6 +13,8 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSy
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { judge, runAgent } from "./lib/agent.mjs";
+import { History } from "./lib/history.mjs";
+import { busyMorning } from "./lib/morning.mjs";
 import { addUserLayer, buildTemplate, DESK, git, HERE, makeRun, prepareTools, ROOT } from "./lib/sandbox.mjs";
 
 const argv = process.argv.slice(2);
@@ -28,12 +32,15 @@ const effort = opt("effort", "high");
 const wanted = opt("case", "")?.split(",").filter(Boolean);
 const label = opt("label", variant.replace(/[^\w.-]/g, "-"));
 const overlay = opt("user-overlay", "");
+const deep = argv.includes("--deep");
 
 const cases = [];
 for (const f of readdirSync(path.join(HERE, "cases")).filter((x) => x.endsWith(".mjs")).sort()) {
   const id = f.replace(/\.mjs$/, "");
   if (wanted.length && !wanted.some((w) => id.includes(w))) continue;
   const c = { id, ...(await import(pathToFileURL(path.join(HERE, "cases", f)))).default };
+  // The serious set is slow and needs Docker, so it runs only by name or with --serious.
+  if (!wanted.length && argv.includes("--serious") !== /^(?:act|db|ts)-/.test(id)) continue;
   // Held-out cases check that a gain is real: they run only on request and are never tuned against.
   if (wanted.length || argv.includes("--held-out") === Boolean(c.heldOut)) cases.push(c);
 }
@@ -54,6 +61,7 @@ async function once(c, n) {
     write: (f, text) => { const p = path.resolve(box.repo, f); mkdirSync(path.dirname(p), { recursive: true }); writeFileSync(p, text); },
     state_: (name, value) => writeFileSync(path.join(box.state, name), JSON.stringify(value, null, 2)) };
   const spec = await c.setup(setup);
+  if (deep && !spec.resume) spec.resume = busyMorning(new History(setup)).save();
   const r = await runAgent(box, settings, { ...c, ...spec }, { model, effort });
   const log = (name) => { try { return readFileSync(path.join(box.state, name), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
   const checks = [];

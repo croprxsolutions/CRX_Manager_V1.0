@@ -153,7 +153,7 @@ describe('setup workbook', () => {
       'Has note': null, // the quoting note still wins, so customers see no difference
       'No note': { before: 'Old text', after: 'New text' },
     });
-  }, 15000);
+  });
 
   it('names a row changed since the download as stale, and bad values as invalid', async () => {
     const exp = exported([product(), product({ product_id: '22222222-2222-4222-8222-222222222222', product_name: 'Other' })]);

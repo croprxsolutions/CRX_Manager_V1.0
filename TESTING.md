@@ -477,8 +477,10 @@ npm run test:contracts    # RPC contract and idempotency inventory tests
 npm run check:docs        # Documentation consistency check CI runs
 ```
 
-"Cannot redefine property: location" means the test needs a process of its own: add it to
-`ownProcessTests` in `vite.config.ts`.
+Test files share a process, so `process.env` (including `TZ`) carries over to the next file: put back what a
+test changes. A test needs a process of its own if it fails with "Cannot redefine property: location",
+"Cannot delete property 'window'" or "registerHooks is not available": add it to `ownProcessTests` in
+`vite.config.ts`.
 
 Do not write a test that cannot fail, repeats what the type checker proves, tests a library, or checks
 that a removed feature is still gone. Tests with a recorded catch are listed in

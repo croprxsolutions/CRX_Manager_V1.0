@@ -385,7 +385,7 @@ for (const requiredFragment of [
   '--github-output "$classifier_output"; then',
   'cat "$classifier_output" >> "$GITHUB_OUTPUT"',
   'needs: [phase3-private-artifact-containment, ci-scope]',
-  'needs: [phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, phase3c-containment-windows, guard-hooks-windows]',
+  'needs: [phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, packet-tests, phase3c-containment-windows, guard-hooks-windows, guard-hooks-windows-2]',
   'WINDOWS_PACKET_RESULT: ${{ needs.phase3c-containment-windows.result }}',
   'WINDOWS_GUARD_RESULT: ${{ needs.guard-hooks-windows.result }}',
   'CI_SCOPE_RESULT: ${{ needs.ci-scope.result }}',
@@ -398,6 +398,7 @@ for (const requiredFragment of [
   '*) echo "Trusted full_ci output is invalid: $FULL_CI" >&2; exit 1 ;;',
   'test "$UNIT_TESTS_RESULT" = "$expected_tests"',
   'test "$REGRESSION_TESTS_RESULT" = "$expected_tests"',
+  'test "$PACKET_TESTS_RESULT" = "$expected_tests"',
   'if: ${{ needs.ci-scope.outputs.full_ci == \'true\' }}',
   'windows_ci: ${{ steps.scope.outputs.windows_ci }}',
   'WINDOWS_CI: ${{ needs.ci-scope.outputs.windows_ci }}',
@@ -406,11 +407,12 @@ for (const requiredFragment of [
   '*) echo "Trusted windows_ci output is invalid: full_ci=$FULL_CI windows_ci=$WINDOWS_CI" >&2; exit 1 ;;',
   'test "$WINDOWS_PACKET_RESULT" = "$expected_windows"',
   'test "$WINDOWS_GUARD_RESULT" = "$expected_windows"',
+  'test "$WINDOWS_GUARD_2_RESULT" = "$expected_windows"',
 ]) {
   equal(workflow.includes(requiredFragment), true, `workflow contract: ${requiredFragment}`);
 }
 equal(
-  /^  lint-typecheck-test:\r?\n    name: Lint, Type Check, Test, Build\r?\n    runs-on: ubuntu-latest\r?\n    needs: \[phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, phase3c-containment-windows, guard-hooks-windows\]\r?\n(?:    #.*\r?\n){2}    if: \$\{\{ always\(\) \}\}/m.test(workflow),
+  /^  lint-typecheck-test:\r?\n    name: Lint, Type Check, Test, Build\r?\n    runs-on: ubuntu-latest\r?\n    needs: \[phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, packet-tests, phase3c-containment-windows, guard-hooks-windows, guard-hooks-windows-2\]\r?\n(?:    #.*\r?\n){2}    if: \$\{\{ always\(\) \}\}/m.test(workflow),
   true,
   'required lint job must execute even after a failed dependency',
 );
@@ -427,7 +429,7 @@ equal(
   equal(gate.indexOf('Bind all prerequisite results') < gate.indexOf('Write exact full-CI proof'), true, 'gate binds part results before writing the proof');
   equal(workflow.split('name: Publish exact full-CI proof').length, 2, 'exactly one job publishes the full-CI proof');
   equal(gate.includes('name: Publish exact full-CI proof'), true, 'the required gate publishes the full-CI proof');
-  for (const id of ['unit-test-shard-1', 'unit-test-shard-2', 'unit-test-shard-3', 'unit-tests', 'regression-tests']) {
+  for (const id of ['unit-test-shard-1', 'unit-test-shard-2', 'unit-test-shard-3', 'unit-test-shard-4', 'unit-tests', 'regression-tests', 'packet-tests']) {
     equal(
       jobSlice(id).includes("if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' }}"),
       true,
@@ -435,7 +437,7 @@ equal(
     );
   }
   // Draft pull requests also skip the Windows parts (Mason 2026-10-27); marking ready runs them.
-  for (const id of ['phase3c-containment-windows', 'guard-hooks-windows']) {
+  for (const id of ['phase3c-containment-windows', 'guard-hooks-windows', 'guard-hooks-windows-2']) {
     equal(
       jobSlice(id).includes("if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'true' }}"),
       true,
@@ -452,20 +454,24 @@ equal(
   // An older trusted-base classifier emits no windows_ci; both fallbacks run Windows.
   equal(workflow.split("echo 'windows_ci=true'").length, 3, 'bootstrap and pre-seeded routes run Windows');
   equal(jobSlice('lint-typecheck-build').includes("if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' }}"), true, 'lint/build part runs in both lanes');
-  equal(jobSlice('unit-tests').includes('needs: [phase3-private-artifact-containment, ci-scope, unit-test-shard-1, unit-test-shard-2, unit-test-shard-3]'), true, 'unit-tests cannot pass unless every shard passed');
-  for (const shard of [1, 2, 3]) {
-    equal(jobSlice(`unit-test-shard-${shard}`).includes(`VITEST_SHARD: ${shard}`), true, `shard ${shard} runs its own third of the files`);
-    equal(jobSlice(`unit-test-shard-${shard}`).includes(`name: Unit Tests (Vitest shard ${shard} of 3)`), true, `shard ${shard} has a fixed check name`);
+  equal(jobSlice('unit-tests').includes('needs: [phase3-private-artifact-containment, ci-scope, unit-test-shard-1, unit-test-shard-2, unit-test-shard-3, unit-test-shard-4]'), true, 'unit-tests cannot pass unless every shard passed');
+  for (const shard of [1, 2, 3, 4]) {
+    equal(jobSlice(`unit-test-shard-${shard}`).includes(`VITEST_SHARD: ${shard}`), true, `shard ${shard} runs its own share of the files`);
+    equal(jobSlice(`unit-test-shard-${shard}`).includes(`name: Unit Tests (Vitest shard ${shard} of 4)`), true, `shard ${shard} has a fixed check name`);
   }
-  equal(jobSlice('unit-test-shard-1').includes('--shard=${{ env.VITEST_SHARD }}/3'), true, 'the shared steps run the shard that job names');
+  equal(jobSlice('unit-test-shard-1').includes('--shard=${{ env.VITEST_SHARD }}/4'), true, 'the shared steps run the shard that job names');
   // A matrix job cancelled before it expands reports a check named with the raw
   // expression. No later run replaces that name, so the merge gates stay red.
   equal(workflow.includes('matrix'.concat('.')), false, 'no job name depends on a matrix expansion');
   equal(jobSlice('unit-tests').includes('npx vitest run --merge-reports --coverage'), true, 'merged Vitest coverage runs in the unit-tests part');
-  equal(jobSlice('unit-tests').includes('find .vitest/blob -type f | wc -l)" -eq 3'), true, 'the merge requires all three shards');
+  equal(jobSlice('unit-tests').includes('find .vitest/blob -type f | wc -l)" -eq 4'), true, 'the merge requires all four shards');
   equal(/--coverage\.thresholds\./.test(jobSlice('unit-tests')), false, 'the real coverage ratchet applies to the merged total');
   equal(jobSlice('regression-tests').includes('run: node scripts/run-correction-guards.mjs'), true, 'guard regressions run on Ubuntu');
-  equal(jobSlice('guard-hooks-windows').includes('run: node scripts/run-correction-guards.mjs'), true, 'guard regressions run on Windows');
+  equal(jobSlice('guard-hooks-windows').includes('run: node scripts/run-correction-guards.mjs "--shard=$env:GUARD_SHARD"'), true, 'guard regressions run on Windows');
+  // Both halves must run, each with its own number, or some suites run nowhere on Windows.
+  equal(jobSlice('guard-hooks-windows').includes('GUARD_SHARD: 1/2'), true, 'the first Windows guard job runs half 1');
+  equal(jobSlice('guard-hooks-windows-2').includes('GUARD_SHARD: 2/2'), true, 'the second Windows guard job runs half 2');
+  equal(jobSlice('guard-hooks-windows-2').includes('steps: *windows-guard-steps'), true, 'both Windows guard jobs run the same steps');
   equal(jobSlice('phase3c-containment-windows').includes('run: node scripts/supplier-pricing-phase3-private-artifacts.test.mjs'), true, 'packet regressions run on Windows');
 
   // Behavior: run the ACTUAL "Bind all prerequisite results" shell from ci.yml under Bash.
@@ -477,7 +483,7 @@ equal(
     ? ['C:\\Program Files\\Git\\bin\\bash.exe'].find((candidate) => existsSync(candidate))
     : 'bash';
   if (bindBash) {
-    const bindGate = (fullCi, windowsCi, windowsResult, testsResult) => spawnSync(bindBash, ['-c', bindScript], {
+    const bindGate = (fullCi, windowsCi, windowsResult, testsResult, packetResult = testsResult, windowsGuard2Result = windowsResult) => spawnSync(bindBash, ['-c', bindScript], {
       encoding: 'utf8',
       windowsHide: true,
       env: {
@@ -488,8 +494,10 @@ equal(
         LINT_BUILD_RESULT: 'success',
         UNIT_TESTS_RESULT: testsResult,
         REGRESSION_TESTS_RESULT: testsResult,
+        PACKET_TESTS_RESULT: packetResult,
         WINDOWS_PACKET_RESULT: windowsResult,
         WINDOWS_GUARD_RESULT: windowsResult,
+        WINDOWS_GUARD_2_RESULT: windowsGuard2Result,
         FULL_CI: fullCi,
         WINDOWS_CI: windowsCi,
       },
@@ -517,11 +525,17 @@ equal(
         `required check full_ci=${fullCi} windows_ci=${windowsCi} tests=${testsResult} windows=${windowsResult}: ${result.stderr}`,
       );
     }
+    // One new part failing alone must turn the required check red.
+    equal(bindGate('true', 'true', 'success', 'success').status, 0, 'every part green passes');
+    equal(bindGate('true', 'true', 'success', 'success', 'failure').status === 0, false, 'a failed packet job is red');
+    equal(bindGate('true', 'true', 'success', 'success', 'success', 'failure').status === 0, false, 'a failed second Windows guard job is red');
+    equal(bindGate('true', 'true', 'success', 'success', 'success', 'cancelled').status === 0, false, 'a cancelled second Windows guard job is red');
   }
   for (const run of ['npm run lint', 'npm run typecheck', 'npm run build', 'node scripts/npm-audit-gate.test.mjs && node scripts/npm-audit-gate.mjs', 'npm run test:ci-scope', 'npm run check:docs']) {
     equal(jobSlice('lint-typecheck-build').includes(`run: ${run}`), true, `lint/build part runs ${run}`);
   }
-  for (const run of ['npm run test:supplier-pricing-phase3c-packet', 'npm run check:pricing-phase2-live-smoke', 'npm run check:smoke-product-inserts', 'npm run check:smoke-not-null-inserts', 'node scripts/run-correction-guards.mjs test:agent-workflows', 'npm run test:contracts']) {
+  equal(jobSlice('packet-tests').includes('run: npm run test:supplier-pricing-phase3c-packet'), true, 'packet regressions run on Ubuntu');
+  for (const run of ['npm run check:pricing-phase2-live-smoke', 'npm run check:smoke-product-inserts', 'npm run check:smoke-not-null-inserts', 'node scripts/run-correction-guards.mjs test:agent-workflows', 'npm run test:contracts']) {
     equal(jobSlice('regression-tests').includes(`run: ${run}`), true, `regression part runs ${run}`);
   }
 }

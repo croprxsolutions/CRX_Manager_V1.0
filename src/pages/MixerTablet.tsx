@@ -28,8 +28,8 @@ import {
 type View =
   | { kind: 'list' }
   | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[] | null; note: string | null }
-  /** `turn` goes up when an open correction must close, though the tank reads the same. */
-  | { kind: 'load'; load: FieldLoad; turn?: number };
+  /** `read` is the number of the read it came from; `turn` goes up when an open correction must close, though the tank reads the same. */
+  | { kind: 'load'; load: FieldLoad; read: number; turn?: number };
 
 /**
  * Mixer tablet (field app slice 2): pick open jobs, confirm what went into the tank (stock leaves once, here),
@@ -54,10 +54,22 @@ const refusedByDatabase = (error: unknown) => isDefinitiveRpcRejection(error)
 /** A correction belongs to one tank as it was read. */
 const scopeOf = (load: FieldLoad) => `${load.load_id}:${load.current_revision_id}`;
 
-/** The tank as read again, or the list when it could not be; used only while that tank is still the one on screen. */
-const readAgain = (loadId: string, load: FieldLoad | null, close = false) => (view: View): View => {
-  if (view.kind !== 'load' || view.load.load_id !== loadId) return view;
-  return load ? { kind: 'load', load, turn: (view.turn ?? 0) + (close ? 1 : 0) } : { kind: 'list' };
+const revisionNumber = (load: FieldLoad) => load.revisions.find((r) => r.revision_id === load.current_revision_id)?.revision_number ?? 0;
+
+let reads = 0;
+/**
+ * Call this as a read of a tank starts; it gives the one way its answer reaches the screen, null when it could not be read (the list).
+ * An answer is used only while that tank is on screen, unless it `opens` it, and never over a newer one: a later revision, or the
+ * same revision from a read started later.
+ */
+const startRead = (loadId: string) => {
+  const read = ++reads;
+  return (load: FieldLoad | null, { opens = false, close = false } = {}) => (view: View): View => {
+    if (view.kind !== 'load' || view.load.load_id !== loadId) return opens && load ? { kind: 'load', load, read } : view;
+    const age = load ? revisionNumber(load) - revisionNumber(view.load) : 0;
+    if (age < 0 || (age === 0 && read < view.read)) return view;
+    return load ? { kind: 'load', load, read, turn: (view.turn ?? 0) + (close ? 1 : 0) } : { kind: 'list' };
+  };
 };
 
 /** Only a real id from the link may be looked up or become part of the way back. */
@@ -84,10 +96,11 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
 
   async function openLoad(loadId: string) {
     setSaving(true);
+    const answer = startRead(loadId);
     try {
       const load = await loadFieldLoad(loadId);
       setJobLoads(null);
-      setView((now) => (now === view ? { kind: 'load', load } : now));
+      setView((now) => answer(load, { opens: now === view })(now));
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
       // The office came here for this one tank: without it, go back to the job.
@@ -251,7 +264,8 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {
     toast('success', message);
-    setView(readAgain(loadId, await loadFieldLoad(loadId).catch(() => fallback)));
+    const answer = startRead(loadId);
+    setView(answer(await loadFieldLoad(loadId).catch(() => fallback)));
     void refresh();
   }
 
@@ -264,13 +278,14 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       return;
     }
     setSaving(true);
+    const answer = startRead(load.load_id);
     try {
       const now = await loadFieldLoad(load.load_id);
       if (!complete(now)) {
         toast('error', 'This tank cannot be corrected with this version of the app. Reload the app, then open the tank again.');
         return;
       }
-      setView(readAgain(load.load_id, now));
+      setView(answer(now));
       const same = scopeOf(now) === scopeOf(load);
       if (same && doubt === 'old') toast('error', 'This tank has changed, but the change could not be read yet. Try again.');
       else if (same && now.leftover_disposition === load.leftover_disposition) open();
@@ -319,8 +334,9 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
     setTyped(({ [load.load_id]: before = [], ...others }) => ({
       ...others, [load.load_id]: [...before.filter((other) => JSON.stringify(other) !== JSON.stringify(mine)), mine],
     }));
+    const answer = startRead(load.load_id);
     const now = await loadFieldLoad(load.load_id).catch(() => null);
-    setView(readAgain(load.load_id, now ?? load, true));
+    setView(answer(now ?? load, { close: true }));
     const unread = !now || (scopeOf(now) === scopeOf(load) && doubts.current.get(scopeOf(load)) === 'old');
     toast('error', unread ? `${says} It could not be read again just now, so it is shown as it was. Correct load reads it first.` : `${says} Check it against what you typed.`);
     void refresh();
@@ -358,10 +374,11 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       // A key refused for other amounts says the same. For any other refusal the tank cannot tell: after a correction it still shows
       // the leftover recorded before it.
       const mismatch = answered && MISMATCH.test(messageOf(error));
+      const answer = startRead(load.load_id);
       const now = mismatch || (answered && CHANGED.test(messageOf(error))) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
       if (now?.leftover_disposition && now.current_revision_id === load.current_revision_id) {
         setLeftoverSavedFor(now.current_revision_id);
-        setView(readAgain(load.load_id, now));
+        setView(answer(now));
         toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
       } else if (!answered) toast('error', 'The leftover may not have been saved. Tap Save leftover again; it will not be counted twice.');
       else if (earlierTry && !mismatch) toast('error', `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether your earlier try was saved, so ask the office to check this tank.`);
@@ -373,6 +390,9 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
 
   return { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped };
 }
+
+/** A tank found on the server, and the way it reaches the screen. */
+type FoundTank = SavedTank & { answer: ReturnType<typeof startRead> };
 
 function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof useMixerJobs>) {
   const { toast } = useToast();
@@ -414,7 +434,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     if (!choices) return;
     const unsettledLoadId = tank.read();
     // Everything this login opened since this tab last looked, oldest first, before a new ID can exist.
-    const saved: SavedTank[] = [];
+    const saved: FoundTank[] = [];
     const unchecked = tank.unchecked();
     // An erased shared ID must not strand its tank: with nothing pending, the last tank opened is still the one to
     // finish. The same ID and retry key keep a late save from counting twice.
@@ -452,7 +472,8 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   }
 
   /** The saved tank, or null when the server has none (reuse the same retry ID). Throws when unknown. */
-  async function findSaved(tank: PendingTank, id: string): Promise<SavedTank | null> {
+  async function findSaved(tank: PendingTank, id: string): Promise<FoundTank | null> {
+    const answer = startRead(id);
     let load: FieldLoad | null = null;
     try {
       load = await loadFieldLoad(id);
@@ -462,15 +483,15 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       if (!message.startsWith('FIELD_LOAD_ALREADY_INVOICED') && !message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) throw error;
     }
     tank.clear(id);
-    return { id, load };
+    return { id, load, answer };
   }
 
-  function showSaved(saved: SavedTank[]) {
-    const [{ load }] = saved;
+  function showSaved(saved: FoundTank[]) {
+    const [{ load, answer }] = saved;
     if (view.kind !== 'mix') setSelected(new Set());
     if (saved.length === 1 && load && view.kind !== 'mix') {
       toast('info', 'This tank was already recorded. Check the amounts before starting another.');
-      setView({ kind: 'load', load });
+      setView(answer(load, { opens: true }));
     } else {
       setSavedTanks(saved);
     }
@@ -508,6 +529,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       return;
     }
     tank.keep(id, id);
+    const answer = startRead(id);
     let load: FieldLoad;
     try {
       load = await confirmLoad(request, tankConfirmKey(id));
@@ -529,7 +551,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     // The server answers a replay exactly like a first save, so never imply this tap took stock again.
     toast('success', `${tankCode(id)} is recorded. Stock was taken once for this tank.`);
     setSelected(new Set());
-    setView({ kind: 'load', load });
+    setView(answer(load, { opens: true }));
     void refresh();
   }
 

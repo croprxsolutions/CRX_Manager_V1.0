@@ -467,7 +467,7 @@ function proveUndo(stateBefore, stateAfter) {
     assert.match(answer, /^\d/, answer);
     return load;
   };
-  const [a, b, c, d, e, f, g] = Array.from({ length: 7 }, () => mkProduct());
+  const [a, b, c, d, e, f, g, h] = Array.from({ length: 8 }, () => mkProduct());
   const moved = mkProduct();
   const barnCalled = (name) => psql(`UPDATE public.warehouses SET name='[TCR] ${name}' WHERE id='${BARN}';`);
   const mixed = more(planned(mkProduct()), () => [row(g, 7)], () => added(g, 3));
@@ -478,6 +478,7 @@ function proveUndo(stateBefore, stateAfter) {
     twins: [twinTank, twin], 'two warehouses': [apartTank, base], single: [singleTank, twin],
     'no rate': [more(noRate, onIt(noRate, 6), () => added(a, 2)), a],
     'two rates': [more(other, () => [row(d, 6)], () => added(d, 2, { rate_per_acre: 0.5, rate_unit: 'gal/ac' })), d],
+    'rate units': [more(planned(mkProduct()), () => [row(h, 6, { rate_per_acre: 2, rate_unit: 'qt/ac' })], () => added(h, 2, { rate_per_acre: 2, rate_unit: 'pt/ac' })), h],
     'mixed units': [mixed, g],
     'two units': [more(planned(mkProduct()), () => [row(e, 6)], () => added(e, 4, { unit: 'qt' })), e],
     renamed: [more(planned(mkProduct()), () => [row(moved, 6, { warehouse_id: BARN })], () => { barnCalled('New Barn'); return added(moved, 2, { warehouse_id: BARN }); }), moved],
@@ -487,7 +488,7 @@ function proveUndo(stateBefore, stateAfter) {
   }).map(([name, [load, product]]) => [name, { load, product: val(`SELECT product_name FROM public.products WHERE id='${product}';`) }]));
   barnCalled('Barn');
   const data = dataState();
-  const PAIRS = 'undone; may be one row: mixed units (3 gal and 7 gal), twins (3 gal and 7 gal), two rates (2 gal and 6 gal); never one row: mixed units (2 qt and 3 gal), mixed units (2 qt and 7 gal), no rate (2 gal and 6 gal), own substitute (2 gal and 6 gal), renamed (2 gal and 6 gal, New Barn and Barn), two units (4 qt and 6 gal), two warehouses (3 gal and 7 gal, Shed and Main), uncounted (1 jug and 6 jug)';
+  const PAIRS = 'undone; may be one row: mixed units (3 gal and 7 gal), twins (3 gal and 7 gal); never one row: mixed units (2 qt and 3 gal), mixed units (2 qt and 7 gal), no rate (2 gal and 6 gal), own substitute (2 gal and 6 gal), rate units (2 gal and 6 gal), renamed (2 gal and 6 gal, New Barn and Barn), two rates (2 gal and 6 gal), two units (4 qt and 6 gal), two warehouses (3 gal and 7 gal, Shed and Main), uncounted (1 jug and 6 jug)';
   check('U0', 'its first step, with ROLLBACK for COMMIT, names the same pairs and changes nothing', `${PAIRS}, function and data same`,
     `${undo('ROLLBACK;')}, ${functionState() === stateAfter && dataState() === data ? 'function and data same' : 'CHANGED'}`);
   check('U0b', 'a pair is named row by row: amount, unit, warehouse, plan and supplier', '[3 gal, Main Warehouse, not on the plan, CRX stock] [7 gal, Main Warehouse, not on the plan, CRX stock]', (sample.match(/\[\d[^\]]*\]/g) ?? []).sort().join(' '));
@@ -500,7 +501,7 @@ function proveUndo(stateBefore, stateAfter) {
   check('U4', 'the older matching is back', before, run());
   // The warnings are right when the earlier body refuses exactly the tanks they name, sent back as they are.
   const refusedNow = asOlderTablet(() => Object.entries(undoTanks).filter(([, { load }]) => !/^\d/.test(fix(load, sentBack(load)))).map(([name]) => name).sort().join(', '));
-  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'mixed units, no rate, own substitute, renamed, twins, two rates, two units, two warehouses, uncounted', refusedNow);
+  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'mixed units, no rate, own substitute, rate units, renamed, twins, two rates, two units, two warehouses, uncounted', refusedNow);
   names = { [l.id]: 'line' };
   const whole = () => `${[twinTank, apartTank].map(filed).join(' / ')}, Shed ${drawn(base, '[TCR] Shed')}`;
   const kept = whole();

@@ -571,6 +571,31 @@ describe('MixerTablet correction save', () => {
     expect(screen.queryByText(/Mark the tank/)).toBeNull();
   });
 
+  const leftIn = (tank: object) => ({ ...tank, leftover_disposition: 'dumped', leftover_gallons: 5 });
+  it.each([
+    ['of an earlier revision is not used', twelve, saved('r-1', [input]), /^12 gal/, /not recorded yet/],
+    ['of the same revision, asked for earlier, is not used', leftIn(twelve), twelve, /^12 gal/, /5 gal/],
+    ['of a later revision is used, though asked for earlier', saved('r-1', [input]), twelve, /^12 gal/, /not recorded yet/],
+  ])('a late read %s over the tank on screen (Luna MED)', async (_name, newer, late, amount, leftover) => {
+    api.loadMixableJobs.mockResolvedValue([{ ...job('j-1', 40), rig_last_load: { load_id: loadId } }]);
+    api.loadFieldLoad.mockReset().mockResolvedValueOnce(saved('r-1', [{ ...input, input_id: undefined }]));
+    const answers: ((load: object) => void)[] = [];
+    api.loadFieldLoad.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    const correct = await screen.findByRole('button', { name: 'Correct load' });
+    const back = screen.getByRole('button', { name: 'Back to jobs' });
+    // Every tap lands before the screen is drawn again: the tank is read twice, and left.
+    act(() => { correct.click(); correct.click(); back.click(); });
+    await screen.findByLabelText('Mix for J-1');
+    await act(async () => { answers[0](saved('r-1', [input])); });
+    await press('Latest load');
+    await act(async () => { answers[2](newer); });
+    expect(await screen.findByText(/Mark the tank/)).toBeVisible();
+    await act(async () => { answers[1](late); });
+    expect(screen.getByText(amount)).toBeVisible();
+    expect(screen.getByText(/^Leftover:/)).toHaveTextContent(leftover);
+  });
+
   it('cancelling after a plain refusal closes at once, even offline: nothing was saved', async () => {
     await loseReply('9', refusal('FIELD_LOAD_WAREHOUSE_INVALID: select an active warehouse'), /Pick an active warehouse/);
     api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));

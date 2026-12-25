@@ -12,8 +12,8 @@
 -- job, supplier and rate, in two lists:
 --   - rows in one unit that differ in nothing stock or billing counts: BEFORE the screen goes back they may be made one row on the
 --     tablet (remove one of the two rows named, put both amounts on the other);
---   - rows from another warehouse, planned line or supplier, in two units, or in a unit stock cannot count: never make them one
---     row, that moves stock, changes whose it was or makes up an amount.
+--   - rows from another warehouse, planned line or supplier, at another rate, in two units, or in a unit stock cannot count: never
+--     make them one row, that moves stock, changes whose it was, loses a rate or makes up an amount.
 -- For two rows of one planned line even a single merged row is refused afterwards. To correct a named tank then, put this
 -- migration and its screen on again; nothing was lost.
 -- Run as the migration owner (postgres). The file is its own transaction.
@@ -62,7 +62,7 @@ BEGIN
   ), pair AS (
     SELECT format('%s: %s: [%s] and [%s]', a.load_id, a.product_name, CASE WHEN a.id < b.id THEN a.says ELSE b.says END, CASE WHEN a.id < b.id THEN b.says ELSE a.says END) AS names,
            (a.house, a.place) = (b.house, b.place) AND (a.job, a.line, a.sub, a.vendor, a.theirs) IS NOT DISTINCT FROM (b.job, b.line, b.sub, b.vendor, b.theirs)
-             AND a.unit = b.unit AND NOT a.uncounted AND NOT b.uncounted AS alike
+             AND a.unit = b.unit AND (a.rate, a.rate_unit) IS NOT DISTINCT FROM (b.rate, b.rate_unit) AND NOT a.uncounted AND NOT b.uncounted AS alike
       FROM now_on a JOIN now_on b ON b.load_id = a.load_id AND b.product_id = a.product_id AND b.id <> a.id
      WHERE -- a row with a planned line is looked up by it, whatever the warehouse
            (a.line = b.line AND a.sub IS NOT DISTINCT FROM b.sub)
@@ -76,7 +76,7 @@ BEGIN
     RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: two rows that may be made one, see KEPT above: %', v_names;
   END IF;
   IF v_apart IS NOT NULL THEN
-    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: two rows that differ in warehouse, planned line, supplier or unit, or have no stock amount. Do not make them one row, see KEPT above: %', v_apart;
+    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: two rows that differ in warehouse, planned line, supplier, rate or unit, or have no stock amount. Do not make them one row, see KEPT above: %', v_apart;
   END IF;
 END
 $reverse_preflight$;

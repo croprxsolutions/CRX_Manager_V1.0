@@ -41,7 +41,7 @@ On the mixer tablet, correcting a tank can put on a product that was in the tank
    - **In doubt:** the database says the tank has changed, or refuses a try after an earlier one got no reply, or the mixer cancels after no reply. The tablet does not work out what became of an earlier try and never says. It closes the form, reads the tank again, shows it as it is now, and shows "What you typed" beside it in words: "This tank may have changed. Check it against what you typed, and correct it again if something is missing."
    - **What was typed stays** beside the tank through Cancel, Back and opening the tank again, until a correction of that tank is saved or the mixer taps Dismiss. It lives in the open page. A form that is cancelled untouched adds nothing.
    - **A tank in doubt is read again before it can be corrected.** One the database called out of date is not opened for a correction until a newer one has been read. A tank that reads the same keeps its retry key, so a late save and a new one cannot both count.
-   - An answer that arrives after the mixer has left the tank does not bring it back on screen.
+   - An answer that arrives after the mixer has left the tank does not bring it back on screen, and a late answer never replaces a newer one of the same tank.
    - The new tank and the leftover do not work this way: a new tank is looked up by its own id, so it is either there or not, and a leftover refused after no reply sends the mixer to the office.
 9. **A repeated save is answered with the tank as it was then.** If the tank cannot be read afterwards, the tablet returns to the job list, not to that old answer.
 10. **The next tank** lists a product once when the last tank held it on two rows with the same line, supplier and warehouse, whatever name each was saved with. If those two were in different units, its unit starts blank, like its amount.
@@ -72,7 +72,7 @@ The migration first, then the screen. To undo, with `scripts/smoke/field-tank-co
 3. Put the earlier screen back.
 4. Run the file as it is.
 
-No data depends on the migration. The earlier code refuses a correction that sends two rows of one product it cannot tell apart. The undo names those pairs by the earlier code's own tests, each row with its amount, unit, warehouse, job, supplier and rate, in two lists: rows in one unit that differ in nothing stock or billing counts may be made one row before the screen goes back; rows from another warehouse, planned line or supplier, in two units, or in a unit stock cannot count must never be.
+No data depends on the migration. The earlier code refuses a correction that sends two rows of one product it cannot tell apart. The undo names those pairs by the earlier code's own tests, each row with its amount, unit, warehouse, job, supplier and rate, in two lists: rows in one unit that differ in nothing stock or billing counts may be made one row before the screen goes back; rows from another warehouse, planned line or supplier, at another rate, in two units, or in a unit stock cannot count must never be.
 
 ## Proof
 

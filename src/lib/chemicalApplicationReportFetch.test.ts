@@ -22,6 +22,7 @@ vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 vi.mock('./billedCustomersResolver', () => ({ resolveBilledCustomers: mockResolveBilledCustomers }));
 
 import { fetchApplicatorSheetData, fetchChemicalApplicationReportData } from './chemicalApplicationReportFetch';
+import { buildChemicalApplicationReportData } from './chemicalApplicationReportData';
 
 // A minimal saved-job row (one field, one chemical) — the customer billing comes from
 // the mocked resolver, NOT this row.
@@ -314,5 +315,61 @@ describe('fetchChemicalApplicationReportData — crop after the field rotates (#
 
   it('still uses the field\'s current crop before the job is sprayed', async () => {
     expect(await cropsOf('scheduled', null, [])).toEqual(['Soybeans', 'Soybeans']);
+  });
+});
+
+describe('Chemical Application Report header: the filed date and applicator, not the plan (#3449)', () => {
+  const NAMES: Record<string, string> = { planned: 'Pat Planned', other: 'Olive Older' };
+  // Planned for June 25 at 8:00 with Pat.
+  const PLANNED = { ...JOB_ROW, status: 'completed', scheduled_time: '08:00', applicator_id: 'planned' };
+  const FILED = {
+    id: 'ar-1', created_at: '2026-06-28T03:30:00Z', sprayed_revision: 1, planned_acres: 40, job_applied_record_id: null,
+    application_date: '2026-06-27', application_time: null, applicator_id: 'other', applicator_name: 'Sam Sprayer',
+    application_record_fields: [{ field_id: 'f1', acres: 40 }],
+  };
+  const OLDER = { ...FILED, sprayed_revision: null, planned_acres: null };
+  const wire = (records: unknown[], job: unknown = PLANNED, nameError: Error | null = null) => {
+    wireSupabase(job, PRODUCT_LABEL_ROWS, [], records);
+    const rest = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'profile_public_view'
+      ? { select: () => ({ eq: (_: string, id: string) => ({ maybeSingle: async () => (
+        nameError && id !== 'planned' ? { data: null, error: nameError } : { data: NAMES[id] ? { full_name: NAMES[id] } : null, error: null }) }) }) }
+      : rest(table)));
+    mockResolveBilledCustomers.mockResolvedValue({ complete: true, customers: [{ customer_name: 'Parity Test Farm', account_number: 'PTF-11' }] });
+  };
+  const headerOf = async (records: unknown[], job?: unknown) => {
+    wire(records, job);
+    const report = buildChemicalApplicationReportData((await fetchChemicalApplicationReportData('job-1'))!);
+    return [report.application_date, report.scheduled_time, report.applicator_name];
+  };
+
+  it('prints the day it was sprayed and who sprayed it, and never the planned time', async () => {
+    expect(await headerOf([FILED])).toEqual(['2026-06-27', null, 'Sam Sprayer']);
+    expect(await headerOf([{ ...FILED, application_time: '14:05:00' }])).toEqual(['2026-06-27', '14:05', 'Sam Sprayer']);
+  });
+
+  it('on an older record with no saved name, uses the person that record names, else Not recorded', async () => {
+    expect(await headerOf([{ ...OLDER, applicator_name: null }])).toEqual(['2026-06-27', null, 'Olive Older']);
+    expect(await headerOf([{ ...OLDER, applicator_name: null, applicator_id: null }])).toEqual(['2026-06-27', null, 'Not recorded']);
+    expect(await headerOf([{ ...OLDER, applicator_name: null, applicator_id: 'gone' }])).toEqual(['2026-06-27', null, 'Not recorded']);
+  });
+
+  it('stops the report, not the field sheet, when the name on the record cannot be looked up', async () => {
+    wire([{ ...OLDER, applicator_name: null }], PLANNED, new Error('offline'));
+    await expect(fetchChemicalApplicationReportData('job-1')).rejects.toThrow('offline');
+    expect((await fetchApplicatorSheetData('job-1'))!.applicator_name).toBe('Pat Planned');
+  });
+
+  it('with several records, uses the one the sprayed acres come from', async () => {
+    const later = { ...FILED, id: 'ar-2', created_at: '2026-07-02T15:00:00Z', application_date: '2026-07-02', applicator_name: 'Later Person' };
+    expect(await headerOf([later, FILED])).toEqual(['2026-06-27', null, 'Sam Sprayer']);
+    expect(await headerOf([OLDER, later])).toEqual(['2026-07-02', null, 'Later Person']);
+  });
+
+  it('keeps the plan when nothing is filed, and on the applicator sheet', async () => {
+    expect(await headerOf([])).toEqual(['2026-06-25', '08:00', 'Pat Planned']);
+    expect(await headerOf([], { ...PLANNED, status: 'scheduled' })).toEqual(['2026-06-25', '08:00', 'Pat Planned']);
+    wire([FILED]);
+    expect(await fetchApplicatorSheetData('job-1')).toMatchObject({ scheduled_date: '2026-06-25', scheduled_time: '08:00', applicator_name: 'Pat Planned' });
   });
 });

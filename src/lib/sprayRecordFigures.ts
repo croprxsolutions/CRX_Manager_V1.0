@@ -5,7 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
-import type { FiledBatchPass, FiledProductSource, RawSheetField, RawSheetProduct } from './applicatorSheetData';
+import type { FiledApplication, FiledBatchPass, FiledProductSource, RawSheetField, RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
   field_id: string | null;
@@ -19,6 +19,7 @@ interface SprayRecordRow {
   record_number: string;
   application_date: string;
   application_time: string | null;
+  applicator_id: string | null;
   applicator_name: string | null;
   sprayed_revision: number | null;
   planned_acres: number | string | null;
@@ -65,7 +66,7 @@ function correctionOpen(): Error {
 async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
-    .select(`id, created_at, record_number, application_date, application_time, applicator_name,
+    .select(`id, created_at, record_number, application_date, application_time, applicator_id, applicator_name,
       sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data, being_corrected,
       job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
       application_record_fields(field_id, acres, field:fields(field_name, county, state))`, { count: 'exact' })
@@ -79,17 +80,47 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
 
 /** The oldest sprayed job-level record for ordinary jobs, or all filed passes for a closed batch. */
 export async function readSprayedFigures(jobId: string, options: SprayedReadOptions = {}): Promise<SprayedFigures | null> {
-  const { office = true, finished = false, includeBatch = true } = options;
+  return sprayedFigures(jobId, await readFiledRecords(jobId), options);
+}
+
+/** The same figures plus, for the Chemical Application Report (`strict`), when and by whom an ordinary job was sprayed. */
+export async function readFiledSpray(
+  jobId: string, { strict, ...options }: SprayedReadOptions & { strict: boolean },
+): Promise<{ sprayed: SprayedFigures | null; filedApplication?: FiledApplication }> {
   const rows = await readFiledRecords(jobId);
+  const sprayed = await sprayedFigures(jobId, rows, options);
+  const record = jobLevelRecord(rows);
+  if (!strict || sprayed?.batch || !record) return { sprayed };
+  return { sprayed, filedApplication: { date: record.application_date, time: record.application_time?.slice(0, 5) ?? null,
+    applicatorName: await filedApplicatorName(record) } };
+}
+
+/** The name saved on the record. Records older than that snapshot name only the person's id, so look that person up. */
+async function filedApplicatorName(record: SprayRecordRow): Promise<string | null> {
+  const saved = record.applicator_name?.trim();
+  if (saved || !record.applicator_id) return saved || null;
+  const { data, error } = await supabase.from('profile_public_view').select('full_name').eq('id', record.applicator_id).maybeSingle();
+  if (error) throw error;
+  return data?.full_name?.trim() || null;
+}
+
+/** An ordinary job's record: the oldest that kept its sprayed acres (the one billing reads), else the oldest. */
+function jobLevelRecord(rows: SprayRecordRow[]): SprayRecordRow | undefined {
+  const records = rows
+    .filter((rec) => rec.job_applied_record_id == null)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  return records.find((rec) => rec.sprayed_revision != null) ?? records[0];
+}
+
+async function sprayedFigures(jobId: string, rows: SprayRecordRow[], options: SprayedReadOptions): Promise<SprayedFigures | null> {
+  const { office = true, finished = false, includeBatch = true } = options;
   if (!office && finished && rows.length === 0) {
     throw new SprayReportUnavailableError('This finished job\'s spray record is not available to you. Ask the office to print it.');
   }
-  const record = rows
-    .filter((rec) => rec.job_applied_record_id == null && rec.sprayed_revision != null)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
+  const record = jobLevelRecord(rows);
   const filedPasses = rows.filter((rec) => rec.job_applied_record_id != null);
   if (includeBatch && filedPasses.length > 0) return readBatchFigures(jobId, filedPasses, office);
-  if (record) return jobLevelFigures(record);
+  if (record?.sprayed_revision != null) return jobLevelFigures(record);
   return includeBatch && (office || rows.length === 0) ? readMissingSprayRecord(jobId, office) : null;
 }
 

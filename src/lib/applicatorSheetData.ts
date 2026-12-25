@@ -254,6 +254,13 @@ export interface FiledBatchPass {
   }>;
 }
 
+/** When and by whom an ordinary job was sprayed, from its filed spray record. The Chemical Application Report prints it (#3449). */
+export interface FiledApplication {
+  date: string;
+  time: string | null;
+  applicatorName: string | null;
+}
+
 export interface ApplicatorSheetData {
   fieldMapPagesRequested?: boolean;
   overviewMapRequested?: boolean;
@@ -269,6 +276,7 @@ export interface ApplicatorSheetData {
   /** Free-text loader comment shown on the sheet (NOT internal_memo). */
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
+  filedApplication?: FiledApplication;
   /** Optional static satellite maps fetched by the print caller for saved jobs. */
   maps?: JobMapImages | null;
   /** Optional prior-application history, fetched only when the print option is on. */
@@ -325,6 +333,7 @@ export interface BuildSheetInput {
   products: RawSheetProduct[];
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
+  filedApplication?: FiledApplication;
   billingSplits?: ApplicatorSheetBillingSplit[];
 }
 
@@ -419,6 +428,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     total_acres: Math.round(totalAcres * 10000) / 10000,
     loader_comment: input.loader_comment,
     ...(input.filedPasses ? { filedPasses: input.filedPasses } : {}),
+    ...(input.filedApplication ? { filedApplication: input.filedApplication } : {}),
     ...(input.billingSplits ? { billingSplits: input.billingSplits } : {}),
   };
 }

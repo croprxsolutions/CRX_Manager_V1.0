@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { buildChemicalApplicationReportData } from '../lib/chemicalApplicationReportData';
 
 const { mockFrom, mockRpc, mockToast, mockReportPdf, sourceReadiness } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -165,12 +166,13 @@ const JOB = {
   applied_info: null,
 };
 
-async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
+async function mountJob(job: unknown = JOB, fields: unknown[] = [], records: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
     if (table === 'products') return chain({ data: [PRODUCT], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
+    if (table === 'application_records') return chain({ data: records, error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
     return chain({ data: [], error: null });
   });
@@ -348,5 +350,35 @@ describe('JobDetail chemical report crop (#3482)', () => {
     expect(await printedCrop('invoiced', null)).toBeNull();
     expect(await printedCrop('completed', 'Corn')).toBe('Corn');
     expect(await printedCrop('scheduled', null)).toBe('Soybeans');
+  });
+});
+
+describe('JobDetail chemical report date and applicator (#3449)', () => {
+  const printedHeader = async (records: unknown[]) => {
+    vi.clearAllMocks();
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_job_billed_customers'
+        ? [{ customer_id: 'cust-1', farm_name: 'Farm Alpha', account_number: null, is_primary: true }] : null,
+      error: null,
+    }));
+    sourceReadiness.stockPath = { available: true, path: null };
+    await mountJob({ ...JOB, status: 'completed', job_date: '2026-06-25', scheduled_time: '08:00' }, [], records);
+    const button = await screen.findByRole('button', { name: /Chem Report/ });
+    await act(async () => { fireEvent.click(button); });
+    await waitFor(() => expect(mockReportPdf).toHaveBeenCalledTimes(1));
+    cleanup();
+    const report = buildChemicalApplicationReportData(mockReportPdf.mock.calls[0][0]);
+    return [report.application_date, report.scheduled_time, report.applicator_name];
+  };
+  const FILED = {
+    id: 'ar-1', created_at: '2026-06-28T03:30:00Z', sprayed_revision: 1, planned_acres: 40, job_applied_record_id: null,
+    application_date: '2026-06-27', application_time: null, applicator_id: null, applicator_name: 'Sam Sprayer',
+    application_record_fields: [{ field_id: 'field-1', acres: 40 }],
+  };
+
+  it('prints the filed record, marks a missing name, and keeps the plan when nothing is filed', async () => {
+    expect(await printedHeader([FILED])).toEqual(['2026-06-27', null, 'Sam Sprayer']);
+    expect(await printedHeader([{ ...FILED, sprayed_revision: null, applicator_name: null }])).toEqual(['2026-06-27', null, 'Not recorded']);
+    expect(await printedHeader([])).toEqual(['2026-06-25', '08:00', null]);
   });
 });

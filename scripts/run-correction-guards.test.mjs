@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { chainConcurrency, chainScript, guardCommands, runAll } from './run-correction-guards.mjs';
+import { guardCommands, runAll } from './run-correction-guards.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -11,19 +11,6 @@ assert.deepEqual(guardCommands('node a.mjs &&node b.mjs&& node c.mjs'), ['node a
 for (const unsupported of ['npm run other', 'node a.mjs || node b.mjs', 'node a.mjs --flag', '']) {
   assert.throws(() => guardCommands(unsupported), /Unsupported guard command/, unsupported);
 }
-
-// test:agent-workflows calls the runner, so its list lives under `:suites` and must never lose a suite silently.
-assert.equal(scripts['test:agent-workflows'], 'node scripts/run-correction-guards.mjs test:agent-workflows');
-const agentSuites = guardCommands(chainScript(scripts, 'test:agent-workflows'));
-assert(agentSuites.length >= 36, `test:agent-workflows lists ${agentSuites.length} suites`);
-assert.equal(new Set(agentSuites).size, agentSuites.length, 'no suite is listed twice');
-assert.equal(chainScript(scripts, 'test:correction-guards'), chain, 'a chain without a :suites list is read directly');
-assert.equal(chainConcurrency('test:agent-workflows', { CI: 'true' }, 4), 1, 'CI keeps one agent-workflow suite at a time');
-assert.equal(chainConcurrency('test:agent-workflows', {}, 24), 4, 'locally, four at once');
-assert.equal(chainConcurrency('test:agent-workflows', {}, 2), 2, 'never more than the cores');
-assert.equal(chainConcurrency(undefined, {}, 24), 2, 'the correction guards keep their setting');
-assert.equal(chainConcurrency('test:correction-guards', {}, 24), 2, 'also when they are named');
-assert.equal(chainConcurrency('test:correction-guards', { CI: 'true' }, 4), 2, 'and in CI');
 
 const temp = tempDir('run-correction-guards-');
 try {

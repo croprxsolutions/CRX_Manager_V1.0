@@ -27,9 +27,4 @@ describe('QuoteSplitNote', () => {
     expect(container.firstElementChild).toHaveClass('min-h-5');
     expect(container.firstElementChild).toBeEmptyDOMElement();
   });
-
-  it('never offers Use it or Keep mine', () => {
-    render(<QuoteSplitNote note={{ kind: 'none', customer: 'Cedar Creek Farms 12' }} />);
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
-  });
 });

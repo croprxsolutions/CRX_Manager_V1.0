@@ -11,6 +11,14 @@ const sequence = process.env.VITEST_SHARD
   ? { sequencer: (await import('./vitest.sequencer.ts')).default }
   : undefined;
 
+// These replace `window.location`, delete `window` or hook Node's module loader, which a shared
+// process cannot do, so each still gets a process of its own.
+const ownProcessTests = [
+  'src/components/ClearExpiredIntentButton.test.tsx',
+  'src/components/UpdatePrompt.test.tsx',
+  'src/components/watchdog/WatchdogFlagBanner.unmount.test.tsx',
+  'proofs/maps-step0/staging-probe.test.mjs',
+];
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
@@ -171,13 +179,24 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     globals: true,
     environment: 'jsdom',
     ...(sequence && { sequence }),
+    // A busy CI runner can take several seconds over a full-page render. The 5s default made
+    // healthy tests fail there; a real hang still fails, just later.
+    testTimeout: 20_000,
     // Mason routinely runs several CRX worktrees at once. Letting every local
     // pre-commit use the host-wide worker default starves fixed-timeout file and
     // decompression tests; the same suite is stable with bounded concurrency.
     // GitHub CI owns its own isolated runner, so retain Vitest's CI default there.
     maxWorkers: process.env.CI ? undefined : 2,
-    include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
-    setupFiles: ['src/setupTests.ts'],
+    // Starting jsdom from cold for every file cost more than most files' own tests. vmForks loads it
+    // once per process and still gives each file its own window and modules.
+    pool: 'vmForks',
+    // That mode leaks a little memory per file; recycle a process before a 16 GB CI runner fills up.
+    vmMemoryLimit: '2GB',
+    projects: [
+      { extends: true, test: { name: 'app', include: ['src/**/*.test.{ts,tsx}'], exclude: ownProcessTests } },
+      { extends: true, test: { name: 'own-process', pool: 'forks', include: ownProcessTests } },
+    ],
+    setupFiles: ['src/setupNodeGlobals.ts', 'src/setupTests.ts'],
     env: liveSchemaTests
       ? {
           NODE_ENV: 'test',

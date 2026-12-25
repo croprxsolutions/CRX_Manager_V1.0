@@ -261,7 +261,7 @@ describe('ApplicatorPhone', () => {
     await openField();
     const notes = await screen.findByLabelText('Work entry notes');
     fireEvent.change(notes, { target: { value: 'Typo' } });
-    await waitFor(() => expect(Object.keys(localStorage).some((key) => key.includes('applicator-phone'))).toBe(true), { timeout: 2000 });
+    await waitFor(() => expect(Object.keys(localStorage).some((key) => key.includes('applicator-phone'))).toBe(true));
     fireEvent.change(notes, { target: { value: '' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });

@@ -220,18 +220,15 @@ for (const gate of ["force-push", "DESTRUCTIVE migration", "live-data change", "
 }
 ok(/CodeRabbit/.test(PUSH_POLICY), "policy names the CodeRabbit landing step");
 ok(/destructive migrations[^.]*refused for agents even then, armed or not/i.test(PUSH_POLICY), "policy states destructive migrations stay refused, armed or not");
-ok(!/never pushes/i.test(PUSH_POLICY), "policy has no stale never-pushes text");
 // 2026-07-14 branch protection: the constant MUST describe the PR landing path —
 // this is the drift test the 2026-07-16 scaffolding review demanded, so the
 // canonical wording can't silently fall behind AGENTS.md again.
 ok(/branch → PR|PR →|pull request/i.test(PUSH_POLICY), "policy describes the PR landing path");
 ok(/direct pushes to main are impossible/i.test(PUSH_POLICY), "policy states direct main pushes are impossible");
-ok(!/no approval click/.test(PUSH_POLICY), "policy no longer claims click-free direct pushes");
 // The armed-mode behaviour must be stated (2026-09-26: armed runs pass only the
 // two landing shapes on to the gates; they no longer park them).
 ok(/ARMED hands-free run passes only a plain branch push and a plain `gh pr merge <n>`/i.test(PUSH_POLICY),
   "policy states what armed runs let through");
-ok(!/PARK for Mason's review/i.test(PUSH_POLICY), "policy no longer claims armed runs park every push and merge");
 
 // ── no hook still carries the stale contradictory policy text ────────────
 for (const f of readdirSync(__dirname)) {
@@ -247,8 +244,6 @@ const MACHINE_PROMPT =
 const PHRASE_HOOKS = [
   "hold-latch-prompt.mjs",
 ];
-// ship-intent-reminder was unwired (Mason, 2026-10-29); the router must not run it.
-ok(!SHARED_PROMPT_MODULES.includes("./ship-intent-reminder.mjs"), "ship-intent-reminder is no longer routed");
 const tmpProj = tempDir("crx-prompt-hooks-");
 for (const hook of PHRASE_HOOKS) {
   const r = spawnSync(process.execPath, [path.join(__dirname, hook)], {

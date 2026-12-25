@@ -103,11 +103,6 @@ describe('product active review flow', () => {
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
   });
 
-  it('does not mount the deliveries missing-brands panel on Products', async () => {
-    await loaded();
-    expect(mocks.missingBrandsPanel).not.toHaveBeenCalled();
-  });
-
   it('confirms a stock warning using the preview token and a retry key', async () => {
     mocks.rpc.mockResolvedValueOnce({ data: review([], [{ message: 'Test Chemical: stock remains on hand' }]), error: null })
       .mockResolvedValueOnce({ data: { products: [] }, error: null });

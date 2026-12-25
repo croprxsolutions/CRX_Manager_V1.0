@@ -182,7 +182,8 @@ beforeEach(() => {
 
 async function renderPage() {
   render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-  await screen.findAllByText(/DEL-1/);
+  // The number shows in more than one place, so findByText always threw here and every test waited the full 3s.
+  await screen.findAllByText('DEL-1');
 }
 
 function completeRpcCalls() {
@@ -580,7 +581,7 @@ describe('Invoices on this sale card', () => {
     useCompletedDeliveryOnOrder(INVOICE_ROWS);
     tables.data.delivery_billing_remainders = [{ delivery_id: 'del-1', delivered_qty: 10, unbilled_qty: 4, unbilled_cents: 16000 }];
     const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Bill the rest…' }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bill the rest…' }));
     await screen.findByRole('alertdialog', { name: 'Bill the rest of this delivery?' });
     route.id = 'del-2';
     tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', order_id: ORDER_ID }];
@@ -948,7 +949,7 @@ describe('Email Confirmation and the server receipt queue', () => {
     'hides Email Confirmation from %s, whose send the server always refuses (#2927)', async (role, pageReady) => {
     setRole(role);
     await renderPage();
-    expect((await screen.findAllByText(pageReady, undefined, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(pageReady)).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /Email Confirmation/ })).not.toBeInTheDocument();
     expect(closeCalls()).toEqual([]);
     expect(mockSendEmail).not.toHaveBeenCalled();
@@ -973,7 +974,7 @@ describe('Email Confirmation warning belongs to its own delivery', () => {
     let finishRead = () => {};
     confirmationRead.hold = new Promise<void>((resolve) => { finishRead = resolve; });
     const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(confirmationRead.started).toBe(true));
     view.unmount();
     await act(async () => { finishRead(); });
@@ -986,12 +987,12 @@ describe('Email Confirmation warning belongs to its own delivery', () => {
     let failRead = (_error: Error) => {};
     confirmationRead.hold = new Promise<void>((_resolve, reject) => { failRead = reject; });
     const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(confirmationRead.started).toBe(true));
     route.id = 'del-2';
     tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', completed_at: '2026-10-21T15:00:00Z' }];
     view.rerender(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    await screen.findAllByText('DEL-2', undefined, { timeout: 3000 });
+    await screen.findAllByText('DEL-2');
     await act(async () => { failRead(new Error('late delivery A error')); });
     expect(mockToast).not.toHaveBeenCalledWith('error', 'late delivery A error');
     expect(mockSendEmail).not.toHaveBeenCalled();
@@ -1002,12 +1003,12 @@ describe('Email Confirmation warning belongs to its own delivery', () => {
     let finishRead = () => {};
     confirmationRead.hold = new Promise<void>((resolve) => { finishRead = resolve; });
     const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(confirmationRead.started).toBe(true));
     route.id = 'del-2';
     tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', completed_at: '2026-10-21T15:00:00Z' }];
     view.rerender(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    await screen.findAllByText('DEL-2', undefined, { timeout: 3000 });
+    await screen.findAllByText('DEL-2');
     await act(async () => { finishRead(); });
     expect(mockRpc.mock.calls.filter(([name]) => name === 'close_delivery_receipt')).toHaveLength(0);
     expect(mockSendEmail).not.toHaveBeenCalled();
@@ -1019,13 +1020,13 @@ describe('Email Confirmation warning belongs to its own delivery', () => {
       ? new Promise((resolve) => { finishA = resolve; })
       : Promise.resolve({ data: null, error: null }));
     const view = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /Email Confirmation/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('close_delivery_receipt', expect.anything()));
     // The office moves to delivery B before A's answer arrives.
     route.id = 'del-2';
     tables.data.deliveries = [{ ...OPEN_DELIVERY, id: 'del-2', delivery_number: 'DEL-2', status: 'completed', completed_at: '2026-10-21T15:00:00Z', signed_by: 'Pat' }];
     view.rerender(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    await screen.findAllByText('DEL-2', undefined, { timeout: 3000 });
+    await screen.findAllByText('DEL-2');
     finishA({ data: { delivery_id: 'del-1', outcome: 'sent', previous_status: 'sent', sent_at: '2026-10-21T15:05:00Z', send_authorized_at: null }, error: null });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole('button', { name: 'Send another copy' })).not.toBeInTheDocument();

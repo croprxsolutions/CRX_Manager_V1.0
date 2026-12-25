@@ -364,6 +364,7 @@ export function headRuns(view, gh) {
 // GitHub reads are slow (about 1.5 s each) and mostly independent, so they are fetched side by side, a few at a
 // time for GitHub's rate limits. The report is then built by the same synchronous code, which finds them here.
 const MAX_PARALLEL = 6;
+const PRS_AHEAD = 3; // only this many PRs are fetched before their turn, so a long list is not read minutes early
 const ahead = new Map();
 const argsKey = (args) => JSON.stringify(args);
 
@@ -446,10 +447,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(2);
   }
   let failed = false;
-  let proofDirs = null;
   const limit = limiter(MAX_PARALLEL);
-  const early = prs.map((n) => fetchAhead(n, limit)); // all PRs at once; printed below in the order asked
+  const early = []; // several PRs are read at once; they print below in the order asked
   for (const [index, n] of prs.entries()) {
+    while (early.length < Math.min(index + PRS_AHEAD, prs.length)) early.push(fetchAhead(prs[early.length], limit));
     const solEarly = await early[index];
     try {
       const view = JSON.parse(gh(viewArgs(n)));
@@ -478,8 +479,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead, guardOnly }),
       }) : null;
       const root = fileURLToPath(new URL("..", import.meta.url));
-      const dirs = proofDirs ?? proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" }));
-      if (dirs.length > 1) proofDirs = dirs; // a failed worktree list is tried again for the next PR
+      const dirs = proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" }));
       const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh, dirs }) : null;
       // A feature PR's money migration needs the release's apply reviewers CLEAN first (ship.md Step 5a). A warning, not a gate.
       const preStaging = view.baseRefName === "staging"

@@ -106,6 +106,10 @@ assert.throws(() => resolveSharedHook(root, "../outside.mjs"), /must be a file u
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny", `refused: ${JSON.stringify(payload)}`);
     assert.equal(out.hookSpecificOutput.updatedInput, undefined, "a refusal carries no rewritten input");
   }
+  for (const payload of [
+    { systemMessage: "note", hookSpecificOutput: { permissionDecision: "ask" } },
+    { hookSpecificOutput: { permissionDecision: "ask", systemMessage: "note" } },
+  ]) assert.equal(JSON.parse(normalizeHookOutput(JSON.stringify(payload))).systemMessage, "note", "the hook's own message is kept");
   const block = JSON.stringify({ decision: "block", reason: "x" });
   assert.equal(normalizeHookOutput(block), block, "Codex's other refusal shape is passed through");
 

@@ -82,8 +82,7 @@ function saveCache(cache, files) {
   }
 }
 
-function parseSource(file) {
-  const source = readFileSync(file, 'utf8');
+function parseSource(file, source) {
   return tseslint.parser.parseForESLint(source, { jsx: /\.[jt]sx$/.test(file), loc: true, range: true }).ast;
 }
 
@@ -95,7 +94,11 @@ async function lint(options, cache) {
       return { results: await cached.lintFiles([SOURCE_GLOB]), cache };
     } catch (error) {
       console.warn(`Note: code-health cache not used (${error.message.split('\n')[0]}).`);
-      rmSync(cache.eslintFile, { force: true });
+      try {
+        rmSync(cache.eslintFile, { force: true });
+      } catch {
+        // A locked file cannot stop the full measure below; its checksum drops it next run.
+      }
     }
   }
   return { results: await new ESLint(options).lintFiles([SOURCE_GLOB]), cache: null };
@@ -119,17 +122,20 @@ export async function measureSource(root, { cacheDirectory = null, eslintOptions
   for (const result of results) {
     const file = relativePath(root, result.filePath);
     let entry = {};
+    // One read, so the hash and the parsed tree are always of the same text.
+    const source = readFileSync(result.filePath, 'utf8');
+    const parse = (filePath) => parseSource(filePath, source);
     if (cache) {
-      const hash = sha(JSON.stringify([sha(readFileSync(result.filePath)), result.messages]));
+      const hash = sha(JSON.stringify([sha(source), result.messages]));
       entry = cache.files[file]?.hash === hash ? cache.files[file] : { hash };
       files[file] = entry;
     }
     // A file without findings adds nothing to `size`, so it is not parsed for it.
     if (result.messages.length) {
-      entry.size ??= summarizeSizeResults(root, [result], parseSource);
+      entry.size ??= summarizeSizeResults(root, [result], parse);
       Object.assign(size, entry.size);
     }
-    entry.native ??= summarizeNativeControls(root, [result.filePath], parseSource);
+    entry.native ??= summarizeNativeControls(root, [result.filePath], parse);
     Object.assign(nativeControls, entry.native);
   }
   if (cache) {

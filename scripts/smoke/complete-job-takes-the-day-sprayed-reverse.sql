@@ -13,7 +13,7 @@ BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public.complete_job(uuid,jsonb,uuid,text)'))
-       IS DISTINCT FROM 'e6d5f2ecbfe4a2f2101232105f124581' THEN
+       IS DISTINCT FROM 'fc29d8a22aa377459ac0dc40802a5ff5' THEN
     RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_REVERSE_PREFLIGHT: complete_job is not the body this file reverses';
   END IF;
   -- PostgreSQL does not track calls inside a function body, so the drop below would leave a later caller broken.

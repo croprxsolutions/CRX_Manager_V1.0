@@ -6,6 +6,7 @@
  */
 import { supabase } from '../../lib/db';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
+import { PAGE_SIZE } from '../../lib/pagedRead';
 
 /** Acres are compared and added as whole numbers at 40 decimals, so 0.1 + 0.2 is 0.3 and nothing is rounded. */
 const DECIMALS = 40;
@@ -82,6 +83,8 @@ export interface CompletionReview {
   /** Logged acres that belong to no field on the job now. */
   unassigned: number;
   loggedTotal: number;
+  /** The same to the last decimal, for comparing. */
+  loggedExact: string;
   plannedTotal: number;
   /** Everything the person is confirming against; a print stamp or status is not part of it. */
   signature: string;
@@ -191,7 +194,17 @@ function sprayDates(job: JobRead, passes: PassRead[]) {
   return { startedOn, passDates, jobDate: job.job_date, suggestedDate: startedOn ?? pastDay ?? today };
 }
 
+/** The API cuts a list off at its row limit without saying so. A field nobody saw must not be filed. */
+function refuseCutOffLists(job: JobRead) {
+  const lists = [job.job_fields, job.job_chemicals, job.job_field_shares, job.job_location_dispatches, job.job_applied_records,
+    ...(job.job_applied_records ?? []).map((p) => p.job_applied_record_fields)];
+  if (lists.some((list) => (list?.length ?? 0) >= PAGE_SIZE)) {
+    throw new CompletionAcresUnreadableError('This job has more fields, products or log entries than this form can check at once, so it cannot be completed here. Split the fields into smaller jobs.');
+  }
+}
+
 function buildReview(job: JobRead): CompletionReview {
+  refuseCutOffLists(job);
   const rows = [...(job.job_fields ?? [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.field_id.localeCompare(b.field_id));
   const passes = [...(job.job_applied_records ?? [])].sort((a, b) => a.id.localeCompare(b.id));
   units(job.total_acres); // a header the server would refuse stops here, before Start
@@ -211,6 +224,7 @@ function buildReview(job: JobRead): CompletionReview {
       exact: { planned: acresText(planned), logged: known === undefined ? null : acresText(known), size: acresText(size) },
     };
   });
+  const loggedUnits = unassigned + fields.reduce((sum, f) => sum + units(f.exact.logged), 0n);
   const byId = <T extends { id: string }>(list: T[] | null | undefined) => [...(list ?? [])].sort((a, b) => a.id.localeCompare(b.id));
   return {
     status: job.status,
@@ -221,7 +235,8 @@ function buildReview(job: JobRead): CompletionReview {
     hasProduct: (job.job_chemicals ?? []).some((c) => Number(c.quantity) > 0),
     hasPasses: passes.length > 0,
     unassigned: acres(unassigned),
-    loggedTotal: acres(unassigned + fields.reduce((sum, f) => sum + units(f.exact.logged), 0n)),
+    loggedTotal: acres(loggedUnits),
+    loggedExact: acresText(loggedUnits),
     plannedTotal: acres(fields.reduce((sum, f) => sum + units(f.exact.planned), 0n)),
     signature: JSON.stringify([
       job.customer_id, job.application_service_id, job.applicator_id, job.ground_crew_id, job.vehicle_id, job.total_acres, fields,
@@ -280,6 +295,8 @@ export interface CheckedAcres {
   errors: Record<string, string>;
   payload: Array<{ field_id: string; acres_applied: string }>;
   total: number;
+  /** The same to the last decimal, for comparing. */
+  totalExact: string;
 }
 
 export function checkAcres(review: CompletionReview, typed: TypedAcres): CheckedAcres {
@@ -305,7 +322,7 @@ export function checkAcres(review: CompletionReview, typed: TypedAcres): Checked
   } else if (Object.keys(errors).length === 0 && review.fields.length > 0 && total === 0n && review.plannedTotal > 0) {
     errors[''] = 'Every field has 0 acres sprayed. Enter the acres sprayed, or cancel the job instead.';
   }
-  return { errors, payload, total: acres(total) };
+  return { errors, payload, total: acres(total), totalExact: acresText(total) };
 }
 
 /** Worth a second look, never a stop. */
@@ -334,8 +351,8 @@ export function confirmAcresMessage(review: CompletionReview, checked: CheckedAc
     return `${day} Complete this job${review.customerName ? ` for ${review.customerName}` : ''}? This will deduct inventory and create application records.`;
   }
   const each = checked.payload.map((p, i) => `${review.fields[i].name}: ${p.acres_applied}`).join('; ');
-  const short = review.hasPasses && units(checked.total) < units(review.loggedTotal)
-    ? ` This is less than the ${formatCompletionAcres(review.loggedTotal)} acres logged.` : '';
+  const short = review.hasPasses && units(checked.totalExact) < units(review.loggedExact)
+    ? ` This is less than the ${review.loggedExact} acres logged.` : '';
   return `${day} Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short} `
     + 'The spray record, stock and bill will use these acres. Complete this job?';
 }

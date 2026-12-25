@@ -16,6 +16,12 @@ BEGIN
        IS DISTINCT FROM 'c265be1b9963abaecea64bae15667c5a' THEN
     RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_REVERSE_PREFLIGHT: the function is not the body this file removes';
   END IF;
+  -- A trigger changed since (another condition, other columns, switched off) is not the one this file removes.
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t
+       WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgname = 'ab_field_invoice_date_sprayed' AND t.tgenabled = 'O'
+         AND replace(pg_get_triggerdef(t.oid), 'public.', '') = 'CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON invoices FOR EACH ROW WHEN (((new.invoice_type = ''field_application''::text) AND (new.job_id IS NOT NULL) AND (new.status = ANY (ARRAY[''draft''::text, ''unposted''::text])))) EXECUTE FUNCTION _field_invoice_date_sprayed_20270502()') THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_REVERSE_PREFLIGHT: the trigger is not the one this file removes';
+  END IF;
   DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;
   DROP FUNCTION public._field_invoice_date_sprayed_20270502();
   RAISE NOTICE 'REVERSE_OK';

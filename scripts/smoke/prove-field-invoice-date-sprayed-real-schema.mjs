@@ -77,6 +77,20 @@ try {
   // The undo, expecting a body the database does not have: what a later change of the function looks like to it.
   assert.match(applyFile(REVERSE.replace('c265be1b9963abaecea64bae15667c5a', '0'.repeat(32)), 'reverse-drift.sql').out, /REVERSE_PREFLIGHT: the function is not the body/);
   assert.equal(objects(), '2');
+  // The same for a trigger that was changed since: switched off, another condition, other columns.
+  const create = MIGRATION.slice(MIGRATION.indexOf('CREATE TRIGGER ab_field_invoice_date_sprayed'), MIGRATION.indexOf('DO $postflight$'));
+  const changed = {
+    off: 'ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;',
+    condition: create.replace("('draft', 'unposted')", "('draft')"),
+    columns: create.replace('application_date, job_id', 'application_date'),
+  };
+  for (const [name, sql] of Object.entries(changed)) {
+    assert.notEqual(sql, create, name);
+    const drop = name === 'off' ? '' : 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;\n';
+    assert.match(applyFile(`${drop}${sql}\n${REVERSE}`, `reverse-${name}.sql`).out, /REVERSE_PREFLIGHT: the trigger is not the one/, name);
+    assert.equal(objects(), '2');
+  }
+  console.log('[reverse refusals] a changed function and a trigger that is off or has another condition or other columns are refused');
   const rev = applyFile(REVERSE, 'reverse.sql');
   assert.equal(rev.status, 0, rev.out);
   assert.equal(objects(), '0');

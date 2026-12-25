@@ -334,6 +334,21 @@ describe('awkward log rows', () => {
     expect(names.length).toBeGreaterThanOrEqual(14);
     expect(names.filter((name) => !name.endsWith('::text'))).toEqual([]);
   });
+  it('acres a hair below the log are still said to be below it', async () => {
+    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: '30.00000000000000000001' }])] });
+    expect(confirmAcresMessage(r, checkAcres(r, { a: '30' }), '2026-12-23')).toContain('This is less than the 30.00000000000000000001 acres logged.');
+    expect(confirmAcresMessage(r, checkAcres(r, loggedAcres(r)), '2026-12-23')).not.toContain('less than');
+  });
+  // The API returns at most 1,000 rows of a list and does not say that it stopped.
+  it('a list at the row limit is not taken for the whole list', async () => {
+    const rows = <T,>(n: number, row: (i: number) => T) => Array.from({ length: n }, (_, i) => row(i));
+    const said = /cannot be completed here/;
+    await expect(review({ job_fields: rows(1000, (i) => field(`f${i}`, 1)) })).rejects.toThrow(said);
+    await expect(review({ job_chemicals: rows(1000, (i) => ({ id: `c${i}`, quantity: 0 })) })).rejects.toThrow(said);
+    await expect(review({ job_applied_records: rows(1000, (i) => pass(`p${i}`, [])) })).rejects.toThrow(said);
+    await expect(review({ job_applied_records: [pass('p1', rows(1000, () => ({ field_id: 'a', applied_acres: 0 })))] })).rejects.toBeInstanceOf(CompletionAcresUnreadableError);
+    expect((await review({ job_fields: rows(999, (i) => field(`f${i}`, 1)) })).fields).toHaveLength(999);
+  });
   it('a tiny plan is suggested as plain digits', async () => {
     const r = await review({ job_fields: [field('a', 0.0000001)] });
     expect(suggestAcres(r)).toEqual({ a: '0.0000001' });

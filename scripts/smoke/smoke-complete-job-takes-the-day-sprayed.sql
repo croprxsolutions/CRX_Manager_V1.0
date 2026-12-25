@@ -8,14 +8,15 @@
 --   2. A day still to come and anything but one plain day are refused, and nothing is saved.
 --   3. A retry with the same key returns the first answer; the same key with another day is refused.
 --   4. Without sprayed_on a sent start time is stored as sent.
---   5. A job with product and no planned acres is refused when a day is sent, and nothing is saved.
+--   5. A day sent without the acres of every field is refused, and nothing is saved.
+--   6. A job with product and no planned acres is refused when a day is sent, and nothing is saved.
 -- This chain consumes record-number sequences even on rollback.
 -- ============================================================================
 DO $smoke$
 DECLARE
   v_sfx text := substr(gen_random_uuid()::text, 1, 8);
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
-  v_admin uuid; v_cust uuid := gen_random_uuid(); v_field uuid := gen_random_uuid(); v_prod uuid := gen_random_uuid();
+  v_admin uuid; v_cust uuid := gen_random_uuid(); v_field uuid := gen_random_uuid(); v_prod uuid := gen_random_uuid(); v_acres jsonb;
   v_job uuid; v_case record; v_first jsonb; v_again jsonb; v_bad jsonb; v_err text; v_filed date; v_start timestamptz; v_done timestamptz;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
@@ -28,6 +29,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
 
+  v_acres := jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', v_field, 'acres_applied', '30')));
   FOR v_case IN SELECT * FROM (VALUES
     ('started today',                     now(),                       v_today,     now()),
     ('started earlier, sprayed today',    now() - interval '3 days',   v_today,     now()),
@@ -53,6 +55,12 @@ BEGIN
       END;
       IF v_err !~ '^SPRAYED_ON_(FUTURE|INVALID): .*Nothing was completed\.$' THEN RAISE EXCEPTION 'SMOKE_FAIL: sprayed_on % gave %', v_bad, v_err; END IF;
     END LOOP;
+    BEGIN
+      PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today), v_admin, 'smoke-cds-bad-' || v_job);
+      v_err := 'accepted';
+    EXCEPTION WHEN invalid_parameter_value THEN v_err := SQLERRM;
+    END;
+    IF v_err !~ '^SPRAYED_ON_NEEDS_ACRES: .*Nothing was completed\.$' THEN RAISE EXCEPTION 'SMOKE_FAIL: a day without the acres gave %', v_err; END IF;
     RESET ROLE;
     IF (SELECT status FROM public.jobs WHERE id = v_job) <> 'in_progress' OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = v_job)
        OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = 'smoke-cds-bad-' || v_job) THEN
@@ -61,8 +69,8 @@ BEGIN
 
     SET LOCAL ROLE authenticated;
     -- An explicit null is the same as no day at all, also for a repeat.
-    v_first := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{"sprayed_on": null}'::jsonb ELSE jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
-    v_again := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
+    v_first := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{"sprayed_on": null}'::jsonb ELSE v_acres || jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
+    v_again := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE v_acres || jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
     BEGIN
       PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today - 5), v_admin, 'smoke-cds-' || v_job);
       v_err := 'accepted';
@@ -89,7 +97,7 @@ BEGIN
   SET LOCAL session_replication_role = origin;
   SET LOCAL ROLE authenticated;
   BEGIN
-    PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today, 'field_acres', jsonb_build_array(jsonb_build_object('field_id', v_field, 'acres_applied', '30'))), v_admin, 'smoke-cds-' || v_job);
+    PERFORM public.complete_job(v_job, v_acres || jsonb_build_object('sprayed_on', v_today), v_admin, 'smoke-cds-' || v_job);
     v_err := 'accepted';
   EXCEPTION WHEN invalid_parameter_value THEN v_err := SQLERRM;
   END;

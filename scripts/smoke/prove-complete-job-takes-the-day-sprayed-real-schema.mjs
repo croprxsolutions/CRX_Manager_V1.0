@@ -51,12 +51,12 @@ const access = () => scalar(`SELECT string_agg(proname || ' ' || coalesce(proacl
 const FARM = id('c1'), FIELD = id('f1'), PROD = id('b1');
 let n = 0;
 /** A job in progress: 80 planned acres, 20 Gal. `started` is SQL for the stored start, or null for none. */
-function job({ started = null, status = 'in_progress', passes = [], planned = 80, product = true } = {}) {
+function job({ started = null, status = 'in_progress', passes = [], planned = 80, product = true, applicator = USERS.applicator, path = 'at_completion' } = {}) {
   n += 1;
   const j = id((0xd000 + n).toString(16));
   psql(`SET session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, applicator_id)
-      VALUES ('${j}', 'CDS-${n}', '${FARM}', current_date - 30, '${status}', '${USERS.admin}', 80, 'at_completion', '${USERS.applicator}');
+      VALUES ('${j}', 'CDS-${n}', '${FARM}', current_date - 30, '${status}', '${USERS.admin}', 80, '${path}', ${applicator ? `'${applicator}'` : 'NULL'});
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${j}', '${FIELD}', ${planned}, 0);
     ${product ? `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
       VALUES ('${j}', '${PROD}', 20, 'Gal', 1500, 500, 0, false);` : ''}
@@ -178,7 +178,7 @@ try {
     assert.match(drift.out, /COMPLETE_JOB_DAY_SPRAYED_PREFLIGHT/);
   }
   // The check after the change: a body that is not the reviewed one, or a rule that is not marked immutable, undoes everything.
-  for (const [from, to] of [['e6d5f2ecbfe4a2f2101232105f124581', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
+  for (const [from, to] of [['fc29d8a22aa377459ac0dc40802a5ff5', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
     assert.ok(read(FILE).includes(from), from);
     assert.match(applyFile(read(FILE).replace(from, to), 'post.sql').out, /COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT/);
   }
@@ -257,11 +257,33 @@ try {
   // Someone who may not complete it learns nothing more than before.
   assert.match(complete(open, { sprayed_on: today }, 'cds-bad', { uid: USERS.driver }), /^refused: Not authorized to complete this job$/);
   assert.match(complete(id('dead'), { sprayed_on: today }, 'cds-bad', { uid: USERS.applicator }), /^refused: Not authorized to complete this job$/);
+  // An applicator who is not on the job gets that answer whatever the day, the acres or the kind of job; so does one who asks for a job that is not there.
+  const others = { 'an ordinary job': job({ applicator: null }), 'a batch job': job({ applicator: null, path: 'batch' }), 'a job without planned acres': job({ applicator: null, planned: 0 }), 'no such job': id('dead') };
+  for (const [name, j] of Object.entries(others)) {
+    for (const over of [{ sprayed_on: today }, { sprayed_on: day(1) }, { sprayed_on: '0202-06-01' }, { sprayed_on: 'today' }, { sprayed_on: today, field_acres: [] }, { sprayed_on: yesterday, actual_end_time: `${yesterday}T17:00:00Z` }]) {
+      assert.equal(complete(j, over, 'cds-bad', { uid: USERS.applicator }), 'refused: Not authorized to complete this job', `${name}: ${JSON.stringify(over)}`);
+    }
+  }
+  console.log('[not theirs] an applicator who is not on the job gets the same refusal for 4 kinds of job and 6 requests');
+  // Every field's acres must be sent with a day; without a day a field left out keeps its planned acres, as before.
+  for (const field_acres of [undefined, []]) {
+    const left = complete(open, { sprayed_on: today, field_acres }, 'cds-bad');
+    assert.match(left, /^refused: SPRAYED_ON_NEEDS_ACRES: .*Nothing was completed\.$/);
+  }
+  console.log(`[every field] ${complete(open, { sprayed_on: today, field_acres: [] }, 'cds-bad')}`);
+  const two = job({ started: "now() - interval '1 day'" });
+  psql(`SET session_replication_role = replica;
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${id('f2')}', '${FARM}', 'B far', 40, true);
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${two}', '${id('f2')}', 40, 1);`);
+  assert.match(complete(two, { sprayed_on: today }, 'cds-bad'), /^refused: SPRAYED_ON_NEEDS_ACRES/, 'one of two fields sent');
   // The offline queue does not take the new item.
   const staged = attempt(USERS.applicator, asUser(`r := public.stage_offline_action('${id('a6')}', 'complete_job', '${open}', 1, now(), '{"sprayed_on":"${today}"}'::jsonb, 'cds-bad-queue', NULL);`));
   assert.match(staged, /PAYLOAD_INVALID: unsupported complete_job field/);
   assert.equal(state(), untouched);
   console.log(`[bad days] ${bad.length + 2} refused as not one plain day; ${future}; job, record, stock, feed and retry receipt unchanged`);
+  const planFiled = job({ started: "now() - interval '1 day'" });
+  assert.equal(complete(planFiled, { field_acres: [] }, 'cds-no-day-no-acres').success, true);
+  assert.equal(filed(planFiled).gal, 20);
   // The same key is still free after a refusal.
   assert.equal(complete(open, { sprayed_on: today }, 'cds-bad').success, true);
 

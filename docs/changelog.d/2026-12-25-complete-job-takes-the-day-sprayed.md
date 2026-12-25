@@ -7,6 +7,8 @@
 - Clear entries after a half-typed date fills the suggested date in again. Before, Complete stayed blocked.
 - Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. Changing the date to an earlier day empties only the boxes the lookup filled. A reply that lands after the form was closed or for another job is ignored (#3966), and the button waits until the place of the first field on the form is known. If that field is replaced while the form is open, the readings the lookup filled are taken out.
 - A job with product amounts and no planned acres is now refused by the server too when the office form sends it. Nothing is completed and the message says to enter the planned acres.
+- The office form's request must hold the acres of every field, or the server refuses it. Before, a field left out was filed at its planned acres. A job with 1,000 or more fields, products or log entries cannot be read whole by the form, so the form refuses it and says to split the fields into smaller jobs.
+- Clear entries always puts back the date the form first suggested, also after a refused try.
 - An entry in the log that holds only weather no longer suggests the date sprayed.
 - Acres stored with many decimals, such as a third of a field, are filled in exactly. Before, the last digit could round up, and the server could then refuse it as more than the field has.
 

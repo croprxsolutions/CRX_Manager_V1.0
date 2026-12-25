@@ -264,13 +264,13 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   above, the activity line, fuller checks before and after each apply, and undo files that refuse a changed or still used function.
 
 **Review round 7 (Sol, 2026-12-25).** The date rule drew no serious finding.
-- **HIGH, Split Billing and a field filed at 0 acres: open, Mason decides. Not built here.** The split screen and its save want
+- **HIGH, Split Billing and a field filed at 0 acres: decided by Mason on 2026-12-25 ("Leave Jones off"). Built as its own piece, not here.** The split screen and its save want
   more than 0 acres on every field of the job. The phone form can already file such a job, so the gap is older than this work.
   Transfer to Invoice leaves the field out, as it should.
 - **Product without planned acres, on the server.** `complete_job` now refuses it itself when a day is sent
   (`SPRAYED_ON_NEEDS_PLAN`), with the form's rule: fields, a product amount above 0, and planned acres that add up to 0. The
-  check reads the record just filed and undoes it, so the body's own refusals come first and someone who may not complete the job
-  gets the same answer as before. A call without `sprayed_on` (the phone form) is unchanged and still waits for Mason.
+  check reads the record just filed and undoes it, so the body's own refusals come first (round 8 extends that to every answer
+  about the day). A call without `sprayed_on` (the phone form) is unchanged and still waits for Mason.
 - **Every field taken off a finished job that had acres filed: nobody is told until they are put back. Kept.** The filed record
   does not say whose field it was: `application_record_fields` holds the field and its acres, and `application_records.customer_id`
   is the job's customer, whoever owns the field. Saving the job without its fields also removes its payer rows, and today's
@@ -286,6 +286,20 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   Checked against a local PostgREST for an admin and an applicator.
 - **Only an entry with acres suggests the day sprayed** or counts as logged spraying; one that holds only weather does not.
 - **The invoice check** now goes through Transfer to Invoice and the split save, on jobs completed through `complete_job`.
+
+**Review round 8 (Sol, 2026-12-25).** The one HIGH is the Split Billing item above.
+- **Every field's acres must come with the day, on the server.** Without them `complete_job` files a field left out at its planned
+  acres (`20270429140000` L1217); the phone relies on that. With `sprayed_on` it now refuses (`SPRAYED_ON_NEEDS_ACRES`).
+- **A list that comes back at the API's row limit (1,000) is not taken for the whole list.** The form says the job cannot be completed
+  there and to split the fields into smaller jobs. It covers fields, products, payers, dispatches, passes and their lines.
+- **"Not authorized" comes before any answer about the day, for every kind of job.** What is wrong with the day, the acres or the plan
+  is raised after the body behind `complete_job` has run, and undoes it.
+- **Clear entries always goes back to the day the form first suggested,** also after this form's own Start and a refused Complete.
+  The form's own Start says nothing about when the job was sprayed.
+- **"Less than the acres logged" compares every decimal** and shows the logged acres in full.
+- **The undo of the invoice date migration** also refuses a trigger that is not the one it removes.
+- Not built, listed in `docs/manual/known-issues.d/2026-12-25-spray-notice-and-completion-followups.md`: a notice recorded before a
+  correction, the completion's retry key when the page is left, and the three older items of this review.
 
 **Dates after completion (Mason, 2026-12-23: "Date sprayed").**
 - Job page: the harvest warning counts from the later of the planned day and the day the record is filed under; the grower's

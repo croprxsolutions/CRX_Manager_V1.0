@@ -655,6 +655,23 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     return openDialog();
   };
 
+  it('Clear entries goes back to the first suggestion, also when a picked date was sent and refused after Start', async () => {
+    answer(() => ({ data: null, error: { code: 'P0001', message: 'Not enough stock' } }));
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => { const r = reply(fn); if (fn === 'start_job') current = { ...current, applied_info: { actual_start_time: '2026-08-19T15:00:00Z' } }; return r; });
+    const dialog = await openOn(thirtyOfEighty({ job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-18' }] }), 'scheduled');
+    fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' });
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().sprayed_on).toBe('2026-08-17');
+    const again = await reopen(dialog);
+    expect(await daySegment(again)).toHaveTextContent('17');
+    await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Clear entries' })); });
+    // The logged day, not the day picked before and not the day this form's own Start stamped.
+    expect(await daySegment(again)).toHaveTextContent('18');
+    expect(await daySegment(await reopen(again))).toHaveTextContent('18');
+  });
+
   it('a kept form follows the real start when nobody picked a date', async () => {
     answer(done);
     const dialog = await openOn(thirtyOfEighty({ job_date: '2026-08-16', job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-16' }] }), 'scheduled');

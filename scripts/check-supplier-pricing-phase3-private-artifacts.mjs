@@ -980,6 +980,17 @@ function createOffsetStreamDecoder(decoder, initialSkip) {
   };
 }
 
+// The buffer the decoded-transfer lanes collect bytes in. Most tokens are short,
+// so it starts small and grows: a full chunk for every token took most of the
+// scan. The lanes still hand bytes on only at the full chunk size or at the end.
+function batchWithRoom(batch, used) {
+  if (batch === null) return Buffer.allocUnsafe(256);
+  if (used < batch.length) return batch;
+  const grown = Buffer.allocUnsafe(Math.min(batch.length * 8, TRANSFER_DECODE_CHUNK_BYTES));
+  batch.copy(grown, 0, 0, used);
+  return grown;
+}
+
 function createBase64TransferScanner({ checkArchives = true } = {}) {
   let decoded = null;
   let quartet = ''; let active = true; let saw = false; let terminal = false; let preserveDecodedPrefix = false;
@@ -1057,9 +1068,9 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     used = 0;
   };
   const addDecodedByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) flushDecodedBytes();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)flushDecodedBytes();
   };
   const decodeQuartet = value => {
     const sextet = character => {
@@ -1169,9 +1180,9 @@ function createHexTransferScanner({ checkArchives = true, wholeFile = false, ini
   let nibbleSkip = initialNibbleSkip;
   let scanner = null; let high = -1; let length = 0; let effectiveLength = 0; let active = true; let found = null; let prefix = ''; let decoding = false; let batch = null; let used = 0;
   const addByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) feedBatch();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)feedBatch();
   };
   const feedBatch = () => {
     if (used === 0) return;
@@ -1224,9 +1235,9 @@ function createEmbeddedWhitespaceHexPhaseScanner({ checkArchives = true, initial
     scanner.feed(batch.subarray(0, used)); used = 0;
   };
   const addByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) feedBatch();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)feedBatch();
   };
   const finishToken = () => {
     if (effectiveLength < 64) return null;

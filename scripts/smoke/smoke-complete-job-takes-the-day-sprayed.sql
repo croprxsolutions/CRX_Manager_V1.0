@@ -1,19 +1,21 @@
 -- ============================================================================
 -- SMOKE TEST (rolled back by design): complete_job takes the day sprayed and works out the time (20270503130000).
 -- Run AFTER applying it; before, the second case fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
--- Jobs are completed through the real complete_job as an admin. Invented customer and field; no product, so no stock.
+-- Jobs are completed through the real complete_job as an admin. Invented customer, field and product; the one job with product is
+-- refused, so no stock moves.
 --   1. Started today, started earlier and sprayed today, never stamped, an earlier day before the start, and the start day:
 --      the spray record has the day sent, and the start is never after the completion.
 --   2. A day still to come and anything but one plain day are refused, and nothing is saved.
 --   3. A retry with the same key returns the first answer; the same key with another day is refused.
 --   4. Without sprayed_on a sent start time is stored as sent.
+--   5. A job with product and no planned acres is refused when a day is sent, and nothing is saved.
 -- This chain consumes record-number sequences even on rollback.
 -- ============================================================================
 DO $smoke$
 DECLARE
   v_sfx text := substr(gen_random_uuid()::text, 1, 8);
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
-  v_admin uuid; v_cust uuid := gen_random_uuid(); v_field uuid := gen_random_uuid();
+  v_admin uuid; v_cust uuid := gen_random_uuid(); v_field uuid := gen_random_uuid(); v_prod uuid := gen_random_uuid();
   v_job uuid; v_case record; v_first jsonb; v_again jsonb; v_bad jsonb; v_err text; v_filed date; v_start timestamptz; v_done timestamptz;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
@@ -21,6 +23,7 @@ BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO public.customers (id, farm_name) VALUES (v_cust, '[SMOKE] CDS ' || v_sfx);
   INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (v_field, v_cust, '[SMOKE] CDS', 100);
+  INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit) VALUES (v_prod, '[SMOKE] CDS ' || v_sfx, 'Gal', 'liquid', 'Gal');
   SET LOCAL session_replication_role = origin;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -76,6 +79,26 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: % retry gave %, another day gave %', v_case.name, v_again, v_err;
     END IF;
   END LOOP;
+
+  v_job := gen_random_uuid();
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, total_acres, stock_path, created_by)
+    VALUES (v_job, '[SMOKE] CDS ' || v_job, v_cust, v_today, 'in_progress', 0, 'at_completion', v_admin);
+  INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job, v_field, 0, 0);
+  INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, sort_order, customer_supplied) VALUES (v_job, v_prod, 20, 'Gal', 0, true);
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today, 'field_acres', jsonb_build_array(jsonb_build_object('field_id', v_field, 'acres_applied', '30'))), v_admin, 'smoke-cds-' || v_job);
+    v_err := 'accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN v_err := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_err !~ '^SPRAYED_ON_NEEDS_PLAN: .*Nothing was completed\.$' THEN RAISE EXCEPTION 'SMOKE_FAIL: product without planned acres gave %', v_err; END IF;
+  IF (SELECT status FROM public.jobs WHERE id = v_job) <> 'in_progress' OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = v_job)
+     OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = 'smoke-cds-' || v_job) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a refused job without planned acres saved something';
+  END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END;

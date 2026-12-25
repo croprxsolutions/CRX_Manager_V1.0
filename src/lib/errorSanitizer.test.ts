@@ -122,6 +122,8 @@ describe('sanitizeError', () => {
       .toBe('The date sprayed must be one calendar day, without a time. Nothing was completed.');
     expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.'))
       .toBe('The date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.');
+    expect(sanitizeError("SPRAYED_ON_NEEDS_PLAN: this job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed."))
+      .toBe("This job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed.");
   });
 
   it('keeps the product and order details from active-status refusals', () => {

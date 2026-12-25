@@ -51,15 +51,15 @@ const access = () => scalar(`SELECT string_agg(proname || ' ' || coalesce(proacl
 const FARM = id('c1'), FIELD = id('f1'), PROD = id('b1');
 let n = 0;
 /** A job in progress: 80 planned acres, 20 Gal. `started` is SQL for the stored start, or null for none. */
-function job({ started = null, status = 'in_progress', passes = [] } = {}) {
+function job({ started = null, status = 'in_progress', passes = [], planned = 80, product = true } = {}) {
   n += 1;
   const j = id((0xd000 + n).toString(16));
   psql(`SET session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, applicator_id)
       VALUES ('${j}', 'CDS-${n}', '${FARM}', current_date - 30, '${status}', '${USERS.admin}', 80, 'at_completion', '${USERS.applicator}');
-    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${j}', '${FIELD}', 80, 0);
-    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
-      VALUES ('${j}', '${PROD}', 20, 'Gal', 1500, 500, 0, false);
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${j}', '${FIELD}', ${planned}, 0);
+    ${product ? `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
+      VALUES ('${j}', '${PROD}', 20, 'Gal', 1500, 500, 0, false);` : ''}
     ${started ? `INSERT INTO public.job_applied_info (job_id, actual_start_time) VALUES ('${j}', ${started});` : ''}
     ${passes.map((p) => `INSERT INTO public.job_applied_records (job_id, applicator_id, application_date, applied_acres, start_weather_time, end_weather_time, created_by)
       VALUES ('${j}', '${USERS.applicator}', ${p.day}, ${p.acres}, ${p.start}, ${p.end}, '${USERS.applicator}');`).join('\n')}`);
@@ -134,6 +134,7 @@ try {
   const queuedJob = job({ started: "now() - interval '2 days'" });
   const openPage = job({ started: "now() - interval '2 days'" });
   const bare = job();
+  const noPlan = job({ started: "now() - interval '2 days'", planned: 0 });
   const passed = job({ started: "now() - interval '1 day'", passes });
   const phoneInfo = { wind_speed: '5', wind_direction: 'NW', temperature: '72.5', humidity: null, actual_gallons_applied: '20', notes: null, field_acres: [{ field_id: FIELD, acres_applied: 30 }] };
   const literal = (value) => `'${JSON.stringify(value)}'::jsonb`;
@@ -154,6 +155,7 @@ try {
     'older open page, the start day (no time sent)': [USERS.admin, `${asUser(call(openPage, {}, 'cds-page'))} r3 := r;`],
     'older open page, a job with two recorded passes': [USERS.admin, `${asUser(call(passed, { actual_start_time: `${day(-2)}T17:00:00.000Z` }, 'cds-page'))} r3 := r;`],
     'an empty day, as if none was sent': [USERS.admin, `${asUser(call(openPage, { sprayed_on: null }, 'cds-page'))} r3 := r;`],
+    'phone form, a job without planned acres': [A, asUser(`r3 := public.complete_job('${noPlan}', ${literal(phoneInfo)}, '${A}', 'cds-phone');`)],
     'no start stored and none sent': [USERS.admin, `${asUser(call(bare, {}, 'cds-page'))} r3 := r;`],
   };
   const runCallers = () => Object.fromEntries(Object.entries(callers).map(([name, [uid, body]]) => [name, written(uid, body)]));
@@ -176,7 +178,7 @@ try {
     assert.match(drift.out, /COMPLETE_JOB_DAY_SPRAYED_PREFLIGHT/);
   }
   // The check after the change: a body that is not the reviewed one, or a rule that is not marked immutable, undoes everything.
-  for (const [from, to] of [['fbcdbc69928ac00bc58d830073ac2f8c', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
+  for (const [from, to] of [['e6d5f2ecbfe4a2f2101232105f124581', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
     assert.ok(read(FILE).includes(from), from);
     assert.match(applyFile(read(FILE).replace(from, to), 'post.sql').out, /COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT/);
   }
@@ -237,7 +239,7 @@ try {
 
   // Bad days and a day still to come.
   const open = job({ started: "now() - interval '1 day'" });
-  const state = () => scalar(`SELECT md5(jsonb_build_array((SELECT to_jsonb(j) FROM public.jobs j WHERE id = '${open}'), (SELECT to_jsonb(a) FROM public.job_applied_info a WHERE job_id = '${open}'),
+  const state = (j = open) => scalar(`SELECT md5(jsonb_build_array((SELECT to_jsonb(j) FROM public.jobs j WHERE id = '${j}'), (SELECT to_jsonb(a) FROM public.job_applied_info a WHERE job_id = '${j}'),
     (SELECT count(*) FROM public.application_records), (SELECT count(*) FROM public.idempotency_keys), (SELECT count(*) FROM public.inventory_transactions),
     (SELECT quantity_available FROM public.inventory WHERE product_id = '${PROD}'), (SELECT count(*) FROM public.activity_feed))::text);`);
   const untouched = state();
@@ -262,6 +264,24 @@ try {
   console.log(`[bad days] ${bad.length + 2} refused as not one plain day; ${future}; job, record, stock, feed and retry receipt unchanged`);
   // The same key is still free after a refusal.
   assert.equal(complete(open, { sprayed_on: today }, 'cds-bad').success, true);
+
+  // Product and no planned acres: with a day sent it is refused; stock and the bill would take the full 20 Gal for any acres sprayed.
+  const unplanned = state(noPlan);
+  const refused = complete(noPlan, { sprayed_on: today }, 'cds-no-plan');
+  assert.match(refused, /^refused: SPRAYED_ON_NEEDS_PLAN: .*Nothing was completed\.$/);
+  assert.match(complete(noPlan, { sprayed_on: today }, 'cds-no-plan', { uid: USERS.driver }), /^refused: Not authorized to complete this job$/);
+  // Nothing sprayed on it either: the answer it always gave.
+  assert.match(complete(noPlan, { sprayed_on: today, field_acres: [{ field_id: FIELD, acres_applied: '0' }] }, 'cds-no-plan'), /^refused: NOTHING_SPRAYED/);
+  assert.equal(state(noPlan), unplanned);
+  const noProduct = job({ started: "now() - interval '1 day'", planned: 0, product: false });
+  assert.equal(complete(noProduct, { sprayed_on: today }, 'cds-no-product').success, true);
+  assert.deepEqual([filed(noProduct).day, filed(noProduct).gal], [today, 0]);
+  psql(`SET session_replication_role = replica; UPDATE public.job_fields SET acres_to_treat = 80 WHERE job_id = '${noPlan}';`);
+  const planned = complete(noPlan, { sprayed_on: today }, 'cds-no-plan');
+  assert.equal(planned.success, true, JSON.stringify(planned));
+  assert.equal(filed(noPlan).gal, 7.5);
+  assert.deepEqual(complete(noPlan, { sprayed_on: today }, 'cds-no-plan'), planned);
+  console.log(`[no plan] ${refused}; job, record, stock, feed and retry receipt unchanged; a job without product completes; with 80 planned acres entered the same key files 30 of 80 acres, 7.5 Gal`);
 
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   console.log('[after] SMOKE_PASS_ROLLBACK');

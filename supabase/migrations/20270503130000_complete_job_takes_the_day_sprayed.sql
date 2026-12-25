@@ -18,6 +18,9 @@
 --   The start is therefore never after jobs.completed_at, which is the same now().
 --   Anything but a plain calendar day, a day before 2020 (as on the form, EARLIEST_SPRAY_DATE), or a day sent together with a
 --   start or end time, is refused (SPRAYED_ON_INVALID). An explicit null counts as not sent, like every other optional item.
+--   With a day sent, a job with product but no planned acres is refused (SPRAYED_ON_NEEDS_PLAN), as the form does: product is
+--   scaled by sprayed / planned acres, so with no plan stock and the bill would take the full amount. Refused after the body
+--   behind it, so its own refusals come first and someone who may not complete the job learns nothing about it.
 --   The retry fingerprint covers the day as sent, not the time worked out, so a repeat after midnight still returns the
 --   first answer.
 --
@@ -86,7 +89,7 @@ $function$;
 ALTER FUNCTION public._sprayed_day_start_20270503(date, timestamptz, timestamptz) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._sprayed_day_start_20270503(date, timestamptz, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
 
--- The body of 20270429140000 with the two blocks marked 20270503130000 and v_applied_info in the call at the end.
+-- The body of 20270429140000 with the three blocks marked 20270503130000 and v_applied_info in the call at the end.
 CREATE OR REPLACE FUNCTION public.complete_job(p_job_id uuid, p_applied_info jsonb, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -185,6 +188,13 @@ BEGIN
   PERFORM set_config('crx.complete_job_rpc', p_job_id::text, true);
   v_result := public._complete_job_replay_impl_20261015(p_job_id, v_applied_info, p_performed_by, p_idempotency_key);
   PERFORM set_config('crx.complete_job_rpc', '', true);
+  -- 20270503130000 (#3269): the record just filed has acres sprayed but no plan to scale the product by. This undoes everything above.
+  IF v_replay IS NULL AND v_sprayed_on IS NOT NULL
+     AND EXISTS (SELECT 1 FROM public.application_records ar WHERE ar.id = (v_result->>'application_record_id')::uuid
+                    AND ar.sprayed_revision IS NOT NULL AND ar.planned_acres = 0)
+     AND EXISTS (SELECT 1 FROM public.job_chemicals jc WHERE jc.job_id = p_job_id AND jc.quantity > 0) THEN
+    RAISE EXCEPTION 'SPRAYED_ON_NEEDS_PLAN: this job has product amounts but no planned acres, so stock and the bill cannot follow the acres sprayed. Enter the planned acres on the job''s fields first. If nothing was sprayed, cancel the job instead. Nothing was completed.' USING ERRCODE = '22023';
+  END IF;
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'complete_job', v_fingerprint);
   END IF;
@@ -200,7 +210,7 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.complete_job(uuid,jsonb,uuid,text)', 'fbcdbc69928ac00bc58d830073ac2f8c', 'v', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.complete_job(uuid,jsonb,uuid,text)', 'e6d5f2ecbfe4a2f2101232105f124581', 'v', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._sprayed_day_start_20270503(date,timestamp with time zone,timestamp with time zone)', '27c0ca82455be02c7d73d7878c84eaa7', 'i', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, volatility, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

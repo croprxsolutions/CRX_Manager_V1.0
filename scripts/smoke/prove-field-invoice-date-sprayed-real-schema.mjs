@@ -74,23 +74,32 @@ try {
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   console.log('[after] SMOKE_PASS_ROLLBACK');
 
+  // The trigger, its function and any schema a case below makes, exactly.
+  const installed = () => scalar(`SELECT (SELECT string_agg(pg_get_triggerdef(oid) || tgenabled::text || tgfoid::regprocedure::text || tgtype, '|') FROM pg_trigger WHERE tgname = 'ab_field_invoice_date_sprayed')
+    || (SELECT string_agg(pronamespace::regnamespace::text || md5(prosrc), '|') FROM pg_proc WHERE proname = '_field_invoice_date_sprayed_20270502') || to_regnamespace('proof_other') IS NULL;`);
+  const wanted = installed();
   // The undo, expecting a body the database does not have: what a later change of the function looks like to it.
   assert.match(applyFile(REVERSE.replace('c265be1b9963abaecea64bae15667c5a', '0'.repeat(32)), 'reverse-drift.sql').out, /REVERSE_PREFLIGHT: the function is not the body/);
-  assert.equal(objects(), '2');
-  // The same for a trigger that was changed since: switched off, another condition, other columns.
+  assert.equal(installed(), wanted);
+  // The same for a trigger that was changed since: switched off, another condition, other columns, or a function
+  // of the same name in a schema this session looks in first, which prints the same.
   const create = MIGRATION.slice(MIGRATION.indexOf('CREATE TRIGGER ab_field_invoice_date_sprayed'), MIGRATION.indexOf('DO $postflight$'));
   const changed = {
     off: 'ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;',
     condition: create.replace("('draft', 'unposted')", "('draft')"),
     columns: create.replace('application_date, job_id', 'application_date'),
+    function: `CREATE SCHEMA proof_other;
+      CREATE FUNCTION proof_other._field_invoice_date_sprayed_20270502() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+      ${create.replace('public._field_invoice_date_sprayed_20270502()', 'proof_other._field_invoice_date_sprayed_20270502()')}
+      SET LOCAL search_path = proof_other, public;`,
   };
   for (const [name, sql] of Object.entries(changed)) {
     assert.notEqual(sql, create, name);
     const drop = name === 'off' ? '' : 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;\n';
     assert.match(applyFile(`${drop}${sql}\n${REVERSE}`, `reverse-${name}.sql`).out, /REVERSE_PREFLIGHT: the trigger is not the one/, name);
-    assert.equal(objects(), '2');
+    assert.equal(installed(), wanted, `${name} left something behind`);
   }
-  console.log('[reverse refusals] a changed function and a trigger that is off or has another condition or other columns are refused');
+  console.log('[reverse refusals] a changed function and a trigger that is off or has another condition, other columns or another function are refused, and each case leaves nothing behind');
   const rev = applyFile(REVERSE, 'reverse.sql');
   assert.equal(rev.status, 0, rev.out);
   assert.equal(objects(), '0');

@@ -336,7 +336,9 @@ describe('awkward log rows', () => {
   });
   it('acres a hair below the log are still said to be below it', async () => {
     const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: '30.00000000000000000001' }])] });
-    expect(confirmAcresMessage(r, checkAcres(r, { a: '30' }), '2026-12-23')).toContain('This is less than the 30.00000000000000000001 acres logged.');
+    expect(confirmAcresMessage(r, checkAcres(r, { a: '30' }), '2026-12-23')).toContain('Total 30 of 80 planned acres. This is less than the 30.00000000000000000001 acres logged.');
+    const hair = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: '30' }])] });
+    expect(confirmAcresMessage(hair, checkAcres(hair, { a: '29.99999999999999999999' }), '2026-12-23')).toContain('Total 29.99999999999999999999 of 80 planned acres. This is less than the 30 acres logged.');
     expect(confirmAcresMessage(r, checkAcres(r, loggedAcres(r)), '2026-12-23')).not.toContain('less than');
   });
   // The API returns at most 1,000 rows of a list and does not say that it stopped.

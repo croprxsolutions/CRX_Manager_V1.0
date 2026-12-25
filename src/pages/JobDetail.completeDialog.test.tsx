@@ -664,12 +664,33 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(sent().sprayed_on).toBe('2026-08-17');
-    const again = await reopen(dialog);
-    expect(await daySegment(again)).toHaveTextContent('17');
-    await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Clear entries' })); });
+    const clear = await within(dialog).findByRole('button', { name: 'Clear entries' });
+    expect(await daySegment(dialog)).toHaveTextContent('17');
+    await act(async () => { fireEvent.click(clear); });
     // The logged day, not the day picked before and not the day this form's own Start stamped.
+    expect(await daySegment(dialog)).toHaveTextContent('18');
+    const again = await reopen(dialog);
     expect(await daySegment(again)).toHaveTextContent('18');
-    expect(await daySegment(await reopen(again))).toHaveTextContent('18');
+    // Opened again, the form's first suggestion is what the job says now.
+    fireEvent.change(await box(again), { target: { value: '25' } });
+    const third = await reopen(again);
+    await act(async () => { fireEvent.click(within(third).getByRole('button', { name: 'Clear entries' })); });
+    expect(await daySegment(third)).toHaveTextContent('19');
+  });
+
+  it('Clear entries goes back to the first suggestion after someone else started the job', async () => {
+    answer(done);
+    const first = await openOn(thirtyOfEighty({ job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-18' }] }), 'scheduled');
+    fireEvent.change(await box(first), { target: { value: '25' } });
+    const dialog = await reopen(first);
+    expect(await daySegment(dialog)).toHaveTextContent('18');
+    dbStatus = 'in_progress';
+    current = { ...current, updated_at: 't3', applied_info: { actual_start_time: '2026-08-19T15:00:00Z' } };
+    await submitAndConfirm(dialog);
+    await waitFor(async () => expect(await daySegment(dialog)).toHaveTextContent('19'));
+    expect(calls('complete_job')).toHaveLength(0);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' })); });
+    expect(await daySegment(dialog)).toHaveTextContent('18');
   });
 
   it('a kept form follows the real start when nobody picked a date', async () => {

@@ -9,13 +9,18 @@
  *
  * The database itself has no network (--network none); Docker may pull the pinned image once if it is not
  * cached. Nothing here connects to the live project.
+ *
+ * The replayed database is kept as a snapshot and the next build with the same inputs starts from a copy of it
+ * in its own container (snapshot.mjs says what counts as the same). CRX_PROOF_FRESH=1 forces a full rebuild;
+ * CI always rebuilds.
  */
 import assert from 'node:assert/strict';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dropSnapshot, fingerprint, pruneSnapshots, readSnapshot, snapshotDir, snapshotsEnabled, writeSnapshot } from './snapshot.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 export const NAME = process.env.UNDO_PATHS_CONTAINER || `crx-undo-paths-${process.pid}-${Date.now().toString(36)}`;
@@ -69,11 +74,35 @@ function ready() {
   }
   throw new Error('disposable PostgreSQL did not become ready');
 }
-function ledger(stem) {
-  psql(`INSERT INTO supabase_migrations.schema_migrations (version, name, statements)
+const ledgerSql = (stem) => `INSERT INTO supabase_migrations.schema_migrations (version, name, statements)
     SELECT '${stem.slice(0, 14)}', '${stem}', ARRAY[]::text[]
      WHERE NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '${stem}')
-    ON CONFLICT (version) DO NOTHING;`);
+    ON CONFLICT (version) DO NOTHING;`;
+/**
+ * Applies queued migration files in order, each in its own psql session and single transaction followed by its
+ * ledger row, stopping at the first failure. The loop runs inside the container, so the host starts two Docker
+ * processes per batch instead of several per file.
+ */
+function applyBatch(batch) {
+  if (!batch.length) return;
+  const psqlInside = `psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1`;
+  const record = (sql) => `${psqlInside} >/dev/null <<'CRX_LEDGER' || exit 1\n${sql}\nCRX_LEDGER\n`;
+  const host = mkdtempSync(path.join(tmpdir(), `${NAME}-replay-`));
+  try {
+    let script = '';
+    for (const { base, name, ledgerOnly, text } of batch) {
+      if (ledgerOnly.length) script += record(ledgerOnly.map(ledgerSql).join('\n'));
+      if (!name) continue;
+      writeFileSync(path.join(host, name), text, 'utf8');
+      script += `${psqlInside} -1 -f /tmp/${name} </dev/null >/tmp/crx-replay.out 2>/tmp/crx-replay.err || `
+        + `{ echo 'source replay failed at ${base}:'; cat /tmp/crx-replay.out /tmp/crx-replay.err; exit 3; }\n`;
+      script += record(ledgerSql(base.slice(0, -4)));
+    }
+    writeFileSync(path.join(host, 'crx-replay.sh'), script, 'utf8');
+    docker(['cp', `${host}/.`, `${NAME}:/tmp/`]);
+    const r = docker(['exec', NAME, 'sh', '/tmp/crx-replay.sh'], { allowFailure: true });
+    if (r.status !== 0) throw new Error(`${r.stdout}\n${r.stderr}`.trim());
+  } finally { rmSync(host, { recursive: true, force: true }); }
 }
 // Live stores this one helper's body with CRLF line endings; a later migration's preflight pins that.
 function restoreLiveCrLfCloseRemainder() {
@@ -137,14 +166,91 @@ function migrations() {
 
 // Set only once `docker run` succeeds, so a failed start never removes someone else's same-named container.
 let created = false;
+function runContainer(cpuLimit, before = [], after = []) {
+  docker(['run', '-d', '--name', NAME, '--network', 'none', ...(cpuLimit ? ['--cpus', String(cpuLimit)] : []),
+    '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m', '-e', 'POSTGRES_PASSWORD=postgres', ...before, IMAGE, ...after]);
+  created = true;
+}
+const BASELINE_SQL = ['extensions', 'acl_lockdown', 'platform_overlay', 'cron_jobs', 'migration_history'].map((n) => `20260727174805_${n}.sql`);
+function copyBaselineFiles() {
+  for (const name of BASELINE_SQL) docker(['cp', path.join(BASELINE, name), `${NAME}:/tmp/${name}`]);
+}
+
+// ---- The replayed-database snapshot. Any trouble here means a full build, never a failed or weaker proof.
+function snapshotKey({ stopBefore, cpuLimit }) {
+  if (!snapshotsEnabled()) return null;
+  const inspect = () => docker(['image', 'inspect', IMAGE, '--format', '{{.Id}}'], { allowFailure: true });
+  let image = inspect();
+  if (image.status !== 0) {   // not pulled yet: pull it now, as `docker run` would, so the first build can be kept
+    docker(['pull', IMAGE], { allowFailure: true });
+    image = inspect();
+  }
+  if (image.status !== 0) return null;
+  return fingerprint({ root: ROOT, stopBefore, cpuLimit, imageId: image.stdout.trim() });
+}
+// Holds the server back until the snapshot is unpacked; a data folder that is not empty skips the image's init.
+const HOLD_UNTIL_UNPACKED = 'n=0; while [ ! -e /tmp/crx-go ]; do n=$((n+1)); [ $n -gt 3000 ] && exit 1; sleep 0.1; done; '
+  + 'exec docker-entrypoint.sh postgres -D /etc/postgresql';
+function restoreSnapshot(key, cpuLimit) {
+  const snapshot = readSnapshot(snapshotDir(), key);
+  if (!snapshot) return false;
+  runContainer(cpuLimit, ['--entrypoint', 'sh'], ['-c', HOLD_UNTIL_UNPACKED]);
+  try {
+    docker(['exec', '-i', NAME, 'tar', '-xpf', '-', '-C', '/'], { input: snapshot.data });
+    docker(['exec', NAME, 'touch', '/tmp/crx-go']);
+    for (let i = 0; ; i += 1) {
+      if (psql('SELECT 1;', { allowFailure: true }).status === 0) break;
+      assert.ok(i < 120 && docker(['inspect', NAME, '--format', '{{.State.Running}}']).stdout.trim() === 'true',
+        'the restored server did not start');
+      wait(500);
+    }
+    wait(1500);
+    copyBaselineFiles();
+  } catch (error) {
+    console.log(`[undo-paths] snapshot ${key.slice(0, 12)} could not be restored, rebuilding: ${error.message}`);
+    dropSnapshot(snapshot.file);
+    removeContainer();
+    created = false;
+    return false;
+  }
+  console.log(`[undo-paths] started ${NAME} from replayed snapshot ${key.slice(0, 12)} (same migrations, baseline, harness, image and day; CRX_PROOF_FRESH=1 rebuilds)`);
+  return true;
+}
+function saveSnapshot(key) {
+  const inside = (script, options) => docker(['exec', NAME, 'sh', '-c', script], options);
+  try {
+    // A physical backup empties unlogged tables, so a build that filled one is not worth keeping.
+    if (scalar("SELECT count(*) FROM pg_class WHERE relpersistence = 'u' AND relkind = 'r' AND pg_relation_size(oid) > 0;") !== '0') {
+      throw new Error('an unlogged table holds rows');
+    }
+    inside('cp -p /etc/postgresql/pg_hba.conf /tmp/crx-pg_hba && echo "local replication supabase_admin trust" >> /etc/postgresql/pg_hba.conf');
+    try {
+      psql('SELECT pg_reload_conf();', { user: 'supabase_admin' });
+      // The copied data folder keeps the real one's owner (the image's entrypoint sets the mode at start).
+      inside('d=/tmp/crx-snap/var/lib/postgresql/data && mkdir -p $d /tmp/crx-snap/etc && chown $(stat -c %U:%G /var/lib/postgresql/data) $d && chmod $(stat -c %a /var/lib/postgresql/data) $d');
+      docker(['exec', '-u', 'postgres', NAME, 'pg_basebackup', '-U', 'supabase_admin', '-D', '/tmp/crx-snap/var/lib/postgresql/data', '-X', 'fetch', '-c', 'fast']);
+      inside('cp -a /etc/postgresql-custom /tmp/crx-snap/etc/');
+      writeSnapshot(snapshotDir(), key, (fd) => docker(['exec', NAME, 'tar', '-C', '/tmp/crx-snap', '-cf', '-',
+        'var/lib/postgresql/data', 'etc/postgresql-custom'], { stdio: ['ignore', fd, 'pipe'] }));
+    } finally {
+      inside('cp -p /tmp/crx-pg_hba /etc/postgresql/pg_hba.conf && rm -r /tmp/crx-pg_hba && { [ ! -e /tmp/crx-snap ] || rm -r /tmp/crx-snap; }');
+      psql('SELECT pg_reload_conf();', { user: 'supabase_admin' });
+    }
+    pruneSnapshots(snapshotDir());
+    console.log(`[undo-paths] saved replayed snapshot ${key.slice(0, 12)}`);
+  } catch (error) {
+    console.log(`[undo-paths] snapshot not saved: ${error.message}`);
+  }
+}
+
 /** `stopBefore`: a migration file name; it and every later file are left for the caller to apply. */
 export function buildContainer({ stopBefore, cpuLimit } = {}) {
-  docker(['run', '-d', '--name', NAME, '--network', 'none', ...(cpuLimit ? ['--cpus', String(cpuLimit)] : []),
-    '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m', '-e', 'POSTGRES_PASSWORD=postgres', IMAGE]);
-  created = true;
+  const key = snapshotKey({ stopBefore, cpuLimit });
+  if (key && restoreSnapshot(key, cpuLimit)) return;
+  runContainer(cpuLimit);
   ready();
   wait(1500);
-  for (const name of ['20260727174805_extensions.sql', '20260727174805_acl_lockdown.sql', '20260727174805_platform_overlay.sql', '20260727174805_cron_jobs.sql', '20260727174805_migration_history.sql']) docker(['cp', path.join(BASELINE, name), `${NAME}:/tmp/${name}`]);
+  copyBaselineFiles();
   const schema = spawnSync(process.execPath, ['scripts/decompress-schema-baseline.mjs', '--with-live-rows'], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 });
   if (schema.status !== 0) throw new Error(schema.stderr.toString());
   psql('\\i /tmp/20260727174805_extensions.sql'); psql(schema.stdout.toString());
@@ -159,38 +265,48 @@ export function buildContainer({ stopBefore, cpuLimit } = {}) {
   for (const name of ['20260727174805_acl_lockdown.sql', '20260727174805_platform_overlay.sql', '20260727174805_cron_jobs.sql', '20260727174805_migration_history.sql']) psql(`\\i /tmp/${name}`, { user: name.includes('overlay') ? 'supabase_admin' : 'postgres' });
   psql(LIVE_UID, { user: 'supabase_admin' });
   replay({ stopBefore });
+  // Saved only if nothing that names it changed while it was being built.
+  if (key && snapshotKey({ stopBefore, cpuLimit }) === key) saveSnapshot(key);
 }
 
 const LIVE_UNIT_ROWS = "('3f5c3827-8523-4b42-9913-ad479588ff95'::uuid, 'Dry oz', 1, 'dry', '1 dry ounce'), ('5ed18e4b-c4d9-42fc-b85e-22babd3fc098'::uuid, 'Ea', 1, 'both', 'Each / unit'), ('f9e10e66-5027-464e-bb9e-ed9800875256'::uuid, 'fl oz', 1, 'liquid', '1 fluid ounce'), ('4406cacd-a7fe-42db-8c84-694e61bb937b'::uuid, 'g', 0.03527396, 'dry', '1 gram = 0.03527396 dry ounces (1000 mg)'), ('29d05e43-cb40-461b-a969-88ee299faca8'::uuid, 'Gal', 128, 'liquid', '1 gallon = 128 fluid ounces'), ('53997e31-d152-4ab6-b768-d1aa81b657bf'::uuid, 'Lb', 16, 'dry', '1 pound = 16 dry ounces'), ('fc5d349f-b58c-48f1-991d-fa0161fd3d01'::uuid, 'LB', 16, 'dry', '1 pound (capitalized alias)'), ('ddde7daf-8090-492b-aed9-c0b7f8ecfd34'::uuid, 'MG', 0.00003527396, 'dry', '1 milligram = 0.00003527396 dry ounces'), ('438d5f7b-f015-4319-b2b7-4f9a672cb350'::uuid, 'oz', 1, 'liquid', '1 fluid ounce (alias for fl oz)'), ('b69ddac6-68ed-4f1d-8e09-e63a7fa6635a'::uuid, 'Oz', 1, 'liquid', '1 fluid ounce (capitalized alias)'), ('a31f95a0-df80-4025-977f-f1fb4e5c8d53'::uuid, 'Pt', 16, 'liquid', '1 pint = 16 fluid ounces'), ('35532f45-2fd0-4400-87d8-3509a58377c0'::uuid, 'qt', 32, 'liquid', '1 quart lowercase (alias for Qt)'), ('915f25ff-8876-4a49-a375-940047e38313'::uuid, 'Qt', 32, 'liquid', '1 quart = 32 fluid ounces'), ('722e8d86-8e68-47d8-a940-209fad38c70e'::uuid, 'Unit', 1, 'both', 'Each / unit (alias for Ea)')";
 const LIVE_UID = `CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $live_uid$${LIVE_AUTH_UID_SRC}$live_uid$;`;
+// What replay() does to the database by hand just before one particular file.
+const BEFORE_FILE = {
+  '20260817120000_carry_allocated_line_cents_through_lifecycle.sql': () => restoreLiveCrLfCloseRemainder(),
+  [FORMS_SEED_EACH]: () => restoreLiveBodies(),
+  // The tote-fill preflight needs live's count units; the schema baseline carries no unit rows (live factors, 2026-11-05).
+  '20261117130000_tote_fill_from_bulk.sql': () => psql("INSERT INTO public.unit_conversions (unit, factor_oz, unit_type) VALUES ('Ea', 1, 'both'), ('Unit', 1, 'both') ON CONFLICT DO NOTHING;"),
+  // KI-01 part C's preflight pins live's storage.objects policies with row security on, as live has it
+  // (its own prover does the same before the file); the overlay already created the policies.
+  '20261217100000_job_access_ends_with_the_job.sql': () => psql('ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;', { user: 'supabase_admin' }),
+  // RT-1 pins live's 14 unit rows (read live 2026-11-10; same rows as the cycle-count prover).
+  '20261229110000_product_rates_draft.sql': () => psql(`DELETE FROM public.unit_conversions;
+      INSERT INTO public.unit_conversions (id, unit, factor_oz, unit_type, notes) VALUES ${LIVE_UNIT_ROWS};`),
+  // B-1b refuses before the REG-1 seed has run (live has run it); the undo areas sell no numbered products.
+  '20270106110000_invoice_brands_rup.sql': () => psql(`INSERT INTO public.epa_registration_seed_run (seeded_by, rup_default, fingerprint) VALUES ('${USERS.admin}', 'no', 'undo-paths') ON CONFLICT DO NOTHING;`),
+};
 /** Replays every post-baseline migration not yet in the ledger (so a stopped build can resume). */
 export function replay({ stopBefore } = {}) {
   const done = new Set(docker([...psqlArgs(), '-A', '-t'], { input: 'SELECT name FROM supabase_migrations.schema_migrations;' }).stdout.split(/\r?\n/).filter(Boolean));
   let replayed = 0;
+  let batch = [];
+  const flush = () => { applyBatch(batch); batch = []; };
+  const recorded = new Set();   // LEDGER_ONLY rows already queued
   for (const [i, file] of migrations().entries()) {
     const base = path.basename(file);
     if (stopBefore && base >= stopBefore) break;
     if (PARKED.has(base) || done.has(path.basename(file, '.sql'))) continue;
-    for (const only of LEDGER_ONLY) if (only < base) ledger(path.basename(only, '.sql'));
+    const ledgerOnly = [...LEDGER_ONLY].filter((only) => only < base && !recorded.has(only));
+    for (const only of ledgerOnly) recorded.add(only);
+    if (ledgerOnly.length) batch.push({ ledgerOnly: ledgerOnly.map((only) => path.basename(only, '.sql')) });
     if (LEDGER_ONLY.has(base)) continue;
-    if (base === '20260817120000_carry_allocated_line_cents_through_lifecycle.sql') restoreLiveCrLfCloseRemainder();
-    if (base === FORMS_SEED_EACH) restoreLiveBodies();
-    // The tote-fill preflight needs live's count units; the schema baseline carries no unit rows (live factors, 2026-11-05).
-    if (base === '20261117130000_tote_fill_from_bulk.sql') psql("INSERT INTO public.unit_conversions (unit, factor_oz, unit_type) VALUES ('Ea', 1, 'both'), ('Unit', 1, 'both') ON CONFLICT DO NOTHING;");
-    // KI-01 part C's preflight pins live's storage.objects policies with row security on, as live has it
-    // (its own prover does the same before the file); the overlay already created the policies.
-    if (base === '20261217100000_job_access_ends_with_the_job.sql') psql('ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;', { user: 'supabase_admin' });
-    // RT-1 pins live's 14 unit rows (read live 2026-11-10; same rows as the cycle-count prover).
-    if (base === '20261229110000_product_rates_draft.sql') psql(`DELETE FROM public.unit_conversions;
-      INSERT INTO public.unit_conversions (id, unit, factor_oz, unit_type, notes) VALUES ${LIVE_UNIT_ROWS};`);
-    // B-1b refuses before the REG-1 seed has run (live has run it); the undo areas sell no numbered products.
-    if (base === '20270106110000_invoice_brands_rup.sql') psql(`INSERT INTO public.epa_registration_seed_run (seeded_by, rup_default, fingerprint) VALUES ('${USERS.admin}', 'no', 'undo-paths') ON CONFLICT DO NOTHING;`);
-    const name = `m-${i}.sql`; stageText(name, lf(file));
-    const r = docker([...psqlArgs(), '-1', '-f', `/tmp/${name}`], { allowFailure: true });
-    if (r.status !== 0) throw new Error(`source replay failed at ${base}:\n${r.stdout}\n${r.stderr}`);
-    ledger(path.basename(file, '.sql'));
+    // A hand step sees everything before its file applied.
+    if (BEFORE_FILE[base]) { flush(); BEFORE_FILE[base](); }
+    batch.push({ base, name: `m-${i}.sql`, ledgerOnly: [], text: lf(file) });
     replayed += 1;
   }
+  flush();
   psql(LIVE_UID, { user: 'supabase_admin' });
   console.log(`[undo-paths] replayed ${replayed} post-baseline migrations into ${NAME}`);
 }

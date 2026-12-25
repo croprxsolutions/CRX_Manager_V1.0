@@ -2,7 +2,7 @@
 // Self-test for next-migration-stamp's choice logic with fixture stamp lists.
 // Run: node scripts/next-migration-stamp.test.mjs
 import assert from "node:assert/strict";
-import { laterStamps, nextStamp, stampOf, hotfixStamp, staleStampWarning } from "./next-migration-stamp.mjs";
+import { fullPrFiles, laterStamps, nextStamp, runTogether, stampOf, hotfixStamp, staleStampWarning } from "./next-migration-stamp.mjs";
 
 const NOW = new Date("2026-11-02T12:00:30Z");
 const fixture = [
@@ -69,4 +69,19 @@ assert.equal(hotfixStamp({ mainTop: "20270109100030", ceiling: "20270109100100" 
   assert.equal(staleStampWarning({ added, seen: [...own, { stamp: "20261102130000", source: "worktree C:/y" }, { stamp: "20261101000000", source: "origin/staging" }], prNumber: 7, now: NOW }), null);
   assert.equal(staleStampWarning({ added: [], seen, prNumber: 7, now: NOW }), null);
 }
+// Large PRs: every page is read, in order, past what the listing promised.
+const fakeGh = (files) => (lists) => lists.map((args) => {
+  const [, number, n] = args[1].match(/pulls\/(\d+)\/files\?per_page=100&page=(\d+)$/);
+  return files[number].slice((n - 1) * 100, n * 100).join("\n");
+});
+const names = (count) => Array.from({ length: count }, (_, i) => `f${i}`);
+const big = { 1: names(250), 2: names(300), 3: names(100), 4: names(3100) };
+const read = fullPrFiles([{ number: 1, changedFiles: 250 }, { number: 2, changedFiles: 101 }, { number: 3 }, { number: 4, changedFiles: 3100 }], fakeGh(big));
+for (const n of [1, 2, 3]) assert.deepEqual(read.get(n), big[n]);
+assert.equal(read.get(4).length, 3000, "stops at GitHub's cap, which collect() refuses");
+
+const echo = (text, wait) => ["-e", `setTimeout(() => process.stdout.write("${text}"), ${wait})`];
+assert.deepEqual(runTogether(process.cwd(), process.execPath, [echo("a", 200), echo("b", 0)]), ["a", "b"], "outputs keep the request order");
+assert.throws(() => runTogether(process.cwd(), process.execPath, [echo("a", 0), ["-e", "process.exit(3)"]]), /failed/, "one failed request fails the whole read");
+
 console.log("next-migration-stamp tests passed");

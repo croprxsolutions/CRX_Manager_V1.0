@@ -94,6 +94,44 @@ function runIn(cwd, cmd, args) {
   return r.stdout;
 }
 
+// Runs cmd once per argument list, up to 8 at a time, and returns each output in order. Any failure throws.
+// It goes through a child process so collect() can stay synchronous for its callers.
+const TOGETHER = `
+  import { execFile } from "node:child_process";
+  import { readFileSync } from "node:fs";
+  const { cmd, lists } = JSON.parse(readFileSync(0, "utf8"));
+  const out = [];
+  let next = 0;
+  const one = (args) => new Promise((resolve, reject) => execFile(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    (error, stdout, stderr) => (error ? reject(new Error(cmd + " " + args.join(" ") + " failed: " + (stderr || error.message).trim())) : resolve(stdout))));
+  const lane = async () => { while (next < lists.length) { const i = next++; out[i] = await one(lists[i]); } };
+  try { await Promise.all(Array.from({ length: 8 }, lane)); } catch (error) { process.stderr.write(error.message); process.exit(1); }
+  process.stdout.write(JSON.stringify(out));
+`;
+export function runTogether(cwd, cmd, lists) {
+  if (!lists.length) return [];
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", TOGETHER], { cwd, input: JSON.stringify({ cmd, lists }), encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error((r.stderr || r.error?.message || `${cmd} did not finish`).trim());
+  return JSON.parse(r.stdout);
+}
+
+// Every file of the PRs that hit gh's 100-file listing cap: Map of PR number to paths. All pages are asked for
+// together; a full last page means the PR grew since it was listed, so reading goes on until a short one.
+export function fullPrFiles(prs, runMany) {
+  const page = (pr, n) => ["api", `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100&page=${n}`, "--jq", ".[].filename"];
+  const lines = (out) => out.split("\n").map((p) => p.trim()).filter(Boolean);
+  // GitHub's file list stops at 3000 (30 pages) without saying so.
+  const wanted = prs.flatMap((pr) => Array.from({ length: Math.min(30, Math.max(1, Math.ceil((pr.changedFiles || 0) / 100))) }, (_, i) => ({ pr, n: i + 1 })));
+  const got = runMany(wanted.map(({ pr, n }) => page(pr, n))).map(lines);
+  const pages = new Map(prs.map((pr) => [pr.number, []]));
+  wanted.forEach(({ pr }, i) => pages.get(pr.number).push(got[i]));
+  return new Map(prs.map((pr) => {
+    const read = pages.get(pr.number);
+    while (read.at(-1).length >= 100 && read.length < 30) read.push(lines(runMany([page(pr, read.length + 1)])[0]));
+    return [pr.number, read.flat()];
+  }));
+}
+
 // fetch: false for the Sol proof writer, which pins its review base to the refs it already has.
 export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   const run = (cmd, args) => runIn(cwd, cmd, args);
@@ -115,13 +153,12 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   }
 
   const LIMIT = 500;
-  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(LIMIT), "--json", "number,files,baseRefName"]));
+  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(LIMIT), "--json", "number,files,changedFiles,baseRefName"]));
   if (prs.length >= LIMIT) throw new Error(`${prs.length} open PRs reached the ${LIMIT} listing cap; some may be unseen`);
+  // gh lists at most 100 files per PR; read the full list for any PR at that cap. `gh pr diff` refuses past 300.
+  const full = fullPrFiles(prs.filter((pr) => (pr.files ?? []).length >= 100), (lists) => runTogether(cwd, "gh", lists));
   for (const pr of prs) {
-    // gh lists at most 100 files per PR; read the full list for any PR at that cap. `gh pr diff` refuses past 300.
-    const paths = (pr.files ?? []).length >= 100
-      ? run("gh", ["api", "--paginate", `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[].filename"]).split("\n").map((p) => p.trim()).filter(Boolean)
-      : (pr.files ?? []).map((f) => f.path);
+    const paths = full.get(pr.number) ?? (pr.files ?? []).map((f) => f.path);
     // GitHub's file list stops at 3000 without saying so.
     if (paths.length >= 3000) throw new Error(`PR #${pr.number} reached the 3000 file listing cap; some may be unseen`);
     for (const p of paths) if (p.startsWith(`${DIR}/`)) {

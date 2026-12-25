@@ -191,6 +191,9 @@ The only sanctioned way to apply a migration to the live database:
    sends the file as one `BEGIN ... COMMIT` message like `apply-migration-file.mjs`, so a
    `statement_timestamp()` vs `transaction_timestamp()` guard fails in proof, not on the live apply (#3150).
    Self-test: `node scripts/smoke/undo-paths/apply-as-one-message.selftest.mjs`. Use an `ON COMMIT DROP` marker, not timestamps.
+   **The harness reuses its replayed database.** A run with the same migrations before the candidate, baseline,
+   harness, image and day starts from a copy of it in its own container, and says so (`from replayed snapshot`).
+   `CRX_PROOF_FRESH=1` rebuilds from scratch (CI always does). Set it for a proof you cite as live-apply evidence.
 7. **Plan one follow-up commit if the migration adds or replaces a function.** Three checks
    compare files with the live database, so they pass before the apply and fail only after it
    (WP-PM-10, #1486/#1494, 2026-11-05). Name this commit in the PR plan and push it right

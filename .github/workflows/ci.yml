@@ -460,13 +460,13 @@ jobs:
           VITE_MAPBOX_TOKEN: ${{ secrets.VITE_MAPBOX_TOKEN }}
         run: npm run build
 
-  # 2026-11-01: one Vitest job set the whole CI run's length (7.6 of 9 min). Three
+  # 2026-11-01: one Vitest job set the whole CI run's length (7.6 of 9 min). Four
   # shards run the same files side by side; unit-tests below merges them. These are
   # plain jobs, not a matrix: a matrix job cancelled before it expands reports a
   # check under its raw unexpanded name, which no later run replaces, so
   # the merge gates' newest-run-per-check rule would stay red for that commit.
   unit-test-shard-1:
-    name: Unit Tests (Vitest shard 1 of 3)
+    name: Unit Tests (Vitest shard 1 of 4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [phase3-private-artifact-containment, ci-scope]
@@ -502,10 +502,10 @@ jobs:
         # Unit/coverage tests deliberately use the mock Supabase values from
         # vite.config.ts. Live schema verification stays a trusted opt-in run
         # until a least-privilege CI credential or disposable database exists.
-        # One shard holds a third of the tests, so its coverage cannot meet the
+        # One shard holds a quarter of the tests, so its coverage cannot meet the
         # ratchet: these zeros apply here only, and unit-tests enforces the real
         # thresholds from vite.config.ts on the merged total.
-        run: npx vitest run --coverage --shard=${{ env.VITEST_SHARD }}/3 --reporter=default --reporter=blob --coverage.reporter=text-summary --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --coverage.thresholds.functions=0 --coverage.thresholds.statements=0
+        run: npx vitest run --coverage --shard=${{ env.VITEST_SHARD }}/4 --reporter=default --reporter=blob --coverage.reporter=text-summary --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --coverage.thresholds.functions=0 --coverage.thresholds.statements=0
 
       - name: Upload shard results
         uses: actions/upload-artifact@v4
@@ -517,7 +517,7 @@ jobs:
           retention-days: 1
 
   unit-test-shard-2:
-    name: Unit Tests (Vitest shard 2 of 3)
+    name: Unit Tests (Vitest shard 2 of 4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [phase3-private-artifact-containment, ci-scope]
@@ -527,7 +527,7 @@ jobs:
     steps: *vitest-shard-steps
 
   unit-test-shard-3:
-    name: Unit Tests (Vitest shard 3 of 3)
+    name: Unit Tests (Vitest shard 3 of 4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [phase3-private-artifact-containment, ci-scope]
@@ -536,11 +536,21 @@ jobs:
       VITEST_SHARD: 3
     steps: *vitest-shard-steps
 
+  unit-test-shard-4:
+    name: Unit Tests (Vitest shard 4 of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [phase3-private-artifact-containment, ci-scope]
+    if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' }}
+    env:
+      VITEST_SHARD: 4
+    steps: *vitest-shard-steps
+
   unit-tests:
     name: Unit Tests and Coverage (Vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [phase3-private-artifact-containment, ci-scope, unit-test-shard-1, unit-test-shard-2, unit-test-shard-3]
+    needs: [phase3-private-artifact-containment, ci-scope, unit-test-shard-1, unit-test-shard-2, unit-test-shard-3, unit-test-shard-4]
     # Full lane only. The required check below accepts this job as skipped
     # only when the trusted classifier chose the documentation-only route. A
     # failed or cancelled shard also skips this job, which the required check
@@ -583,8 +593,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Two shards alone could still clear the ratchet: require all three.
-          test "$(find .vitest/blob -type f | wc -l)" -eq 3
+          # Three shards alone could still clear the ratchet: require all four.
+          test "$(find .vitest/blob -type f | wc -l)" -eq 4
           npx vitest run --merge-reports --coverage
 
       - name: Upload coverage report
@@ -596,7 +606,7 @@ jobs:
           retention-days: 14
 
   regression-tests:
-    name: Guard, Packet, and Contract Regression Tests
+    name: Guard and Contract Regression Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [phase3-private-artifact-containment, ci-scope]
@@ -634,10 +644,6 @@ jobs:
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
         run: node scripts/run-correction-guards.mjs
 
-      - name: Phase 3C private-artifact regression tests
-        if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
-        run: npm run test:supplier-pricing-phase3c-packet
-
       - name: Phase 2 live-smoke static guard
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
         run: npm run check:pricing-phase2-live-smoke
@@ -659,10 +665,35 @@ jobs:
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
         run: npm run test:contracts
 
+  packet-tests:
+    name: Packet Regression Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [phase3-private-artifact-containment, ci-scope]
+    # Its own job so it runs beside the guard suites instead of after them. The
+    # suite imports only Node builtins and sibling scripts, so it needs no
+    # `npm ci`. Full lane only, bound by the required check below.
+    if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Phase 3C private-artifact regression tests
+        if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
+        run: npm run test:supplier-pricing-phase3c-packet
+
   lint-typecheck-test:
     name: Lint, Type Check, Test, Build
     runs-on: ubuntu-latest
-    needs: [phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, phase3c-containment-windows, guard-hooks-windows]
+    needs: [phase3-private-artifact-containment, ci-scope, sql-validation, lint-typecheck-build, unit-tests, regression-tests, packet-tests, phase3c-containment-windows, guard-hooks-windows, guard-hooks-windows-2]
     # This is a required branch-protection context. It must execute and turn a
     # failed prerequisite red; a conditionally skipped job reports success.
     if: ${{ always() }}
@@ -676,8 +707,10 @@ jobs:
           LINT_BUILD_RESULT: ${{ needs.lint-typecheck-build.result }}
           UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
           REGRESSION_TESTS_RESULT: ${{ needs.regression-tests.result }}
+          PACKET_TESTS_RESULT: ${{ needs.packet-tests.result }}
           WINDOWS_PACKET_RESULT: ${{ needs.phase3c-containment-windows.result }}
           WINDOWS_GUARD_RESULT: ${{ needs.guard-hooks-windows.result }}
+          WINDOWS_GUARD_2_RESULT: ${{ needs.guard-hooks-windows-2.result }}
           FULL_CI: ${{ needs.ci-scope.outputs.full_ci }}
           WINDOWS_CI: ${{ needs.ci-scope.outputs.windows_ci }}
         run: |
@@ -694,6 +727,7 @@ jobs:
           esac
           test "$UNIT_TESTS_RESULT" = "$expected_tests" || { echo "Unit tests: expected $expected_tests, got $UNIT_TESTS_RESULT (full_ci=$FULL_CI)" >&2; exit 1; }
           test "$REGRESSION_TESTS_RESULT" = "$expected_tests" || { echo "Regression tests: expected $expected_tests, got $REGRESSION_TESTS_RESULT (full_ci=$FULL_CI)" >&2; exit 1; }
+          test "$PACKET_TESTS_RESULT" = "$expected_tests" || { echo "Packet tests: expected $expected_tests, got $PACKET_TESTS_RESULT (full_ci=$FULL_CI)" >&2; exit 1; }
           # The Windows parts may also be skipped on a draft pull request (windows_ci=false).
           # false:true is a documentation-only run by an older trusted classifier that emits no
           # windows_ci (the pre-seeded true stays); full_ci=false already skips both Windows jobs.
@@ -703,7 +737,8 @@ jobs:
             *) echo "Trusted windows_ci output is invalid: full_ci=$FULL_CI windows_ci=$WINDOWS_CI" >&2; exit 1 ;;
           esac
           test "$WINDOWS_PACKET_RESULT" = "$expected_windows" || { echo "Windows packet tests: expected $expected_windows, got $WINDOWS_PACKET_RESULT (full_ci=$FULL_CI windows_ci=$WINDOWS_CI)" >&2; exit 1; }
-          test "$WINDOWS_GUARD_RESULT" = "$expected_windows" || { echo "Windows guard tests: expected $expected_windows, got $WINDOWS_GUARD_RESULT (full_ci=$FULL_CI windows_ci=$WINDOWS_CI)" >&2; exit 1; }
+          test "$WINDOWS_GUARD_RESULT" = "$expected_windows" || { echo "Windows guard tests, half 1: expected $expected_windows, got $WINDOWS_GUARD_RESULT (full_ci=$FULL_CI windows_ci=$WINDOWS_CI)" >&2; exit 1; }
+          test "$WINDOWS_GUARD_2_RESULT" = "$expected_windows" || { echo "Windows guard tests, half 2: expected $expected_windows, got $WINDOWS_GUARD_2_RESULT (full_ci=$FULL_CI windows_ci=$WINDOWS_CI)" >&2; exit 1; }
 
       - name: Report trusted CI route
         env:
@@ -791,14 +826,17 @@ jobs:
         run: node scripts/supplier-pricing-phase3-private-artifacts.test.mjs
 
   guard-hooks-windows:
-    name: Guard-Hook Regression Tests (Windows)
+    name: Guard-Hook Regression Tests (Windows, half 1 of 2)
     runs-on: windows-latest
     needs: [phase3-private-artifact-containment, ci-scope]
     # Draft pull requests skip this job (windows_ci=false); marking the PR ready runs it.
     if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'true' }}
     timeout-minutes: 15
-    # Same win32 rationale as the job above, for the guard-hook suite.
-    steps:
+    # Same win32 rationale as the job above, for the guard-hook suite. Two runners
+    # each take half of the suites (plain jobs, not a matrix: see the Vitest shards).
+    env:
+      GUARD_SHARD: 1/2
+    steps: &windows-guard-steps
       - name: Checkout code
         uses: actions/checkout@v7
         with:
@@ -851,7 +889,17 @@ jobs:
         env:
           TMP: C:\crx-guard-temp
           TEMP: C:\crx-guard-temp
-        run: node scripts/run-correction-guards.mjs
+        run: node scripts/run-correction-guards.mjs "--shard=$env:GUARD_SHARD"
+
+  guard-hooks-windows-2:
+    name: Guard-Hook Regression Tests (Windows, half 2 of 2)
+    runs-on: windows-latest
+    needs: [phase3-private-artifact-containment, ci-scope]
+    if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' && needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'true' }}
+    timeout-minutes: 15
+    env:
+      GUARD_SHARD: 2/2
+    steps: *windows-guard-steps
 
   e2e-smoke:
     name: E2E Smoke Tests

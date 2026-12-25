@@ -11,6 +11,24 @@ A correction has neither problem since `20270503110000_tank_correction_keeps_sav
 product is added twice, and each row keeps its own line, supplier and warehouse. Fix here: give the new tank the correction's
 question and its shorter list. Rules: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`.
 
+## 2026-12-25 — Mixer tablet: a new tank confirmed again can show what it held at first
+
+**Severity:** MED. **Area:** field application, mixer tablet. **Status:** OPEN.
+**Owner:** unassigned. **Tracked:** #4649.
+
+When the same new-tank confirmation is sent twice, the second is answered with the first one's receipt. If the tank was corrected
+in between, the tablet shows the older contents until the tank is opened again. Nothing is saved twice and no stock moves. Fix:
+read the tank again after a repeated confirmation, as a correction does. Older than #4649.
+
+## 2026-12-25 — Mixer tablet: asks for a corrected tank's leftover again after it was recorded
+
+**Severity:** MED. **Area:** field application, mixer tablet. **Status:** OPEN.
+**Owner:** unassigned. **Tracked:** #4649.
+
+A corrected tank on an open job, opened again, says to record its leftover again, also when that was done after the correction.
+The database's answer does not say which version of the tank the leftover belongs to. Recording it again is refused and changes
+nothing; the tablet then says it was already recorded. Fix: have `get_field_load` show it. Older than #4649.
+
 ## 2026-12-25 — Mixer tablet: smaller gaps around tank corrections
 
 **Severity:** LOW. **Area:** field application, mixer tablet. **Status:** OPEN.
@@ -26,5 +44,6 @@ question and its shorter list. Rules: `docs/plans/2026-12-23-tank-correction-add
 - **A product taken off and the same product put on from another source** in one correction carries no flag of its own for the
   office when the job's plan no longer has that product.
 - **A saved row left out of a correction** counts as taken off. The database's answer does not name what was left out. Older.
-- **A warehouse renamed since the tank was mixed** is filed under its new name at the next correction; stock is by its id. Older.
+- **A renamed warehouse** has two stock names: tanks mixed before the rename keep the old one, also when corrected, and new draws
+  use the new one. Inventory counts by name throughout the app. Older.
 - **Amounts have no upper limit**, on a new tank or a correction. A slipped decimal is saved as typed. Older.

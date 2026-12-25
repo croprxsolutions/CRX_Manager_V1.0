@@ -18,6 +18,8 @@ export interface MixInput {
   amount: number;
   unit: string;
   source_label: string | null;
+  /** Whose it is, by id: a supplier's name can change. */
+  source_vendor_id?: string | null;
   customer_supplied: boolean;
   warehouse: string | null;
   warehouse_id?: string | null;
@@ -191,8 +193,13 @@ export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
     .eq('job_id', jobId).order('sort_order').order('id').range(from, to));
   if (error) throw error;
   const rows = (data ?? []) as unknown as ClosedRecipeRow[];
-  // A login that may not read these lines gets none, not a refusal. That is a plan it cannot read, never an empty one.
-  if (rows.length === 0) throw new Error('No plan could be read for this closed job.');
+  // A login that may not read these lines gets none, not a refusal, and it does not get the job either (one rule for both,
+  // 20270314160000). A job it can read with no lines is a plan with nothing on it.
+  if (rows.length === 0) {
+    const job = await supabase.from('jobs').select('id').eq('id', jobId).maybeSingle();
+    if (job.error) throw job.error;
+    if (!job.data) throw new Error('No plan could be read for this closed job.');
+  }
   // A sales rep cannot read an archived supplier in the vendor list; its name comes from the field work name lookup.
   const { vendors } = await loadFieldVendorNames(rows.map((row) => (row.source ? null : row.source_vendor_id)));
   return rows.map(({ product, source, source_vendor_id, ...line }) => {

@@ -458,10 +458,97 @@ describe('MixerTablet correction save', () => {
     expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/nothing was saved/i));
   });
 
-  it("a stale retry says yours was not saved only when someone else's correction came first, and keeps what was typed", async () => {
-    await retryStale(correctedBy('u2', 'Really 9', [nine]));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Another correction of this tank was saved first, so yours was not. Tap Cancel correction to see the tank as it is now.'));
+  const BESIDE = 'The tank is shown as it is now, with what you typed beside it. Check it before correcting it again.';
+  const notSaved = async () => within((await screen.findByRole('heading', { name: 'Not saved: what you typed' })).closest('section')!);
+
+  it("a stale retry says yours was not saved only when someone else's correction came first, and shows the tank with what was typed beside it", async () => {
+    await retryStale(correctedBy('u2', 'Really 12', [{ ...nine, amount: 12 }]));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', `Another correction of this tank was saved first, so yours was not. ${BESIDE}`));
+    expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
+    expect((await notSaved()).getByText(/^Herbicide .*· 9 gal · /)).toBeVisible();
+    expect((await notSaved()).getByText('Reason: Really 9')).toBeVisible();
+    // Nothing can be saved against the tank as it was: the form is gone, and the next one starts from the tank as it is now.
+    expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
+    api.correctLoad.mockResolvedValue(saved('r-3', [nine]));
+    fireEvent.click(screen.getByRole('button', { name: 'Correct load' }));
+    expect((await notSaved()).getByText(/^Herbicide .*· 9 gal · /)).toBeVisible();
+    await submit('9');
+    await waitFor(() => expect(api.correctLoad).toHaveBeenCalledTimes(3));
+    expect(api.correctLoad.mock.calls[2][1]).toBe('r-2');
+    await waitFor(() => expect(screen.queryByText('Not saved: what you typed')).toBeNull());
+  });
+
+  it('a first save refused because the tank had changed shows the tank with what was typed beside it, and Back drops it (Sol r5 MED 3, 4)', async () => {
+    toast.mockClear();
+    api.correctLoad.mockReset();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    api.loadFieldLoad.mockReset().mockResolvedValueOnce(saved('r-1', [input])).mockResolvedValue(correctedBy('u2', 'Other', [{ ...nine, amount: 12 }]));
+    api.correctLoad.mockRejectedValueOnce(STALE);
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    await submit('9');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', `This load has changed since you opened it, so nothing was saved. ${BESIDE}`));
+    expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
+    expect((await notSaved()).getByText(/^Herbicide .*· 9 gal · /)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to jobs' }));
+    expect(screen.queryByText('Not saved: what you typed')).toBeNull();
+  });
+
+  it('a newer draft than the one that got no reply is not lost when the tank turns out to have changed (Sol r5 MED 4)', async () => {
+    await loseReply('9');
+    api.correctLoad.mockRejectedValueOnce(STALE);
+    api.loadFieldLoad.mockResolvedValue(correctedBy('u1', 'Really 12', [{ ...nine, amount: 12 }]));
+    await submit('8');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', `It is not known whether your earlier correction was saved. ${BESIDE}`));
+    expect((await notSaved()).getByText(/^Herbicide .*· 8 gal · /)).toBeVisible();
+    expect((await notSaved()).getByText('Reason: Really 8')).toBeVisible();
+  });
+
+  it('when the earlier correction did save, a newer draft is still shown as not saved', async () => {
+    await loseReply('9');
+    api.correctLoad.mockRejectedValueOnce(refusal('IDEMPOTENCY_INTENT_MISMATCH'));
+    api.loadFieldLoad.mockResolvedValue(correctedBy('u1', 'Really 9', [nine]));
+    await submit('8');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', `Your earlier correction of this tank was saved, so this one was not. ${BESIDE}`));
+    expect(await screen.findByText(/^9 gal · Main Warehouse/)).toBeVisible();
+    expect((await notSaved()).getByText(/^Herbicide .*· 8 gal · /)).toBeVisible();
+  });
+
+  it('a changed tank that cannot be read can only be left; leaving reads it and keeps what was typed (Sol r5 MED 3)', async () => {
+    await loseReply('9', STALE, /This load has changed/);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeDisabled();
+    api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/Could not check/)));
     expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('9');
+    api.loadFieldLoad.mockResolvedValue(correctedBy('u2', 'Other', [{ ...nine, amount: 12 }]));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel correction' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
+    expect((await notSaved()).getByText(/^Herbicide .*· 9 gal · /)).toBeVisible();
+  });
+
+  it('a supplier renamed meanwhile does not hide that the earlier correction was saved (Sol r5 MED 5)', async () => {
+    const bought = { source_vendor_id: 'v-1', source_label: 'Vendor A' };
+    toast.mockClear();
+    api.correctLoad.mockReset();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    const before = saved('r-1', [{ ...input, ...bought }]);
+    api.loadFieldLoad.mockReset().mockResolvedValue(before);
+    api.correctLoad.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(STALE);
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    await submit('9');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(UNCERTAIN)));
+    const now = correctedBy('u1', 'Really 9', [{ ...nine, ...bought, source_label: 'Vendor A Inc' }]) as { revisions: { inputs: object[] }[] };
+    now.revisions[0].inputs = [{ ...input, ...bought }];
+    api.loadFieldLoad.mockResolvedValue(now);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save correction' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/^Your earlier correction of this tank was saved, so this try was not needed/)));
+    expect(screen.queryByText('Not saved: what you typed')).toBeNull();
   });
 
   it('a stale retry that cannot be settled says so, and shows the tank as it is now', async () => {
@@ -471,7 +558,7 @@ describe('MixerTablet correction save', () => {
   });
 
   // Luna, 2026-12-25: another window of the same login saved the same amounts for another line, supplier or rate.
-  it.each([['line', { originating_job_chemical_id: 'line-other' }], ['supplier', { customer_supplied: true, source_label: '(customer)' }], ['rate', { rate_per_acre: 7 }]])(
+  it.each([['line', { originating_job_chemical_id: 'line-other' }], ['supplier', { source_vendor_id: 'v-2' }], ['owner', { customer_supplied: true }], ['rate', { rate_per_acre: 7 }]])(
     'a stale retry does not take a correction that differs only in its %s for this one', async (_name, other) => {
       await retryStale(correctedBy('u1', 'Really 9', [{ ...nine, ...other }]));
       await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^It is not known whether your earlier correction was saved/)));

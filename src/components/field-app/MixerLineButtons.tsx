@@ -23,10 +23,10 @@ interface MixerLineButtonsProps {
 export default function MixerLineButtons({ id, heading, rows, products, unlisted, warehouses, jobLabel, disabled, onAdd, onTank }: MixerLineButtonsProps) {
   if (rows.length === 0) return null;
   const name = (productId: string | null) => [...products, ...unlisted].find((c) => c.id === productId)?.name;
-  const short = (row: DraftInput) => [productLabel(row.product_id, row.product_name, products), row.job_id ? jobLabel(row.job_id) : 'Not on the plan',
+  const short = (row: DraftInput) => [row.product_id ? productLabel(row.product_id, row.product_name, products) : 'No product picked', row.job_id ? jobLabel(row.job_id) : 'Not on the plan',
     row.substitute_for && `Substitute for ${name(row.planned_product_id) ?? 'a planned product'}`,
     row.source_label && `Source: ${row.source_label}`].filter(Boolean).join(' · ');
-  const full = (row: DraftInput) => [short(row), row.amount && `${row.amount} ${row.unit}`, placeLabel(row, warehouses),
+  const full = (row: DraftInput) => [short(row), (row.amount || !row.product_id) && `${row.amount} ${row.unit}`.trim(), placeLabel(row, warehouses),
     row.rate_per_acre != null && `${row.rate_per_acre} ${row.rate_unit ?? ''}`].filter(Boolean).join(' · ');
   const label = (row: DraftInput) => {
     // One that was typed in here and taken off shows its amount: that is what a tap brings back.

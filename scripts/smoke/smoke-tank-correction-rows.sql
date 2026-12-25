@@ -27,7 +27,7 @@ DECLARE
   v_fails text := '';
 BEGIN
   IF (SELECT count(*) FROM pg_proc p JOIN (VALUES
-        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '8a64706e07de2603cd1b8d150979a764'),
+        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '58bc451313caa78c565003e83d277b90'),
         ('public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')) AS pin(sig, body_md5)
       ON p.oid = to_regprocedure(pin.sig) AND md5(replace(p.prosrc, chr(13), '')) = pin.body_md5) <> 2 THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503110000_tank_correction_keeps_saved_rows is not applied, or one of its functions changed since';
@@ -57,11 +57,15 @@ BEGIN
     -- Row by row, both ways: what is shown against what is saved. A row left out, shown twice or under another's id is a difference.
     WITH shown AS (
       SELECT r ->> 'revision_id' AS revision, i ->> 'input_id' AS id, i ->> 'product_id' AS product, i ->> 'unit' AS unit, i ->> 'warehouse_id' AS warehouse,
-             i ->> 'originating_job_chemical_id' AS line, i ->> 'substitute_for' AS substitute, trim_scale((i ->> 'amount')::numeric) AS amount
+             i ->> 'originating_job_chemical_id' AS line, i ->> 'substitute_for' AS substitute, trim_scale((i ->> 'amount')::numeric) AS amount,
+             i ->> 'source_vendor_id' AS supplier, i ->> 'source_label' AS supplier_name, i ->> 'customer_supplied' AS customers_own,
+             trim_scale((i ->> 'rate_per_acre')::numeric) AS rate, i ->> 'rate_unit' AS rate_unit
         FROM jsonb_array_elements(v_read -> 'revisions') r, jsonb_array_elements(r -> 'inputs') i
     ), kept AS (
       SELECT f.revision_id::text, f.id::text, f.product_id::text, f.input_unit, f.warehouse_id::text,
-             f.originating_job_chemical_id::text, f.substitute_for::text, trim_scale(f.input_amount)
+             f.originating_job_chemical_id::text, f.substitute_for::text, trim_scale(f.input_amount),
+             f.source_vendor_id::text, CASE WHEN f.source_customer_supplied THEN '(customer)' ELSE f.source_vendor_name END,
+             f.source_customer_supplied::text, trim_scale(f.rate_per_acre), f.rate_unit
         FROM public.field_load_inputs f JOIN public.field_load_revisions r ON r.id = f.revision_id WHERE r.load_id = v_tank
     )
     SELECT (SELECT count(*) FROM (TABLE shown EXCEPT ALL TABLE kept) x) + (SELECT count(*) FROM (TABLE kept EXCEPT ALL TABLE shown) y) INTO v_differ;

@@ -20,7 +20,11 @@ interface MixerLoadViewProps {
   onBack: () => void;
   /** Calls `open` once the tank shown is good to correct. */
   onStartCorrection: (open: () => void) => void;
-  onCorrect: (reason: string, inputs: LoadInputRequest[]) => void;
+  onCorrect: (reason: string, inputs: LoadInputRequest[], typed: string[]) => void;
+  /** This tank has changed since it was read, and could not be read again to show it. */
+  outOfDate?: boolean;
+  /** A correction of this tank that was refused: its reason, and its rows in words. */
+  notSaved?: { reason: string; typed: string[] } | null;
   /** Calls `close` when it is safe to drop the typed correction. */
   onCancelCorrection: (close: () => void) => void;
   onLeftover: (disposition: LeftoverDisposition, gallons: number) => void;
@@ -72,7 +76,7 @@ function LeftoverEntry({ again, saving, onLeftover }: { again: boolean; saving: 
 }
 
 /** One confirmed load: what is in it, its flags, and the two changes a mixer may make (correct, leftover). */
-export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onStartCorrection, onCorrect, onCancelCorrection, onLeftover }: MixerLoadViewProps) {
+export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onStartCorrection, onCorrect, outOfDate, notSaved, onCancelCorrection, onLeftover }: MixerLoadViewProps) {
   const inputs = currentInputs(load);
   const [correcting, setCorrecting] = useState(false);
 
@@ -116,13 +120,22 @@ export default function MixerLoadView({ load, products, warehouses, saving, left
         </div>
       </SectionCard>
 
+      {notSaved && (
+        <section aria-labelledby="not-saved-heading" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-900">
+          <h2 id="not-saved-heading" className="font-heading text-xl font-bold">Not saved: what you typed</h2>
+          <p>The tank above is as it is saved now. If something is still wrong, tap Correct load and enter it again.</p>
+          <ul className="list-disc space-y-1 pl-5">{notSaved.typed.map((row, index) => <li key={index}>{row}</li>)}</ul>
+          <p>Reason: {notSaved.reason}</p>
+        </section>
+      )}
+
       {/* Hidden, not removed, while correcting: a cancelled correction keeps what was typed here. */}
       {(!load.leftover_disposition || leftoverMayBeOld) && (
         <div hidden={correcting}><LeftoverEntry again={leftoverMayBeOld} saving={saving} onLeftover={onLeftover} /></div>
       )}
 
       {correcting ? (
-        <MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={saving} onCancel={() => onCancelCorrection(() => setCorrecting(false))} onCorrect={onCorrect} />
+        <MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={saving} outOfDate={outOfDate} onCancel={() => onCancelCorrection(() => setCorrecting(false))} onCorrect={onCorrect} />
       ) : (
         <div className="flex flex-wrap gap-3">
           <Button variant="secondary" size="lg" onClick={onBack} disabled={saving}>{backLabel}</Button>

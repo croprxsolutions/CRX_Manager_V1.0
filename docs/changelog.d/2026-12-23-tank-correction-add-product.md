@@ -3,7 +3,7 @@
 New migration `20270503110000_tank_correction_keeps_saved_rows.sql` (not applied anywhere live). It goes first, then the screen. Field loading is still switched off.
 
 - **Already on the tank? It asks.** "Already on this tank: 7 gal. Add more, or fix that row?" The mixer can add more or go to that row (Mason, 2026-12-25). It covers every way of adding a product in a correction, and never blocks.
-- **Each saved row keeps its planned line, supplier and warehouse** when a tank is corrected, even if the warehouse has closed. A second row of the same product is filed as itself. Before, the database matched rows by product, so one row could take another's supplier, or the correction was refused.
+- **Each saved row keeps its planned line, supplier and warehouse** when a tank is corrected, even if the warehouse has closed or either was renamed. Before, correcting any row of a tank after a warehouse was renamed moved stock from the old name to the new one. A second row of the same product is filed as itself. Before, the database matched rows by product, so one row could take another's supplier, or the correction was refused.
 
 - The correction form has a button for each planned product that no row stands for. Its row keeps its job line, so a customer's own product takes no CRX stock.
 - "Add a product that was not planned" adds CRX stock nobody planned.
@@ -20,7 +20,10 @@ New migration `20270503110000_tank_correction_keeps_saved_rows.sql` (not applied
 - A saved row given another product counts as a new row: more than 0, and an open warehouse. Setting it back to the planned product brings back its line, supplier and warehouse, on a closed job too.
 - A tablet opened before the update, or one showing an older answer, is told to reload when its rows cannot be matched for certain. Nothing is saved half-matched.
 - The "Already on this tank" question says what becomes of the row being changed if the mixer goes to the other row: an added one comes off and can be put back, a saved one stays or goes back to how it was saved. Nothing the mixer was changing is saved unseen.
-- An added row taken off can be put back as it was typed. When a substitute is taken off, its planned product has its button again.
+- When a correction is refused because the tank had changed, the tablet shows the tank as it is now, with what was typed beside it as "Not saved". Before, the old contents stayed on the screen.
+- Two rows of one product for one job show the rate each was planned at.
+- A closed job whose plan has nothing on it takes a product that was not planned.
+- An added row taken off can be put back as it was typed, also when no product was picked yet. When a substitute is taken off, its planned product has its button again.
 - The next tank starts without a unit when the last one held a product on two rows in different units.
 - The product, warehouse and remove controls in a tank row are at least 44px tall at every width.
 

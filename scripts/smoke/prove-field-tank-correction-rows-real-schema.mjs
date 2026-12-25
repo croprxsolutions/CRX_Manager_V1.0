@@ -222,6 +222,29 @@ const CASES_BEFORE_AFTER = {
     psql(`UPDATE public.warehouses SET is_active=true WHERE id='${BARN}';`);
     return `${first} | then ${second} | Barn stock ${drawn(r, '[TCR] Barn')}`;
   }, 'FIELD_LOAD_WAREHOUSE_INVALID | then FIELD_LOAD_WAREHOUSE_INVALID | Barn stock 2', '2 crx no line Barn; 6 crx line Main | then 3 crx no line Barn; 6 crx line Main | Barn stock 3'],
+  B11: ['a row\'s warehouse was renamed since: another row\'s amount is corrected, so nothing is drawn or put back for that row; then its own, and it draws where it drew before', () => {
+    const [p, r] = [mkProduct(), mkProduct()]; const l = planned(p); const j = mkJob([l]);
+    names = { [l.id]: 'line' };
+    const load = mix([j], [row(p, 5, onLine(j, l)), row(r, 2, { warehouse_id: BARN })]);
+    psql(`UPDATE public.warehouses SET name='[TCR] New Barn' WHERE id='${BARN}';`);
+    const now = sentBack(load);
+    const first = `${fix(load, change(now, indexOf(now, (x) => x.amount === 5), { amount: 6 }))}, ${ledger(load)}`;
+    const next = sentBack(load);
+    const second = fix(load, change(next, indexOf(next, (x) => x.amount === 2), { amount: 3 }));
+    psql(`UPDATE public.warehouses SET name='[TCR] Barn' WHERE id='${BARN}';`);
+    return `${first} | then ${second} | Barn stock ${drawn(r, '[TCR] Barn')}`;
+  }, '2 crx no line New Barn; 6 crx line Main, 5 rows, net 8 | then 3 crx no line New Barn; 6 crx line Main | Barn stock 0',
+  '2 crx no line Barn; 6 crx line Main, 3 rows, net 8 | then 3 crx no line Barn; 6 crx line Main | Barn stock 3'],
+  B12: ['a row\'s warehouse was renamed and closed since: another row\'s amount is corrected', () => {
+    const [p, r] = [mkProduct(), mkProduct()]; const l = planned(p); const j = mkJob([l]);
+    names = { [l.id]: 'line' };
+    const load = mix([j], [row(p, 5, onLine(j, l)), row(r, 7, { warehouse_id: BARN })]);
+    psql(`UPDATE public.warehouses SET name='[TCR] New Barn', is_active=false WHERE id='${BARN}';`);
+    const now = sentBack(load);
+    const answer = fix(load, change(now, indexOf(now, (x) => x.amount === 5), { amount: 6 }));
+    psql(`UPDATE public.warehouses SET name='[TCR] Barn', is_active=true WHERE id='${BARN}';`);
+    return `${answer}, ${ledger(load)} | Barn stock ${drawn(r, '[TCR] Barn')}`;
+  }, 'FIELD_LOAD_WAREHOUSE_INVALID, 2 rows, net 12 | Barn stock 7', '6 crx line Main; 7 crx no line Barn, 3 rows, net 13 | Barn stock 7'],
   B8: ['a saved unplanned row is changed to the grower\'s product, which is on the tank', () => {
     const [p, r] = [mkProduct(), mkProduct()]; const own = planned(p, 'customer'); const j = mkJob([own]);
     names = { [own.id]: 'own-line' };
@@ -251,10 +274,12 @@ const RELOAD = 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS';
 /**
  * What an older tablet, which sends no saved_input_id, gets after the migration. Where each row clearly continues its own saved
  * row it is as before. Where one could take another's line or supplier (B1, B2, B5, B8 did before) it is refused, and no stock moves.
+ * A renamed warehouse moves no stock for it either (B11).
  */
 const FROM_OLDER_TABLET = {
   B1: `${RELOAD} | CRX stock 5 Main, 0 Shed`, B2: `${RELOAD} | CRX stock 0`, B3: `${RELOAD} | CRX stock 7`, B4: 'before',
   B5: `${RELOAD} | CRX stock 0 Main, 7 Shed`, B6: `${RELOAD} | CRX stock 7`, B7: 'before', B8: `${RELOAD} | CRX stock 0 new, 7 old`, B9: 'before', B10: 'before',
+  B11: 'after', B12: 'before',
 };
 function asOlderTablet(run) {
   olderTablet = true;
@@ -334,6 +359,15 @@ function claims() {
   return `${answer}, rate ${val(`SELECT trim_scale(i.rate_per_acre)||' '||i.rate_unit FROM public.field_load_inputs i WHERE i.revision_id='${revision(load)}';`)} | CRX stock ${drawn(p)}`;
 }
 
+/** Nor is it checked: a caller holding old or broken details of the row still names it by its id alone. */
+function staleDetails() {
+  const p = mkProduct(); const [crx, own] = [planned(p), planned(p, 'customer', 0.5)]; const j = mkJob([crx, own]);
+  names = { [crx.id]: 'crx-line', [own.id]: 'own-line' };
+  const load = mix([j], [row(p, 5, onLine(j, crx))]);
+  return [{ job_chemical_id: own.id, substitute_for: crx.id }, { job_id: nid() }, { job_id: 'gone' }, { rate_per_acre: 'x' }, { rate_per_acre: -1 }]
+    .map((stale, i) => fix(load, change(sentBack(load), 0, { amount: 6 + i, ...stale }))).join(', ');
+}
+
 /** Two rows that read the same, on through the job: the next tank's carried mix, the pass, the close and the filed record. */
 function throughTheJob() {
   const p = mkProduct(); const [l, m] = [planned(p, 'crx', 1), planned(p, 'crx', 1)]; const [j, k] = [mkJob([l]), mkJob([m])];
@@ -383,6 +417,9 @@ const undo = () => {
 /** The smoke against a wrong copy of the function that shows a tank, both rolled back: it must say so, whatever the mistake. */
 const WRONG = {
   'a row left out': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM (SELECT * FROM public.field_load_inputs x WHERE x.revision_id = r.id ORDER BY x.id OFFSET 1) i'],
+  'the other rows\' rate': ["'rate_per_acre', i.rate_per_acre", "'rate_per_acre', (SELECT o.rate_per_acre FROM public.field_load_inputs o WHERE o.revision_id = r.id AND o.id <> i.id LIMIT 1)"],
+  'the other rows\' supplier': ["'source_vendor_id', i.source_vendor_id", "'source_vendor_id', (SELECT o.source_vendor_id FROM public.field_load_inputs o WHERE o.revision_id = r.id AND o.id <> i.id LIMIT 1)"],
+  'no supplier name': ["ELSE i.source_vendor_name END", "ELSE NULL END"],
   'each row twice': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM public.field_load_inputs i CROSS JOIN generate_series(1, 2) WHERE i.revision_id = r.id'],
   "one row's id on every row": ["'input_id', i.id", "'input_id', (SELECT max(o.id::text) FROM public.field_load_inputs o WHERE o.revision_id = r.id)"],
 };
@@ -414,7 +451,7 @@ function proveUndo(stateBefore, stateAfter) {
   const singleTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 2), row(twin, 3, { warehouse_id: SHED })]);
   const apartTank = mix([j], [row(base, 7, onLine(j, l))]);
   assert.equal(fix(apartTank, [...sentBack(apartTank), added(base, 3, { ...onLine(j, l), warehouse_id: SHED })]), '3 crx line Shed; 7 crx line Main', 'a tank with one planned line from two warehouses');
-  // One tank for each way the earlier body cannot tell two rows of a product apart, and three it can.
+  // One tank for each way the earlier body cannot tell two rows of a product apart, and two it can.
   const more = (line, rows, extra) => {
     const at = mkJob([line]);
     const load = mix([at], rows(at));
@@ -422,19 +459,25 @@ function proveUndo(stateBefore, stateAfter) {
     assert.match(answer, /^\d/, answer);
     return load;
   };
-  const [a, b, c, d] = Array.from({ length: 4 }, () => mkProduct());
+  const [a, b, c, d, e, f] = Array.from({ length: 6 }, () => mkProduct());
+  const moved = mkProduct();
+  const barnCalled = (name) => psql(`UPDATE public.warehouses SET name='[TCR] ${name}' WHERE id='${BARN}';`);
   const [noRate, rated, own, other] = [planned(a, 'customer', null), planned(b), planned(c), planned(mkProduct())];
   const onIt = (line, amount) => (at) => [row(line.product, amount, onLine(at, line))];
   undoTanks = Object.fromEntries(Object.entries({
     twins: [twinTank, twin], 'two warehouses': [apartTank, base], single: [singleTank, twin],
     'no rate': [more(noRate, onIt(noRate, 6), () => added(a, 2)), a],
     'two rates': [more(other, () => [row(d, 6)], () => added(d, 2, { rate_per_acre: 0.5, rate_unit: 'gal/ac' })), d],
+    'two units': [more(planned(mkProduct()), () => [row(e, 6)], () => added(e, 4, { unit: 'qt' })), e],
+    renamed: [more(planned(mkProduct()), () => [row(moved, 6, { warehouse_id: BARN })], () => { barnCalled('New Barn'); return added(moved, 2, { warehouse_id: BARN }); }), moved],
+    uncounted: [more(planned(mkProduct()), () => [row(f, 6, { unit: 'jug' })], () => added(f, 1, { unit: 'jug' })), f],
     'own substitute': [more(own, onIt(own, 6), (at) => added(c, 2, { job_id: at.job, substitute_for: own.id })), c],
     'planned and not': [more(rated, onIt(rated, 6), () => added(b, 2)), b],
   }).map(([name, [load, product]]) => [name, { load, product: val(`SELECT product_name FROM public.products WHERE id='${product}';`) }]));
+  barnCalled('Barn');
   const data = dataState();
   const answer = undo();
-  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone; may be one row: twins (Main), two rates (Main); never one row: no rate (Main), own substitute (Main), two warehouses (Shed and Main), as before, data same',
+  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone; may be one row: twins (Main), two rates (Main); never one row: no rate (Main), own substitute (Main), renamed (Barn and New Barn), two units (Main), two warehouses (Shed and Main), uncounted (Main), as before, data same',
     `${answer}, ${functionState() === stateBefore ? 'as before' : 'NOT AS BEFORE'}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
   check('U2b', 'the smoke then says the migration is not applied', 'SMOKE_PREREQ', smoke().slice(0, 12));
   check('U3', 'a second undo is refused', '20270503110000 is not in the ledger, so it is not applied here or what came later is unknown', undo());
@@ -442,7 +485,7 @@ function proveUndo(stateBefore, stateAfter) {
   check('U4', 'the older matching is back', before, run());
   // The warnings are right when the earlier body refuses exactly the tanks they name, sent back as they are.
   const refusedNow = asOlderTablet(() => Object.entries(undoTanks).filter(([, { load }]) => !/^\d/.test(fix(load, sentBack(load)))).map(([name]) => name).sort().join(', '));
-  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'no rate, own substitute, twins, two rates, two warehouses', refusedNow);
+  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'no rate, own substitute, renamed, twins, two rates, two units, two warehouses, uncounted', refusedNow);
   names = { [l.id]: 'line' };
   const whole = () => `${[twinTank, apartTank].map(filed).join(' / ')}, Shed ${drawn(base, '[TCR] Shed')}`;
   const kept = whole();
@@ -493,8 +536,8 @@ function prove() {
   const stateAfter = functionState();
   say('--- AFTER the migration ---');
   for (const [key, [name, run, , after]] of Object.entries(CASES_BEFORE_AFTER)) check(`${key}b`, name, after, run());
-  for (const [key, [name, run, before]] of Object.entries(CASES_BEFORE_AFTER)) {
-    const expected = FROM_OLDER_TABLET[key] === 'before' ? before : FROM_OLDER_TABLET[key];
+  for (const [key, [name, run, before, after]] of Object.entries(CASES_BEFORE_AFTER)) {
+    const expected = { before, after }[FROM_OLDER_TABLET[key]] ?? FROM_OLDER_TABLET[key];
     check(`${key}o`, `from an older tablet: ${name}`, expected, asOlderTablet(run));
   }
   check('C1', 'an older tablet on a tank with two rows that read the same is told to reload, whichever row it changes, and nothing moves', OLDER_ON_TWINS, olderOnTwins());
@@ -508,6 +551,8 @@ function prove() {
     "a new row on another tank's job line": 'FIELD_LOAD_JOB_LINE_INVALID' };
   Object.entries(refused).forEach(([what, answer], i) => check(`D${i + 1}`, `refused, tank and stock unchanged: ${what}`, EXPECTED[what] ?? ROW, answer));
   check('E1', 'what is sent beside the id cannot move a saved row to another line, supplier or rate', '6 crx crx-line Main, rate 0.25 gal/ac | CRX stock 6', claims());
+  check('E7', 'nor is it checked: two different lines, another job, no job id at all or a rate that is none refuse nothing',
+    [6, 7, 8, 9, 10].map((n) => `${n} crx crx-line Main`).join(', '), staleDetails());
   check('E2', 'two rows of one planned line count once each all the way: 7 and 3 gal of 200, half carried on, half sprayed',
     '3 crx line Main; 7 crx line Main | saved once, another request with that key: IDEMPOTENCY_INTENT_MISMATCH | CRX stock 11 for both tanks | carried on 5 | usage lines 1 | filed 1 line, 5', throughTheJob());
   check('E3', 'no login can call either function', '0', val(`SELECT count(*) FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) who
@@ -515,8 +560,9 @@ function prove() {
   const data = dataState();
   check('E4', 'the rolled-back smoke passes and writes nothing', 'SMOKE_PASS_ROLLBACK tank correction rows: S1 ok, S2 ok, S3 ok, data same', `${smoke()}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
   const [one, two] = [mkProduct(), mkProduct()];
-  mix([mkJob([planned(one)])], [row(one, 5), row(two, 2)]);
-  check('E5', 'the smoke catches a tank shown wrong: a row left out, rows twice, or one id on every row', 'caught, caught, caught', Object.values(WRONG).map(smokeOnWrong).join(', '));
+  const [mine, theirs] = [planned(one, VENDOR_A), planned(two, VENDOR_B, 0.5)]; const bought = mkJob([mine, theirs]);
+  mix([bought], [row(one, 5, onLine(bought, mine)), row(two, 2, onLine(bought, theirs))]);
+  check('E5', 'the smoke catches a tank shown wrong: a row left out, rows twice, one id on every row, another row\'s rate or supplier, or no supplier name', Array(6).fill('caught').join(', '), Object.values(WRONG).map(smokeOnWrong).join(', '));
   check('E6', 'and it left the function as it was', 'as after the migration', functionState() === stateAfter ? 'as after the migration' : 'CHANGED');
   proveUndo(stateBefore, stateAfter);
   const last = applyOthers('TANK_ROWS_AFTER');

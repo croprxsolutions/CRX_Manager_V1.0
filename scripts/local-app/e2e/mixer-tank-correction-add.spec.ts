@@ -195,15 +195,22 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await correct(page, loadA, 'Shed foam was 2');
   const typed = row(page, 'Foam').getByLabel('Tank amount');
   await typed.fill('2');
-  // 4. The office changed this tank meanwhile: the correction is refused and nothing typed is lost.
+  // 4. The office changed this tank meanwhile: the correction is refused, the tank is shown as it is now, and what was typed stays beside it.
   asOffice(`SELECT public.correct_field_load('${loadA}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${loadA}'), 'Office', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
       'product_id', x->'product_id', 'amount', x->'amount', 'unit', x->'unit', 'warehouse_id', x->'warehouse_id', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
       'rate_per_acre', x->'rate_per_acre', 'rate_unit', x->'rate_unit'))) FROM jsonb_array_elements(public.get_field_load('${loadA}')->'revisions'->-1->'inputs') x), 'office-${tag}') \\g /dev/null`);
   await saveCorrection(page);
   await expect(page.getByText('This load has changed since you opened it')).toBeVisible({ timeout: 20_000 });
-  await expect(typed).toHaveValue('2');
+  const notSaved = page.getByRole('region', { name: 'Not saved: what you typed' });
+  await expect(notSaved.getByText(`Foam ${tag} · 2 gal · Not on the plan · CRX stock · Shed ${tag}`)).toBeVisible();
+  await expect(notSaved.getByText('Reason: Shed foam was 2')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save correction' })).toHaveCount(0);
+  await expect(page.getByText(`3 gal · Shed ${tag}`)).toBeVisible();
+  await shot(page, info, '07b-not-saved-beside-the-tank');
   expect(onHand('foam', `Shed ${tag}`)).toBe('97.000');
-  await correct(page, loadA, 'Shed foam was 2');
+  await page.getByRole('button', { name: 'Correct load' }).click();
+  await expect(page.getByRole('button', { name: NOT_PLANNED })).toBeEnabled({ timeout: 20_000 });
+  await page.getByLabel('Reason for the correction').fill('Shed foam was 2');
   await typed.fill('2');
   await saveCorrection(page);
   await saved(page);

@@ -126,6 +126,10 @@ BEGIN
       RAISE EXCEPTION 'FIELD_LOAD_INPUT_AMOUNT_INVALID: a product put on in a correction needs an amount above zero';
     END IF;
 
+    -- The saved row decides its job, line, substitute and rate, so what the caller sent for them beside its id is not read.
+    IF v_keyed AND v_item->>'saved_input_id' IS NOT NULL THEN
+      v_item := v_item - ARRAY['job_id', 'job_chemical_id', 'substitute_for', 'rate_per_acre', 'rate_unit'];
+    END IF;
     v_substitute_for := NULLIF(v_item->>'substitute_for', '')::uuid;
     IF v_substitute_for IS NOT NULL AND NULLIF(v_item->>'job_chemical_id', '') IS NOT NULL
        AND NULLIF(v_item->>'job_chemical_id', '')::uuid IS DISTINCT FROM v_substitute_for THEN
@@ -165,7 +169,6 @@ BEGIN
         IF NOT FOUND THEN
           RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_ROW_INVALID: the saved row is not on this tank, or holds another product';
         END IF;
-        -- The saved row decides its job, line and substitute, whatever the caller sent beside its id.
         v_source_snapshot := true;
         v_line_id := v_previous_input.originating_job_chemical_id;
         v_substitute_for := v_previous_input.substitute_for;
@@ -357,8 +360,10 @@ BEGIN
     -- independently and never taken from caller-supplied source fields.
     IF NULLIF(v_item->>'warehouse_id', '') IS NOT NULL THEN
       v_warehouse_id := (v_item->>'warehouse_id')::uuid;
-      -- A row that continues a saved one may stay in the warehouse it was saved with after that warehouse closed.
-      SELECT w.name INTO v_stock_location FROM public.warehouses w WHERE w.id = v_warehouse_id
+      -- A row that continues a saved one may stay in the warehouse it was saved with after that warehouse closed. It keeps the
+      -- name saved with it too: stock is counted by name, so a rename alone would move it.
+      SELECT CASE WHEN v_source_snapshot AND w.id = v_previous_input.warehouse_id THEN COALESCE(v_previous_input.stock_location, w.name) ELSE w.name END
+        INTO v_stock_location FROM public.warehouses w WHERE w.id = v_warehouse_id
         AND (w.is_active OR (v_keyed AND v_source_snapshot AND w.id = v_previous_input.warehouse_id));
     ELSIF v_source_snapshot AND v_previous_input.warehouse_id IS NOT NULL THEN
       v_warehouse_id := v_previous_input.warehouse_id;
@@ -509,7 +514,7 @@ DECLARE v_names text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '8a64706e07de2603cd1b8d150979a764'),
+      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '58bc451313caa78c565003e83d277b90'),
       ('_field_load_public_json', 'public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

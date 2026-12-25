@@ -4,7 +4,7 @@ import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import SearchableSelect from '../ui/SearchableSelect';
 import MixerField from './MixerField';
-import { amountBoxId, changeProduct, placeLabel, productChoices, productLabel, unplannedInput, warehouseChoices, type DraftInput } from './mixerLoadDraft';
+import { amountBoxId, changeProduct, placeLabel, productChoices, productLabel, rateApart, unplannedInput, warehouseChoices, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerInputRowsProps {
@@ -40,12 +40,15 @@ export default function MixerInputRows({ rows, onChange, products, unlisted = []
       <ul className="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
         {rows.map((row, index) => {
           const flagged = row.substitute_for != null || (row.job_chemical_id == null && row.job_id == null);
+          // The plan line below a row says its rate already.
+          const rate = row.plan_hint ? null : rateApart(row, rows);
           return (
             <li key={row.key} className={`space-y-3 p-4 ${flagged ? 'border-l-4 border-amber-500 bg-amber-50' : ''}`}>
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
                 <span>
                   {row.job_id ? jobLabel(row.job_id) : 'Not on the plan'}
                   {row.source_label ? ` · Source: ${row.source_label}` : ' · CRX stock'}
+                  {rate && ` · ${rate}`}
                 </span>
                 {flagged && (
                   <span className="text-amber-800">

@@ -133,8 +133,9 @@ export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?:
     });
 }
 
-const sameSource = (a: MixInput, b: MixInput) => a.product_id === b.product_id && a.customer_supplied === b.customer_supplied && a.source_label === b.source_label
-  && a.warehouse === b.warehouse && a.originating_job_id === b.originating_job_id && a.originating_job_chemical_id === b.originating_job_chemical_id
+/** By ids, as the database compares two rows: a supplier or warehouse may have been renamed between them. */
+const sameSource = (a: MixInput, b: MixInput) => a.product_id === b.product_id && a.customer_supplied === b.customer_supplied
+  && (a.source_vendor_id ?? null) === (b.source_vendor_id ?? null) && (a.warehouse_id ?? a.warehouse) === (b.warehouse_id ?? b.warehouse) && a.originating_job_id === b.originating_job_id && a.originating_job_chemical_id === b.originating_job_chemical_id
   && a.substitute_for === b.substitute_for;
 
 /** The current revision's inputs of a load (the contents the next correction starts from). */
@@ -314,6 +315,17 @@ export const placeLabel = (row: DraftInput, warehouses: Choice[]): string | null
 /** A row's amount for reading. */
 export const amountOf = (row: DraftInput) => (row.amount.trim() ? `${row.amount.trim()} ${row.unit}`.trim() : 'no amount entered yet');
 
+/** The rate a row was planned at, when another row is the same product for the same job from the same source. */
+export const rateApart = (row: DraftInput, rows: DraftInput[]): string | null => (row.rate_per_acre != null && row.product_id !== ''
+  && rows.some((other) => other.key !== row.key && other.product_id === row.product_id && other.job_id === row.job_id && other.source_label === row.source_label)
+  ? `${row.rate_per_acre} ${row.rate_unit ?? ''}`.trim() : null);
+
+/** One row of these for reading: how much, for which job, whose and from where. */
+export const rowDetails = (row: DraftInput, rows: DraftInput[], warehouses: Choice[], jobLabel: (jobId: string | null) => string) => [
+  amountOf(row), row.job_id ? jobLabel(row.job_id) : 'Not on the plan', row.substitute_for && 'Substitute',
+  row.source_label ? `Source: ${row.source_label}` : 'CRX stock', placeLabel(row, warehouses), rateApart(row, rows),
+].filter(Boolean).join(' · ');
+
 /** The other rows that already have this row's product, by its id. One set to 0 was never in the tank. */
 export const sameProductRows = (row: DraftInput, rows: DraftInput[]) => rows.filter((other) => other.key !== row.key && row.product_id !== ''
   && other.product_id === row.product_id && !(other.amount.trim() !== '' && Number(other.amount) === 0));
@@ -373,8 +385,9 @@ export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
 
 /**
  * Whether a revision holds exactly what a correction asked for: product, amount, unit, warehouse, and whose it is. A row that
- * named a saved one has that one's job, line, substitute, supplier and rate; a row put on now has what was sent for it. The
- * line decides the supplier (a line given another one gets a new id), and a row without a line is CRX stock.
+ * named a saved one has that one's job, line, substitute, supplier and rate; a row put on now has what was sent for it, and
+ * without a planned line of its own it is CRX stock. The supplier of a planned line put on now is not in the request, so that
+ * is never called the same.
  */
 export function savedAsAsked(asked: LoadInputRequest[], before: MixInput[], after: MixInput[]): boolean {
   const expected = asked.map((input) => {
@@ -383,20 +396,19 @@ export function savedAsAsked(asked: LoadInputRequest[], before: MixInput[], afte
       const kept = before.find((row) => row.input_id === input.saved_input_id);
       return kept ? rowText({ ...kept, ...now }) : null;
     }
-    const line = input.job_chemical_id && after.find((row) => row.originating_job_chemical_id === input.job_chemical_id && !row.substitute_for);
-    return rowText({
-      ...now, originating_job_id: input.job_id, originating_job_chemical_id: input.job_chemical_id ?? input.substitute_for, substitute_for: input.substitute_for,
-      rate_per_acre: input.rate_per_acre, rate_unit: input.rate_unit, customer_supplied: line ? line.customer_supplied : false, source_label: line ? line.source_label : null,
+    return input.job_chemical_id ? null : rowText({
+      ...now, originating_job_id: input.job_id, originating_job_chemical_id: input.substitute_for, substitute_for: input.substitute_for,
+      rate_per_acre: input.rate_per_acre, rate_unit: input.rate_unit, customer_supplied: false,
     });
   });
-  return expected.sort().join('\n') === after.map(rowText).sort().join('\n');
+  return !expected.includes(null) && expected.sort().join('\n') === after.map(rowText).sort().join('\n');
 }
 
 type Told<T> = { [K in keyof T]?: T[K] | null };
-/** All a saved row says that stock or billing counts, as one text to compare. */
+/** All a saved row says that stock or billing counts, as one text to compare. A supplier and a warehouse are their ids. */
 const rowText = (row: Told<MixInput>) => JSON.stringify([
   row.product_id, Number(row.amount), row.unit, row.warehouse_id, row.originating_job_id, row.originating_job_chemical_id, row.substitute_for,
-  row.rate_per_acre == null ? null : Number(row.rate_per_acre), row.rate_unit, row.customer_supplied, row.source_label,
+  row.rate_per_acre == null ? null : Number(row.rate_per_acre), row.rate_unit, row.customer_supplied, row.source_vendor_id,
 ].map((value) => value ?? null));
 
 export interface LeftoverChoice { disposition: LeftoverDisposition; gallons: number }

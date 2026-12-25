@@ -1,7 +1,7 @@
 import { FlaskConical } from 'lucide-react';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
-import { amountOf, placeLabel, type DraftInput } from './mixerLoadDraft';
+import { amountOf, rowDetails, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerAlreadyOnTankProps {
@@ -21,8 +21,7 @@ interface MixerAlreadyOnTankProps {
 /** The product is on the tank already: say how much, and let the mixer add more or fix that row. It never blocks (Mason, 2026-12-25). */
 export default function MixerAlreadyOnTank({ row, already, leaving, warehouses, jobLabel, onAddMore, onGoTo, onClose }: MixerAlreadyOnTankProps) {
   if (!row) return null;
-  const details = (other: DraftInput) => [amountOf(other), other.job_id ? jobLabel(other.job_id) : 'Not on the plan',
-    other.source_label ? `Source: ${other.source_label}` : 'CRX stock', placeLabel(other, warehouses)].filter(Boolean).join(' · ');
+  const details = (other: DraftInput) => rowDetails(other, already, warehouses, jobLabel);
   const one = already.length === 1;
   return (
     <Modal

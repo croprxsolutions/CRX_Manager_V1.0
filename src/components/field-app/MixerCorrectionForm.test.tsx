@@ -28,7 +28,7 @@ const tank = (inputs: MixInput[], jobs = [job(1)]) => ({
   revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs: inputs.map((input, i) => ({ input_id: `in-${i + 1}`, ...input })) }],
 }) as unknown as FieldLoad;
 
-const onCorrect = vi.fn<(reason: string, inputs: LoadInputRequest[]) => void>();
+const onCorrect = vi.fn<(reason: string, inputs: LoadInputRequest[], typed: string[]) => void>();
 const READING = 'Reading the plan, to add or change a product. Amounts can be corrected now.';
 async function open(plan: RecipeLine[] | Error, load = tank([saved()]), waiting = false, list = products) {
   if (plan instanceof Error) api.loadRecipe.mockRejectedValue(plan);
@@ -663,6 +663,79 @@ describe('MixerCorrectionForm: every state of a row', () => {
     }
     sentAsShown();
     expect(sent()).toEqual(both);
+  });
+});
+
+describe('MixerCorrectionForm: Sol round 5', () => {
+  beforeEach(() => { onCorrect.mockReset(); api.loadRecipe.mockReset(); api.loadClosedRecipe.mockReset(); });
+  const back = () => within(screen.getByRole('group', { name: 'Removed just now: tap to put it back' })).getAllByRole('button');
+
+  it('a closed job with nothing on its plan still takes a product nobody planned (MED 6)', async () => {
+    api.loadClosedRecipe.mockResolvedValue([]);
+    await open(new Error('JOB_NOT_MIXABLE: This job is not an open batch job.'));
+    pick(addUnplanned(), 'Dye');
+    type(rowAt(-1), 'Tank amount', '2');
+    type(rowAt(-1), 'Unit', 'qt');
+    save();
+    expect(sent()).toContainEqual(expect.objectContaining({ product_id: 'p-3', amount: 2, unit: 'qt', saved_input_id: null }));
+  });
+
+  it.each([['Tank amount', '5', 'No product picked · Not on the plan · 5 · Main Warehouse'], ['Unit', 'qt', 'No product picked · Not on the plan · qt · Main Warehouse']])(
+    'a removed row with only its %s typed can be put back as it was (MED 8)', async (label, value, says) => {
+      await open([line()]);
+      type(addUnplanned(), label, value);
+      fireEvent.click(rowAt(-1).getByRole('button', { name: 'Remove this product' }));
+      expect(back().map((b) => b.textContent)).toEqual([says]);
+      fireEvent.click(back()[0]);
+      expect(rowAt(-1).getByLabelText(label)).toHaveValue(value);
+      expect(screen.queryByRole('group', { name: /^Removed just now/ })).toBeNull();
+    });
+
+  it('a planned row whose unit was changed can be put back too, and an untouched empty row is just gone (MED 8)', async () => {
+    await open([line(), customerAdjuvant]);
+    fireEvent.click(screen.getByRole('button', { name: /^Adjuvant/ }));
+    type(rowAt(-1), 'Unit', 'qt');
+    fireEvent.click(rowAt(-1).getByRole('button', { name: 'Remove Adjuvant' }));
+    fireEvent.click(back()[0]);
+    expect(rowAt(-1).getByLabelText('Unit')).toHaveValue('qt');
+    addUnplanned();
+    fireEvent.click(rowAt(-1).getByRole('button', { name: 'Remove this product' }));
+    expect(screen.queryByRole('group', { name: /^Removed just now/ })).toBeNull();
+  });
+
+  it('two rows that differ only in their planned rate show it, on the rows and in the question (LOW 10)', async () => {
+    const [low, high] = [saved({ amount: 5, rate_per_acre: 0.25 }), saved({ amount: 5, rate_per_acre: 0.5, originating_job_chemical_id: 'line-1b' })];
+    await open([line(), line({ id: 'line-1b', rate_per_acre: 0.5 }), line({ id: 'line-1c', rate_per_acre: 1 })], tank([low, high]));
+    expect(rowAt(0).getByText(/· 0\.25 gal\/ac$/)).toBeVisible();
+    expect(rowAt(1).getByText(/· 0\.5 gal\/ac$/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /^Herbicide .*Already on this tank$/ }));
+    expect(question().getAllByRole('button', { name: /^Go to row/ }).map((b) => b.textContent)).toEqual([
+      'Go to: 5 gal · J-1 · Acme · CRX stock · Main Warehouse · 0.25 gal/ac', 'Go to: 5 gal · J-1 · Acme · CRX stock · Main Warehouse · 0.5 gal/ac',
+    ]);
+  });
+
+  it('a product on one row only does not show a rate', async () => {
+    await open([line()]);
+    expect(rowAt(0).queryByText(/gal\/ac/)).toBeNull();
+  });
+
+  it('says what was typed in words beside the request', async () => {
+    await open([line()]);
+    type(rowAt(0), 'Tank amount', '9');
+    save();
+    expect(onCorrect.mock.lastCall?.[2]).toEqual(['Herbicide · 9 gal · J-1 · Acme · CRX stock · Main Warehouse']);
+  });
+
+  it('a tank known to have changed cannot be saved from here, only left (MED 3)', async () => {
+    api.loadRecipe.mockResolvedValue([line()]);
+    const onCancel = vi.fn();
+    render(<MixerCorrectionForm load={tank([saved()])} products={products} warehouses={warehouses} saving={false} outOfDate onCancel={onCancel} onCorrect={onCorrect} />);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeDisabled();
+    expect(screen.getByLabelText('Tank amount')).toBeDisabled();
+    expect(screen.getByText(/^This tank has changed since you opened it, so this cannot be saved\./)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(onCancel).toHaveBeenCalledOnce();
+    await screen.findByRole('button', { name: NOT_PLANNED });
   });
 });
 

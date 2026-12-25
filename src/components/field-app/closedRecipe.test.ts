@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ rows: [] as object[], rpc: vi.fn() }));
+const db = vi.hoisted(() => ({ rows: [] as object[], job: null as object | null, jobError: null as object | null, rpc: vi.fn() }));
 vi.mock('../../lib/db', () => {
   // Like the server: at most two rows an answer, with the count of them all.
   let first = 0;
@@ -8,7 +8,8 @@ vi.mock('../../lib/db', () => {
     select: () => query, eq: () => query, order: () => query, range: (from: number) => { first = from; return query; },
     then: (done: (v: object) => void) => done({ data: db.rows.slice(first, first + 2), error: null, count: db.rows.length }),
   };
-  return { supabase: {}, supabaseUntyped: { from: () => query, rpc: db.rpc }, assertRpcResult: <T,>(data: T) => data };
+  const job = { select: () => job, eq: () => job, maybeSingle: async () => ({ data: db.job, error: db.jobError }) };
+  return { supabase: { from: () => job }, supabaseUntyped: { from: () => query, rpc: db.rpc }, assertRpcResult: <T,>(data: T) => data };
 });
 
 import { loadClosedRecipe } from './mixerTabletApi';
@@ -29,8 +30,18 @@ describe('loadClosedRecipe', () => {
   });
 
   it('a login that may not read the lines gets none back: that is no plan, not an empty one (Sol r2 MED 12)', async () => {
-    db.rows = [];
+    db.rows = []; db.job = null; db.jobError = null;
     await expect(loadClosedRecipe('j1')).rejects.toThrow(/No plan could be read/);
+  });
+
+  it('a job this login may read that has no lines is a plan with nothing on it (Sol r5 MED 6)', async () => {
+    db.rows = []; db.job = { id: 'j1' }; db.jobError = null;
+    await expect(loadClosedRecipe('j1')).resolves.toEqual([]);
+  });
+
+  it('no lines, and the job could not be read either: not an empty plan', async () => {
+    db.rows = []; db.job = null; db.jobError = { message: 'timeout' };
+    await expect(loadClosedRecipe('j1')).rejects.toMatchObject({ message: 'timeout' });
   });
 
   it('a supplier that cannot be named makes the plan unreadable: two such lines would look the same', async () => {

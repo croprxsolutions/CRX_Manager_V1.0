@@ -90,7 +90,15 @@ describe('draftFromInputs', () => {
     // The same unit, or the other row taken out of the mix, or from another warehouse: nothing to choose between.
     expect(units(input({ ...free, unit: 'Gal' }), input({ ...free, unit: 'gal ' }))).toEqual(['Gal']);
     expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz', amount: 0 }))).toEqual(['gal']);
-    expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz', warehouse: 'East Shed' }))).toEqual(['gal', 'fl oz']);
+    expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz', warehouse: 'East Shed', warehouse_id: 'w-east' }))).toEqual(['gal', 'fl oz']);
+  });
+
+  it('next tank: two rows are one product by the ids of supplier and warehouse, whatever their names (Sol r5 MED 7)', () => {
+    const next = { jobId: 'job-1', acres: 20, offPlan: true };
+    const listed = (first: Partial<MixInput>, second: Partial<MixInput>) => draftFromInputs([input(first), input(second)], warehouses, next).length;
+    expect(listed({ source_vendor_id: 'v-1', source_label: 'Old name' }, { source_vendor_id: 'v-1', source_label: 'New name' })).toBe(1);
+    expect(listed({ source_vendor_id: 'v-1', source_label: 'Coop' }, { source_vendor_id: 'v-2', source_label: 'Coop' })).toBe(2);
+    expect(listed({ warehouse: 'Old Shed' }, { warehouse: 'New Shed' })).toBe(1);
   });
 
   it('next tank: a warehouse that has closed since is picked again before the save, not refused by it', () => {
@@ -111,11 +119,16 @@ describe('draftFromInputs', () => {
     expect(savedAsAsked([first, second], [mine, ours], [after[0]])).toBe(false);
     // A row whose saved one is not on the tank it corrected cannot be told.
     expect(savedAsAsked([first, second], [ours], after)).toBe(false);
-    // Put on now: by its line, or as CRX stock.
+    // A supplier is its id: renamed it is the same one, and another with the same name is not (Sol r5 MED 5).
+    const bought = { ...ours, source_vendor_id: 'v-1', source_label: 'Vendor A' };
+    const request = toRequest(draftFromInputs([bought], warehouses));
+    expect(savedAsAsked(request, [bought], [{ ...bought, ...place, source_label: 'Vendor A Inc' }])).toBe(true);
+    expect(savedAsAsked(request, [bought], [{ ...bought, ...place, source_vendor_id: 'v-2' }])).toBe(false);
+    // Put on now as CRX stock can be told. A planned line put on now cannot: the request does not say who supplies it.
     const { saved_input_id: _id, ...added } = first.job_chemical_id ? first : second;
-    expect(savedAsAsked([{ ...added, saved_input_id: null }], [], [after[0]])).toBe(true);
+    expect(savedAsAsked([{ ...added, saved_input_id: null }], [], [after[0]])).toBe(false);
     expect(savedAsAsked([{ product_id: 'p-1', amount: ours.amount, unit: ours.unit, ...place, saved_input_id: null }], [], [after[1]])).toBe(true);
-    expect(savedAsAsked([{ product_id: 'p-1', amount: ours.amount, unit: ours.unit, ...place, saved_input_id: null }], [], [{ ...after[1], source_label: 'Vendor A' }])).toBe(false);
+    expect(savedAsAsked([{ product_id: 'p-1', amount: ours.amount, unit: ours.unit, ...place, saved_input_id: null }], [], [{ ...after[1], source_vendor_id: 'v-1', source_label: 'Vendor A' }])).toBe(false);
   });
 
   it('copies a load as it is for a correction, a substitute keeping its line as substitute_for', () => {

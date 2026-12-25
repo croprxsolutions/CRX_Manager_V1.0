@@ -375,6 +375,7 @@ for (const sql of [
   "INSERT INTO vendors (name) VALUES ('[E2E] V') ON CONFLICT DO NOTHING",
   "CREATE TEMP TABLE scratch (id int); INSERT INTO scratch VALUES (1); UPDATE scratch SET id = 2; DELETE FROM scratch;",
   "CREATE TEMP TABLE scratch (id int); INSERT INTO pg_temp.scratch VALUES (1);",
+  "UPDATE pg_temp_3.scratch SET id = 2",
   "DO $$ BEGIN CREATE TEMP TABLE scratch AS SELECT 1 AS id; INSERT INTO scratch VALUES (2); END $$;",
   "BEGIN; /* a */ DELETE FROM vendors WHERE id = 1; ALTER TABLE vendors ADD COLUMN x int; ROLLBACK;",
   "DO $$ BEGIN DROP TABLE public.vendors; RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'; END $$;",

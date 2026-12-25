@@ -57,7 +57,7 @@ export function liveTableName(target, tables = liveTables()) {
   const parts = target.match(/"[^"]*"|[^\s."]+/g).map((part) => part.replace(/"/g, "").toLowerCase());
   const table = parts.pop();
   const schema = parts.pop();
-  if (schema === "pg_temp") return null;
+  if (/^pg_temp(?:_\d+)?$/.test(schema ?? "")) return null;
   if (schema !== undefined && schema !== "public") return `${schema}.${table}`;
   if (!tables) return schema === undefined && !target.includes('"') && NOT_A_TARGET.has(table) ? null : table;
   return tables.has(table) ? table : null;

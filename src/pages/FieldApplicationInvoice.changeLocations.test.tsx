@@ -212,6 +212,8 @@ describe('FieldApplicationInvoice — Change Locations keeps the fields already 
     const dialog = await openInvoiceAndWindow();
     const creekRow = within(dialog).getByText('Creek').closest('tr')!;
     expect(within(creekRow).getByRole('checkbox')).toBeChecked();
+    expect(within(creekRow).getByText('(inactive)')).toBeInTheDocument();
+    expect(within(dialog).getAllByText('(inactive)')).toHaveLength(1);
     expect(within(dialog).queryByText('Old Place')).not.toBeInTheDocument();
   });
 

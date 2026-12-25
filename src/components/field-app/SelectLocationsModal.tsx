@@ -263,7 +263,10 @@ export default function SelectLocationsModal({
                           className="rounded"
                         />
                       </td>
-                      <td className="px-3 py-2 font-medium">{f.field_name}</td>
+                      <td className="px-3 py-2 font-medium">
+                        {f.field_name}
+                        {f.is_active === false && <span className="ml-1 text-xs text-gray-400">(inactive)</span>}
+                      </td>
                       <td className="px-3 py-2 text-gray-600">{f.crop_type || '\u2014'}</td>
                       <td className="px-3 py-2 text-gray-600 truncate max-w-[140px]" title={f.billing_customer_names}>
                         {f.billing_customer_names || f.customer_name}

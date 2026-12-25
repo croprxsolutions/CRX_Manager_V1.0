@@ -19,9 +19,9 @@ Read at commit 6841202170 (origin/Dev).
 3. A field that is unselected leaves the invoice. At least one field must stay selected, as before.
 4. Kept fields stay in their order; added fields follow in the window's order. A kept field keeps its map number. Added fields count on from the highest number among the kept ones, where a kept field without a number counts as its position in the list, which is the number Preview and Save send for it.
 5. Chemical quantities and shares are recalculated from the resulting acres, by the existing path.
-6. The window also lists a turned-off field when it is on the invoice as it stands on the screen, so it stays unless someone unchecks it. Other turned-off fields stay hidden.
+6. The window also lists a turned-off field when it is on the invoice as it stands on the screen, so it stays unless someone unchecks it, and marks it "(inactive)". Other turned-off fields stay hidden.
 
-Smallest change: one callback in the page and one filter in the window. No database, permission or saved-data change.
+Smallest change: one callback in the page, one filter and one label in the window. No database, permission or saved-data change.
 
 ## State and failure
 - **Unselect, confirm, then add the same field again:** it is a new field and starts at its billable acres. Unchecking and rechecking before confirming changes nothing.
@@ -32,7 +32,7 @@ Smallest change: one callback in the page and one filter in the window. No datab
 The real page with the real window, only the database faked (`src/pages/FieldApplicationInvoice.changeLocations.test.tsx`):
 - Two fields with typed acres (one typed just now, unsaved), planted acres and wind, then a third is added: the first two are sent to Save unchanged, the third gets its billable acres, chemical quantity equals rate times the true acres.
 - One of the two is unselected: it is gone, the other keeps its values and map number.
-- A turned-off field on the invoice is listed and kept; a turned-off field not on the invoice is not listed.
+- A turned-off field on the invoice is listed, marked inactive and kept; a turned-off field not on the invoice is not listed.
 - Each of those fails on the old code. A fourth case, which already passed, holds the numbering: a field added beside a saved one with no map number never shares its number.
 
 The real page against a real migrated local database (`scripts/local-app/e2e/change-locations-keeps-acres.spec.ts`): the same journey through Save and reload, checking the stored rows and the invoice total. It fails on the old code.

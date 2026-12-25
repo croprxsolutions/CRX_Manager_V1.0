@@ -4,7 +4,7 @@ Opening Change Locations on a field application invoice and confirming it rebuil
 
 - A field that stays selected now keeps its whole row: applied acres, planted acres, wind direction, crop and map number. Only a newly added field starts at its billable acres. An unselected field leaves the invoice.
 - Kept fields stay in order, and added fields follow with the next map numbers.
-- The window also lists a field that was turned off after it went on the invoice, so confirming no longer drops it. Other turned-off fields stay hidden.
+- The window also lists a field that was turned off after it went on the invoice, marked "(inactive)", so confirming no longer drops it. Other turned-off fields stay hidden.
 
 Screen only: no database change. Contract: `docs/plans/2026-12-25-change-locations-keeps-acres-CONTRACT.md`.
 

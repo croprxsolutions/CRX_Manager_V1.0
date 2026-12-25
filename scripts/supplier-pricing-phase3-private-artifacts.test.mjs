@@ -1615,5 +1615,32 @@ git() { return 0; }
   const currentTrustedRepo = fixtureRepo('containment-pull-request-target-current-trusted'); const currentTrustedBase = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); writeFileSync(path.join(currentTrustedRepo, 'candidate.txt'), 'candidate\n'); git(currentTrustedRepo, ['add', 'candidate.txt']); git(currentTrustedRepo, ['commit', '--quiet', '-m', 'candidate from older event base']); const currentTrustedHead = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); git(currentTrustedRepo, ['checkout', '--quiet', currentTrustedBase]); writeFileSync(path.join(currentTrustedRepo, 'trusted-main-advance.txt'), 'current trusted workflow\n'); git(currentTrustedRepo, ['add', 'trusted-main-advance.txt']); git(currentTrustedRepo, ['commit', '--quiet', '-m', 'advance trusted workflow after event base']); const currentTrustedSha = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); const currentTrustedEvent = path.join(temp, 'pull-request-target-current-trusted.json'); writeFileSync(currentTrustedEvent, JSON.stringify({ pull_request: { base: { sha: currentTrustedBase }, head: { sha: currentTrustedHead } } })); const currentTrustedResult = await checkGitHubEventPrivateArtifactContainment({ root: currentTrustedRepo, environment: { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: currentTrustedEvent, GITHUB_SHA: currentTrustedSha } }); assert.equal(currentTrustedResult.github_event_head, currentTrustedHead, 'current trusted workflow checkout must preserve the older immutable event base..head scan bounds');
   const zeroPushRepo = fixtureRepo('containment-zero-before-push'); writeFileSync(path.join(zeroPushRepo, 'historical-private.txt'), JSON.stringify({ format: POST_STAGE_A_SNAPSHOT_FORMAT })); git(zeroPushRepo, ['add', 'historical-private.txt']); git(zeroPushRepo, ['commit', '--quiet', '-m', 'synthetic private history']); git(zeroPushRepo, ['rm', '--quiet', 'historical-private.txt']); git(zeroPushRepo, ['commit', '--quiet', '-m', 'remove synthetic private history']); const zeroPushHead = git(zeroPushRepo, ['rev-parse', 'HEAD']).trim(); const zeroPushEvent = path.join(temp, 'zero-before-push.json'); writeFileSync(zeroPushEvent, JSON.stringify({ before: '0'.repeat(40), after: zeroPushHead })); const zeroPushCalls = []; const zeroPushExecute = (command, args, options) => { zeroPushCalls.push(args); return fixtureGitExecute(command, args, options); }; await assert.rejects(() => checkGitHubEventPrivateArtifactContainment({ root: zeroPushRepo, execute: zeroPushExecute, environment: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: zeroPushEvent } }), /historical-private\.txt .*private JSON format marker in malformed candidate/); assert(!zeroPushCalls.some(args => args.some(value => String(value).includes('0'.repeat(40)))), 'new-ref push containment must not construct a ZERO_SHA range'); assert(zeroPushCalls.some(args => args[0] === 'rev-list' && args.includes(zeroPushHead)), 'new-ref push containment must enumerate bounded candidate ancestry');
   await fixtureContainment(benignRepo);
+  // Enough objects and bytes to be scanned on several threads: same verdicts,
+  // and every listed entry is still charged, including byte-identical ones.
+  const threadedRepo = fixtureRepo('containment-threaded-scan'); const threadedBase = git(threadedRepo, ['rev-parse', 'HEAD']).trim();
+  const threadedContent = index => `ordinary synthetic line ${index}\n`.repeat(6000);
+  for (let index = 0; index < 24; index += 1) writeFileSync(path.join(threadedRepo, `ordinary-${index}.txt`), threadedContent(index));
+  writeFileSync(path.join(threadedRepo, 'ordinary-copy.txt'), threadedContent(0));
+  git(threadedRepo, ['add', '.']); git(threadedRepo, ['commit', '--quiet', '-m', 'ordinary bulk content']);
+  const threadedClean = await fixtureContainment(threadedRepo);
+  assert.equal(threadedClean.scanned_candidate_count, 26);
+  assert.equal(threadedClean.scanned_logical_bytes, git(threadedRepo, ['ls-tree', '-r', '-l', 'HEAD']).trim().split('\n').reduce((total, line) => total + Number(line.split(/\s+/)[3]), 0));
+  const threadedPacket = `${threadedContent(7)}${JSON.stringify({ format: POST_STAGE_A_SNAPSHOT_FORMAT })}\n`;
+  writeFileSync(path.join(threadedRepo, 'ordinary-7.txt'), threadedPacket); writeFileSync(path.join(threadedRepo, 'planted-copy.txt'), threadedPacket);
+  git(threadedRepo, ['add', '.']); git(threadedRepo, ['commit', '--quiet', '-m', 'planted synthetic packet']);
+  const bothPlanted = error => /ordinary-7\.txt \(private JSON format marker/.test(error.message) && /planted-copy\.txt \(private JSON format marker/.test(error.message);
+  await assert.rejects(() => fixtureContainment(threadedRepo), bothPlanted);
+  const threadedPlanted = git(threadedRepo, ['rev-parse', 'HEAD']).trim();
+  git(threadedRepo, ['reset', '--quiet', '--soft', threadedBase]); // everything above the base is now staged
+  await assert.rejects(() => checkStagedPrivateArtifactContainment({ root: threadedRepo }), bothPlanted);
+  git(threadedRepo, ['reset', '--quiet', '--soft', threadedPlanted]);
+  writeFileSync(path.join(threadedRepo, 'ordinary-7.txt'), threadedContent(7)); rmSync(path.join(threadedRepo, 'planted-copy.txt'));
+  git(threadedRepo, ['add', '-A']); git(threadedRepo, ['commit', '--quiet', '-m', 'remove planted synthetic packet']);
+  const threadedHead = git(threadedRepo, ['rev-parse', 'HEAD']).trim();
+  await fixtureContainment(threadedRepo);
+  await assert.rejects(() => checkPrivateArtifactContainment({ root: threadedRepo, ranges: [`${threadedBase}..${threadedHead}`] }), bothPlanted);
+  await assert.rejects(() => checkPrePushPrivateArtifactContainment({ root: threadedRepo, remoteName: 'origin', stdin: `refs/heads/packet ${threadedHead} refs/heads/packet ${'0'.repeat(40)}\n` }), bothPlanted);
+  const threadedEvent = path.join(temp, 'containment-threaded-push.json'); writeFileSync(threadedEvent, JSON.stringify({ before: threadedBase, after: threadedHead }));
+  await assert.rejects(() => checkGitHubEventPrivateArtifactContainment({ root: threadedRepo, environment: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: threadedEvent } }), bothPlanted);
   console.log('supplier-pricing Phase 3C private-artifact tests passed');
 } finally { rmSync(temp, { recursive: true, force: true }); }

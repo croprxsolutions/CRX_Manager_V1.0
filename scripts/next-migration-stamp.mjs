@@ -117,6 +117,8 @@ export function runTogether(cwd, cmd, lists) {
 
 // Every file of the PRs that hit gh's 100-file listing cap: Map of PR number to paths. All pages are asked for
 // together; a full last page means the PR grew since it was listed, so reading goes on until a short one.
+// Pages read together can miss a file if the PR is pushed to meanwhile, so a PR whose head has moved since the
+// listing is read again one page after another.
 export function fullPrFiles(prs, runMany) {
   const page = (pr, n) => ["api", `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100&page=${n}`, "--jq", ".[].filename"];
   const lines = (out) => out.split("\n").map((p) => p.trim()).filter(Boolean);
@@ -125,11 +127,14 @@ export function fullPrFiles(prs, runMany) {
   const got = runMany(wanted.map(({ pr, n }) => page(pr, n))).map(lines);
   const pages = new Map(prs.map((pr) => [pr.number, []]));
   wanted.forEach(({ pr }, i) => pages.get(pr.number).push(got[i]));
-  return new Map(prs.map((pr) => {
+  for (const pr of prs) {
     const read = pages.get(pr.number);
     while (read.at(-1).length >= 100 && read.length < 30) read.push(lines(runMany([page(pr, read.length + 1)])[0]));
-    return [pr.number, read.flat()];
-  }));
+  }
+  const heads = runMany(prs.map((pr) => ["pr", "view", String(pr.number), "--json", "headRefOid", "--jq", ".headRefOid"]));
+  return new Map(prs.map((pr, i) => [pr.number, heads[i].trim() === pr.headRefOid
+    ? pages.get(pr.number).flat()
+    : lines(runMany([["api", "--paginate", `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[].filename"]])[0])]));
 }
 
 // fetch: false for the Sol proof writer, which pins its review base to the refs it already has.
@@ -153,7 +158,7 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   }
 
   const LIMIT = 500;
-  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(LIMIT), "--json", "number,files,changedFiles,baseRefName"]));
+  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(LIMIT), "--json", "number,files,changedFiles,headRefOid,baseRefName"]));
   if (prs.length >= LIMIT) throw new Error(`${prs.length} open PRs reached the ${LIMIT} listing cap; some may be unseen`);
   // gh lists at most 100 files per PR; read the full list for any PR at that cap. `gh pr diff` refuses past 300.
   const full = fullPrFiles(prs.filter((pr) => (pr.files ?? []).length >= 100), (lists) => runTogether(cwd, "gh", lists));

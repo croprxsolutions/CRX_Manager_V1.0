@@ -70,15 +70,21 @@ assert.equal(hotfixStamp({ mainTop: "20270109100030", ceiling: "20270109100100" 
   assert.equal(staleStampWarning({ added: [], seen, prNumber: 7, now: NOW }), null);
 }
 // Large PRs: every page is read, in order, past what the listing promised.
-const fakeGh = (files) => (lists) => lists.map((args) => {
+const fakeGh = (files, moved = []) => (lists) => lists.map((args) => {
+  if (args[0] === "pr") return moved.includes(Number(args[2])) ? "new-head\n" : "head\n";
+  if (args[1] === "--paginate") return files.after[args[2].match(/pulls\/(\d+)/)[1]].join("\n");
   const [, number, n] = args[1].match(/pulls\/(\d+)\/files\?per_page=100&page=(\d+)$/);
   return files[number].slice((n - 1) * 100, n * 100).join("\n");
 });
 const names = (count) => Array.from({ length: count }, (_, i) => `f${i}`);
 const big = { 1: names(250), 2: names(300), 3: names(100), 4: names(3100) };
-const read = fullPrFiles([{ number: 1, changedFiles: 250 }, { number: 2, changedFiles: 101 }, { number: 3 }, { number: 4, changedFiles: 3100 }], fakeGh(big));
+const listed = [{ number: 1, changedFiles: 250 }, { number: 2, changedFiles: 101 }, { number: 3 }, { number: 4, changedFiles: 3100 }].map((pr) => ({ ...pr, headRefOid: "head" }));
+const read = fullPrFiles(listed, fakeGh(big));
 for (const n of [1, 2, 3]) assert.deepEqual(read.get(n), big[n]);
 assert.equal(read.get(4).length, 3000, "stops at GitHub's cap, which collect() refuses");
+const reread = fullPrFiles(listed.slice(0, 2), fakeGh({ ...big, after: { 2: ["pushed-meanwhile"] } }, [2]));
+assert.deepEqual(reread.get(2), ["pushed-meanwhile"], "a PR pushed to during the read is read again in order");
+assert.deepEqual(reread.get(1), big[1]);
 
 const echo = (text, wait) => ["-e", `setTimeout(() => process.stdout.write("${text}"), ${wait})`];
 assert.deepEqual(runTogether(process.cwd(), process.execPath, [echo("a", 200), echo("b", 0)]), ["a", "b"], "outputs keep the request order");

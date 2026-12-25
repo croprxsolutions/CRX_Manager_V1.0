@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // runBatchParent end to end with the database mocked: the save goes through commit_epa_proposal_batch, and the

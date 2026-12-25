@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * pagePermissions.test.ts — Tests for page access control system
  */

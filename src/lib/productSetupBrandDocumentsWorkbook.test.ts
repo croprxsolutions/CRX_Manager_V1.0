@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { Workbook } from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { checkedDocumentUrl, type BrandDocumentWorkspaceRow } from './brandDocuments';

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { rpcSpy, captureSpy } = vi.hoisted(() => ({ rpcSpy: vi.fn(), captureSpy: vi.fn() }));

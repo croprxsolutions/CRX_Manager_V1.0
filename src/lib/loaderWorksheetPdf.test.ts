@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { buildLoaderWorksheetPdfPlan, loaderPdfWaterRows, type LoaderWorksheetPdfData } from './loaderWorksheetPdf';
 

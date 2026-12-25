@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /** M9 loaders against an in-memory PostgREST: which checks the returned-check picker lists, and how. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';

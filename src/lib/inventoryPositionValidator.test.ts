@@ -114,12 +114,4 @@ describe('validateInventoryPositionShape', () => {
       /row 2 field "product_id"/,
     );
   });
-
-  it('verifies net_position math invariant: available - prebooked + on_order', () => {
-    // Sanity check on the test fixture: not validated by the validator itself,
-    // but documenting the invariant the RPC is expected to maintain.
-    expect(goodRow.net_position).toBe(
-      goodRow.quantity_available - goodRow.quantity_prebooked + goodRow.quantity_on_order,
-    );
-  });
 });

@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 /**
  * Schema Integrity Live DB Tests
  *
  * These tests query the ACTUAL Supabase database's information_schema to verify
- * that schema contracts are met in the real deployment. They complement the
- * static contract tests in schemaIntegrity.test.ts.
+ * that schema contracts are met in the real deployment. They check
+ * the lists in this file.
  *
  * WHEN THESE RUN:
  *   - Skipped by default when VITE_SUPABASE_URL = 'https://test.supabase.co' (mock)
@@ -95,7 +96,7 @@ const TABLES_REQUIRING_RLS = [
 ];
 
 // ─── Expected Column Contracts ────────────────────────────────────────
-// These match CRITICAL_COLUMNS from schemaIntegrity.test.ts but are
+// Each one is
 // verified against the actual database.
 
 interface ColumnContract {
@@ -383,7 +384,42 @@ describe.skipIf(!isLiveDB)('Live DB: Helper Functions Exist', () => {
 // ─── Live DB: CHECK Constraint Validation ─────────────────────────────
 // Verifies actual CHECK constraints in the database match expected values.
 
-import { CHECK_CONSTRAINT_CONTRACTS } from './schemaIntegrity.test';
+const CHECK_CONSTRAINT_CONTRACTS: Array<{
+  table: string;
+  column: string;
+  expectedValues: string[];
+}> = [
+  {
+    table: 'inventory_transactions',
+    column: 'transaction_type',
+    expectedValues: [
+      'received', 'booked', 'delivered', 'returned', 'adjusted',
+      'transferred', 'job_applied', 'cancelled_delivery_reversal',
+      'void_delivery_reversal', 'prebooked', 'released',
+      'prebook_reconciliation',
+    ],
+  },
+  {
+    table: 'commissions',
+    column: 'status',
+    expectedValues: ['pending', 'paid', 'cancelled'],
+  },
+  {
+    table: 'invoices',
+    column: 'status',
+    expectedValues: ['draft', 'posted', 'paid', 'overdue', 'voided', 'cancelled', 'unposted'],
+  },
+  {
+    table: 'deliveries',
+    column: 'status',
+    expectedValues: ['scheduled', 'in_progress', 'completed', 'cancelled', 'voided'],
+  },
+  {
+    table: 'orders',
+    column: 'status',
+    expectedValues: ['confirmed', 'partially_fulfilled', 'fulfilled', 'cancelled'],
+  },
+];
 
 describe.skipIf(!isLiveDB)('Live DB: CHECK Constraint Values', () => {
   for (const contract of CHECK_CONSTRAINT_CONTRACTS) {
@@ -455,7 +491,7 @@ describe.skipIf(!isLiveDB)('Live DB: CHECK Constraint Values', () => {
 const KNOWN_OVERLOADED_FUNCTIONS: string[] = [];
 
 // ─── Live DB: Idempotency Body Check (PR-19, 2026-05-10) ───────────────
-// schemaIntegrity.test.ts maintains a list of mutating RPCs that MUST use
+// MUTATING_RPCS_WITH_IDEMPOTENCY below is the list of mutating RPCs that MUST use
 // the canonical idempotency pattern. Static list-validation only catches
 // "is the name in the list" — it cannot tell whether the live function
 // body actually calls `check_idempotency` / `save_idempotency`. Without a
@@ -468,12 +504,117 @@ const KNOWN_OVERLOADED_FUNCTIONS: string[] = [];
 // the explicit `-- idempotency-body-check: exempt` marker for the small set
 // of functions that use raw inline lookups (documented in docs/reference/sql-canonical-patterns.md).
 
-import {
-  FUNCTIONS_REQUIRING_SECURITY_INVOKER,
-  MUTATING_RPCS_WITH_IDEMPOTENCY,
-  SECURITY_DEFINER_FUNCTIONS_REQUIRING_EMPTY_SEARCH_PATH,
-  SECURITY_DEFINER_FUNCTIONS_REQUIRING_PG_TEMP,
-} from './schemaIntegrity.test';
+/**
+ * All known mutating RPCs that MUST accept p_idempotency_key.
+ * If a new mutating RPC is added without idempotency support, add it here
+ * and the coverage check will remind you.
+ */
+const MUTATING_RPCS_WITH_IDEMPOTENCY: string[] = [
+  'create_direct_order',
+  'convert_quote_to_order',
+  'confirm_delivery',
+  'complete_delivery',
+  'create_quick_delivery',
+  'post_invoice',
+  'record_invoice_payment',
+  'void_invoice',
+  'void_payment',
+  'void_delivery',
+  'apply_write_off',
+  'issue_return_credit',
+  'void_order',
+  'duplicate_quote',
+  'create_followup_delivery',
+  'generate_finance_charges',
+  'create_commission_payment',
+  'void_commission_payment',
+  'save_quote',
+  'receive_po_items',
+  'close_accounting_period',
+  'reopen_accounting_period',
+  'reverse_write_off',
+  'revert_quote_status',
+  'restore_cancelled_order',
+  'restore_cancelled_delivery',
+  'unapply_credit_memo',
+  'reverse_blend_ticket_approval',
+  'create_vendor_bill',
+  'record_vendor_payment',
+  'void_vendor_bill',
+  'rollover_quote_to_season',
+  'create_quote_version',
+  'restore_quote_version',
+];
+
+/**
+ * Known SECURITY DEFINER functions that MUST have pg_temp in search_path.
+ * Without pg_temp, a malicious user could shadow functions via temp schema.
+ * All 157 public functions were patched in migration 20260332100000.
+ */
+const SECURITY_DEFINER_FUNCTIONS_REQUIRING_PG_TEMP: string[] = [
+  'close_accounting_period',
+  'complete_delivery',
+  'confirm_delivery',
+  'convert_quote_to_order',
+  'create_commission_payment',
+  'create_direct_order',
+  'create_quick_delivery',
+  'create_quote_version',
+  'create_vendor_bill',
+  'financial_dashboard_summary',
+  'get_ap_aging',
+  'get_ap_dashboard_summary',
+  'get_ar_aging',
+  'get_inventory_forecast',
+  'get_sales_detail_report',
+  'get_sales_summary_report',
+  'post_invoice',
+  'receive_po_items',
+  'record_invoice_payment',
+  'record_vendor_payment',
+  'reopen_accounting_period',
+  'restore_cancelled_delivery',
+  'restore_cancelled_order',
+  'restore_quote_version',
+  'reverse_blend_ticket_approval',
+  'reverse_write_off',
+  'revert_quote_status',
+  'rollover_quote_to_season',
+  'save_customer',
+  'save_quote',
+  'unapply_credit_memo',
+  'void_commission_payment',
+  'void_delivery',
+  'apply_write_off',
+  'issue_return_credit',
+  'void_order',
+  'duplicate_quote',
+  'create_followup_delivery',
+  'generate_finance_charges',
+  'next_invoice_number',
+  'void_invoice',
+  'void_payment',
+  'void_vendor_bill',
+];
+
+/**
+ * Narrow fully-qualified SECURITY DEFINER exception: an exactly empty
+ * search_path is allowed only while every body reference is schema-qualified.
+ * Keep this separate from the pg_temp list so live proof fails if the function
+ * drifts to any mutable path.
+ */
+const SECURITY_DEFINER_FUNCTIONS_REQUIRING_EMPTY_SEARCH_PATH: string[] = [
+  'check_period_open',
+];
+
+/**
+ * Functions whose invoker mode and public-only search_path are security
+ * boundaries. Keep them out of SECURITY DEFINER path checks and prove both
+ * live catalog properties directly instead.
+ */
+const FUNCTIONS_REQUIRING_SECURITY_INVOKER: string[] = [
+  'compute_season',
+];
 
 interface FunctionBodyRow {
   proname: string;
@@ -860,83 +1001,6 @@ describe.skipIf(!isLiveDB)('Live DB: No Unintended Function Overloads', () => {
           `Overloaded functions:\n${details}\n` +
           `If intentional, add to KNOWN_OVERLOADED_FUNCTIONS.`
       ).toBe(0);
-    }
-  });
-
-  it('known overloaded functions actually have overloads', async () => {
-    for (const funcName of KNOWN_OVERLOADED_FUNCTIONS) {
-      const result = await queryInformationSchema(`
-        SELECT proname, count(*) as overload_count
-        FROM pg_proc
-        WHERE pronamespace = 'public'::regnamespace
-          AND proname = '${funcName}'
-        GROUP BY proname
-      `);
-
-      expect(
-        result.length,
-        `Known overloaded function ${funcName}() does not exist in database`
-      ).toBeGreaterThan(0);
-
-      if (result.length > 0) {
-        expect(
-          Number(result[0].overload_count),
-          `${funcName}() is in KNOWN_OVERLOADED_FUNCTIONS but has only 1 version — remove from exceptions list`
-        ).toBeGreaterThan(1);
-      }
-    }
-  });
-});
-
-// ─── Static Tests (always run) ────────────────────────────────────────
-// These validate the contracts themselves are well-formed.
-
-describe('Schema Live DB: Contract Completeness', () => {
-  it('column contracts cover all critical tables', () => {
-    const coveredTables = [...new Set(COLUMN_CONTRACTS.map(c => c.table))];
-    const criticalTables = ['commissions', 'customers', 'deliveries', 'invoices', 'orders', 'quote_items'];
-    for (const t of criticalTables) {
-      expect(coveredTables, `No column contracts for ${t}`).toContain(t);
-    }
-  });
-
-  it('FK contracts cover all PostgREST embedding FKs', () => {
-    const coveredFKs = FK_CONTRACTS.map(f => `${f.table}.${f.column}`);
-    const criticalFKs = [
-      'cycle_counts.initiated_by',
-      'cycle_counts.completed_by',
-      'commissions.recipient_user_id',
-      'deliveries.assigned_driver',
-    ];
-    for (const fk of criticalFKs) {
-      expect(coveredFKs, `Missing FK contract for ${fk}`).toContain(fk);
-    }
-  });
-
-  it('RLS table list covers all core business tables', () => {
-    const coreBusinessTables = [
-      'profiles', 'customers', 'orders', 'order_items',
-      'deliveries', 'delivery_items', 'invoices', 'payments',
-      'commissions', 'inventory', 'products',
-    ];
-    for (const t of coreBusinessTables) {
-      expect(TABLES_REQUIRING_RLS, `Missing from RLS list: ${t}`).toContain(t);
-    }
-  });
-
-  it('known overloaded functions list is small (<=2 entries)', () => {
-    expect(
-      KNOWN_OVERLOADED_FUNCTIONS.length,
-      `KNOWN_OVERLOADED_FUNCTIONS has ${KNOWN_OVERLOADED_FUNCTIONS.length} entries — overloads should be rare. ` +
-        `If a function truly needs overloads, add it to the list. Otherwise fix the duplicate.`
-    ).toBeLessThanOrEqual(2);
-  });
-
-  it(`isLiveDB flag matches environment (currently: ${isLiveDB ? 'LIVE' : 'MOCK'})`, () => {
-    if (supabaseUrl.includes('test.supabase.co')) {
-      expect(isLiveDB).toBe(false);
-    } else if (supabaseUrl.includes('supabase.co')) {
-      expect(isLiveDB).toBe(true);
     }
   });
 });

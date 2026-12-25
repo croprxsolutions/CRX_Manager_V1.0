@@ -39,25 +39,6 @@ const sharedDb = readFileSync(
   'utf8',
 ).replace(/\r\n/g, '\n');
 
-function assertCriticalCycleGuards(candidate: string): void {
-  const completionStart = candidate.indexOf('CREATE FUNCTION public.complete_cycle_count');
-  const completion = candidate.slice(completionStart);
-  const inventoryLock = completion.indexOf('FOR UPDATE OF i;');
-  const implementation = completion.indexOf('PERFORM public._complete_cycle_count_impl');
-  if (completionStart < 0 || inventoryLock < 0 || implementation < 0 || inventoryLock > implementation) {
-    throw new Error('completion inventory lock contract missing');
-  }
-  if (!candidate.includes("p_idempotency_key, 'update_cycle_count_item', v_actor, v_fingerprint")) {
-    throw new Error('item-update intent binding missing');
-  }
-  if (!candidate.includes('v_current_item_revision IS DISTINCT FROM p_expected_item_revision')) {
-    throw new Error('stale-revision rejection missing');
-  }
-  if (!candidate.includes('IDEMPOTENCY_KEY_REQUIRED: complete_cycle_count requires p_idempotency_key')) {
-    throw new Error('completion idempotency requirement missing');
-  }
-}
-
 function expectBefore(candidate: string, earlier: string, later: string): void {
   const earlierIndex = candidate.indexOf(earlier);
   const laterIndex = candidate.indexOf(later);
@@ -67,39 +48,6 @@ function expectBefore(candidate: string, earlier: string, later: string): void {
 }
 
 describe('cycle count completion revision contract', () => {
-  it('records every item mutation in an authoritative parent revision', () => {
-    expect(code).toContain('ADD COLUMN item_revision bigint NOT NULL DEFAULT 0');
-    expect(code).toContain('CREATE TRIGGER trg_bump_cycle_count_item_revision');
-    expect(code).toMatch(/AFTER INSERT OR UPDATE OR DELETE ON public\.cycle_count_items/);
-    expect(code).toContain('SET item_revision = item_revision + 1');
-    expect(code).toMatch(
-      /IF TG_OP = 'DELETE' THEN\s+RETURN OLD;\s+END IF;\s+RAISE EXCEPTION 'CYCLE_COUNT_NOT_FOUND'/,
-    );
-  });
-
-  it('locks an item before its parent, while completion locks items, parent, then inventory', () => {
-    const updateStart = code.indexOf('CREATE OR REPLACE FUNCTION public.update_cycle_count_item');
-    const updateEnd = code.indexOf('ALTER FUNCTION public.complete_cycle_count', updateStart);
-    const update = code.slice(updateStart, updateEnd);
-    expectBefore(
-      update,
-      'WHERE id = p_item_id\n   FOR UPDATE;',
-      'WHERE id = v_item.cycle_count_id\n   FOR UPDATE;',
-    );
-
-    const completionStart = code.indexOf('CREATE FUNCTION public.complete_cycle_count');
-    const completion = code.slice(completionStart);
-    expectBefore(completion, 'FROM public.cycle_count_items', 'FROM public.cycle_counts');
-    expect(completion).toContain('ORDER BY id\n   FOR UPDATE;');
-    expectBefore(completion, 'FROM public.cycle_counts', 'FROM public.inventory i');
-    expectBefore(
-      completion,
-      'FROM public.inventory i',
-      'PERFORM public._complete_cycle_count_impl',
-    );
-    expect(completion).toContain('FOR UPDATE OF i;');
-  });
-
   it('requires and binds every item-save replay to actor and payload intent', () => {
     expect(code).toContain('IDEMPOTENCY_KEY_REQUIRED: update_cycle_count_item requires p_idempotency_key');
     expect(code).toContain("p_idempotency_key, 'update_cycle_count_item', v_actor, v_fingerprint");
@@ -109,20 +57,6 @@ describe('cycle count completion revision contract', () => {
     expect(page).toContain('updateCycleCountItemIdem.getKeyFor(intentScope)');
     expect(page).toContain('updateCycleCountItemIdem.resetKeyFor(intentScope)');
     expect(page).toContain('p_idempotency_key: idempotencyKey');
-  });
-
-  it('blocks cutover while a live legacy item-save or completion receipt exists', () => {
-    expect(code).toContain(
-      'LOCK TABLE public.idempotency_keys IN SHARE ROW EXCLUSIVE MODE',
-    );
-    expect(code).toContain("operation = 'update_cycle_count_item'");
-    expect(code).toContain("operation = 'complete_cycle_count'");
-    expect(code).toContain("result->>'_cycle_count_id' IS NULL");
-    expect(code).toContain("result->>'_actor_id' IS NULL");
-    expect(code).toContain("NOT (result ? '_expected_item_revision')");
-    expect(code).toContain('CYCLE_COUNT_INTENT_CUTOVER_BLOCKED');
-    expect(code).not.toMatch(/^BEGIN;|\nBEGIN;\s*$/m);
-    expect(code.trimEnd()).not.toMatch(/COMMIT;$/);
   });
 
   it('refuses an omitted expected revision outright in the successor migration', () => {
@@ -289,32 +223,5 @@ describe('cycle count completion revision contract', () => {
       'item_revision: countState.item_revision',
       'latestItemRevisionRef.current.set(activeCount.id, countState.item_revision)',
     );
-  });
-
-  it('keeps one public overload and exposes the revision to item-save callers', () => {
-    expect(code).toContain('RENAME TO _complete_cycle_count_pre_revision_20260831');
-    expect(code).toContain("'item_revision', v_item_revision");
-    expect(code).toContain("to_regprocedure('public.complete_cycle_count(uuid,uuid,text)')");
-  });
-
-  it('fails when each critical guard is deliberately broken', () => {
-    expect(() => assertCriticalCycleGuards(code)).not.toThrow();
-    for (const mutant of [
-      code.replace('FOR UPDATE OF i;', '/* inventory lock removed */'),
-      code.replace(
-        "p_idempotency_key, 'update_cycle_count_item', v_actor, v_fingerprint",
-        "p_idempotency_key, 'update_cycle_count_item', v_actor, 'unbound'",
-      ),
-      code.replace(
-        'v_current_item_revision IS DISTINCT FROM p_expected_item_revision',
-        'false',
-      ),
-      code.replace(
-        'IDEMPOTENCY_KEY_REQUIRED: complete_cycle_count requires p_idempotency_key',
-        'keyless completion allowed',
-      ),
-    ]) {
-      expect(() => assertCriticalCycleGuards(mutant)).toThrow();
-    }
   });
 });

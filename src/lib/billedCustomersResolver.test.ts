@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * billedCustomersResolver.test.ts — the shared safe billed-customer resolver.
  *

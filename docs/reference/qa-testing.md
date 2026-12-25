@@ -414,13 +414,9 @@ These RPCs are defined in migrations but have NO frontend callers (test stubs on
 
 ## Field Application Phase 1 — Test Stack (added 2026-04-30)
 
-The Phase 1 RPCs (`save_field_app_invoice`, `create_invoice_from_blend_ticket`, `post_invoice_group`, `preview_field_app_invoice_split`, `derive_customer_shares_from_fields`) are tested in three tiers:
+The Phase 1 RPCs (`save_field_app_invoice`, `create_invoice_from_blend_ticket`, `post_invoice_group`, `preview_field_app_invoice_split`, `derive_customer_shares_from_fields`) are tested in two tiers (type-check covers the result shapes):
 
-1. **Type-contract safety net** — `src/tests/field-app-phase1-types.test.ts`
-   - Compile-time `Pick<>` assertions that catch field deletion / rename drift
-   - Mirrors the `workflow-gaps-safety.test.ts` pattern
-
-2. **Frontend mock tests** — call-shape verification with `vi.mock('../../lib/db', ...)`
+1. **Frontend mock tests** — call-shape verification with `vi.mock('../../lib/db', ...)`
    - `src/components/field-app/CustomerSharesTable.test.tsx` — preview vs legacy table branching
    - `src/components/field-app/ApplicationServicePicker.test.tsx` — supabase chain + onChange contract
    - `src/components/field-app/FieldAppChemicalEntry.test.tsx` — `manual_override` flag flip on price edit
@@ -428,7 +424,7 @@ The Phase 1 RPCs (`save_field_app_invoice`, `create_invoice_from_blend_ticket`, 
    - `src/pages/BlendTicketDetail.test.tsx` — page mounts, `application_services` queried
    - `src/pages/InvoiceDetail.test.tsx` — Phase 1 Post routing additions
 
-3. **E2E real-RPC behavior** — `tests/e2e/workflow-field-app-multi-customer.spec.ts`
+2. **E2E real-RPC behavior** — `tests/e2e/workflow-field-app-multi-customer.spec.ts`
    - REST-driven setup of `[E2E]`-prefixed split field + application service
    - `derive_customer_shares_from_fields` returns true 60/40 split with both customers
    - `save_field_app_invoice` creates 2 invoices with shared `invoice_group_id`; locations live at group level

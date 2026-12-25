@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { newJobLoaderLines, newJobLoaderPrint } from './newJobLoaderPrint';
 import * as productWeights from './productWeights';

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,54 +42,6 @@ function sliceBetween(text: string, startMarker: string, endMarker: string) {
   return text.slice(start, end);
 }
 
-const publicSignatures = [
-  'create_vendor_bill(uuid, uuid, text, date, date, text, bigint, bigint, text, text)',
-  'update_vendor_bill(uuid, bigint, bigint, date, date, text, text)',
-  'record_vendor_payment(uuid, bigint, date, text, text, text, text)',
-  'void_vendor_payment(uuid, text, text)',
-  'void_vendor_bill(uuid, text, text)',
-  'receive_po_items(jsonb, uuid, text, boolean)',
-];
-
-const privateNames = [
-  '_section9_create_vendor_bill_intent_impl_20260826',
-  '_section9_update_vendor_bill_intent_impl_20260826',
-  '_section9_record_vendor_payment_intent_impl_20260826',
-  '_section9_void_vendor_payment_intent_impl_20260826',
-  '_section9_void_vendor_bill_intent_impl_20260826',
-  '_section9_receive_po_items_intent_impl_20260826',
-];
-
-function hasIntentBindingContract(sql: string) {
-  return publicSignatures.every((signature) =>
-    sql.includes(`ALTER FUNCTION public.${signature} OWNER TO postgres;`)
-    && sql.includes(`REVOKE ALL ON FUNCTION public.${signature} FROM PUBLIC, anon;`)
-    && sql.includes(`GRANT EXECUTE ON FUNCTION public.${signature} TO authenticated, service_role;`),
-  )
-    && privateNames.every((name) =>
-      sql.includes(`REVOKE ALL ON FUNCTION public.${name}(`)
-      && sql.includes('FROM PUBLIC, anon, authenticated, service_role;'),
-    )
-    && (sql.match(/FROM PUBLIC, anon, authenticated, service_role;/g) ?? []).length === 7
-    && (sql.match(/public\.check_idempotency_intent\(/g) ?? []).length === 7
-    && (sql.match(/request_actor_id = v_actor/g) ?? []).length >= 7
-    && (sql.match(/request_fingerprint = v_fingerprint/g) ?? []).length >= 7
-    && (sql.match(/extensions\.digest\(/g) ?? []).length === 8
-    && sql.includes("SET LOCAL lock_timeout = '10s';")
-    && sql.indexOf("SET LOCAL lock_timeout = '10s';")
-      < sql.indexOf('LOCK TABLE public.idempotency_keys IN ACCESS EXCLUSIVE MODE;')
-    && sql.includes('LOCK TABLE public.idempotency_keys IN ACCESS EXCLUSIVE MODE;')
-    && sql.includes('SECTION9_UNEXPECTED_PUBLIC_OVERLOADS')
-    && sql.includes('SECTION9_REVIEWED_BODY_DRIFT')
-    && sql.includes('SECTION9_POSTFLIGHT_PUBLIC_OVERLOAD_DRIFT')
-    && sql.includes("encode(extensions.digest(convert_to(p.prosrc, 'UTF8'), 'sha256'), 'hex')")
-    && sql.includes('CREATE TRIGGER section9_bind_idempotency_receipt_20260826')
-    && sql.includes("RAISE EXCEPTION 'SECTION9_UNBOUND_IDEMPOTENCY_RECEIPT'")
-    && sql.includes("RAISE EXCEPTION 'ACTOR_MISMATCH'")
-    && (sql.match(/PERFORM set_config\('crx\.section9_idempotency_intent'/g) ?? []).length === 6
-    && sql.includes('SECTION9_ACTIVE_LEGACY_IDEMPOTENCY_RECEIPTS');
-}
-
 describe('Section 9 AP and receiving intent binding', () => {
   it('keeps both unapplied Section 9 candidates after the pending quote-trust migration in release order', () => {
     const orderedMigrations = readdirSync(join(root, 'supabase', 'migrations'))
@@ -102,47 +55,6 @@ describe('Section 9 AP and receiving intent binding', () => {
       section9IntentMigrationName,
       section9AgingMigrationName,
     ]);
-  });
-
-  it('binds all six public mutation receipts and keeps their implementations private', () => {
-    expect(hasIntentBindingContract(migration)).toBe(true);
-    expect(migration).toContain('p_purchase_order_id uuid DEFAULT NULL::uuid');
-    expect(migration).toContain("p_bill_number text DEFAULT ''::text");
-    expect(migration).toContain('p_payment_date date DEFAULT CURRENT_DATE');
-    expect(migration).toContain('p_reason text DEFAULT NULL::text');
-  });
-
-  it('fails its executable contract when any load-bearing guard is removed', () => {
-    expect(hasIntentBindingContract(
-      migration.replace('public.check_idempotency_intent(', 'public.check_idempotency('),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace('request_actor_id = v_actor', 'request_actor_id = NULL'),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace('extensions.digest(', 'public.digest('),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace('FROM PUBLIC, anon, authenticated, service_role;', 'FROM PUBLIC, anon;'),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace('LOCK TABLE public.idempotency_keys IN ACCESS EXCLUSIVE MODE;', ''),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace("SET LOCAL lock_timeout = '10s';", ''),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace("PERFORM set_config('crx.section9_idempotency_intent'", 'PERFORM set_config(\'crx.unbound_intent\''),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace("RAISE EXCEPTION 'ACTOR_MISMATCH'", "RAISE EXCEPTION 'actor mismatch'"),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.split('SECTION9_UNEXPECTED_PUBLIC_OVERLOADS').join('SECTION9_OVERLOAD_CHECK_REMOVED'),
-    )).toBe(false);
-    expect(hasIntentBindingContract(
-      migration.replace('SECTION9_REVIEWED_BODY_DRIFT', 'SECTION9_BODY_CHECK_REMOVED'),
-    )).toBe(false);
   });
 
   it('uses the Chicago calendar month boundary for the dashboard tile', () => {

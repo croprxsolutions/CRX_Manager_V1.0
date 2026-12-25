@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import type { Workbook } from 'exceljs';

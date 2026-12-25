@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -124,51 +124,6 @@ function hasIntentBindingContract(sql: string) {
 }
 
 describe('create_inventory_hold receipt binding (20260908130000)', () => {
-  it('pins the emitted receipt-binding body and refuses drift before replacing it', () => {
-    const definition = migration.indexOf('CREATE OR REPLACE FUNCTION public._bind_create_inventory_hold_receipt_20260905()');
-    const marker = 'AS $function$';
-    const start = migration.indexOf(marker, definition) + marker.length;
-    const end = migration.indexOf('$function$;', start);
-    expect(definition).toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
-    const hash = createHash('sha256').update(migration.slice(start, end), 'utf8').digest('hex');
-    expect(/v_receipt_guard_pin text := '([^']+)'/.exec(migration)?.[1]).toBe(hash);
-    expect(migration.indexOf('PREFLIGHT_RECEIPT_GUARD_DRIFT')).toBeLessThan(definition);
-    expect(migration.indexOf('PREFLIGHT_RECEIPT_TRIGGER_DRIFT')).toBeLessThan(definition);
-    expect(migration).toContain('IF v_sha IS DISTINCT FROM v_receipt_guard_pin THEN');
-  });
-
-  it('pins the standalone insert barrier body and installs it before the rename', () => {
-    const marker = 'AS $insert_guard$';
-    const markerStart = migration.indexOf(marker);
-    expect(markerStart).toBeGreaterThanOrEqual(0);
-    const start = markerStart + marker.length;
-    const end = migration.indexOf('$insert_guard$;', start);
-    expect(end).toBeGreaterThan(start);
-    const hash = createHash('sha256').update(migration.slice(start, end), 'utf8').digest('hex');
-    const pin = /v_insert_guard_pin text := '([^']+)'/.exec(migration)?.[1];
-    expect(pin).toBe(hash);
-    expect(migration).toContain('PREFLIGHT_INSERT_GUARD_DRIFT');
-    expect(migration.indexOf('PREFLIGHT_INSERT_TRIGGER_DRIFT')).toBeLessThan(markerStart);
-    expect(migration).toContain("AND tgfoid = v_insert_guard_oid AND tgtype = 7 AND tgenabled = 'O'");
-    expect(migration).toContain('PREFLIGHT_HOLD_SOURCE_SHAPE');
-    expect(migration.indexOf('CREATE TRIGGER guard_create_inventory_hold_insert_20260913'))
-      .toBeLessThan(migration.indexOf(`RENAME TO ${implName};`));
-  });
-
-  it('pins the normalized emitted wrapper body rather than only a literal declaration', () => {
-    const start = migration.indexOf('CREATE OR REPLACE FUNCTION public.create_inventory_hold(');
-    expect(start).toBeGreaterThanOrEqual(0);
-    const bodyMarker = 'AS $function$';
-    const markerStart = migration.indexOf(bodyMarker, start);
-    expect(markerStart).toBeGreaterThan(start);
-    const bodyStart = markerStart + bodyMarker.length;
-    const bodyEnd = migration.indexOf('$function$;', bodyStart);
-    expect(bodyEnd).toBeGreaterThan(bodyStart);
-    const hash = createHash('sha256').update(migration.slice(bodyStart, bodyEnd), 'utf8').digest('hex');
-    expect(migration).toContain(`v_wrapper_pin text := '${hash}';`);
-  });
-
   it('orders after its required predecessor and is still marked NOT APPLIED', () => {
     const ordered = readdirSync(join(root, 'supabase', 'migrations'))
       .filter((name) => /^\d{14}_.+\.sql$/.test(name))

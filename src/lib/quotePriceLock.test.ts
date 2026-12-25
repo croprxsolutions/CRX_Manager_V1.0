@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { QuoteVersion } from '../types';
 import { sentLineState, sentItemsOf, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from './quotePriceLock';

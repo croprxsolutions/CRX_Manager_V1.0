@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { buildPurchaseOrderEmailPayload, purchaseOrderEmailBlocker } from './emailService';
 import { COMPANY_ORDERING_EMAIL } from './companyInfo';

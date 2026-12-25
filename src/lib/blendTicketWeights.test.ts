@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import * as db from './db';
 import { headerEdited, matchesPageRead, resolveTicketLines, totalWeightText, warnWeightsChangedWhileSaving, weightsChangedWhileSaving, type BlendTicketWeights, type TicketSnapshot } from './blendTicketWeights';

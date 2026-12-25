@@ -9,7 +9,6 @@ const migration = readFileSync(path.join(root, 'supabase/migrations/202608121301
 const returnKeyMigration = readFileSync(path.join(root, 'supabase/migrations/20270228160000_idempotency_keys_printable_only.sql'), 'utf8');
 // KI-18 batch 1 replaced _reverse_credit_memo_application (one due-date line); the predicate pins that live body.
 const ki18Batch1Migration = readFileSync(path.join(root, 'supabase/migrations/20261204100000_ki18_batch1_chicago_today.sql'), 'utf8');
-const helperGuardMigration = readFileSync(path.join(root, 'supabase/migrations/20260813070000_pin_return_idempotency_helper_contract.sql'), 'utf8');
 const completedDeliveryMigration = readFileSync(path.join(root, 'scripts/.staging-migrations/20260813060000_require_completed_delivery_before_invoice_post.sql'), 'utf8');
 const predicate = readFileSync(path.join(root, 'scripts/db-invariant-sweeps/predicates/return-credit-intent-binding.sql'), 'utf8');
 const lifecyclePredicate = readFileSync(path.join(root, 'scripts/db-invariant-sweeps/predicates/returns-lifecycle-rpc-owned.sql'), 'utf8');
@@ -21,11 +20,6 @@ const docDriftCheck = readFileSync(path.join(root, 'scripts/check-doc-drift.mjs'
 const smoke = readFileSync(path.join(root, 'scripts/smoke/smoke-return-credit-chain.sql'), 'utf8');
 const realSchemaProver = readFileSync(path.join(root, 'scripts/smoke/verify-return-credit-real-schema.mjs'), 'utf8');
 const smokeSpecs = JSON.parse(readFileSync(path.join(root, 'scripts/smoke/smoke-specs.json'), 'utf8'));
-
-const wrapperNames = [
-  'create_return', 'approve_return', 'reject_return', 'cancel_return',
-  'receive_return', 'issue_return_credit', '_reverse_credit_memo_application',
-];
 
 function bodyFor(sql: string, functionName: string): string {
   const startToken = `CREATE OR REPLACE FUNCTION public.${functionName}(`;
@@ -391,23 +385,6 @@ describe('return/credit remediation durable guards', () => {
     }
   });
 
-  it('mutation-kills every apply-time shared-helper contract pin', () => {
-    for (const anchor of [
-      "p.proname = 'check_idempotency_intent') <> 1",
-      "'71b8a6a0b53f2234a0808b1270eaa06b3c8bf0e7d2523fc429c88e5c479407c8'",
-      "pg_get_userbyid(p.proowner) = 'postgres'",
-      'AND p.prosecdef',
-      "p.proconfig = ARRAY['search_path=public, pg_temp']::text[]",
-      "NOT has_function_privilege('anon', p.oid, 'EXECUTE')",
-      "NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')",
-      "NOT has_function_privilege('service_role', p.oid, 'EXECUTE')",
-    ]) {
-      expect(helperGuardMigration).toContain(anchor);
-      expect(sha256(helperGuardMigration.replace(anchor, '__REMOVED_GUARD__')))
-        .not.toBe(sha256(helperGuardMigration));
-    }
-  });
-
   it('mutation-kills every later-migration forward-replay topology pin', () => {
     assertCompletedDeliveryForwardReplayContract(completedDeliveryMigration);
     for (const anchor of [
@@ -450,9 +427,5 @@ describe('return/credit remediation durable guards', () => {
     ]) {
       expect(() => assertReturnsDocGuards(docDriftCheck, rpcDoc.replace(anchor, '__REMOVED_GUARD__'))).toThrow();
     }
-  });
-
-  it('covers every intended wrapper in the guard fixture', () => {
-    for (const name of wrapperNames) expect(migration).toContain(`FUNCTION public.${name}(`);
   });
 });

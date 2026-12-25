@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { parseGeoJSONFile, parseKMLFile, validateFeatureGeometry, validateFullGeometry, calculateFieldMetrics, geometryAcres } from './fieldImportParser';
 import type { Feature, Polygon, MultiPolygon } from 'geojson';

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * deliveryPdf.test.ts — Tests for delivery receipt PDF generation
  * Uses the same jsPDF/autoTable mock pattern as quotePdf.test.ts

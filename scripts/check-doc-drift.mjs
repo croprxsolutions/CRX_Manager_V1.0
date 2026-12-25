@@ -163,6 +163,13 @@ row("wired hooks documented in agent-guardrails.md", wiredHooks.length, wiredHoo
   undocumentedHooks.length === 0 ? "PASS" : "FAIL",
   undocumentedHooks.length ? `undocumented: ${undocumentedHooks.join(", ")}` : "");
 
+// Tests with a recorded catch must not vanish unnoticed: removing one means editing its list too.
+const goodTests = [...read("docs/reference/good-tests.md").matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
+const missingGoodTests = goodTests.filter((rel) => !existsSync(path.join(ROOT, rel)));
+row("good tests still in the repo", goodTests.length, goodTests.length - missingGoodTests.length,
+  goodTests.length > 0 && missingGoodTests.length === 0 ? "PASS" : "FAIL",
+  missingGoodTests.length ? `missing: ${missingGoodTests.join(", ")}` : "");
+
 // Operating-manual docs must exist and carry a "Last verified:" stamp so staleness is visible.
 manualDocChecks([
   "ARCHITECTURE.md", "DECISION_LOG.md", "KNOWN_ISSUES.md",

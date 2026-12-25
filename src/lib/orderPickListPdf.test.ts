@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * orderPickListPdf.test.ts — Tests for warehouse pick list PDF generation
  * Follows the same jsPDF/autoTable mock pattern as deliveryPdf.test.ts

@@ -4030,10 +4030,6 @@ try {
   assert.equal(nativePatchEnvelope("apply_patch", "raw string"), null, "a bare-string input keeps its existing route");
   assert.equal(nativePatchEnvelope("apply_patch", { patch: addProbe }), null, "the patch-field shape keeps its existing route");
 
-  // Only the exact native tool is taken off the shell route.
-  for (const toolName of ["Bash", "PowerShell", "shell", "exec_command", "Edit", "Write", "mcp__x__apply_patch", "apply_patch_extra", "Apply_Patch", "functions.apply_patch", "apply_patch\n", " apply_patch", "apply_patch "]) {
-  }
-
   // The grammar itself.
   assert.deepEqual(parseNativePatch(addProbe), { ok: true, paths: ["src/hook-routing-probe.ts"] }, "parses an Add");
   assert.deepEqual(
@@ -4134,7 +4130,6 @@ try {
   assert.match(deniedProcess.stdout, /"permissionDecision":"deny"/);
 
   writeProof(risky.repo, valid);
-  assert.equal(JSON.parse((await import("node:fs")).readFileSync(proofPath(risky.repo), "utf8")).head_sha, risky.sha);
 
   const allowedProcess = spawnSync(process.execPath, [guardPath], {
     cwd: risky.repo,

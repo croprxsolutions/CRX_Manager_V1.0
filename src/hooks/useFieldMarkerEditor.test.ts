@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { checkPendingMarker, createFieldMarker, deleteFieldMarker, editFieldMarker, MarkerAccessDenied, MarkerSignalError, type MarkerPlacement } from '../lib/fieldMarkerData';

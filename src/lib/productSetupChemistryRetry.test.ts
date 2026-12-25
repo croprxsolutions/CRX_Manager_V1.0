@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { isSetupChemistryRetryExpired, SETUP_CHEMISTRY_SAFE_RETRY_WINDOW_MS } from './productSetupChemistry';
 

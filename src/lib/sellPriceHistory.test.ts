@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { priceToCents, sellPricePoints, sourceLabel, timeFraction, type SellPriceHistoryRow } from './sellPriceHistory';
 

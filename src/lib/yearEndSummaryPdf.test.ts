@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * yearEndSummaryPdf.test.ts — Tests for year-end customer summary PDF
  * Uses the same jsPDF/autoTable mock pattern as pdfGeneration.test.ts

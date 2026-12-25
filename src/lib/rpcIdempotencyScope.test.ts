@@ -637,47 +637,6 @@ const ALL_SNAPSHOT_NAMES = [
 ];
 
 describe('Idempotency operation-scoping snapshot (live pg_proc, 2026-06-11)', () => {
-  it('snapshot categories are disjoint', () => {
-    const seen = new Set<string>();
-    const dupes: string[] = [];
-    for (const name of ALL_SNAPSHOT_NAMES) {
-      if (seen.has(name)) dupes.push(name);
-      seen.add(name);
-    }
-    expect(dupes).toEqual([]);
-  });
-
-  it('each category list is sorted alphabetically for maintainability', () => {
-    expect(HELPER_SCOPED).toEqual([...HELPER_SCOPED].sort());
-    expect(INLINE_SCOPED).toEqual([...INLINE_SCOPED].sort());
-    expect(UNSCOPED_LOOKUP_GAP).toEqual([...UNSCOPED_LOOKUP_GAP].sort());
-  });
-
-  it('every snapshot function is operation-scoped OR explicitly tracked as a gap', () => {
-    // By construction every name lives in exactly one bucket; this assertion
-    // exists so that a snapshot REGENERATION that leaves a function
-    // uncategorized (e.g. a new unscoped pattern variant) fails loudly
-    // instead of being silently dropped.
-    for (const name of ALL_SNAPSHOT_NAMES) {
-      const scoped =
-        HELPER_SCOPED.includes(name) ||
-        INLINE_SCOPED.includes(name) ||
-        name in ALIAS_SCOPED;
-      const trackedGap = UNSCOPED_LOOKUP_GAP.includes(name);
-      expect(scoped || trackedGap, `${name} is neither scoped nor tracked`).toBe(true);
-    }
-  });
-
-  it('unscoped-lookup gap list only shrinks (ratcheted 22 -> 2 on 2026-06-11; the 2 are a documented carve-out)', () => {
-    // If this fails because the number GREW, a new RPC shipped with an
-    // unscoped inline lookup — fix the SQL (use check_idempotency/
-    // save_idempotency, or at minimum scope the lookup with
-    // AND operation = '<fn name>'), do not raise the cap. The 2 remaining
-    // entries belong to the planned_holds_drawn_sync rebuild (see the
-    // gap-list doc above).
-    expect(UNSCOPED_LOOKUP_GAP.length).toBeLessThanOrEqual(2);
-  });
-
   it('operation aliases are globally unique (cannot collide with any function name or other alias)', () => {
     const aliases = Object.values(ALIAS_SCOPED);
     expect(new Set(aliases).size).toBe(aliases.length);

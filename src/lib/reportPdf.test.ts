@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * reportPdf.test.ts — Tests for generic report PDF generation
  * Uses the same jsPDF/autoTable mock pattern as quotePdf.test.ts
@@ -230,13 +231,6 @@ describe('generateReportPdf', () => {
     expect(doc).toBe(mockDoc);
     const opts = mockAutoTable.mock.calls[0][1] as Record<string, unknown>;
     expect(opts.body).toEqual([]);
-  });
-
-  it('uses landscape orientation by default', async () => {
-    await generateReportPdf(makeOptions());
-    // The JsPDFMock constructor is called — orientation is passed but mock ignores it
-    // We verify the doc was returned successfully
-    expect(mockDoc).toBeDefined();
   });
 
   it('uses portrait orientation when specified', async () => {

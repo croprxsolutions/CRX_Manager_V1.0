@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
 
 const configured = vi.hoisted(() => ({ fetch: undefined as typeof fetch | undefined }));

@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.6.0 (2026-12-25)
 
 #### 🐛 Bug Fixes
+* clear the three code-scanning alerts on the v0.6.0 release PR (#4714)
 * the page behind a dialog no longer scrolls (T1.0 F2) (#4683)
 * Download stays off while part of the statement date is blank (T2.1 G12) (#4519)
 * a tab open through an update offers Reload instead of crashing (#4645)

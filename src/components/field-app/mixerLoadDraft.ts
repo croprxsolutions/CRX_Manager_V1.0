@@ -25,6 +25,8 @@ export interface DraftInput {
   plan_hint: string | null;
   /** Put on in a correction: from its planned line's button, which fixes its product, or as one nobody planned. */
   added?: 'planned' | 'unplanned';
+  /** In a correction, the saved row this one started as, so the database keeps its line, supplier and warehouse. */
+  saved?: { input_id?: string; product_id: string; substitute_for: string | null; warehouse_id: string; warehouse: string | null };
 }
 
 let nextKey = 0;
@@ -92,6 +94,8 @@ export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: 
 export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?: { jobId: string; acres: number; offPlan: boolean }): DraftInput[] {
   return inputs
     .filter((input) => !next || ((input.originating_job_id == null ? next.offPlan : input.originating_job_id === next.jobId) && input.amount > 0))
+    // "Add more" can leave one product on two rows that read the same; the next tank lists it once.
+    .filter((input, at, all) => !next || all.findIndex((other) => sameSource(other, input)) === at)
     .map((input) => {
       const planUnit = input.rate_per_acre != null && input.rate_unit != null;
       return {
@@ -112,9 +116,17 @@ export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?:
       planned_source_label: input.substitute_for ? null : (input.customer_supplied ? '(customer)' : input.source_label),
       planned_warehouse_id: input.substitute_for ? null : (input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses)),
       plan_hint: next ? planHint(input.rate_per_acre, input.rate_unit, next.acres) : null,
+      ...(next ? {} : { saved: {
+        input_id: input.input_id, product_id: input.product_id, substitute_for: input.substitute_for ?? null,
+        warehouse_id: input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses), warehouse: input.warehouse,
+      } }),
       };
     });
 }
+
+const sameSource = (a: MixInput, b: MixInput) => a.product_id === b.product_id && a.customer_supplied === b.customer_supplied && a.source_label === b.source_label
+  && a.warehouse === b.warehouse && a.originating_job_id === b.originating_job_id && a.originating_job_chemical_id === b.originating_job_chemical_id
+  && a.substitute_for === b.substitute_for;
 
 /** The current revision's inputs of a load (the contents the next correction starts from). */
 export function currentInputs(load: FieldLoad): MixInput[] {
@@ -223,7 +235,7 @@ export function unplannedInput(warehouses: Choice[]): DraftInput {
  */
 export function changeProduct(row: DraftInput, product: Choice): DraftInput {
   const line = row.job_chemical_id ?? row.substitute_for;
-  if (!line) return { ...row, product_id: product.id, product_name: product.name };
+  if (!line) return { ...row, product_id: product.id, product_name: product.name, source_label: product.id === row.planned_product_id ? row.planned_source_label : null };
   if (product.id === row.planned_product_id) {
     // The planned line's own warehouse comes back with it; the substitute's warehouse is not the line's (mr-e).
     return {
@@ -234,12 +246,33 @@ export function changeProduct(row: DraftInput, product: Choice): DraftInput {
   return { ...row, product_id: product.id, product_name: product.name, job_chemical_id: null, substitute_for: line, source_label: null };
 }
 
-/** The products to pick from, with these rows' own ones the catalog no longer sells, so their box is never blank. */
-export function withOwnProducts(products: Choice[], rows: DraftInput[]): Choice[] {
+/** These rows' products that the list no longer has (discontinued), so each row can still name its own. */
+export function unlistedProducts(products: Choice[], rows: DraftInput[]): Choice[] {
   const listed = new Set(products.map((product) => product.id));
   const own = rows.filter((row) => row.product_id && !listed.has(row.product_id));
-  return [...new Map(own.map((row) => [row.product_id, { id: row.product_id, name: row.product_name }])).values(), ...products];
+  return [...new Map(own.map((row) => [row.product_id, { id: row.product_id, name: row.product_name }])).values()];
 }
+
+/** A product by name. One the list no longer has says so: an active product may have the same name. */
+export const productLabel = (id: string, name: string, products: Choice[]) => (products.some((product) => product.id === id) ? name : `${name} (not in the product list)`);
+
+/** The warehouse a row draws from. A saved row may still be in one that has closed since. */
+export function placeLabel(row: DraftInput, warehouses: Choice[]): string | null {
+  const open = warehouses.find((w) => w.id === row.warehouse_id);
+  if (open) return open.name;
+  return row.saved?.warehouse && row.saved.warehouse_id === row.warehouse_id ? `${row.saved.warehouse} (closed)` : null;
+}
+
+/** The other rows that already have this row's product, by its id. One set to 0 was never in the tank. */
+export const sameProductRows = (row: DraftInput, rows: DraftInput[]) => rows.filter((other) => other.key !== row.key && row.product_id !== ''
+  && other.product_id === row.product_id && !(other.amount.trim() !== '' && Number(other.amount) === 0));
+
+/** The id of a row's amount box, so the screen can take the mixer to it. */
+export const amountBoxId = (key: string) => `mixer-amount-${key}`;
+
+/** Planned lines that no row stands for, as itself or through a substitute. */
+export const openLines = (planned: DraftInput[], rows: DraftInput[]) =>
+  planned.filter((line) => !rows.some((row) => (row.job_chemical_id ?? row.substitute_for) === line.job_chemical_id));
 
 /** Problems a person can fix before sending; the database checks everything again. Empty when ready. */
 export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] {
@@ -260,16 +293,26 @@ export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] 
   return problems;
 }
 
+/**
+ * The rows as the database wants them. In a correction each says which saved row it continues, or null for one put on now
+ * or now holding another product. They go in a fixed order, so a row removed and put back repeats the same request.
+ */
 export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
-  return rows.map((row) => {
+  const inputs = rows.map((row) => {
     const input: LoadInputRequest = { product_id: row.product_id, amount: Number(row.amount), unit: row.unit.trim(), warehouse_id: row.warehouse_id };
     if (row.job_id) input.job_id = row.job_id;
     if (row.job_chemical_id) input.job_chemical_id = row.job_chemical_id;
     if (row.substitute_for) input.substitute_for = row.substitute_for;
     if (row.rate_per_acre != null) input.rate_per_acre = row.rate_per_acre;
     if (row.rate_unit) input.rate_unit = row.rate_unit;
+    const { saved } = row;
+    if (saved?.input_id || row.added) {
+      input.saved_input_id = saved?.input_id && saved.product_id === row.product_id && saved.substitute_for === row.substitute_for ? saved.input_id : null;
+    }
     return input;
   });
+  const text = new Map(inputs.map((input) => [input, JSON.stringify(input)]));
+  return inputs.sort((a, b) => ((text.get(a) ?? '') < (text.get(b) ?? '') ? -1 : 1));
 }
 
 export interface LeftoverChoice { disposition: LeftoverDisposition; gallons: number }

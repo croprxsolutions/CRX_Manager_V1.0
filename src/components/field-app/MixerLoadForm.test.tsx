@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConfirmLoadRequest, MixableJob, RecipeLine } from './mixerTabletApi';
+import type { ConfirmLoadRequest, FieldLoad, MixInput, MixableJob, RecipeLine } from './mixerTabletApi';
 
 vi.mock('../../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
 
@@ -20,6 +20,14 @@ const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
 const jug = line({ id: 'line-2', product_id: 'p-2', product_name: 'Adjuvant', rate_per_acre: 0.1, customer_supplied: true, source_label: '(customer)' });
 
 const onConfirm = vi.fn<(request: ConfirmLoadRequest) => void>();
+const again = (input: Partial<MixInput>): MixInput => ({
+  product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 0.25, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null, customer_supplied: false,
+  warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1', originating_job_chemical_id: 'line-1', substitute_for: null, ...input,
+});
+/** A job whose last tank held these rows, on the plan as it still is. */
+const repeat = (inputs: MixInput[]): MixableJob => ({ ...job(1), rig_last_load: {
+  load_id: 'last', confirmed_at: '2026-12-02T10:00:00Z', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs }],
+} as unknown as FieldLoad });
 function open(recipe: RecipeLine[], jobs = [job(1)]) {
   render(<MixerLoadForm loadId="abcdef12-0000-0000-0000-000000000000" jobs={jobs} allJobs={jobs} initialRows={proposeRows(jobs, recipe, warehouses).rows}
     recipe={recipe} proposalNote={null} rigs={[{ id: 'r1', name: 'Rig 1' }]} mixerNames={['Sam']} products={products} warehouses={warehouses}
@@ -76,11 +84,44 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
   it('a planned product the catalog no longer sells shows its name and survives a tap in and out', () => {
     open([line({ product_id: 'p-old', product_name: 'Discontinued' })]);
     const box = rowsOnForm()[0].getByRole('combobox', { name: 'Product' });
-    expect(box).toHaveValue('Discontinued');
+    expect(box).toHaveValue('Discontinued (not in the product list)');
     fireEvent.focus(box);
     fireEvent.blur(box);
     fill('4');
     confirm();
     expect(onConfirm.mock.lastCall?.[0].inputs).toEqual([expect.objectContaining({ product_id: 'p-old', job_chemical_id: 'line-1' })]);
+  });
+
+  const old = { saved_at: '2026-12-01T10:00:00Z' };
+  it("on a repeat tank, a row put back keeps the last tank's warehouse, not the plan's", () => {
+    open([line(old), { ...jug, ...old, customer_supplied: false, source_label: null }],
+      [repeat([again({}), again({ product_id: 'p-2', product_name: 'Adjuvant', rate_per_acre: 0.1, warehouse: 'Shed', warehouse_id: 'w-shed', originating_job_chemical_id: 'line-2' })])]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Adjuvant' }));
+    expect(screen.queryByText('Planned for this tank, but not listed')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Adjuvant · J-1/ }));
+    expect(rowsOnForm()[1].getByRole('button', { name: /Warehouse/ })).toHaveTextContent('Shed');
+    fill('4');
+    confirm();
+    expect(onConfirm.mock.lastCall?.[0].inputs[1]).toMatchObject({ product_id: 'p-2', job_chemical_id: 'line-2', warehouse_id: 'w-shed' });
+    expect(onConfirm.mock.lastCall?.[0].inputs[1]).not.toHaveProperty('saved_input_id');
+  });
+
+  it("an old product from the last tank is not offered beside the active one of the same name on other rows", () => {
+    open([line(old)], [repeat([again({}), again({ product_id: 'p-old', product_name: 'Dye', originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null })])]);
+    const offered = (row: ReturnType<typeof rowsOnForm>[number]) => {
+      const box = row.getByRole('combobox', { name: 'Product' });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: 'Dye' } });
+      return row.queryAllByRole('option').map((o) => o.textContent);
+    };
+    expect(offered(rowsOnForm()[1])).toEqual(['Dye (not in the product list)', 'Dye']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
+    expect(offered(rowsOnForm()[2])).toEqual(['Dye']);
+  });
+
+  it('a product the last tank held on two rows that read the same is listed once; a different source stays', () => {
+    const dye = again({ product_id: 'p-3', product_name: 'Dye', originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null });
+    open([line(old)], [repeat([again({}), { ...dye, amount: 7 }, { ...dye, amount: 3 }, { ...dye, warehouse: 'Shed', warehouse_id: 'w-shed' }])]);
+    expect(rowsOnForm().map((row) => row.getByRole<HTMLInputElement>('combobox', { name: 'Product' }).value)).toEqual(['Herbicide', 'Dye', 'Dye']);
   });
 });

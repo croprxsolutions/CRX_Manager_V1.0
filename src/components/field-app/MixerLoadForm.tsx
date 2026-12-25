@@ -9,7 +9,7 @@ import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import MixerLineButtons from './MixerLineButtons';
 import MixerRecipe from './MixerRecipe';
-import { draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, toRequest, withOwnProducts, type DraftInput } from './mixerLoadDraft';
+import { draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, openLines, toRequest, unlistedProducts, type DraftInput } from './mixerLoadDraft';
 import { tankCode } from './tankCode';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
@@ -54,11 +54,14 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     return jobs.length > 1 && new Set(jobs.map((j) => signature(j.job_id))).size > 1;
   }, [jobs, props.initialRows]);
 
-  // A planned line no row stands for any more can be put back with one tap, as the row it was: its own line and source.
+  // A row removed by mistake goes back with one tap as it was proposed, with the last tank's warehouse if it came from there.
+  // A planned line the last tank did not have is offered from the plan.
   const planned = useMemo(() => jobs.flatMap((job) => draftFromRecipe((props.recipe ?? []).filter((line) => line.job_id === job.job_id), job.acres_left, props.warehouses)),
     [jobs, props.recipe, props.warehouses]);
-  const leftOff = planned.filter((line) => !rows.some((row) => (row.job_chemical_id ?? row.substitute_for) === line.job_chemical_id));
-  const products = withOwnProducts(props.products, [...props.initialRows, ...planned]);
+  const takenOff = props.initialRows.filter((row) => !rows.some((r) => r.key === row.key));
+  const leftOff = openLines(planned, [...rows, ...takenOff]);
+  const lists = { products: props.products, unlisted: unlistedProducts(props.products, [...props.initialRows, ...planned]), warehouses: props.warehouses, jobLabel, disabled: saving };
+  const add = (row: DraftInput) => setRows((current) => [...current, row]);
 
   const problems = [
     ...(rigId ? [] : ['Pick the rig this tank is on.']),
@@ -108,9 +111,9 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
 
       <MixerRecipe jobs={jobs} recipe={props.recipe} />
 
-      <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
-      <MixerLineButtons id="left-off-heading" heading="Planned for this tank, but not listed" rows={leftOff} products={products} warehouses={props.warehouses}
-        jobLabel={jobLabel} disabled={saving} onAdd={(row) => setRows((current) => [...current, row])} />
+      <MixerInputRows rows={rows} onChange={setRows} {...lists} />
+      <MixerLineButtons id="taken-off-heading" heading="Removed just now: tap to put it back" rows={takenOff} {...lists} onAdd={add} />
+      <MixerLineButtons id="left-off-heading" heading="Planned for this tank, but not listed" rows={leftOff} {...lists} onAdd={add} />
 
       <div className="grid gap-4 md:grid-cols-2">
         <MixerField label="Gallons mixed now (not counting carry-in)" numeric value={finished} onChange={setFinished} disabled={saving} />

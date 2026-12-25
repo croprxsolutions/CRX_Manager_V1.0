@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({ rows: [] as object[], rpc: vi.fn() }));
 vi.mock('../../lib/db', () => {
-  const query = { select: () => query, eq: () => query, order: () => query, then: (done: (v: object) => void) => done({ data: db.rows, error: null }) };
+  // Like the server: at most two rows an answer, with the count of them all.
+  let first = 0;
+  const query = {
+    select: () => query, eq: () => query, order: () => query, range: (from: number) => { first = from; return query; },
+    then: (done: (v: object) => void) => done({ data: db.rows.slice(first, first + 2), error: null, count: db.rows.length }),
+  };
   return { supabase: {}, supabaseUntyped: { from: () => query, rpc: db.rpc }, assertRpcResult: <T,>(data: T) => data };
 });
 
@@ -28,9 +33,14 @@ describe('loadClosedRecipe', () => {
     await expect(loadClosedRecipe('j1')).rejects.toThrow(/No plan could be read/);
   });
 
-  it('never calls a supplied line plain CRX stock when the name cannot be read', async () => {
-    db.rows = [row({ source_vendor_id: 'v1' })];
-    db.rpc.mockResolvedValue({ data: null, error: { message: 'INSUFFICIENT_ROLE' } });
-    expect((await loadClosedRecipe('j1'))[0].source_label).toBe('Supplier name not available');
+  it('a supplier that cannot be named makes the plan unreadable: two such lines would look the same', async () => {
+    db.rows = [row({ source_vendor_id: 'v1' }), row({ id: 'l2', source_vendor_id: 'v2' })];
+    db.rpc.mockResolvedValue({ data: null, error: { message: 'timeout' } });
+    await expect(loadClosedRecipe('j1')).rejects.toThrow(/could not be named/);
+  });
+
+  it('reads every line when the server cuts an answer short', async () => {
+    db.rows = ['l1', 'l2', 'l3', 'l4', 'l5'].map((id) => row({ id }));
+    expect((await loadClosedRecipe('j1')).map((l) => l.id)).toEqual(['l1', 'l2', 'l3', 'l4', 'l5']);
   });
 });

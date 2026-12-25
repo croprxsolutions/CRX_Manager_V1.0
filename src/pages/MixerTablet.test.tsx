@@ -315,7 +315,7 @@ describe('MixerTablet correction save', () => {
     api.correctLoad.mockRejectedValueOnce(error);
     render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Adjuvant · J-1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Adjuvant .*· J-1/ }));
     fireEvent.change(screen.getAllByLabelText('Tank amount')[1], { target: { value: '4' } });
     fireEvent.change(screen.getByLabelText('Reason for the correction'), { target: { value: 'Left one off' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
@@ -398,6 +398,14 @@ describe('MixerTablet correction save', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
     expect(await screen.findByRole('button', { name: 'Correct load' })).toBeVisible();
     expect(toast).not.toHaveBeenCalledWith('info', expect.anything());
+  });
+
+  it('a retry that is refused after a lost reply never says nothing was saved: the first try may have been', async () => {
+    await loseReply('9');
+    api.correctLoad.mockRejectedValueOnce(refusal('INSUFFICIENT_ROLE'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Your login cannot mix loads. Ask the office. Your earlier try may have been saved. Tap Cancel correction to check the tank.'));
+    expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/Nothing was saved/));
   });
 
   it('cancelling after the tank had changed shows it as it is now', async () => {

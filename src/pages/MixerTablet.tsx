@@ -6,6 +6,7 @@ import { LoadFailedState } from '../components/ui/EmptyState';
 import { SkeletonCard } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { assertRpcResult, supabaseUntyped } from '../lib/db';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
@@ -20,7 +21,7 @@ import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
-  mixerErrorMessage, recordLeftover,
+  mixerErrorMessage,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
 
@@ -132,10 +133,12 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       const refused = isDefinitiveRpcRejection(error);
       const mismatch = /^IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH/.test(said);
       const changed = /^This load has changed/.test(said);
+      const earlierTry = uncertain.current.has(scope);
       if (!refused || mismatch || changed) uncertain.current.add(scope);
       // The key is only refused once an earlier request with it has saved.
       if (mismatch) toast('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.');
       else if (changed) toast('error', 'This load has changed since you opened it, so nothing was saved. Tap Cancel correction to see the tank as it is now.');
+      else if (refused && earlierTry) toast('error', `${mixerErrorMessage(error, 'This try was refused.', false)} Your earlier try may have been saved. Tap Cancel correction to check the tank.`);
       else if (refused) toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
       // No answer, or one from a gateway in between: only the database can say it was refused.
       else toast('error', 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.');
@@ -172,7 +175,15 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     const scope = `${load.load_id}:${load.current_revision_id}`;
     setSaving(true);
     try {
-      await recordLeftover(load.load_id, load.current_revision_id, gallons, disposition, leftoverKeys.getKeyFor(scope));
+      const { data, error } = await supabaseUntyped.rpc('record_field_load_leftover', {
+        p_load_id: load.load_id,
+        p_expected_revision_id: load.current_revision_id,
+        p_leftover_gallons: gallons,
+        p_disposition: disposition,
+        p_idempotency_key: leftoverKeys.getKeyFor(scope),
+      });
+      if (error) throw error;
+      assertRpcResult(data, 'record_field_load_leftover');
       leftoverKeys.resetKeyFor(scope);
       setLeftoverSavedFor(load.current_revision_id);
       await afterLoadChange(load.load_id, null, 'Leftover saved.');

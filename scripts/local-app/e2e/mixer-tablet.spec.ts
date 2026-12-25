@@ -325,6 +325,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('listitem').filter({ hasText: `${job1} · ` }).getByRole('button', { name: 'Latest load' }).click();
   await page.getByRole('button', { name: 'Correct load' }).click();
   await swapTo(await correctionRow('4'), `Invented Herbicide ${tag}`);
+  // The herbicide is on this tank already: the tablet names the amount and asks, and never blocks (#4649).
+  await expect(page.getByRole('alertdialog')).toContainText('Already on this tank: 10 gal. Add more, or fix that row?');
+  await page.getByRole('button', { name: 'Add more' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page.getByLabel('Reason for the correction').fill('Adjuvant had not arrived');
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });

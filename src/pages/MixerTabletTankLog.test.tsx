@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FieldLoad, MixInput, MixableJob } from '../components/field-app/mixerTabletApi';
 
-const api = vi.hoisted(() => ({ loadFieldLoad: vi.fn(), recordLeftover: vi.fn(), loadMixableJobs: vi.fn(), loadJobLoads: vi.fn() }));
+const api = vi.hoisted(() => ({ loadFieldLoad: vi.fn(), loadMixableJobs: vi.fn(), loadJobLoads: vi.fn() }));
 vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   ...(await importOriginal<object>()), ...api,
   loadRigs: async () => [], loadWarehouses: async () => [], loadProducts: async () => [], loadMixerNames: async () => [],
@@ -11,7 +11,11 @@ vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1' } }) }));
-vi.mock('../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
+const rpc = vi.hoisted(() => vi.fn());
+vi.mock('../lib/db', () => ({
+  supabase: {}, supabaseUntyped: { rpc },
+  assertRpcResult: <T,>(data: T) => { if (data == null) throw new Error('empty reply'); return data; },
+}));
 
 import MixerTablet from './MixerTablet';
 
@@ -39,7 +43,7 @@ const open = (path: string) => render(
 );
 
 beforeEach(() => {
-  Object.values(api).forEach((fn) => fn.mockReset()); toast.mockReset(); localStorage.clear(); sessionStorage.clear();
+  Object.values(api).forEach((fn) => fn.mockReset()); toast.mockReset(); rpc.mockReset(); localStorage.clear(); sessionStorage.clear();
   api.loadMixableJobs.mockResolvedValue([job]);
 });
 
@@ -71,19 +75,35 @@ describe('MixerTablet tank log', () => {
 
   it('offers the leftover again after a correction, and not once it is saved', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
-    api.recordLeftover.mockResolvedValue({ success: true });
+    rpc.mockResolvedValue({ data: { success: true }, error: null });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
-    await waitFor(() => expect(api.recordLeftover).toHaveBeenCalledWith(id, 'r2', 0, 'ran_dry', expect.any(String)));
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('record_field_load_leftover', {
+      p_load_id: id, p_expected_revision_id: 'r2', p_leftover_gallons: 0, p_disposition: 'ran_dry', p_idempotency_key: expect.any(String),
+    }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
     expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
   });
 
+  it('sends the same leftover save again after an empty reply, so it cannot count twice', async () => {
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    rpc.mockResolvedValueOnce({ data: null, error: null }).mockResolvedValue({ data: { success: true }, error: null });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+  });
+
   it('stops asking when the leftover turns out to be recorded for this mix already', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
-    api.recordLeftover.mockRejectedValue({ message: 'This load has changed since you opened it' });
+    rpc.mockResolvedValue({ data: null, error: { message: 'This load has changed since you opened it' } });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
@@ -94,7 +114,7 @@ describe('MixerTablet tank log', () => {
 
   it('still refuses a leftover when the mix itself changed', async () => {
     api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3' });
-    api.recordLeftover.mockRejectedValue({ message: 'This load has changed since you opened it' });
+    rpc.mockResolvedValue({ data: null, error: { message: 'This load has changed since you opened it' } });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));

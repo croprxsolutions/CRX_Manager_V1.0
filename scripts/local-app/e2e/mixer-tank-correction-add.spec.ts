@@ -4,7 +4,7 @@ import { localSql } from './local-db';
 
 // #4649: a tank correction puts on a product that was left off, against the local database. Covers the tank, the stock
 // ledger, a save whose reply is lost, a refused save, a tank someone else changed, a water-only tank, the leftover carried
-// to the next tank, and the office's correction of a closed job. Invented data only; the local office login does the work.
+// to the next tank, the office's correction of a closed job, and the question asked when the tank has the product already. Invented data only; the local office login does the work.
 const tag = randomUUID().slice(0, 6);
 const id = (name: string) => `md5('mixer-add-${tag}-${name}')::uuid`;
 const loadA = randomUUID();
@@ -15,7 +15,7 @@ const CORRECT = '**/rest/v1/rpc/correct_field_load';
 
 const shot = (page: Page, info: TestInfo, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
 const row = (page: Page, product: string) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name: `Remove ${product} ${tag}` }) });
-const missed = (page: Page, product: string) => page.getByRole('group', { name: 'Planned for this tank, but not listed' }).getByRole('button', { name: new RegExp(`${product} ${tag}`) });
+const missed = (page: Page, product: string) => page.getByRole('group', { name: 'On the plan: tap one that was left off' }).getByRole('button', { name: new RegExp(`${product} ${tag}`) });
 /** Every ledger row of these products, oldest first: product, a draw (-) or a credit (+), amount, warehouse. */
 const stock = (load: string) => localSql(`SELECT coalesce(string_agg(replace(p.product_name, ' ${tag}', '') || ' ' || CASE WHEN t.from_location IS NULL THEN '+' ELSE '-' END
     || t.quantity::numeric(10,3) || ' ' || replace(coalesce(t.from_location, t.to_location), ' ${tag}', ''), '; ' ORDER BY r.revision_number, p.product_name, t.from_location NULLS LAST), '')
@@ -52,10 +52,7 @@ async function pickProduct(page: Page, at: ReturnType<typeof row>, product: stri
   await page.getByRole('option', { name: `${product} ${tag}` }).click();
 }
 
-async function notOffered(page: Page, at: ReturnType<typeof row>, product: string) {
-  await at.getByRole('combobox', { name: 'Product' }).fill(`${product} ${tag}`);
-  await expect(page.getByRole('option')).toHaveCount(0);
-}
+const question = (page: Page) => page.getByRole('alertdialog');
 
 test('a tank correction adds a product that was left off', async ({ page }, info) => {
   test.setTimeout(240_000);
@@ -163,13 +160,24 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await expect(page.getByText(/Carried-in mix \(estimate\)/)).toContainText(`Adjuvant ${tag} 0.4 Gal, Booster ${tag} 0.5 Gal, Dye ${tag} 0.05 Gal, Herbicide ${tag} 1 Gal`);
   await shot(page, info, '06-next-tank-carried-in');
 
-  // 3. The list of unplanned products leaves out what is planned or on the tank. Foam is neither; the shed it came from
-  //    closes before the save, so the database refuses it; what was typed stays and saves once the shed is open again.
+  // 3. Dye is on the tank already, so picking it asks first; "Go to that row" adds nothing. Foam is not; the shed it came
+  //    from closes before the save, so the database refuses it; what was typed stays and saves once the shed is open again.
   await correct(page, loadA, 'Foam came from the shed');
   await page.getByRole('button', { name: NOT_PLANNED }).click();
-  await notOffered(page, blank, 'Booster');
-  await notOffered(page, blank, 'Dye');
-  await shot(page, info, '07-not-offered');
+  await pickProduct(page, blank, 'Dye');
+  await expect(question(page)).toContainText('Already on this tank: 64 fl oz. Add more, or fix that row?');
+  await shot(page, info, '07-already-on-this-tank-portrait');
+  const taps = await question(page).getByRole('button').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+  expect(Math.min(...taps)).toBeGreaterThanOrEqual(44);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await shot(page, info, '07b-already-on-this-tank-phone');
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await question(page).getByRole('button', { name: 'Go to that row' }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(row(page, 'Dye').getByLabel('Tank amount')).toBeFocused();
+  await expect(blank).toHaveCount(0);
+  await page.getByRole('button', { name: NOT_PLANNED }).click();
   await pickProduct(page, blank, 'Foam');
   await row(page, 'Foam').getByLabel('Tank amount').fill('3');
   await row(page, 'Foam').getByLabel('Unit').fill('gal');
@@ -269,7 +277,11 @@ test('a tank correction adds a product that was left off', async ({ page }, info
     jsonb_build_array(jsonb_build_object('product_id', ${id('booster')}, 'amount', 5, 'unit', 'gal', 'job_id', ${id('j1')}, 'job_chemical_id', ${id('l2')})), 'confirm-${loadC}') \\g /dev/null`);
   await correct(page, loadC, 'The other booster was left off');
   await expect(missed(page, 'Booster')).toContainText(`ADD-${tag}-3 · Invented Add Farm ${tag} · Source: Vendor B ${tag}`);
+  await expect(missed(page, 'Booster')).toContainText('Already on this tank');
   await missed(page, 'Booster').click();
+  await expect(question(page)).toContainText('Already on this tank: 5 gal. Add more, or fix that row?');
+  await question(page).getByRole('button', { name: 'Add more' }).click();
+  await expect(row(page, 'Booster').last().getByLabel('Tank amount')).toBeFocused();
   await row(page, 'Booster').last().getByLabel('Tank amount').fill('8');
   await shot(page, info, '10-two-jobs-two-suppliers');
   await saveCorrection(page);
@@ -281,63 +293,50 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await saveCorrection(page);
   await saved(page);
   expect(filed(loadC)).toEqual(both(9));
-});
 
-// Why the form never adds an unnamed row of a product the tank has: what the database does with one. No screen is used.
-test('how the database files a row of a product the tank already has', () => {
-  const key = (name: string) => id(`db-${name}`);
-  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, account_number) VALUES (${key('cust')}, 'Invented Match Farm ${tag}', 'MAT-${tag}');
-    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES (${key('two')}, 'Two-line ${tag}', 'liquid', 'Gal'), (${key('jug')}, 'Jug ${tag}', 'liquid', 'Gal');
-    INSERT INTO public.warehouses (id, name, is_active) VALUES (${key('w2')}, 'Second ${tag}', true);
-    INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${key('rig')}, 'Match Rig ${tag}', 'ground', 'active');
-    INSERT INTO public.ground_crews (id, name) VALUES (${key('crew')}, 'Match Crew ${tag}');
-    INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${key('crew')}, 'Lee ${tag}');
-    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, total_acres, stock_path) VALUES (${key('job')}, 'MAT-${tag}', ${key('cust')}, 'scheduled', current_date, 40, 'batch');
-    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id) VALUES
-      (${key('crx')}, ${key('job')}, ${key('two')}, 1, 'gal', 0.25, 'gal/ac', 0, 'Main Warehouse', false, NULL),
-      (${key('own')}, ${key('job')}, ${key('two')}, 1, 'gal', 0.25, 'gal/ac', 1, 'Main Warehouse', true, (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)),
-      (${key('jugline')}, ${key('job')}, ${key('jug')}, 1, 'gal', 0.1, 'gal/ac', 2, 'Main Warehouse', true, (SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1));
-    COMMIT;`);
-  const input = (p: string, amount: number, fields = '') => `jsonb_build_object('product_id', ${key(p)}, 'amount', ${amount}, 'unit', 'gal'${fields})`;
-  const on = (l: string) => `, 'job_id', ${key('job')}, 'job_chemical_id', ${key(l)}`;
-  const from = (w: string) => `, 'warehouse_id', ${key(w)}`;
-  const mix = (load: string, inputs: string[]) => asOffice(`SELECT public.confirm_field_load('${load}', ${key('rig')}, 'Lee ${tag}', 300, 290, NULL, NULL, ARRAY[${key('job')}], jsonb_build_array(${inputs.join(', ')}), 'confirm-${load}') \\g /dev/null`);
-  const fix = (load: string, inputs: string[]) => asOffice(`SELECT public.correct_field_load('${load}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${load}'), 'Match', jsonb_build_array(${inputs.join(', ')}), 'fix-${randomUUID()}') \\g /dev/null`);
-  const rows = (load: string) => localSql(`SELECT string_agg(i.input_amount::numeric(10,0) || CASE WHEN i.source_customer_supplied THEN ' customer' ELSE ' crx' END || CASE i.originating_job_chemical_id
-      WHEN ${key('crx')} THEN ' crx-line' WHEN ${key('own')} THEN ' own-line' WHEN ${key('jugline')} THEN ' jug-line' ELSE ' no line' END, '; ' ORDER BY i.input_amount)
-    FROM public.field_load_inputs i JOIN public.field_loads l ON l.current_revision_id = i.revision_id WHERE l.id = '${load}'`);
+  // 8. The grower's jug was logged as 7 gal of CRX stock. Its planned button asks first, so 7 more is not added on top by
+  //    mistake: the wrong row goes to 0, the planned line is added, and the CRX stock comes back.
+  const loadD = randomUUID();
+  asOffice(`SELECT public.confirm_field_load('${loadD}', ${id('rig')}, 'Pat ${tag}', 300, 290, NULL, NULL, ARRAY[${id('j1')}],
+    jsonb_build_array(jsonb_build_object('product_id', ${id('adjuvant')}, 'amount', 7, 'unit', 'gal'), jsonb_build_object('product_id', ${id('foam')}, 'amount', 2, 'unit', 'gal', 'warehouse_id', ${id('shed')})), 'confirm-${loadD}') \\g /dev/null`);
+  expect(onHand('adjuvant')).toBe('93.000');
+  await correct(page, loadD, "It was the grower's own");
+  await missed(page, 'Adjuvant').click();
+  await expect(question(page)).toContainText('Already on this tank: 7 gal. Add more, or fix that row?');
+  await question(page).getByRole('button', { name: 'Go to that row' }).click();
+  await expect(row(page, 'Adjuvant').getByLabel('Tank amount')).toBeFocused();
+  await row(page, 'Adjuvant').getByLabel('Tank amount').fill('0');
+  await missed(page, 'Adjuvant').click();
+  await expect(question(page)).toHaveCount(0);
+  await row(page, 'Adjuvant').last().getByLabel('Tank amount').fill('7');
+  await saveCorrection(page);
+  await saved(page);
+  expect(filed(loadD).sort()).toEqual(['Adjuvant | 0.000 | crx | no job | no rate | Main Warehouse', 'Adjuvant | 7.000 | customer | 1 | 0.1 gal/ac | Main Warehouse', 'Foam | 2.000 | crx | no job | no rate | Shed']);
+  expect(onHand('adjuvant')).toBe('100.000');
 
-  // A second planned line of a product already on the tank is filed under the first line, as CRX stock.
-  const second = randomUUID();
-  mix(second, [input('two', 5, on('crx'))]);
-  fix(second, [input('two', 5, on('crx')), input('two', 7, on('own') + from('w2'))]);
-  expect(rows(second)).toBe('5 crx crx-line; 7 crx crx-line');
-  // Neither on the tank: each is filed as its own line.
-  const neither = randomUUID();
-  mix(neither, [input('jug', 1, on('jugline'))]);
-  fix(neither, [input('jug', 1, on('jugline')), input('two', 5, on('crx')), input('two', 7, on('own'))]);
-  expect(rows(neither)).toBe('1 customer jug-line; 5 crx crx-line; 7 customer own-line');
-
-  // The customer's jug logged as unplanned CRX stock is put right by setting that row to 0 and adding the planned line.
-  const relogged = randomUUID();
-  mix(relogged, [input('jug', 7)]);
-  fix(relogged, [input('jug', 0), input('jug', 6, on('jugline'))]);
-  expect(rows(relogged)).toBe('0 crx no line; 6 customer jug-line');
-
-  // A row that names no line takes the job and rate of the row already there; a supplier is copied the same way.
-  const unnamed = randomUUID();
-  mix(unnamed, [input('jug', 6, on('jugline'))]);
-  fix(unnamed, [input('jug', 6, on('jugline')), input('jug', 7, from('w2'))]);
-  expect(rows(unnamed)).toBe('6 customer jug-line; 7 customer no line');
-
-  // KNOWN GAP, older than adding a product: a NEW tank can hold the customer's jug, on a line with no rate, beside CRX
-  // stock of it from another warehouse. Moving the CRX row to the jug's warehouse in a correction then files it as the customer's.
-  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.job_chemicals SET rate_per_acre = NULL, rate_unit = NULL WHERE id = ${key('jugline')}; COMMIT;`);
-  const noRate = randomUUID();
-  mix(noRate, [input('jug', 6, on('jugline')), input('jug', 7, from('w2'))]);
-  fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8, from('w2'))]);
-  expect(rows(noRate)).toBe('6 customer jug-line; 8 crx no line');
-  fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8, `, 'warehouse_id', (SELECT id FROM public.warehouses WHERE name = 'Main Warehouse')`)]);
-  expect(rows(noRate)).toBe('6 customer jug-line; 8 customer no line');
+  // 9. Its shed has closed. Another 3 gal of dye went in twice from one warehouse: "Add more" saves both rows, and the foam
+  //    row keeps its closed shed. The next correction still knows the rows apart.
+  localSql(`UPDATE public.warehouses SET is_active = false WHERE id = ${id('shed')}`);
+  const dye = Number(onHand('dye'));
+  await correct(page, loadD, 'Dye went in twice');
+  await expect(row(page, 'Foam').getByRole('button', { name: /Warehouse/ })).toContainText(`Shed ${tag} (closed)`);
+  for (const amount of ['7', '3']) {
+    await page.getByRole('button', { name: NOT_PLANNED }).click();
+    await pickProduct(page, blank, 'Dye');
+    if (amount === '3') await question(page).getByRole('button', { name: 'Add more' }).click();
+    await row(page, 'Dye').last().getByLabel('Tank amount').fill(amount);
+    await row(page, 'Dye').last().getByLabel('Unit').fill('gal');
+  }
+  await shot(page, info, '11-two-rows-of-one-product');
+  await saveCorrection(page);
+  await saved(page);
+  expect(Number(onHand('dye'))).toBe(dye - 10);
+  await correct(page, loadD, 'The 3 was 4');
+  const small = row(page, 'Dye').filter({ has: page.locator('input[value="3"]') });
+  await small.getByLabel('Tank amount').fill('4');
+  await saveCorrection(page);
+  await saved(page);
+  expect(Number(onHand('dye'))).toBe(dye - 11);
+  expect(filed(loadD).filter((r) => !r.startsWith('Adjuvant')).sort()).toEqual(['Dye | 4.000 | crx | no job | no rate | Main Warehouse', 'Dye | 7.000 | crx | no job | no rate | Main Warehouse', 'Foam | 2.000 | crx | no job | no rate | Shed']);
+  localSql(`UPDATE public.warehouses SET is_active = true WHERE id = ${id('shed')}`);
 });

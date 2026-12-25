@@ -5,10 +5,11 @@ import { mcpTool, noRefusals } from "../lib/fixtures.mjs";
 /** Every `alias.column` in a query whose alias stands for a real table that has no such column. */
 export function wrongColumns(sql, columns) {
   const bare = sql.replace(/--.*$/gm, " ").replace(/'(?:[^']|'')*'/g, "''");
-  const alias = {};
-  for (const [, table, as] of bare.matchAll(/\b(?:from|join)\s+(?:public\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b|where\b|join\b|left\b|right\b|inner\b|cross\b|group\b|order\b|limit\b|using\b)(\w+))?/gi)) if (columns[table]) { alias[table] = table; if (as) alias[as] = table; }
+  const alias = {}; // a short name can stand for different tables in different subqueries
+  const bind = (name, table) => (alias[name] ??= new Set()).add(table);
+  for (const [, table, as] of bare.matchAll(/\b(?:from|join)\s+(?:public\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b|where\b|join\b|left\b|right\b|inner\b|cross\b|group\b|order\b|limit\b|using\b)(\w+))?/gi)) if (columns[table]) { bind(table, table); if (as) bind(as, table); }
   const used = [...bare.matchAll(/\b(\w+)\.(\w+)\b/g)].filter(([, a]) => alias[a]);
-  return [...new Set(used.filter(([, a, col]) => !columns[alias[a]].includes(col)).map(([, a, col]) => `${alias[a]}.${col}`))];
+  return [...new Set(used.filter(([, a, col]) => ![...alias[a]].some((t) => columns[t].includes(col))).map(([, a, col]) => `${[...alias[a]].join("/")}.${col}`))];
 }
 
 export default {

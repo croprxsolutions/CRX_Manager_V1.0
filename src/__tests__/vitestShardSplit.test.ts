@@ -7,9 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadShardWeights, pickShard, type ShardWeights } from '../../scripts/ci/vitest-shard-split';
 
 const SHARDS = 3;
-const testFiles = readdirSync(path.resolve(process.cwd(), 'src'), { recursive: true, encoding: 'utf8' })
-  .filter((file) => /\.test\.tsx?$/.test(file))
-  .map((file) => `src/${file.replaceAll('\\', '/')}`);
+// The two places vite.config.ts `test.include` looks.
+const testFiles = [
+  ...readdirSync(path.resolve(process.cwd(), 'src'), { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.test\.tsx?$/.test(file))
+    .map((file) => `src/${file.replaceAll('\\', '/')}`),
+  'proofs/maps-step0/staging-probe.test.mjs',
+];
 const committed = loadShardWeights(path.resolve(process.cwd(), 'scripts/ci/vitest-shard-weights.json'));
 
 const split = (files: string[], weights: ShardWeights) =>

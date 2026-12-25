@@ -14,6 +14,10 @@ const ownProcessTests = [
   'src/components/watchdog/WatchdogFlagBanner.unmount.test.tsx',
   'proofs/maps-step0/staging-probe.test.mjs',
 ];
+// One file cannot be shared between workers, and this one alone outlasted a whole CI shard. It runs
+// as parallel parts; each test runs in exactly one part and shows as skipped in the others.
+const longFile = 'src/pages/QuoteBuilder.test.tsx';
+const longFileParts = 4;
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
@@ -184,11 +188,20 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     // Starting jsdom from cold for every file cost more than most files' own tests. vmForks loads it
     // once per process and still gives each file its own window and modules.
     pool: 'vmForks',
-    // That mode leaks a little memory per file; recycle a process before a 16 GB CI runner fills up.
-    vmMemoryLimit: '2GB',
+    // That mode leaks a little memory per file, and a full process runs slower. 1GB measured fastest.
+    vmMemoryLimit: '1GB',
     projects: [
-      { extends: true, test: { name: 'app', include: ['src/**/*.test.{ts,tsx}'], exclude: ownProcessTests } },
+      { extends: true, test: { name: 'app', include: ['src/**/*.test.{ts,tsx}'], exclude: [...ownProcessTests, longFile] } },
       { extends: true, test: { name: 'own-process', pool: 'forks', include: ownProcessTests } },
+      ...Array.from({ length: longFileParts }, (_, part) => ({
+        extends: true as const,
+        test: {
+          name: `quote-builder-${part + 1}`,
+          include: [longFile],
+          setupFiles: ['src/test-utils/runOnePart.ts'],
+          provide: { testPart: { part, parts: longFileParts } },
+        },
+      })),
     ],
     setupFiles: ['src/setupNodeGlobals.ts', 'src/setupTests.ts'],
     env: liveSchemaTests

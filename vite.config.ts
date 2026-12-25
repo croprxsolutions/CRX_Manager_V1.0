@@ -16,6 +16,7 @@ const ownProcessTests = [
 ];
 // One file cannot be shared between workers, and this one alone outlasted a whole CI shard. It runs
 // as parallel parts; each test runs in exactly one part and shows as skipped in the others.
+// All parts have the same path, so Vitest's own sharding orders them by chance: keep them in one shard.
 const longFile = 'src/pages/QuoteBuilder.test.tsx';
 const longFileParts = 4;
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
@@ -196,7 +197,8 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
       ...Array.from({ length: longFileParts }, (_, part) => ({
         extends: true as const,
         test: {
-          name: `quote-builder-${part + 1}`,
+          // Vitest starts projects in name order: the 0 puts the longest work first.
+          name: `0-quote-builder-${part + 1}`,
           include: [longFile],
           setupFiles: ['src/test-utils/runOnePart.ts'],
           provide: { testPart: { part, parts: longFileParts } },

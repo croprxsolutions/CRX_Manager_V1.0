@@ -179,8 +179,13 @@ function copyBaselineFiles() {
 // ---- The replayed-database snapshot. Any trouble here means a full build, never a failed or weaker proof.
 function snapshotKey({ stopBefore, cpuLimit }) {
   if (!snapshotsEnabled()) return null;
-  const image = docker(['image', 'inspect', IMAGE, '--format', '{{.Id}}'], { allowFailure: true });
-  if (image.status !== 0) return null;   // not pulled yet: the full build pulls it
+  const inspect = () => docker(['image', 'inspect', IMAGE, '--format', '{{.Id}}'], { allowFailure: true });
+  let image = inspect();
+  if (image.status !== 0) {   // not pulled yet: pull it now, as `docker run` would, so the first build can be kept
+    docker(['pull', IMAGE], { allowFailure: true });
+    image = inspect();
+  }
+  if (image.status !== 0) return null;
   return fingerprint({ root: ROOT, stopBefore, cpuLimit, imageId: image.stdout.trim() });
 }
 // Holds the server back until the snapshot is unpacked; a data folder that is not empty skips the image's init.

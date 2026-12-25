@@ -69,7 +69,7 @@ export function readSnapshot(dir, key) {
     const file = path.join(dir, name);
     let data;
     try { data = readFileSync(file); } catch { continue; }   // pruned by another run
-    if (sha256(data) !== match[2]) { remove(file); continue; }
+    if (sha256(data) !== match[2]) { dropSnapshot(file); continue; }
     try { utimesSync(file, new Date(), new Date()); } catch { /* recency only */ }
     return { file, data };
   }
@@ -97,7 +97,10 @@ export function writeSnapshot(dir, key, produce) {
   } finally { remove(partial); }
 }
 
-export const dropSnapshot = remove;
+/** Best effort: a damaged archive that cannot be deleted is still never used. */
+export function dropSnapshot(file) {
+  try { remove(file); } catch { /* left for the next run to try */ }
+}
 
 /** Keeps the `keep` most recently used archives and clears partial files abandoned by killed runs. */
 export function pruneSnapshots(dir, { keep = KEEP, now = Date.now() } = {}) {

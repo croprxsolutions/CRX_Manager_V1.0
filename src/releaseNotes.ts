@@ -7,7 +7,7 @@ export interface ReleaseNotes {
 
 export const releaseNotes: ReleaseNotes = {
   "version": "0.6.0",
-  "date": "2026-12-25",
+  "date": "2026-12-26",
   "items": [
     "Spray records show \"Being corrected\" while the office is fixing them, and Lot Trace finds every record in long results and follows its page switch.",
     "Admins can mark a new $0 product, such as water, as a no-cost item so it can go on quotes, orders, invoices and spray jobs at $0.",

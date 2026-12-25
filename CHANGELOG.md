@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.6.0 (2026-12-25)
+## v0.6.0 (2026-12-26)
 
 #### 🐛 Bug Fixes
 * clear the three code-scanning alerts on the v0.6.0 release PR (#4714)

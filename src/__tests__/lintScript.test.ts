@@ -83,13 +83,19 @@ describe('npm run lint wrapper', () => {
       .filter((file) => file.endsWith('.cjs'))
       .map((file) => `eslint-local-rules/${file.replaceAll('\\', '/')}`);
     for (const file of ['eslint.config.js', 'eslint-local-rules.cjs', ...rules]) {
-      const loads = readFileSync(path.join(repo, file), 'utf8').matchAll(/(?:\brequire\(\s*|\bimport\(\s*|^(?:import|export)\b[^'"\n]*|^\}\s*from\s*)['"](\.[^'"]+)['"]/gm);
+      const loads = readFileSync(path.join(repo, file), 'utf8').matchAll(/(?:\brequire\(\s*|\bimport\(\s*|^\s*(?:import|export)\b[^'"\n]*|^\s*\}\s*from\s*)['"](\.[^'"]+)['"]/gm);
       for (const [, target] of loads) {
         const loaded = path.posix.join(path.posix.dirname(file), target);
         const covered = KEY_FILES.includes(loaded) || KEY_DIRS.some((dir: string) => loaded.startsWith(`${dir}/`));
         expect(covered, `${file} loads ${loaded}; add it to scripts/lint.mjs KEY_FILES`).toBe(true);
       }
     }
+  });
+
+  it('turns on no type-aware rule', () => {
+    // Type-aware rules read other files, so a cached answer for one file could be out of date.
+    const config = readFileSync(path.join(repo, 'eslint.config.js'), 'utf8');
+    expect(config).not.toMatch(/projectService|parserOptions|TypeChecked|eslint-plugin-import/);
   });
 
   it('no local rule reads another file or the environment', () => {

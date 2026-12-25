@@ -1648,6 +1648,14 @@ git() { return 0; }
   await fixtureContainment(threadedRepo);
   await assert.rejects(() => checkPrivateArtifactContainment({ root: threadedRepo, ranges: [`${threadedBase}..${threadedHead}`] }), bothPlanted);
   await assert.rejects(() => checkPrePushPrivateArtifactContainment({ root: threadedRepo, remoteName: 'origin', stdin: `refs/heads/packet ${threadedHead} refs/heads/packet ${'0'.repeat(40)}\n` }), bothPlanted);
+  // A combined history output over the buffer bound is read in smaller batches, not refused.
+  let overBound = 0;
+  const overBoundExecute = (command, args, options) => {
+    if (args[0] === 'diff-tree' && options.input.trim().split('\n').length > 1) { overBound += 1; throw Object.assign(new Error('synthetic output bound'), { code: 'ENOBUFS' }); }
+    return fixtureGitExecute(command, args, options);
+  };
+  await assert.rejects(() => checkPrivateArtifactContainment({ root: threadedRepo, execute: overBoundExecute, ranges: [`${threadedBase}..${threadedHead}`] }), bothPlanted);
+  assert(overBound > 0);
   const threadedEvent = path.join(temp, 'containment-threaded-push.json'); writeFileSync(threadedEvent, JSON.stringify({ before: threadedBase, after: threadedHead }));
   await assert.rejects(() => checkGitHubEventPrivateArtifactContainment({ root: threadedRepo, environment: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: threadedEvent } }), bothPlanted);
   console.log('supplier-pricing Phase 3C private-artifact tests passed');

@@ -1972,6 +1972,22 @@ function commitsForRange(range, root, execute) {
   if (extra.length || !base || !head) throw new Error('private Phase 3C history containment requires an explicit base..head range');
   return gitLines(['rev-list', '--reverse', `--max-count=${MAX_HISTORY_COMMITS + 1}`, `${assertCommitSha(base, 'base')}..${assertCommitSha(head, 'head')}`], root, execute);
 }
+// The output bound holds per process, so a batch too large for it is halved down
+// to the one commit per process the bound was set for.
+function rawHistoryRecords(commits, root, execute) {
+  try {
+    // -m compares a merge result with every parent, so a conflict-resolution
+    // blob that exists only in the merge commit cannot disappear from history
+    // containment. Raw output already includes the destination mode and object,
+    // avoiding one ls-tree process per path during a new branch's ancestry scan.
+    // Rename detection is disabled so every record is one header/path pair.
+    return gitNulRecords(['diff-tree', '--stdin', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${commits.join('\n')}\n`);
+  } catch (error) {
+    if (error?.code !== 'ENOBUFS' || commits.length < 2) throw error;
+    const half = Math.ceil(commits.length / 2);
+    return rawHistoryRecords(commits.slice(0, half), root, execute).concat(rawHistoryRecords(commits.slice(half), root, execute));
+  }
+}
 // The changed entries of each commit, in the order given. One `diff-tree --stdin`
 // process covers a batch: it prints the commit's name ahead of that commit's
 // records (once per parent for a merge, not at all when nothing changed).
@@ -1980,12 +1996,7 @@ function changedEntriesForCommits(commits, root, execute) {
   for (let start = 0; start < commits.length; start += HISTORY_DIFF_BATCH_COMMITS) {
     const batch = commits.slice(start, start + HISTORY_DIFF_BATCH_COMMITS);
     const asked = new Set(batch);
-    // -m compares a merge result with every parent, so a conflict-resolution
-    // blob that exists only in the merge commit cannot disappear from history
-    // containment. Raw output already includes the destination mode and object,
-    // avoiding one ls-tree process per path during a new branch's ancestry scan.
-    // Rename detection is disabled so every record is one header/path pair.
-    const records = gitNulRecords(['diff-tree', '--stdin', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${batch.join('\n')}\n`);
+    const records = rawHistoryRecords(batch, root, execute);
     let entries = null;
     for (let index = 0; index < records.length; index += 1) {
       const header = decodeGitAsciiRecord(records[index], 'raw history header');

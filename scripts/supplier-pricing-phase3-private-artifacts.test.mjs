@@ -1656,7 +1656,12 @@ git() { return 0; }
   };
   await assert.rejects(() => checkPrivateArtifactContainment({ root: threadedRepo, execute: overBoundExecute, ranges: [`${threadedBase}..${threadedHead}`] }), bothPlanted);
   assert(overBound > 0);
+  // Git skips a commit it cannot read in a batch and still succeeds: that is refused, while an empty commit passes.
+  const unreadableExecute = (command, args, options) => fixtureGitExecute(command, args, args[0] === 'diff-tree' ? { ...options, input: options.input.replace(threadedPlanted, '1'.repeat(40)) } : options);
+  await assert.rejects(() => checkPrivateArtifactContainment({ root: threadedRepo, execute: unreadableExecute, ranges: [`${threadedBase}..${threadedHead}`] }), /could not read every history commit/);
   const threadedEvent = path.join(temp, 'containment-threaded-push.json'); writeFileSync(threadedEvent, JSON.stringify({ before: threadedBase, after: threadedHead }));
   await assert.rejects(() => checkGitHubEventPrivateArtifactContainment({ root: threadedRepo, environment: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: threadedEvent } }), bothPlanted);
+  git(threadedRepo, ['commit', '--quiet', '--allow-empty', '-m', 'empty commit']);
+  await checkPrivateArtifactContainment({ root: threadedRepo, ranges: [`${threadedHead}..${git(threadedRepo, ['rev-parse', 'HEAD']).trim()}`] });
   console.log('supplier-pricing Phase 3C private-artifact tests passed');
 } finally { rmSync(temp, { recursive: true, force: true }); }

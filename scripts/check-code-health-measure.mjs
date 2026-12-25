@@ -29,6 +29,7 @@ const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 // Signatures kept side by side, for folders that switch between branches.
 const KEPT_CACHES = 8;
 
+const firstLine = (error) => String(error?.message ?? error).split('\n')[0];
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 
 function readOrEmpty(file) {
@@ -62,6 +63,7 @@ function openCache(root, directory) {
     files = stored.files;
   } catch {
     rmSync(eslintFile, { force: true });
+    rmSync(summaryFile, { force: true });
   }
   return { directory, eslintFile, summaryFile, files };
 }
@@ -93,7 +95,7 @@ async function lint(options, cache) {
       const cached = new ESLint({ ...options, cache: true, cacheStrategy: 'content', cacheLocation: cache.eslintFile });
       return { results: await cached.lintFiles([SOURCE_GLOB]), cache };
     } catch (error) {
-      console.warn(`Note: code-health cache not used (${error.message.split('\n')[0]}).`);
+      console.warn(`Note: code-health cache not used (${firstLine(error)}).`);
       try {
         rmSync(cache.eslintFile, { force: true });
       } catch {
@@ -111,7 +113,7 @@ export async function measureSource(root, { cacheDirectory = null, eslintOptions
     try {
       opened = openCache(root, cacheDirectory);
     } catch (error) {
-      console.warn(`Note: code-health cache not used (${error.message.split('\n')[0]}).`);
+      console.warn(`Note: code-health cache not used (${firstLine(error)}).`);
     }
   }
   const { results, cache } = await lint({ ...sizeLintOptions(root), ...eslintOptions }, opened);
@@ -142,7 +144,7 @@ export async function measureSource(root, { cacheDirectory = null, eslintOptions
     try {
       saveCache(cache, files);
     } catch (error) {
-      console.warn(`Note: code-health cache not saved (${error.message.split('\n')[0]}).`);
+      console.warn(`Note: code-health cache not saved (${firstLine(error)}).`);
     }
   }
   return { size: sortKeys(size), nativeControls: sortKeys(nativeControls) };

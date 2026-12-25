@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
+import nodeTests from './vitest.node-tests.json' with { type: 'json' };
 
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
@@ -170,8 +171,22 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     // decompression tests; the same suite is stable with bounded concurrency.
     // GitHub CI owns its own isolated runner, so retain Vitest's CI default there.
     maxWorkers: process.env.CI ? undefined : 2,
-    include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
-    setupFiles: ['src/setupTests.ts'],
+    // Starting a simulated browser (jsdom) costs about a second per test file. The
+    // files in vitest.node-tests.json never touch one, so they run in plain Node.
+    // Every other file, new and renamed ones included, still gets jsdom. If a listed
+    // test starts to need it ("window is not defined"), delete its line from the list.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'dom',
+          setupFiles: ['src/setupTests.ts'],
+          include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
+          exclude: ['**/node_modules/**', '**/.git/**', ...nodeTests],
+        },
+      },
+      { extends: true, test: { name: 'node', environment: 'node', include: nodeTests } },
+    ],
     env: liveSchemaTests
       ? {
           NODE_ENV: 'test',

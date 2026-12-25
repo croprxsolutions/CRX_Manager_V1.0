@@ -6,7 +6,7 @@
 --   2. A field added in the field counts for the customer stored on its pass, and nobody new is told.
 --   3. An older completion record without the sprayed marker is read the same way; one with no field rows does not say who
 --      was sprayed, so everyone on the job is told as before.
---   4. A job with no fields still tells its customer.
+--   4. A job with no fields still tells its customer, unless its spray record lists fields: then the record decides.
 --      The activity line names the job's customer only when that customer was told.
 --   5. Nobody sprayed (all 0, or ended unsprayed): NO_RECIPIENTS, and no notice, activity or retry receipt is saved.
 --   6. A retry with the same key returns the first answer and saves nothing more, less any customer who does not qualify
@@ -109,6 +109,19 @@ BEGIN
       END IF;
     END IF;
 
+    IF v_case->>'name' = 'no plan, nothing sprayed' THEN
+      -- The record has these fields at 0; taking them off the job afterwards does not make its customer sprayed.
+      DELETE FROM public.job_fields WHERE job_id = v_job;
+      SET LOCAL ROLE authenticated;
+      BEGIN
+        PERFORM public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, v_key || '-off');
+        RAISE EXCEPTION 'SMOKE_FAIL: a job whose fields at 0 were taken off told its customer';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+    END IF;
+
     IF v_case->>'name' = 'two growers, both sprayed' THEN
       -- The key's first answer names A and B. Once B has no acres, a retry leaves B out; once nobody has, it is refused.
       SET LOCAL session_replication_role = replica;
@@ -208,6 +221,28 @@ BEGIN
     IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
   END;
   RESET ROLE;
+  -- With no planned field left, only the added field stored under C was sprayed: the job's own customer is not told. Stored
+  -- under the job's customer, that customer is.
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.job_fields WHERE job_id = v_job;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, 'smoke-pns-extra-only-' || v_sfx);
+    RAISE EXCEPTION 'SMOKE_FAIL: the job''s customer was told about another customer''s added field';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.job_applied_record_fields SET extra_added_under_customer_id = v_a WHERE application_record_id = v_pass;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  v_first := public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, 'smoke-pns-extra-own-' || v_sfx);
+  RESET ROLE;
+  IF jsonb_array_length(v_first->'recipients') <> 1 OR v_first->'recipients'->0->>'customer_id' <> v_a::text THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: an added field on a job without fields told %', v_first->'recipients';
+  END IF;
   -- A pass record says what was sprayed even with no field rows: nobody.
   SET LOCAL session_replication_role = replica;
   DELETE FROM public.application_record_fields WHERE application_record_id = v_rec;

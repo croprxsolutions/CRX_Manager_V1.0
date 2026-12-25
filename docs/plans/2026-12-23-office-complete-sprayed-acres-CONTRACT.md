@@ -69,8 +69,8 @@ Field work review; `complete_job` refuses them). None changes.
   job date is a note. The box follows the job on every read until someone picks a date, or this form's own Start goes out;
   then the picked or confirmed date stays. Clear entries puts the suggestion back. "Use current weather" shows only when the date is today (a
   job finished after midnight needs it typed), and moving the date empties the boxes the
-  lookup filled, corrected ones too. A box typed in while the lookup runs is never filled or counted as fetched. Closing the form drops a
-  pending lookup, and Clear entries forgets an earlier one.
+  lookup filled, corrected ones too. A box typed in while the lookup runs is never filled or counted as fetched. Closing the form or opening another
+  job drops a pending lookup, and Clear entries forgets an earlier one.
 - **Same field name twice:** the farm that owns the field, then its place on the job, is added in the form, the messages and
   the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
@@ -218,7 +218,9 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   job ended unsprayed. When nobody is left the server saves nothing (`NO_RECIPIENTS`) and the screen says nothing was sent.
   Nobody is told who was not told before; access, returned shape and notices already sent are unchanged. A same-key
   retry returns its first answer, less anyone who does not qualify now, and logs nothing. "Nobody sprayed" is not reported to error
-  monitoring. A job with no fields keeps its customer. An older completion record with no
+  monitoring. A job with no fields keeps its customer, unless its
+  spray records list fields (taken off the job later, or added in the field): then the records decide. A customer is on the list only
+  through a field, so on a job with fields nobody is told just for being the one billed. An older completion record with no
   field rows does not say who was sprayed, so there everyone on the job is told as before. A field row at 0 counts as not sprayed on
   any record: a blank plan was filed as 0 too, but `complete_job` stores a 0 typed today on a job without a plan in exactly the same
   way, so the two cannot be told apart. The activity line names the job's customer only when that customer was told.

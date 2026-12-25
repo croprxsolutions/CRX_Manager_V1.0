@@ -111,8 +111,9 @@ function makeJob(overrides: Record<string, unknown>) {
   };
 }
 
+let router: ReturnType<typeof createMemoryRouter>;
 function mountAt(path: string) {
-  const router = createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: [path] });
+  router = createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: [path] });
   render(<RouterProvider router={router} />);
   return router;
 }
@@ -810,6 +811,74 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await reply();
       expect(shown(again)).toEqual(['3', '', '', '']);
       expect(within(again).getByRole('button', { name: /current weather/i })).toBeEnabled();
+    });
+
+    // The route remounts the page for another job; this file mounts it without that key, so the form's own guards are tested.
+    const jobB = (applied_info: unknown) => thirtyOfEighty({ id: 'job-b', job_number: 'J-0002', job_fields: [acresField('f1', 'North', 80)], applied_info });
+    const moveTo = async (job: Record<string, unknown>, heading: string) => {
+      current = job;
+      await act(async () => { await router.navigate(`/jobs/${job.id as string}`); });
+      await screen.findByRole('heading', { name: heading });
+    };
+    const formOnScreen = async () => screen.queryByRole('dialog', { name: 'Complete Job' }) ?? openDialog();
+
+    it.each([
+      ['nothing saved', null, ['', '', '', '']],
+      ['saved weather', { actual_start_time: null, wind_speed: 11, wind_direction: 'N', temperature: 50, humidity: 30 }, ['11', 'N', '50', '30']],
+    ])('never reaches another job, with %s there', async (_name, saved, want) => {
+      const { dialog, lookUp } = await pendingLookup();
+      type(dialog, boxes.slice(0, 1));
+      fireEvent.change(within(dialog).getByLabelText(/Actual Gallons/), { target: { value: '12' } });
+      await lookUp();
+      await moveTo(jobB(saved), 'J-0002');
+      await reply();
+      const onB = await formOnScreen();
+      expect(shown(onB)).toEqual(want);
+      expect(within(onB).getByLabelText(/Actual Gallons/)).toHaveValue(null);
+      expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('Weather'));
+    });
+
+    it('is dropped when the first job is back on screen', async () => {
+      const { lookUp } = await pendingLookup();
+      const first = current;
+      await lookUp();
+      await moveTo(jobB(null), 'J-0002');
+      await moveTo(first, 'J-0001');
+      await reply();
+      expect(shown(await formOnScreen())).toEqual(['', '', '', '']);
+    });
+
+    it('is not asked for at the place of the last job', async () => {
+      await pendingLookup();
+      const other = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((fn: string) => (fn === 'get_field_geojson' ? new Promise(() => {}) : other(fn)));
+      await moveTo({ ...jobB(null), job_fields: [acresField('f2', 'South', 80)], job_applied_records: [] }, 'J-0002');
+      const onB = await formOnScreen();
+      await within(onB).findByLabelText(/South/);
+      expect(within(onB).queryByRole('button', { name: /current weather/i })).toBeNull();
+    });
+
+    it('the acres of the last job, read late, do not show on another job', async () => {
+      answer(done);
+      serveJob(thirtyOfEighty());
+      mountAt('/jobs/job-x');
+      await screen.findByRole('heading', { name: 'J-0001' });
+      const serve = mockFrom.getMockImplementation()!;
+      let land: () => void = () => {};
+      const gate = new Promise<void>((resolve) => { land = resolve; });
+      const late = { data: { ...current }, error: null };
+      mockFrom.mockImplementation((table: string) => {
+        const chain = serve(table) as Record<string, unknown>;
+        if (table === 'jobs') chain.then = (ok: (value: unknown) => unknown, no: (err: unknown) => unknown) => gate.then(() => late).then(ok, no);
+        return chain;
+      });
+      await openDialog();
+      mockFrom.mockImplementation(serve);
+      await moveTo({ ...jobB(null), job_fields: [acresField('f2', 'South', 60)], job_applied_records: [] }, 'J-0002');
+      await act(async () => { land(); await gate; });
+      const onB = await formOnScreen();
+      expect(await within(onB).findByLabelText(/South/)).toHaveValue('60');
+      expect(within(onB).queryByLabelText(/North/)).toBeNull();
     });
 
     it('is forgotten by Clear entries: readings typed after it stay when the date moves', async () => {

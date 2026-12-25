@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Sentry } from '../../lib/sentry';
 import { sanitizeError } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
@@ -50,6 +50,29 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   /** On reopening: the acres typed before are still here, or the job changed and they were replaced. */
   const [draft, setDraft] = useState<'kept' | 'replaced' | null>(null);
 
+  // The route remounts the page for another job (JobDetailRoute). Should it ever stay mounted, nothing of the last job is kept,
+  // and a read or completion still running for it touches no box here. A new number each time, so A to B to A counts too.
+  const visitRef = useRef(0);
+  const shownJobRef = useRef(jobId);
+  useLayoutEffect(() => {
+    if (shownJobRef.current === jobId) return;
+    shownJobRef.current = jobId;
+    visitRef.current++;
+    readRef.current++;
+    reviewRef.current = null;
+    startUnansweredRef.current = false;
+    touchedRef.current = false;
+    heldDateRef.current = undefined;
+    setReview(null);
+    setTyped({});
+    setFailure(null);
+    setShowErrors(false);
+    setPickedDate(undefined);
+    setDateIncomplete(false);
+    setDateBoxKey((n) => n + 1);
+    setDraft(null);
+  }, [jobId]);
+
   /** Typed acres stay while the job still matches what they were typed against. */
   const install = useCallback((next: CompletionReview) => {
     const kept = reviewRef.current?.signature === next.signature;
@@ -83,33 +106,34 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     }
   }, [jobId, office, install]);
 
-  const readNow = async (): Promise<CompletionReview> => {
+  const readNow = async (here: () => boolean): Promise<CompletionReview> => {
     try {
       return await readCompletionReview(jobId!, office);
     } catch (err) {
       if (err instanceof CompletionJobGoneError) throw new CompletionReviewChangedError(err.message, true);
       // Complete stays off until Try again has read the job; the typed acres are kept.
-      setReview(null);
-      setFailure(readFailure(err));
+      if (here()) {
+        setReview(null);
+        setFailure(readFailure(err));
+      }
       throw err;
     }
   };
 
   /**
-   * The job now. Throws when it is not the job on screen. `ownStart`: only this form's own Start may have moved it.
+   * The job now. Throws when it is not the job as `shown`. `ownStart`: only this form's own Start may have moved it.
    * A pass whose own date changes after this read is not seen: that save does not move the job's version. The day filed is
    * still the one the person confirmed (#4681 item 10; known-issues.d 2026-12-25 completion-date-gaps).
    */
-  const recheck = async (ownStart: boolean): Promise<CompletionReview> => {
-    const read = ++readRef.current;
-    const next = await readNow();
+  const recheck = async (shown: CompletionReview | null, ownStart: boolean, here: () => boolean): Promise<CompletionReview> => {
+    const read = here() ? ++readRef.current : -1;
+    const next = await readNow(here);
     if (next.status !== 'scheduled' && next.status !== 'in_progress') {
       throw new CompletionReviewChangedError(`This job is already ${next.status}. Nothing was completed here.`, true);
     }
-    const shown = reviewRef.current;
     const started = ownStart && shown?.status === 'scheduled' && next.status === 'in_progress';
     const same = next.signature === shown?.signature && (started || (next.status === shown.status && next.updatedAt === shown.updatedAt));
-    if (readRef.current === read) install(next);
+    if (here() && readRef.current === read) install(next);
     if (!same) throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
     return next;
   };
@@ -120,11 +144,16 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
    * say what already happened. Leaving the page does not stop it: the person confirmed, and half done is worse.
    */
   const prepare = async (attempt: CompletionAttempt, confirmedDate: string, start: () => Promise<{ alreadyStarted: boolean }>): Promise<CompletionReview> => {
-    const now = await recheck(startUnansweredRef.current);
-    if (now.status !== 'scheduled' && !startUnansweredRef.current) return now;
-    startUnansweredRef.current = true;
+    const visit = visitRef.current;
+    const here = () => visitRef.current === visit;
+    const asked = startUnansweredRef.current;
+    const now = await recheck(reviewRef.current, asked, here);
+    if (now.status !== 'scheduled' && !asked) return now;
+    const markUnanswered = (unanswered: boolean) => { if (here()) startUnansweredRef.current = unanswered; };
+    markUnanswered(true);
     const before = [heldDateRef.current, pickedDate] as const;
     const holdDate = (held: string | undefined, picked: string | null | undefined) => {
+      if (!here()) return;
       heldDateRef.current = held;
       setPickedDate(picked);
     };
@@ -134,22 +163,22 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       ({ alreadyStarted } = await start());
     } catch (err) {
       if (isDefinitiveRpcRejection(err)) {
-        startUnansweredRef.current = false;
+        markUnanswered(false);
         holdDate(...before);
         // Refused because someone finished, cancelled or changed it: say that and show the job as it is now.
-        await recheck(false).catch((changed: unknown) => { if (changed instanceof CompletionReviewChangedError) throw changed; });
+        await recheck(now, false, here).catch((changed: unknown) => { if (changed instanceof CompletionReviewChangedError) throw changed; });
       } else attempt.startedHere = 'maybe';
       throw err;
     }
-    startUnansweredRef.current = false;
+    markUnanswered(false);
     if (alreadyStarted) {
       holdDate(undefined, before[0] === undefined ? before[1] : undefined);
       // Someone else started it: this read shows the job as they left it, and stops here if they also finished it.
-      await recheck(false);
+      await recheck(now, false, here);
       throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
     }
     attempt.startedHere = true;
-    return recheck(true);
+    return recheck(now, true, here);
   };
 
   const offered = review ? loggedAcres(review) : {};

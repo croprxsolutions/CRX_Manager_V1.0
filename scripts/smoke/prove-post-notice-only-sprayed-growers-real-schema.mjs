@@ -89,7 +89,7 @@ const filed = (j) => scalar(`SELECT 'filed ' || (ar.product_data->0->>'quantity'
     (SELECT coalesce(sum(t.quantity), 0)::float8 FROM public.inventory_transactions t WHERE t.job_id = '${j}' AND t.transaction_type = 'job_applied')
   FROM public.application_records ar WHERE ar.source_type = 'job' AND ar.source_id = '${j}';`);
 
-/** The three jobs in the brief, completed through complete_job. */
+/** The three jobs in the brief, and one with 0 on every field whose fields were later taken off the job; completed through complete_job. */
 function threeJobs() {
   const one = job([[FA, 60], [FA2, 40]]);
   const two = job([[FA, 60], [FB, 40]]);
@@ -97,7 +97,10 @@ function threeJobs() {
   assert.equal(complete(one, [[FA, 30], [FA2, 0]]), 'true');
   assert.equal(complete(two, [[FA, 30], [FB, 0]]), 'true');
   assert.equal(complete(none, [[F0, 0], [F02, 0]]), 'true');
-  return { one: told(one), two: told(two), none: told(none) };
+  const removed = job([[F0, 0], [F02, 0]]);
+  assert.equal(complete(removed, [[F0, 0], [F02, 0]]), 'true');
+  psql(`DELETE FROM public.job_fields WHERE job_id = '${removed}';`);
+  return { one: told(one), two: told(two), none: told(none), removed: told(removed) };
 }
 
 try {
@@ -139,8 +142,8 @@ try {
   const accessBefore = access();
   const oldBody = bodyMd5();
   const before = threeJobs();
-  console.log(`[before] one payer, one field at 0: ${before.one}\n[before] two growers, B at 0: ${before.two}\n[before] nobody sprayed: ${before.none}`);
-  assert.deepEqual(before, { one: 'Farm A (1 logged)', two: 'Farm A + Farm B (2 logged)', none: 'Farm A + Farm B (2 logged)' });
+  console.log(`[before] one payer, one field at 0: ${before.one}\n[before] two growers, B at 0: ${before.two}\n[before] nobody sprayed: ${before.none}\n[before] nobody sprayed, fields taken off the job later: ${before.removed}`);
+  assert.deepEqual(before, { one: 'Farm A (1 logged)', two: 'Farm A + Farm B (2 logged)', none: 'Farm A + Farm B (2 logged)', removed: 'Farm A (1 logged)' });
   assert.match(smoke(), /SMOKE_FAIL: two growers, the second at 0 told AB, expected A/);
 
   // Three keys used before the apply, as if an email then failed and the tab stayed open.
@@ -160,8 +163,8 @@ try {
     assert.notEqual(drift.status, 0);
     assert.match(drift.out, new RegExp(`POST_NOTICE_SPRAYED_PREFLIGHT: not the reviewed .*public\\.${name}`));
   }
-  assert.ok(read(FILE).includes('cf5a340031d29d0c5a03d23c35f6144d'));
-  assert.match(applyFile(read(FILE).replace('cf5a340031d29d0c5a03d23c35f6144d', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
+  assert.ok(read(FILE).includes('a5a62ec1f6370b12596d951dfccd361d'));
+  assert.match(applyFile(read(FILE).replace('a5a62ec1f6370b12596d951dfccd361d', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
   assert.equal(bodyMd5(), oldBody);
   console.log('[refusals] statement by statement, a changed notice function or record helper, and a wrong result after the change are refused; nothing replaced');
 
@@ -183,9 +186,10 @@ try {
   console.log(`[replay] a key used before the apply: first ${first.two.recipients.map((r) => r.farm_name).join(' + ')}, retried ${retried.recipients.map((r) => r.farm_name).join(' + ')}; one payer: identical answer; nobody sprayed: refused; nothing logged`);
 
   const after = threeJobs();
-  console.log(`[after] one payer, one field at 0: ${after.one}\n[after] two growers, B at 0: ${after.two}\n[after] nobody sprayed: ${after.none}`);
+  console.log(`[after] one payer, one field at 0: ${after.one}\n[after] two growers, B at 0: ${after.two}\n[after] nobody sprayed: ${after.none}\n[after] nobody sprayed, fields taken off the job later: ${after.removed}`);
   assert.deepEqual(after, { one: 'Farm A (1 logged)', two: 'Farm A (1 logged)',
-    none: 'refused: NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent. (0 logged)' });
+    none: 'refused: NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent. (0 logged)',
+    removed: 'refused: NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent. (0 logged)' });
   // An older completion record without field rows does not say who was sprayed. With rows at 0 it says nobody was.
   const older = job([[F0, 0], [F02, 0]]);
   assert.equal(complete(older, [[F0, 0], [F02, 0]]), 'true');

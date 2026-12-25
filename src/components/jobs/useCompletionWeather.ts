@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { todayInBusinessTz } from '../../lib/dateUtils';
 import { fetchCurrentWeather } from '../../lib/weatherCapture';
 import { useToast } from '../ui/Toast';
@@ -12,11 +12,12 @@ const NOTHING_FETCHED: ReadonlySet<WeatherBox> = new Set();
 /**
  * "Use current weather" on the office Complete Job form (#3269). These readings go on the spray record, so:
  * - a box typed in while the lookup runs keeps what was typed, and is never counted as fetched;
- * - a reply that lands after the form was closed or the job was reloaded is dropped (#3966);
+ * - a reply belongs to the job and the opening of the form it was asked for: once the form was closed, or another job came
+ *   on screen (also when the first one is back), it is dropped (#3966);
  * - today's weather must not be filed for another day: moving the date empties the boxes the lookup filled, corrected
  *   ones too, and leaves the typed ones.
  */
-export function useCompletionWeather(sprayedOn: string | null, setInfo: (update: <T extends Weather>(info: T) => T) => void) {
+export function useCompletionWeather(jobId: string | undefined, sprayedOn: string | null, setInfo: (update: <T extends Weather>(info: T) => T) => void) {
   const { toast } = useToast();
   const [fetching, setFetching] = useState(false);
   const [fetched, setFetched] = useState(NOTHING_FETCHED);
@@ -24,17 +25,22 @@ export function useCompletionWeather(sprayedOn: string | null, setInfo: (update:
   const lookupRef = useRef(0);
   const typedRef = useRef(new Set<WeatherBox>());
 
+  const dropReply = useCallback(() => { lookupRef.current++; }, []);
   /** The form was closed: a reply still on its way no longer counts. */
   const stop = useCallback(() => {
-    lookupRef.current++;
+    dropReply();
     setFetching(false);
-  }, []);
+  }, [dropReply]);
   /** The boxes were cleared, or hold the saved values again: nothing in them came from a lookup. */
   const forget = useCallback(() => {
     stop();
     setFetched(NOTHING_FETCHED);
   }, [stop]);
-  useEffect(() => () => { lookupRef.current++; }, []);
+  // In a layout effect, so no reply can land between the change of job and this. The cleanup covers leaving the page.
+  useLayoutEffect(() => {
+    forget();
+    return dropReply;
+  }, [jobId, forget, dropReply]);
 
   const lookUp = async (at: { lat: number; lng: number }) => {
     const lookup = ++lookupRef.current;

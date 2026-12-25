@@ -5,7 +5,7 @@
 - The day in the confirm box is the day that is filed, also when the page stayed open past midnight. Sending the same request again after midnight returns the first answer.
 - When a computer's clock is ahead and offers a day still to come, nothing is completed and the message says what today is and to check the computer's date. A date before 2020 is refused by the server too, as the form already did.
 - Clear entries after a half-typed date fills the suggested date in again. Before, Complete stayed blocked.
-- Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. Changing the date to an earlier day empties only the boxes the lookup filled. A reply that lands after the form was closed is ignored (#3966).
+- Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. Changing the date to an earlier day empties only the boxes the lookup filled. A reply that lands after the form was closed or for another job is ignored (#3966), and the button waits until the place of the job's first field is known.
 
 The phone form, saved offline work and pages opened before the update do what they did. Logged passes keep their own days and times.
 

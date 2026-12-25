@@ -838,6 +838,8 @@ function ChemicalLineWarnings({ rowDefect, hazard, isCrew, rateUnit, unit, total
   );
 }
 
+const NO_APPLIED_INFO = { wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' };
+
 export default function JobDetail() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
@@ -1125,6 +1127,7 @@ export default function JobDetail() {
   // state AND logged to Sentry as noise every time (Codex #40 P3).
   const loadJobNotifications = useCallback(async () => {
     if (isNew || !id || !isEditable) { setJobNotifications([]); setNotificationsLoaded(false); setNotificationsLoadError(false); return; }
+    if (routeIdRef.current !== id) return; // a send that finished after another job came on screen must not list its customers there
     const reqId = id;                  // the job this load is FOR
     notifLoadReqRef.current = reqId;   // mark it the latest requested job
     setLoadingNotifications(true);
@@ -2299,15 +2302,15 @@ export default function JobDetail() {
   const [cancelling, setCancelling] = useState(false);
   // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
   const [completeDraftKept, setCompleteDraftKept] = useState(false);
-  const [appliedInfo, setAppliedInfo] = useState({
-    wind_speed: '',
-    wind_direction: '',
-    temperature: '',
-    humidity: '',
-    actual_gallons_applied: '',
-    notes: '',
-  });
-  const completionWeather = useCompletionWeather(completionAcres.sprayedOn, setAppliedInfo);
+  const [appliedInfo, setAppliedInfo] = useState(NO_APPLIED_INFO);
+  // Another job on this page: the last one's form, entries and unanswered try are not this job's.
+  useLayoutEffect(() => {
+    setShowCompleteModal(false);
+    setUnansweredCompletion(null);
+    setCompleteDraftKept(false);
+    setAppliedInfo(NO_APPLIED_INFO);
+  }, [id]);
+  const completionWeather = useCompletionWeather(id, completionAcres.sprayedOn, setAppliedInfo);
   const { fetching: fetchingWeather, forget: forgetFetchedWeather } = completionWeather;
 
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
@@ -2318,6 +2321,7 @@ export default function JobDetail() {
 
   // Confirm modals
   const [showCompleteConfirm, setShowCompleteConfirm] = useState(false);
+  useLayoutEffect(() => { setShowCompleteConfirm(false); }, [id]);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showTransferConfirm, setShowTransferConfirm] = useState(false);
 
@@ -3333,10 +3337,9 @@ export default function JobDetail() {
   const [jobFieldCentroid, setJobFieldCentroid] = useState<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    if (!firstFieldId) {
-      setJobFieldCentroid(null);
-      return;
-    }
+    // The last field's place is not this one's: no weather button until this field's place is known.
+    setJobFieldCentroid(null);
+    if (!firstFieldId) return;
     (async () => {
       try {
         const { data, error } = await supabase.rpc('get_field_geojson', { p_field_id: firstFieldId });
@@ -3371,7 +3374,8 @@ export default function JobDetail() {
   // job's cached recipient list / confirm the prior job's rows.
   useEffect(() => {
     resetPreNoticeKey();
-  }, [id, resetPreNoticeKey]);
+    resetPostNoticeKey();
+  }, [id, resetPreNoticeKey, resetPostNoticeKey]);
 
   // ── Per-field customer-share validation: each field's shares must total 100% ──
   const fieldShareTotals = (() => {
@@ -4306,7 +4310,7 @@ export default function JobDetail() {
       if (error) throw error;
       const result = assertRpcResult<CompleteJobResult>(data, 'complete_job');
       completeJobIdem.resetKeyFor(completeScope);
-      setUnansweredCompletion(null);
+      if (stillOnThisJob()) setUnansweredCompletion(null);
       if (profile) logActivity({ event: 'job_completed', description: `Job ${jobNumber} completed → App Record ${result.record_number}`, performedBy: profile.id });
       // Completion committed; the activity log above records it either way. Everything
       // below writes to whatever job is on screen NOW, so it is gated on that still
@@ -4329,11 +4333,11 @@ export default function JobDetail() {
         if (stillOnThisJob()) {
           setShowCompleteModal(false);
           fetchJob();
+          setUnansweredCompletion(null);
         }
-        setUnansweredCompletion(null);
-      } else {
+      } else if (stillOnThisJob()) {
         setUnansweredCompletion(refused ? null : sent);
-        if (stillOnThisJob()) showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
+        showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
       reportCompletionFailure(err, attempt, stillOnThisJob(), sent !== null && !refused);
     } finally {
@@ -6364,7 +6368,7 @@ export default function JobDetail() {
               <span>These are the entries from your last try. Check them before completing.</span>
               {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
               <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
-                setAppliedInfo({ wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' });
+                setAppliedInfo(NO_APPLIED_INFO);
                 completionAcres.clear();
                 forgetFetchedWeather();
                 setCompleteDraftKept(false);

@@ -3,6 +3,7 @@
 - When a job had two growers and one grower's fields were all recorded at 0 acres, that grower could still be sent "your field application is complete". Now only customers with more than 0 acres on the filed spray record are told. This covers the job page and the proof sent from a field invoice.
 - A job ended unsprayed no longer offers a notice to its customers. When nobody had acres sprayed, nothing is logged or sent and the screen says so.
 - A spray record from before fields were listed on it does not say who was sprayed. There everyone on the job is told, as before.
+- When every field recorded at 0 acres is later taken off the job, the job's customer is still not told.
 - The activity line no longer names the job's customer when that customer was left out.
 - The confirm box says that a customer whose fields were all recorded at 0 acres is left out.
 - The Complete Job form refuses a job that has product amounts but no planned acres, before it is started, and says to enter the planned acres first. Without a plan the server would take and bill the full typed amount whatever was sprayed.

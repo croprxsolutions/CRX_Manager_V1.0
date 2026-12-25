@@ -17,7 +17,8 @@
 --   sprayed: every customer on the job is told, as before. A field row at 0 counts as not sprayed on any record. A blank
 --   plan was filed as 0 too, but a completion made today with 0 typed and no plan is stored in exactly the same way.
 --   Acres of a field-work pass on a field added in the field (extra_field) count for the customer stored on that pass.
---   A job with no fields keeps its customer as before, because it has no acres per field, unless it was ended unsprayed.
+--   A job with no fields keeps its customer as before, because it has no acres per field, unless it was ended unsprayed or
+--   its spray records do list fields (fields taken off the job later, or added in the field): then those records decide.
 --   It only removes customers: nobody is told who was not told before.
 --   A retry with a key already used returns the first answer without the customers who do not qualify now; it logs nothing.
 --   When nobody is left it raises NO_RECIPIENTS, as it already did for a job with no customer, and saves nothing.
@@ -84,6 +85,7 @@ DECLARE
   v_job_status          text;
   v_ended_unsprayed     boolean;
   v_sprayed_record_id   uuid;
+  v_record_silent       boolean;
   v_record_unclear      boolean;
   v_recipient           record;
   v_qualifies           uuid[] := '{}';
@@ -137,14 +139,15 @@ BEGIN
   END IF;
 
   v_sprayed_record_id := _job_sprayed_record_20270418(p_job_id);
-  -- An older completion record without field rows does not say who was sprayed (see the header).
-  v_record_unclear := v_sprayed_record_id IS NULL AND NOT v_ended_unsprayed
-    AND EXISTS (SELECT 1 FROM application_records ar WHERE ar.source_type = 'job' AND ar.source_id = p_job_id)
-    AND NOT EXISTS (
-      SELECT 1 FROM application_records ar
-      LEFT JOIN application_record_fields arf ON arf.application_record_id = ar.id
-      WHERE ar.source_type = 'job' AND ar.source_id = p_job_id
-        AND (ar.job_applied_record_id IS NOT NULL OR arf.id IS NOT NULL));
+  -- No record of this job says what was sprayed per field: none was filed, or it has no field rows (see the header).
+  v_record_silent := v_sprayed_record_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM application_records ar
+    LEFT JOIN application_record_fields arf ON arf.application_record_id = ar.id
+    WHERE ar.source_type = 'job' AND ar.source_id = p_job_id
+      AND (ar.job_applied_record_id IS NOT NULL OR arf.id IS NOT NULL));
+  -- An older completion record like that does not say who was sprayed.
+  v_record_unclear := v_record_silent AND NOT v_ended_unsprayed
+    AND EXISTS (SELECT 1 FROM application_records ar WHERE ar.source_type = 'job' AND ar.source_id = p_job_id);
 
   -- Resolve the DISTINCT share customers with the SAME precedence the compliance
   -- resolver uses (get_job_billed_customers), as record_job_pre_notifications does, then
@@ -211,7 +214,7 @@ BEGIN
       (c.id = v_primary_customer_id) AS is_primary
     FROM (
       SELECT DISTINCT r.customer_id FROM resolved r
-      WHERE r.field_id IS NULL OR v_record_unclear
+      WHERE v_record_unclear OR (r.field_id IS NULL AND v_record_silent)
          OR EXISTS (SELECT 1 FROM sprayed s WHERE s.extra_customer_id IS NULL AND s.field_id = r.field_id)
          OR EXISTS (SELECT 1 FROM sprayed s WHERE s.extra_customer_id = r.customer_id)
     ) d
@@ -303,7 +306,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)')
-         AND md5(replace(p.prosrc, chr(13), '')) = 'cf5a340031d29d0c5a03d23c35f6144d'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'a5a62ec1f6370b12596d951dfccd361d'
          AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
          AND p.proacl::text = '{postgres=X/postgres}') THEN

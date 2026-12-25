@@ -310,7 +310,7 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
-  FIELD_LOAD_CORRECTION_ROW_INVALID: 'This tank was opened before the app was updated. Reload the app, then open the tank again.',
+  FIELD_LOAD_CORRECTION_ROW_INVALID: 'The rows of this tank could not be matched. Reload the app, then open the tank again.',
   FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: 'This tank was opened before the app was updated. Reload the app, then open the tank again.',
   FIELD_LOAD_JOB_LINE_INVALID: 'The job plan changed while this was open. Go back and start again from the new plan.',
   FIELD_LOAD_INPUTS_INVALID: 'Add at least one product.',

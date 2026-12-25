@@ -256,10 +256,10 @@ export function changeProduct(row: DraftInput, product: Choice): DraftInput {
 }
 
 /** Whether a row still is the saved row it started as: same product, same line. Once it holds another it is a new row in every way. */
-const continuesSaved = ({ saved, ...row }: DraftInput): boolean => saved != null
+export const continuesSaved = ({ saved, ...row }: DraftInput): boolean => saved != null
   && saved.product_id === row.product_id && saved.job_chemical_id === row.job_chemical_id && saved.substitute_for === row.substitute_for;
 
-/** The planned line a row stands for, as itself or through a substitute; none when the office has saved the job again since. */
+/** The planned line a row stands for, as itself or through a substitute; none when the office has replaced that line since. */
 const plannedLineOf = (row: DraftInput, planned: DraftInput[]) => planned.find((line) => line.job_chemical_id === (row.job_chemical_id ?? row.substitute_for));
 
 /**
@@ -311,6 +311,9 @@ export function warehouseChoices(row: DraftInput, warehouses: Choice[]): Choice[
 export const placeLabel = (row: DraftInput, warehouses: Choice[]): string | null =>
   warehouseChoices(row, warehouses).find((w) => w.id === row.warehouse_id)?.name ?? null;
 
+/** A row's amount for reading. */
+export const amountOf = (row: DraftInput) => (row.amount.trim() ? `${row.amount.trim()} ${row.unit}`.trim() : 'no amount entered yet');
+
 /** The other rows that already have this row's product, by its id. One set to 0 was never in the tank. */
 export const sameProductRows = (row: DraftInput, rows: DraftInput[]) => rows.filter((other) => other.key !== row.key && row.product_id !== ''
   && other.product_id === row.product_id && !(other.amount.trim() !== '' && Number(other.amount) === 0));
@@ -318,9 +321,13 @@ export const sameProductRows = (row: DraftInput, rows: DraftInput[]) => rows.fil
 /** The id of a row's amount box, so the screen can take the mixer to it. */
 export const amountBoxId = (key: string) => `mixer-amount-${key}`;
 
-/** Planned lines that no row stands for, as itself or through a substitute. */
-export const openLines = (planned: DraftInput[], rows: DraftInput[]) =>
-  planned.filter((line) => !rows.some((row) => (row.job_chemical_id ?? row.substitute_for) === line.job_chemical_id));
+/**
+ * Planned lines to offer: no row stands for one, as itself or through a substitute, and none that was itself taken off waits to
+ * be put back. When only its substitute was taken off, the line is offered: the planned product may be what went in.
+ */
+export const openLines = (planned: DraftInput[], rows: DraftInput[], takenOff: DraftInput[]) =>
+  planned.filter((line) => !rows.some((row) => (row.job_chemical_id ?? row.substitute_for) === line.job_chemical_id)
+    && !takenOff.some((row) => row.job_chemical_id === line.job_chemical_id));
 
 /**
  * Problems a person can fix before sending; the database checks everything again. Empty when ready. A product or warehouse
@@ -363,6 +370,34 @@ export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
   const text = new Map(inputs.map((input) => [input, JSON.stringify(input)]));
   return inputs.sort((a, b) => ((text.get(a) ?? '') < (text.get(b) ?? '') ? -1 : 1));
 }
+
+/**
+ * Whether a revision holds exactly what a correction asked for: product, amount, unit, warehouse, and whose it is. A row that
+ * named a saved one has that one's job, line, substitute, supplier and rate; a row put on now has what was sent for it. The
+ * line decides the supplier (a line given another one gets a new id), and a row without a line is CRX stock.
+ */
+export function savedAsAsked(asked: LoadInputRequest[], before: MixInput[], after: MixInput[]): boolean {
+  const expected = asked.map((input) => {
+    const now = { product_id: input.product_id, amount: input.amount, unit: input.unit, warehouse_id: input.warehouse_id };
+    if (input.saved_input_id) {
+      const kept = before.find((row) => row.input_id === input.saved_input_id);
+      return kept ? rowText({ ...kept, ...now }) : null;
+    }
+    const line = input.job_chemical_id && after.find((row) => row.originating_job_chemical_id === input.job_chemical_id && !row.substitute_for);
+    return rowText({
+      ...now, originating_job_id: input.job_id, originating_job_chemical_id: input.job_chemical_id ?? input.substitute_for, substitute_for: input.substitute_for,
+      rate_per_acre: input.rate_per_acre, rate_unit: input.rate_unit, customer_supplied: line ? line.customer_supplied : false, source_label: line ? line.source_label : null,
+    });
+  });
+  return expected.sort().join('\n') === after.map(rowText).sort().join('\n');
+}
+
+type Told<T> = { [K in keyof T]?: T[K] | null };
+/** All a saved row says that stock or billing counts, as one text to compare. */
+const rowText = (row: Told<MixInput>) => JSON.stringify([
+  row.product_id, Number(row.amount), row.unit, row.warehouse_id, row.originating_job_id, row.originating_job_chemical_id, row.substitute_for,
+  row.rate_per_acre == null ? null : Number(row.rate_per_acre), row.rate_unit, row.customer_supplied, row.source_label,
+].map((value) => value ?? null));
 
 export interface LeftoverChoice { disposition: LeftoverDisposition; gallons: number }
 

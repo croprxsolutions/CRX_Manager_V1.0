@@ -1,7 +1,7 @@
 import { FlaskConical } from 'lucide-react';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
-import { placeLabel, type DraftInput } from './mixerLoadDraft';
+import { amountOf, placeLabel, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerAlreadyOnTankProps {
@@ -9,6 +9,8 @@ interface MixerAlreadyOnTankProps {
   row: DraftInput | null;
   /** The rows that already have its product. */
   already: DraftInput[];
+  /** What becomes of the row whose product was being changed, if the mixer goes to another row. */
+  leaving: string | null;
   warehouses: Choice[];
   jobLabel: (jobId: string | null) => string;
   onAddMore: () => void;
@@ -16,10 +18,8 @@ interface MixerAlreadyOnTankProps {
   onClose: () => void;
 }
 
-const amountOf = (row: DraftInput) => (row.amount.trim() ? `${row.amount.trim()} ${row.unit}`.trim() : 'no amount entered yet');
-
 /** The product is on the tank already: say how much, and let the mixer add more or fix that row. It never blocks (Mason, 2026-12-25). */
-export default function MixerAlreadyOnTank({ row, already, warehouses, jobLabel, onAddMore, onGoTo, onClose }: MixerAlreadyOnTankProps) {
+export default function MixerAlreadyOnTank({ row, already, leaving, warehouses, jobLabel, onAddMore, onGoTo, onClose }: MixerAlreadyOnTankProps) {
   if (!row) return null;
   const details = (other: DraftInput) => [amountOf(other), other.job_id ? jobLabel(other.job_id) : 'Not on the plan',
     other.source_label ? `Source: ${other.source_label}` : 'CRX stock', placeLabel(other, warehouses)].filter(Boolean).join(' · ');
@@ -54,6 +54,7 @@ export default function MixerAlreadyOnTank({ row, already, warehouses, jobLabel,
           </ul>
         )}
         <p className="text-secondary">What you add counts on top of what is listed.</p>
+        {leaving && <p>If you go to {one ? 'that row' : 'one of those rows'} instead: {leaving}</p>}
       </div>
     </Modal>
   );

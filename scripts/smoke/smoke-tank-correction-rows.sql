@@ -27,7 +27,7 @@ DECLARE
   v_fails text := '';
 BEGIN
   IF (SELECT count(*) FROM pg_proc p JOIN (VALUES
-        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
+        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '8a64706e07de2603cd1b8d150979a764'),
         ('public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')) AS pin(sig, body_md5)
       ON p.oid = to_regprocedure(pin.sig) AND md5(replace(p.prosrc, chr(13), '')) = pin.body_md5) <> 2 THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503110000_tank_correction_keeps_saved_rows is not applied, or one of its functions changed since';

@@ -30,10 +30,10 @@ const tank = (inputs: MixInput[], jobs = [job(1)]) => ({
 
 const onCorrect = vi.fn<(reason: string, inputs: LoadInputRequest[]) => void>();
 const READING = 'Reading the plan, to add or change a product. Amounts can be corrected now.';
-async function open(plan: RecipeLine[] | Error, load = tank([saved()]), waiting = false) {
+async function open(plan: RecipeLine[] | Error, load = tank([saved()]), waiting = false, list = products) {
   if (plan instanceof Error) api.loadRecipe.mockRejectedValue(plan);
   else api.loadRecipe.mockImplementation(async ([id]: string[]) => plan.filter((l) => l.job_id === id));
-  render(<MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={false} onCancel={() => {}} onCorrect={onCorrect} />);
+  render(<MixerCorrectionForm load={load} products={list} warehouses={warehouses} saving={false} onCancel={() => {}} onCorrect={onCorrect} />);
   if (!waiting) await waitFor(() => expect(screen.queryByText(READING)).toBeNull());
   fireEvent.change(screen.getByLabelText('Reason for the correction'), { target: { value: 'Left one off' } });
 }
@@ -414,6 +414,10 @@ describe('MixerCorrectionForm: what is shown is what is sent (Sol r4)', () => {
     const plan = [line(), { ...customerAdjuvant, warehouse: 'Shed' }];
     api.loadClosedRecipe.mockResolvedValue(plan);
     await open(closed ? CLOSED_JOB : plan, tank([saved(), dyeFor('line-2')]));
+    // Adjuvant has no button of its own while the substitute stands for it, and is in that row's list.
+    expect(screen.queryByText(ON_PLAN)).toBeNull();
+    expect(offered(rowAt(1))).toEqual(['Adjuvant', 'Herbicide', 'Dye', 'Foam']);
+    expect(offered(rowAt(0))).not.toContain('Adjuvant');
     pick(rowAt(1), 'Adjuvant');
     expect(rowAt(1).getByText(/Source: \(customer\)/)).toBeVisible();
     expect(place(1)).toHaveTextContent('Shed');
@@ -495,6 +499,170 @@ describe('MixerCorrectionForm: what is shown is what is sent (Sol r4)', () => {
     pick(rowAt(0), 'Dye');
     fireEvent.click(question().getByRole('button', { name: 'Go to that row' }));
     expect(screen.getAllByLabelText('Tank amount')).toHaveLength(2);
+  });
+});
+
+describe('MixerCorrectionForm: a row left for another, or taken off (Luna, 2026-12-25)', () => {
+  beforeEach(() => { onCorrect.mockReset(); api.loadRecipe.mockReset(); api.loadClosedRecipe.mockReset(); });
+  const offPlan = { originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null };
+  const foam = saved({ product_id: 'p-4', product_name: 'Foam', amount: 7, ...offPlan });
+  const goThere = () => fireEvent.click(question().getByRole('button', { name: 'Go to that row' }));
+  const inTank = () => sent()?.map((row) => `${row.product_id} ${row.amount}`).sort();
+  const putBack = () => within(screen.getByRole('group', { name: 'Removed just now: tap to put it back' })).getAllByRole('button');
+  async function withDye(amount: string) {
+    await open([line()], tank([saved(), foam]));
+    const row = addUnplanned();
+    pick(row, 'Dye');
+    type(row, 'Tank amount', amount);
+    type(row, 'Unit', 'qt');
+  }
+
+  it('an added row whose product was being changed comes off, says so first, and can be put back as it was', async () => {
+    await withDye('5');
+    pick(rowAt(-1), 'Foam');
+    expect(question().getByText('If you go to that row instead: the Dye row you were changing comes off and is not saved. It waits under "Removed just now".')).toBeVisible();
+    goThere();
+    save();
+    expect(inTank()).toEqual(['p-1 10', 'p-4 7']);
+    expect(putBack().map((b) => b.textContent)).toEqual(['Dye · Not on the plan · 5 qt · Main Warehouse']);
+    fireEvent.click(putBack()[0]);
+    save();
+    expect(inTank()).toEqual(['p-1 10', 'p-3 5', 'p-4 7']);
+  });
+
+  it('closing the question leaves the row as it was', async () => {
+    await withDye('5');
+    pick(rowAt(-1), 'Foam');
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(productBox(-1)).toHaveValue('Dye');
+    save();
+    expect(inTank()).toEqual(['p-1 10', 'p-3 5', 'p-4 7']);
+  });
+
+  it('a saved row whose product was being changed stays, and the question says so', async () => {
+    await open([line()], tank([saved(), foam]));
+    type(rowAt(0), 'Tank amount', '9');
+    pick(rowAt(0), 'Foam');
+    expect(question().getByText('If you go to that row instead: the row you were changing stays Herbicide, 9 gal. Set it to 0 if it was never added.')).toBeVisible();
+    goThere();
+    expect(productBox(0)).toHaveValue('Herbicide');
+    save();
+    expect(inTank()).toEqual(['p-1 9', 'p-4 7']);
+  });
+
+  it.each([['another product', 'Dye'], ['no product', '']])('a saved row that had been given %s goes back to how it was saved, amount too', async (_name, other) => {
+    await open([line()], tank([saved(), foam]));
+    if (other) pick(rowAt(0), other); else { fireEvent.change(productBox(0), { target: { value: '' } }); fireEvent.blur(productBox(0)); }
+    type(rowAt(0), 'Tank amount', '2');
+    pick(rowAt(0), 'Foam');
+    expect(question().getByText('If you go to that row instead: the row you were changing goes back to how it was saved: Herbicide, 10 gal.')).toBeVisible();
+    goThere();
+    expect(productBox(0)).toHaveValue('Herbicide');
+    save();
+    expect(sent()).toContainEqual(expect.objectContaining({ product_id: 'p-1', amount: 10, job_chemical_id: 'line-1', saved_input_id: 'in-1' }));
+    expect(inTank()).toEqual(['p-1 10', 'p-4 7']);
+  });
+
+  it('an added row taken off with the bin can be put back, and is listed once with what it last said', async () => {
+    await withDye('5');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dye' }));
+    fireEvent.click(putBack()[0]);
+    type(rowAt(-1), 'Tank amount', '6');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dye' }));
+    expect(putBack().map((b) => b.textContent)).toEqual(['Dye · Not on the plan · 6 qt · Main Warehouse']);
+  });
+
+  it('a planned line taken off with an amount typed keeps the amount, on one button only', async () => {
+    await open([line(), customerAdjuvant]);
+    fireEvent.click(screen.getByRole('button', { name: /^Adjuvant/ }));
+    type(rowAt(-1), 'Tank amount', '4');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Adjuvant' }));
+    expect(screen.queryByText(ON_PLAN)).toBeNull();
+    expect(putBack().map((b) => b.textContent)).toEqual([expect.stringMatching(/^Adjuvant · J-1 · Acme · Source: \(customer\) · 4 gal/)]);
+    fireEvent.click(putBack()[0]);
+    save();
+    expect(sent()).toContainEqual(expect.objectContaining({ product_id: 'p-2', amount: 4, job_chemical_id: 'line-2', saved_input_id: null }));
+  });
+
+  it('when a substitute is taken off, its planned product can be added by its button', async () => {
+    await open([line(), customerAdjuvant], tank([saved(), dyeFor('line-2')]));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dye' }));
+    expect(lines()).toEqual(['Adjuvant · J-1 · Acme · Source: (customer)']);
+    expect(putBack()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Adjuvant/ }));
+    type(rowAt(-1), 'Tank amount', '3');
+    save();
+    expect(sent()).toContainEqual(expect.objectContaining({ product_id: 'p-2', amount: 3, job_chemical_id: 'line-2', saved_input_id: null }));
+    expect(inTank()).toEqual(['p-1 10', 'p-2 3']);
+  });
+});
+
+describe('MixerCorrectionForm: every state of a row', () => {
+  beforeEach(() => { onCorrect.mockReset(); api.loadRecipe.mockReset(); api.loadClosedRecipe.mockReset(); });
+  const list = [...products, { id: 'p-5', name: 'Booster' }, { id: 'p-6', name: 'Spreader' }];
+  /** Saves, checks that every row was sent as its boxes show it, and answers with the rows as sent. */
+  function sentAsShown() {
+    onCorrect.mockReset();
+    save();
+    const shown = screen.getAllByLabelText('Tank amount').map((box) => {
+      const row = within(box.closest('li')!);
+      const picker = row.queryByRole('combobox', { name: 'Product' });
+      const name = picker ? (picker as HTMLInputElement).value : row.getByText('Product').nextElementSibling?.textContent;
+      const place = warehouses.find((w) => row.getByRole('button', { name: /Warehouse/ }).textContent?.includes(w.name));
+      return [list.find((p) => p.name === name)?.id, (box as HTMLInputElement).value, (row.getByLabelText('Unit') as HTMLInputElement).value, place?.id].join(' ');
+    });
+    expect(sent()?.map((row) => [row.product_id, String(row.amount), row.unit, row.warehouse_id].join(' ')).sort()).toEqual(shown.sort());
+    return (product: string) => sent()?.find((row) => row.product_id === product);
+  }
+
+  it.each([['one job', [1], false], ['two jobs', [1, 2], false], ['a closed job', [1], true]])('%s: shown is sent, the line is the right one, and each step can be undone', async (_name, jobs, closed) => {
+    const last = `job-${jobs.at(-1)}`;
+    const plan = [line(), { ...customerAdjuvant, warehouse: 'Shed' }, line({ id: 'line-3', job_id: last, product_id: 'p-5', product_name: 'Booster', source_label: 'Vendor A' })];
+    api.loadClosedRecipe.mockResolvedValue(plan);
+    await open(closed ? new Error('JOB_NOT_MIXABLE: This job is not an open batch job.') : plan, tank([
+      saved(), dyeFor('line-2'), saved({ product_id: 'p-4', product_name: 'Foam', amount: 7, originating_job_id: null, originating_job_chemical_id: null, rate_per_acre: null, rate_unit: null }),
+    ], jobs.map(job)), false, list);
+    const asSaved = [sentAsShown(), sent()][1];
+    // The substitute: its planned product and back.
+    pick(rowAt(1), 'Adjuvant');
+    expect(sentAsShown()('p-2')).toMatchObject({ job_id: 'job-1', job_chemical_id: 'line-2', warehouse_id: 'w-shed', saved_input_id: null });
+    pick(rowAt(1), 'Dye');
+    sentAsShown();
+    expect(sent()).toEqual(asSaved);
+    // A saved row changed, and back.
+    pick(rowAt(0), 'Spreader');
+    expect(sentAsShown()('p-6')).toMatchObject({ job_id: 'job-1', substitute_for: 'line-1', saved_input_id: null });
+    pick(rowAt(0), 'Herbicide');
+    pick(rowAt(2), 'Spreader');
+    expect(sentAsShown()('p-6')).toEqual({ product_id: 'p-6', amount: 7, unit: 'gal', warehouse_id: 'w-main', saved_input_id: null });
+    pick(rowAt(2), 'Foam');
+    sentAsShown();
+    expect(sent()).toEqual(asSaved);
+    // Each saved row taken off and put back.
+    for (const name of ['Herbicide', 'Dye', 'Foam']) {
+      fireEvent.click(screen.getByRole('button', { name: `Remove ${name}` }));
+      sentAsShown();
+      expect(sent()).toHaveLength(2);
+      fireEvent.click(within(screen.getByRole('group', { name: 'Removed just now: tap to put it back' })).getByRole('button'));
+    }
+    sentAsShown();
+    expect(sent()).toEqual(asSaved);
+    // One added from its planned line, one nobody planned; each taken off and put back.
+    fireEvent.click(screen.getByRole('button', { name: /^Booster/ }));
+    type(rowAt(-1), 'Tank amount', '4');
+    const free = addUnplanned();
+    pick(free, 'Spreader');
+    type(free, 'Tank amount', '2');
+    type(free, 'Unit', 'gal');
+    const both = [sentAsShown(), sent()][1];
+    expect(both).toContainEqual(expect.objectContaining({ product_id: 'p-5', job_id: last, job_chemical_id: 'line-3', saved_input_id: null }));
+    expect(both).toContainEqual({ product_id: 'p-6', amount: 2, unit: 'gal', warehouse_id: 'w-main', saved_input_id: null });
+    for (const name of ['Booster', 'Spreader']) {
+      fireEvent.click(screen.getByRole('button', { name: `Remove ${name}` }));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Removed just now: tap to put it back' })).getByRole('button'));
+    }
+    sentAsShown();
+    expect(sent()).toEqual(both);
   });
 });
 

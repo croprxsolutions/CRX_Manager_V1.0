@@ -29,8 +29,8 @@ export default function MixerLineButtons({ id, heading, rows, products, unlisted
   const full = (row: DraftInput) => [short(row), row.amount && `${row.amount} ${row.unit}`, placeLabel(row, warehouses),
     row.rate_per_acre != null && `${row.rate_per_acre} ${row.rate_unit ?? ''}`].filter(Boolean).join(' · ');
   const label = (row: DraftInput) => {
-    // One that was typed in here and set aside shows its amount: that is what a tap brings back.
-    if (row.added !== 'unplanned' && rows.filter((other) => short(other) === short(row)).length === 1) return short(row);
+    // One that was typed in here and taken off shows its amount: that is what a tap brings back.
+    if (row.added !== 'unplanned' && !(row.added && row.amount.trim()) && rows.filter((other) => short(other) === short(row)).length === 1) return short(row);
     const same = rows.filter((other) => full(other) === full(row));
     return same.length === 1 ? full(row) : `${full(row)} · ${same.indexOf(row) + 1} of ${same.length}`;
   };

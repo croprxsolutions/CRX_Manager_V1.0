@@ -19,7 +19,8 @@ New migration `20270503110000_tank_correction_keeps_saved_rows.sql` (not applied
 - A row's product and warehouse boxes always show what is sent. A row is not saved while either shows nothing.
 - A saved row given another product counts as a new row: more than 0, and an open warehouse. Setting it back to the planned product brings back its line, supplier and warehouse, on a closed job too.
 - A tablet opened before the update, or one showing an older answer, is told to reload when its rows cannot be matched for certain. Nothing is saved half-matched.
-- "Go to that row" keeps what was typed, ready to put back.
+- The "Already on this tank" question says what becomes of the row being changed if the mixer goes to the other row: an added one comes off and can be put back, a saved one stays or goes back to how it was saved. Nothing the mixer was changing is saved unseen.
+- An added row taken off can be put back as it was typed. When a substitute is taken off, its planned product has its button again.
 - The next tank starts without a unit when the last one held a product on two rows in different units.
 - The product, warehouse and remove controls in a tank row are at least 44px tall at every width.
 

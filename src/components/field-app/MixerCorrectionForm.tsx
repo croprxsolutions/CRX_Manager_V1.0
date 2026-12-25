@@ -5,7 +5,7 @@ import MixerAlreadyOnTank from './MixerAlreadyOnTank';
 import MixerInputRows from './MixerInputRows';
 import MixerLineButtons from './MixerLineButtons';
 import {
-  amountBoxId, correctProduct, currentInputs, draftFromInputs, draftFromRecipe, draftProblems, openLines, sameProductRows, toRequest, unlistedProducts, unplannedInput,
+  amountBoxId, amountOf, continuesSaved, correctProduct, currentInputs, draftFromInputs, draftFromRecipe, draftProblems, openLines, sameProductRows, toRequest, unlistedProducts, unplannedInput,
   withPlannedProduct, type DraftInput,
 } from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
@@ -35,7 +35,7 @@ const readJobPlan = (jobId: string): Promise<RecipeLine[]> => loadRecipe([jobId]
 export default function MixerCorrectionForm({ load, products, warehouses, saving, onCancel, onCorrect }: MixerCorrectionFormProps) {
   const [saved] = useState<DraftInput[]>(() => draftFromInputs(currentInputs(load), warehouses));
   const [rows, setRows] = useState<DraftInput[]>(saved);
-  // Rows typed in here that the mixer left for one the tank already had; they can be put back like a removed one.
+  // Rows put on in here and taken off again, as they were then; they can be put back like a saved one.
   const [setAside, setSetAside] = useState<DraftInput[]>([]);
   const [reason, setReason] = useState('');
   const [tried, setTried] = useState(false);
@@ -66,10 +66,10 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
   const withPlan = (list: DraftInput[]) => list.map((row) => withPlannedProduct(row, plan ?? [], warehouses));
   const takenOff = withPlan([...saved, ...setAside].filter((row) => !rows.some((r) => r.key === row.key)));
   const onTank = (row: DraftInput) => sameProductRows(row, rows).length > 0;
-  // A plan the office saved again has new lines, so a product the tank has may be offered too: it says so, and comes last.
-  const leftOff = openLines(planned, [...rows, ...takenOff]).sort((a, b) => Number(onTank(a)) - Number(onTank(b)));
+  // A line the office replaced since has a new id, so a product the tank has may be offered too: it says so, and comes last.
+  const leftOff = openLines(planned, rows, takenOff).sort((a, b) => Number(onTank(a)) - Number(onTank(b)));
   // A planned product no row has its line for is added by its own button, which knows whose it is. No row can change to it by
-  // name; the row it is planned for always has it (productChoices).
+  // name. A row that stands for the line, also as a substitute saved earlier, always has the line's product (productChoices).
   const byButton = new Set(planned.filter((line) => !rows.some((row) => row.job_chemical_id === line.job_chemical_id)).map((line) => line.product_id));
   const notPlanned = products.filter((p) => !byButton.has(p.id));
 
@@ -79,11 +79,37 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
   };
   const problems = [...(reason.trim() ? [] : ['Enter why the load is being corrected.']), ...draftProblems(rows, warehouses)];
   const put = (row: DraftInput) => setRows((current) => (current.some((r) => r.key === row.key) ? current.map((r) => (r.key === row.key ? row : r)) : [...current, row]));
+  /** Takes a row put on in here off again. It waits to be put back, unless there is nothing in it that its own button does not have. */
+  const setDown = (row: DraftInput) => setSetAside((current) => [
+    ...current.filter((r) => r.key !== row.key), ...(row.product_id && (row.added === 'unplanned' || row.amount.trim()) ? [row] : []),
+  ]);
+  const change = (next: DraftInput[]) => {
+    rows.filter((row) => row.added && !next.some((r) => r.key === row.key)).forEach(setDown);
+    setRows(next);
+  };
   /** The one way a product gets on the tank: a planned line, a pick on any row, or a row put back. */
   const add = (row: DraftInput) => {
     if (onTank(row)) setAsking(row); else put(row);
     return !onTank(row);
   };
+  // The row whose product was being changed when the question came. Its old product is not what the mixer meant any more, so going
+  // to another row never leaves it to be saved unseen: the question says what becomes of it.
+  const changing = asking && rows.find((row) => row.key === asking.key);
+  const leaving = changing ? whenLeft(changing) : null;
+  function whenLeft(row: DraftInput): { says: string | null; leave: () => void } {
+    const original = saved.find((r) => r.key === row.key);
+    if (original && continuesSaved(row)) return { says: `the row you were changing stays ${row.product_name}, ${amountOf(row)}. Set it to 0 if it was never added.`, leave: () => {} };
+    if (original) return { says: `the row you were changing goes back to how it was saved: ${original.product_name}, ${amountOf(original)}.`, leave: () => put(original) };
+    const blank = !row.product_id;
+    const typed = !blank || [row.amount, row.unit].some((text) => text.trim()) || row.warehouse_id !== unplannedInput(warehouses).warehouse_id;
+    return {
+      says: typed ? `${blank ? 'what you typed' : `the ${row.product_name} row you were changing`} comes off and is not saved. It waits under "Removed just now".` : null,
+      leave: () => {
+        setRows((current) => current.filter((r) => r.key !== row.key));
+        if (typed) setDown(blank && asking ? asking : row);
+      },
+    };
+  }
   const addMore = () => {
     if (!asking) return;
     put(asking);
@@ -91,12 +117,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
     setAsking(null);
   };
   const goToRow = (key: string) => {
-    // The new row the pick was made on goes. If anything was typed in it, it waits under "Removed just now" with the product picked.
-    const picking = rows.find((r) => r.key === asking?.key && r.added && r.product_id === '');
-    if (asking && picking) {
-      setRows((current) => current.filter((r) => r.key !== picking.key));
-      if (picking.amount.trim() || picking.unit.trim() || picking.warehouse_id !== unplannedInput(warehouses).warehouse_id) setSetAside((current) => [...current, asking]);
-    }
+    leaving?.leave();
     setGoTo(key);
     setAsking(null);
   };
@@ -114,7 +135,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
       <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
       {byButton.size > 0 && <p className="text-base">A planned product that is not on this tank is not in the product lists: tap its button below the rows. If a substitute was logged for it, change that row instead.</p>}
-      <MixerInputRows rows={withPlan(rows)} onChange={setRows} {...lists} allowAdd={false} pickable={notPlanned} productsLocked={!plan} onPick={(row, product) => add(correctProduct(row, product, planned))} />
+      <MixerInputRows rows={withPlan(rows)} onChange={change} {...lists} allowAdd={false} pickable={notPlanned} productsLocked={!plan} onPick={(row, product) => add(correctProduct(row, product, planned))} />
       <MixerLineButtons id="taken-off-heading" heading="Removed just now: tap to put it back" rows={takenOff} {...lists} onAdd={add} onTank={onTank} />
       {plan && (
         <>
@@ -151,7 +172,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
           Save correction
         </Button>
       </div>
-      <MixerAlreadyOnTank row={asking} already={asking ? sameProductRows(asking, rows) : []} warehouses={warehouses} jobLabel={jobLabel}
+      <MixerAlreadyOnTank row={asking} already={asking ? sameProductRows(asking, rows) : []} leaving={leaving?.says ?? null} warehouses={warehouses} jobLabel={jobLabel}
         onAddMore={addMore} onGoTo={goToRow} onClose={() => setAsking(null)} />
     </section>
   );

@@ -13,7 +13,7 @@ import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
 import SavedTanksModal, { type SavedTank } from '../components/field-app/SavedTanksModal';
-import { currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { currentInputs, needsPlan, planFingerprint, proposeRows, savedAsAsked, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import type { PendingTank } from '../types';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
@@ -50,17 +50,16 @@ interface Correction { reason: string; inputs: LoadInputRequest[] }
 
 /**
  * What came after a revision of a tank: nothing yet, one of these corrections, or another one. A revision is corrected once
- * at most, so when someone else's came first none of these can be saved any more. One by this login that reads differently is
- * not taken for either.
+ * at most, so when someone else's came first none of these can be saved any more. One by this login that differs in any row,
+ * whose product it is included, is not taken for either.
  */
 function whatFollowed(now: FieldLoad, revisionId: string, corrections: Correction[], actor: string): 'nothing' | 'ours' | 'another' | 'unknown' {
   if (now.current_revision_id === revisionId) return 'nothing';
   const next = now.revisions.find((revision) => revision.corrects_revision_id === revisionId);
   if (!next?.performed_by) return 'unknown';
   if (next.performed_by !== actor) return 'another';
-  const rows = (list: { product_id: string; amount: number; unit: string; warehouse_id?: string | null }[]) =>
-    list.map((row) => [row.product_id, Number(row.amount), row.unit, row.warehouse_id].join('|')).sort().join('\n');
-  const same = ({ reason, inputs }: Correction) => next.reason?.trim() === reason.trim() && rows(next.inputs) === rows(inputs);
+  const before = now.revisions.find((revision) => revision.revision_id === revisionId)?.inputs ?? [];
+  const same = ({ reason, inputs }: Correction) => next.reason?.trim() === reason.trim() && savedAsAsked(inputs, before, next.inputs);
   return corrections.some(same) ? 'ours' : 'unknown';
 }
 

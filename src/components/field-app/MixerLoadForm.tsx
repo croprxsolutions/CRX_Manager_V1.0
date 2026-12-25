@@ -60,7 +60,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   const planned = useMemo(() => jobs.flatMap((job) => draftFromRecipe((props.recipe ?? []).filter((line) => line.job_id === job.job_id), job.acres_left, props.warehouses)),
     [jobs, props.recipe, props.warehouses]);
   const takenOff = props.initialRows.filter((row) => !rows.some((r) => r.key === row.key));
-  const leftOff = openLines(planned, [...rows, ...takenOff]);
+  const leftOff = openLines(planned, rows, takenOff);
   const lists = { products: props.products, unlisted: unlistedProducts(props.products, [...props.initialRows, ...planned]), warehouses: props.warehouses, jobLabel, disabled: saving };
   const add = (row: DraftInput) => setRows((current) => [...current, row]);
 

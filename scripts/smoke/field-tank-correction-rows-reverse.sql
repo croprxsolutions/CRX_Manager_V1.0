@@ -4,14 +4,14 @@
 -- of a product would be matched to the first by its name again.
 -- NEWEST FIRST: it is refused while the ledger (supabase_migrations.schema_migrations) holds any later migration. Undo that one
 -- first. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
--- KEPT: every tank, correction and stock row as saved meanwhile. A tank corrected meanwhile to hold two rows that read the same
--- stays as it is and counts once each, but the earlier body refuses any correction that names that product, one merged row
--- too. This file names those tanks in a warning, in two lists:
---   - the rows also draw from ONE warehouse: before the screen goes back, they may be made one row on the tablet (remove one,
---     put the whole amount on the other);
---   - the rows draw from DIFFERENT warehouses: never make them one row, that moves stock between the warehouses.
--- Afterwards no correction of these tanks that names that product is saved, and the earlier tablet cannot put a product back on.
--- To correct one then, put this migration and its screen on again; nothing was lost.
+-- KEPT: every tank, correction and stock row as saved meanwhile. A tank corrected meanwhile may hold one product on two rows the
+-- earlier body cannot tell apart. It stays as it is and counts once each, but the earlier body refuses a correction that sends
+-- both rows. This file names those tanks, with the product and warehouse, by the earlier body's own tests, in two lists:
+--   - rows that differ in nothing stock or billing counts: BEFORE the screen goes back they may be made one row on the tablet
+--     (remove one, put the whole amount on the other);
+--   - rows from another warehouse, planned line or supplier: never make them one row, that moves stock or changes whose it was.
+-- For two rows of one planned line even a single merged row is refused afterwards. To correct a named tank then, put this
+-- migration and its screen on again; nothing was lost.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -33,7 +33,7 @@ BEGIN
   -- A body changed outside a migration would be overwritten.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
+      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '8a64706e07de2603cd1b8d150979a764'),
       ('_field_load_public_json', 'public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -42,20 +42,29 @@ BEGIN
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'TANK_CORRECTION_ROWS_REVERSE: a function is not the body 20270503110000 wrote: %', v_names;
   END IF;
-  SELECT string_agg(DISTINCT twin.load_id::text, ', ') FILTER (WHERE twin.places = 1),
-         string_agg(DISTINCT twin.load_id::text, ', ') FILTER (WHERE twin.places > 1)
-    INTO v_names, v_apart
-    FROM (SELECT l.id AS load_id, count(DISTINCT i.warehouse_id) AS places
-            FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
-           WHERE NOT i.is_carried_in
-           GROUP BY l.id, i.product_id, i.originating_job_chemical_id, i.substitute_for,
-                    CASE WHEN i.originating_job_chemical_id IS NULL THEN concat_ws('|', i.warehouse_id, trim_scale(i.rate_per_acre), i.rate_unit) END
-          HAVING count(*) > 1) twin;
+  WITH now_on AS (
+    SELECT i.id, l.id AS load_id, i.product_id, i.product_name, i.stock_location AS place, i.originating_job_id AS job, i.originating_job_chemical_id AS line,
+           i.substitute_for AS sub, i.source_vendor_id AS vendor, i.source_customer_supplied AS theirs, trim_scale(i.rate_per_acre) AS rate, i.rate_unit
+      FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
+     WHERE NOT i.is_carried_in
+  ), pair AS (
+    SELECT format('%s: %s from %s', a.load_id, a.product_name,
+                  CASE WHEN a.place = b.place THEN a.place ELSE least(a.place, b.place) || ' and ' || greatest(a.place, b.place) END) AS names,
+           a.place = b.place AND (a.job, a.line, a.sub, a.vendor, a.theirs) IS NOT DISTINCT FROM (b.job, b.line, b.sub, b.vendor, b.theirs) AS alike
+      FROM now_on a JOIN now_on b ON b.load_id = a.load_id AND b.product_id = a.product_id AND b.id <> a.id
+     WHERE -- a row with a planned line is looked up by it, whatever the warehouse
+           (a.line = b.line AND a.sub IS NOT DISTINCT FROM b.sub)
+           -- a row without one is looked up by product, rate and warehouse, and finds planned rows too
+        OR (a.line IS NULL AND b.sub IS NULL AND (a.job IS NULL OR a.job = b.job) AND (a.rate, a.rate_unit) IS NOT DISTINCT FROM (b.rate, b.rate_unit) AND a.place = b.place)
+           -- and no two rows may share product, supplier, warehouse, job and line
+        OR (a.place = b.place AND (a.vendor, a.job, a.line) IS NOT DISTINCT FROM (b.vendor, b.job, b.line))
+  )
+  SELECT string_agg(DISTINCT names, '; ') FILTER (WHERE alike), string_agg(DISTINCT names, '; ') FILTER (WHERE NOT alike) INTO v_names, v_apart FROM pair;
   IF v_names IS NOT NULL THEN
-    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: these tanks hold two rows that read the same, from one warehouse, see KEPT above: %', v_names;
+    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: two rows that may be made one, see KEPT above: %', v_names;
   END IF;
   IF v_apart IS NOT NULL THEN
-    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: these tanks hold one planned line from different warehouses. Do not make them one row, see KEPT above: %', v_apart;
+    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: two rows from another warehouse, planned line or supplier. Do not make them one row, see KEPT above: %', v_apart;
   END IF;
 END
 $reverse_preflight$;

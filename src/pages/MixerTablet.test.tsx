@@ -470,6 +470,14 @@ describe('MixerTablet correction save', () => {
     expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
   });
 
+  // Luna, 2026-12-25: another window of the same login saved the same amounts for another line, supplier or rate.
+  it.each([['line', { originating_job_chemical_id: 'line-other' }], ['supplier', { customer_supplied: true, source_label: '(customer)' }], ['rate', { rate_per_acre: 7 }]])(
+    'a stale retry does not take a correction that differs only in its %s for this one', async (_name, other) => {
+      await retryStale(correctedBy('u1', 'Really 9', [{ ...nine, ...other }]));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^It is not known whether your earlier correction was saved/)));
+      expect(toast).not.toHaveBeenCalledWith('info', expect.stringMatching(/was saved/));
+    });
+
   it('a stale retry never says nothing was saved when the tank cannot be read', async () => {
     await retryStale(new TypeError('Failed to fetch'));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/It is not known whether your earlier try was saved\. Tap Cancel correction to check the tank\.$/)));

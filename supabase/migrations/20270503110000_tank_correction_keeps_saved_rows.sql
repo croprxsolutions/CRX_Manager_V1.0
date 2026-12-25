@@ -6,7 +6,7 @@
 --    and a second row of one product was filed as the first or refused. A correction may now name the saved row each row
 --    continues (saved_input_id): that row keeps its job, line, supplier, rate and, even if it has closed, its warehouse. A null
 --    saved_input_id is a row put on now: its own planned line, or CRX stock. Two rows that read the same are then accepted.
---    A row put on now needs more than 0. A correction without saved_input_id comes from a screen opened before this change: it
+--    A row put on now (saved_input_id null) needs more than 0; without the key 0 is allowed as before. A correction without saved_input_id comes from a screen opened before this change: it
 --    is matched as before, but refused, with words that say to reload, unless every row clearly continues its own saved row.
 --    For a new tank nothing changes.
 -- 2. _field_load_public_json, re-emitted from its only definition (20270413210000): each saved row also shows its input_id.
@@ -20,9 +20,14 @@
 
 SET LOCAL lock_timeout = '5s';
 
+CREATE TEMP TABLE _tank_correction_rows_tx ON COMMIT DROP AS SELECT pg_current_xact_id() AS transaction_id;
+
 DO $preflight$
 DECLARE v_names text;
 BEGIN
+  IF (SELECT transaction_id FROM _tank_correction_rows_tx) <> pg_current_xact_id() THEN
+    RAISE EXCEPTION 'TANK_CORRECTION_ROWS_PREFLIGHT: run this file as one transaction';
+  END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '00e018af2fc9501345fd3356d6ed21a9'),
@@ -99,7 +104,7 @@ BEGIN
                      OR lower(e->>'saved_input_id') !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE e->>'saved_input_id' IS NOT NULL
                   GROUP BY lower(e->>'saved_input_id') HAVING count(*) > 1)) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_ROW_INVALID: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_ROW_INVALID: the rows of this tank could not be matched, so nothing was saved. Reload the app, then open the tank again.';
   END IF;
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_inputs)
@@ -504,7 +509,7 @@ DECLARE v_names text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
+      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '8a64706e07de2603cd1b8d150979a764'),
       ('_field_load_public_json', 'public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

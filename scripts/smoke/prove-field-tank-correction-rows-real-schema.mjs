@@ -230,7 +230,7 @@ const CASES_BEFORE_AFTER = {
     const at = indexOf(now, (x) => x.product_id === r);
     return `${fix(load, change(now, at, { product_id: p, ...(now[at].saved_input_id ? { saved_input_id: null } : {}) }))} | CRX stock ${drawn(p, '[TCR] Shed')} new, ${drawn(r, '[TCR] Shed')} old`;
   }, '6 customer own-line Main; 7 customer no line Shed | CRX stock 0 new, 0 old', '6 customer own-line Main; 7 crx no line Shed | CRX stock 7 new, 0 old'],
-  B9: ['the office saved the plan again (every line gets a new id), then a planned product that was left off is added', () => {
+  B9: ['the office saved the plan again and its lines have new ids, then a planned product that was left off is added', () => {
     const [p, r] = [mkProduct(), mkProduct()]; const [first, second] = [planned(p), planned(r, 'customer')]; const j = mkJob([first, second]);
     const load = mix([j], [row(p, 5, onLine(j, first))]);
     const [again, missed] = [planned(p), planned(r, 'customer')];
@@ -365,16 +365,18 @@ const functionState = () => val(`SELECT (SELECT md5(string_agg(concat_ws('|',pg_
     FROM pg_proc p WHERE p.oid IN ${PINNED})||' '||(SELECT md5(string_agg(version||name,'#' ORDER BY version)) FROM supabase_migrations.schema_migrations);`);
 const dataState = () => val(`SELECT md5(${['field_loads', 'field_load_revisions', 'field_load_inputs', 'inventory', 'inventory_transactions', 'application_records']
   .map((t) => `COALESCE((SELECT string_agg(md5(to_jsonb(x)::text),'' ORDER BY md5(to_jsonb(x)::text)) FROM public.${t} x),'none')`).join('||')});`);
-let twinTank = 'none'; let singleTank = 'none'; let apartTank = 'none';
+let undoTanks = {};
 const undo = () => {
   const run = psql(readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
   const named = (words) => new RegExp(`${words}[^\\n]*see KEPT above: ([^\\n]*)`).exec(run.stderr)?.[1] ?? '';
-  const [one, apart] = [named('from one warehouse'), named('Do not make them one row')];
-  if (run.status === 0) {
-    const says = [one.includes(twinTank) && 'one row is fine for the twins', apart.includes(apartTank) && 'never for two warehouses',
-      (one.includes(apartTank) || apart.includes(twinTank)) && 'BUT MIXED UP', `${one}${apart}`.includes(singleTank) && 'BUT NAMED ONE WITHOUT'].filter(Boolean);
-    return ['undone', ...says].join(', ');
-  }
+  const [one, apart] = [named('two rows that may be made one'), named('Do not make them one row')];
+  // Each tank as the warning names it, by the name the proof gave it.
+  const list = (text) => text.split('; ').filter(Boolean).map((item) => {
+    const [, load, product, places] = /^(\S+): (.*) from (.*)$/.exec(item) ?? [];
+    const own = Object.keys(undoTanks).find((name) => undoTanks[name].load === load);
+    return own && `${own}${product === undoTanks[own].product ? '' : ' WRONG PRODUCT'} (${places.replaceAll('[TCR] ', '').replaceAll(' Warehouse', '')})`;
+  }).filter(Boolean).sort().join(', ');
+  if (run.status === 0) return `undone; may be one row: ${list(one)}; never one row: ${list(apart)}`;
   return (/TANK_CORRECTION_ROWS_REVERSE: [^\n]*/.exec(run.stderr) ?? [run.stderr])[0].replace('TANK_CORRECTION_ROWS_REVERSE: ', '').trim();
 };
 
@@ -407,19 +409,40 @@ function proveUndo(stateBefore, stateAfter) {
   assert.equal(functionState(), stateAfter, 'the refusal left the migration as it was');
   const twin = mkProduct(); const base = mkProduct(); const l = planned(base); const j = mkJob([l]);
   names = { [l.id]: 'line' };
-  twinTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 7)]);
+  const twinTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 7)]);
   assert.equal(fix(twinTank, [...sentBack(twinTank), added(twin, 3)]), '1 crx line Main; 3 crx no line Main; 7 crx no line Main', 'a tank with two rows that read the same');
-  singleTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 2), row(twin, 3, { warehouse_id: SHED })]);
-  apartTank = mix([j], [row(base, 7, onLine(j, l))]);
+  const singleTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 2), row(twin, 3, { warehouse_id: SHED })]);
+  const apartTank = mix([j], [row(base, 7, onLine(j, l))]);
   assert.equal(fix(apartTank, [...sentBack(apartTank), added(base, 3, { ...onLine(j, l), warehouse_id: SHED })]), '3 crx line Shed; 7 crx line Main', 'a tank with one planned line from two warehouses');
+  // One tank for each way the earlier body cannot tell two rows of a product apart, and three it can.
+  const more = (line, rows, extra) => {
+    const at = mkJob([line]);
+    const load = mix([at], rows(at));
+    const answer = fix(load, [...sentBack(load), extra(at)]);
+    assert.match(answer, /^\d/, answer);
+    return load;
+  };
+  const [a, b, c, d] = Array.from({ length: 4 }, () => mkProduct());
+  const [noRate, rated, own, other] = [planned(a, 'customer', null), planned(b), planned(c), planned(mkProduct())];
+  const onIt = (line, amount) => (at) => [row(line.product, amount, onLine(at, line))];
+  undoTanks = Object.fromEntries(Object.entries({
+    twins: [twinTank, twin], 'two warehouses': [apartTank, base], single: [singleTank, twin],
+    'no rate': [more(noRate, onIt(noRate, 6), () => added(a, 2)), a],
+    'two rates': [more(other, () => [row(d, 6)], () => added(d, 2, { rate_per_acre: 0.5, rate_unit: 'gal/ac' })), d],
+    'own substitute': [more(own, onIt(own, 6), (at) => added(c, 2, { job_id: at.job, substitute_for: own.id })), c],
+    'planned and not': [more(rated, onIt(rated, 6), () => added(b, 2)), b],
+  }).map(([name, [load, product]]) => [name, { load, product: val(`SELECT product_name FROM public.products WHERE id='${product}';`) }]));
   const data = dataState();
   const answer = undo();
-  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone, one row is fine for the twins, never for two warehouses, as before, data same',
+  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone; may be one row: twins (Main), two rates (Main); never one row: no rate (Main), own substitute (Main), two warehouses (Shed and Main), as before, data same',
     `${answer}, ${functionState() === stateBefore ? 'as before' : 'NOT AS BEFORE'}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
   check('U2b', 'the smoke then says the migration is not applied', 'SMOKE_PREREQ', smoke().slice(0, 12));
   check('U3', 'a second undo is refused', '20270503110000 is not in the ledger, so it is not applied here or what came later is unknown', undo());
   const [, run, before] = CASES_BEFORE_AFTER.B1;
   check('U4', 'the older matching is back', before, run());
+  // The warnings are right when the earlier body refuses exactly the tanks they name, sent back as they are.
+  const refusedNow = asOlderTablet(() => Object.entries(undoTanks).filter(([, { load }]) => !/^\d/.test(fix(load, sentBack(load)))).map(([name]) => name).sort().join(', '));
+  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'no rate, own substitute, twins, two rates, two warehouses', refusedNow);
   names = { [l.id]: 'line' };
   const whole = () => `${[twinTank, apartTank].map(filed).join(' / ')}, Shed ${drawn(base, '[TCR] Shed')}`;
   const kept = whole();
@@ -463,6 +486,8 @@ function prove() {
   for (const [key, [name, run, before]] of Object.entries(CASES_BEFORE_AFTER)) check(`${key}a`, name, before, run());
   const tanksBefore = newTanks();
   const stateBefore = functionState();
+  const apart = psql(readFileSync(FILE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
+  check('A1', 'run one statement at a time the migration is refused and changes nothing', 'refused, as before', `${apart.status === 0 ? 'APPLIED' : 'refused'}, ${functionState() === stateBefore ? 'as before' : 'CHANGED'}`);
 
   applyAsOneMessage(FILE);
   const stateAfter = functionState();

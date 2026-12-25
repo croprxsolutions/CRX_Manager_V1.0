@@ -61,6 +61,17 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     });
   });
 
+  it("when the last tank's substitute is taken off, its planned product has its button again", () => {
+    const tank = repeat([again({}), again({ product_id: 'p-3', product_name: 'Dye', originating_job_chemical_id: 'line-2', substitute_for: 'line-2', rate_per_acre: 0.1 })]);
+    const before = { saved_at: '2026-12-01T10:00:00Z' };
+    open([line(before), { ...jug, ...before }], [tank]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dye' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Planned for this tank, but not listed' })).getByRole('button', { name: /^Adjuvant/ }));
+    fill('4');
+    confirm();
+    expect(onConfirm.mock.lastCall?.[0].inputs).toContainEqual(expect.objectContaining({ product_id: 'p-2', job_chemical_id: 'line-2' }));
+  });
+
   it("a job's rig that is no longer in use is picked again, never sent while its box shows nothing", () => {
     open([line()], [{ ...job(1), rig_id: 'r-old', rig_name: 'Old rig' }]);
     fill('4');

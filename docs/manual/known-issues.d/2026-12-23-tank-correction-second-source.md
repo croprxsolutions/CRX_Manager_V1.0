@@ -23,3 +23,8 @@ question and its shorter list. Rules: `docs/plans/2026-12-23-tank-correction-add
 - **A direct request** may name a planned product as the substitute for its own line. The tablet never sends that.
 - **A leftover refused after a try that got no reply** cannot be settled by the tablet: after a correction the tank still shows
   the leftover recorded before it. The tablet says it is not known and to ask the office.
+- **A product taken off and the same product put on from another source** in one correction carries no flag of its own for the
+  office when the job's plan no longer has that product.
+- **A saved row left out of a correction** counts as taken off. The database's answer does not name what was left out. Older.
+- **A warehouse renamed since the tank was mixed** is filed under its new name at the next correction; stock is by its id. Older.
+- **Amounts have no upper limit**, on a new tank or a correction. A slipped decimal is saved as typed. Older.

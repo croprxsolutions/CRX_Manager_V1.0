@@ -318,11 +318,16 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await page.getByRole('button', { name: NOT_PLANNED }).click();
   await blank.getByLabel('Tank amount').fill('3');
   await blank.getByLabel('Unit').fill('gal');
-  await pickProduct(page, blank, 'Booster');
+  await pickProduct(page, blank, 'Foam');
+  await pickProduct(page, row(page, 'Foam'), 'Booster');
+  await expect(question(page)).toContainText(`the Foam ${tag} row you were changing comes off and is not saved. It waits under "Removed just now".`);
+  await shot(page, info, '10a-what-becomes-of-the-row');
   await question(page).getByRole('button', { name: /^Go to row 1/ }).click();
+  await expect(row(page, 'Foam')).toHaveCount(0);
   await expect(blank).toHaveCount(0);
   await shot(page, info, '10b-typed-row-kept');
   await page.getByRole('group', { name: 'Removed just now: tap to put it back' }).getByRole('button', { name: /3 gal/ }).click();
+  await pickProduct(page, row(page, 'Foam'), 'Booster');
   await question(page).getByRole('button', { name: 'Add more' }).click();
   await row(page, 'Booster').filter({ hasText: `ADD-${tag}-1` }).getByRole('button', { name: `Remove Booster ${tag}` }).click();
   await expect(row(page, 'Booster')).toHaveCount(2);

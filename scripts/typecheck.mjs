@@ -18,7 +18,7 @@ const SOURCE_DIRS = ['src', 'supabase/functions', 'tests', 'scripts', '.claude/h
 // A file that can change the types of files that never import it: a declaration file, a `declare
 // global`/`module`/`namespace` block, or a script with no import or export.
 function isAmbient(file, text) {
-  return /\.d\.[cm]?ts$/.test(file) || /\bdeclare\s+(global|module|namespace)\b/.test(text)
+  return /\.d\.[cm]?ts$/.test(file) || /\bdeclare(?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)+(global|module|namespace)\b/.test(text)
     || !/^\s*(import|export)\b/m.test(text);
 }
 

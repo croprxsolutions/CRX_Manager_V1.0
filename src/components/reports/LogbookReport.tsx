@@ -342,7 +342,11 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Pilot', sortable: true },
     { key: 'faa_certificate', header: 'FAA Cert', render: (r) => r.faa_certificate || '-' },
     { key: 'field_name', header: 'Field', sortable: true },
-    { key: 'field_county', header: 'County', render: (r) => r.field_county ? `${r.field_county}, ${r.field_state || ''}` : '-' },
+    { key: 'field_county', header: 'County', render: (r) => {
+      if (!r.field_county) return '-';
+      // Fields in several states: each county already carries its state.
+      return r.field_state?.includes(', ') ? r.field_county : `${r.field_county}, ${r.field_state || ''}`;
+    } },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
     { key: 'vehicle_name', header: 'Aircraft', render: (r) => r.vehicle_name || '-' },
     { key: 'vehicle_registration', header: 'N-Number', render: (r) => r.vehicle_registration || '-' },

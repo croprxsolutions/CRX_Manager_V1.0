@@ -8,8 +8,8 @@
 --   owner, grants and access checks are unchanged):
 --   * get_logbook_by_field, get_field_dashboard: found through the field rows. Two or more field rows: the field's own
 --     acres. One, or none (an older record, found through field_id): the record's total, as before.
---   * A field with 0 acres on a record that kept what was sprayed (sprayed_revision) was not sprayed and is left out, as
---     billing already does. Without that mark a 0 can mean "not known", so the field stays.
+--   * A field the job planned acres on, but with 0 acres recorded, was not sprayed and is left out. Any other 0 can mean
+--     "not known" (a job or ticket field saved with blank acres is stored as 0), so that field stays, showing 0.
 --   * get_logbook_by_customer, _by_applicator, _faa: still one row per record with its total acres; every field is named.
 --   Volume, products, weather and notes stay as filed for the whole record.
 -- rls: no table or policy changes. The logbooks still run as the caller; admins and sales reps read every field row.
@@ -93,7 +93,10 @@ BEGIN
            END AS legal_descriptions
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
-     WHERE arf.application_record_id = ar.id AND (arf.acres > 0 OR ar.sprayed_revision IS NULL)
+     WHERE arf.application_record_id = ar.id
+       -- Planned on the job but 0 acres recorded: not sprayed.
+       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
+             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
@@ -138,7 +141,10 @@ BEGIN
            END AS legal_descriptions
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
-     WHERE arf.application_record_id = ar.id AND (arf.acres > 0 OR ar.sprayed_revision IS NULL)
+     WHERE arf.application_record_id = ar.id
+       -- Planned on the job but 0 acres recorded: not sprayed.
+       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
+             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
@@ -190,7 +196,9 @@ BEGIN
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
-  WHERE (NOT filed.several_fields OR filed.acres > 0 OR ar.sprayed_revision IS NULL)
+  -- Planned on the job but 0 acres recorded: not sprayed.
+  WHERE NOT (filed.several_fields AND filed.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
+          WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = p_field_id AND jf.acres_to_treat > 0))
     AND ar.application_date >= p_start_date
     AND ar.application_date <= p_end_date
   ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
@@ -233,14 +241,17 @@ BEGIN
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions,
            -- Fields in more than one state: each county carries its own state.
-           CASE WHEN count(DISTINCT sf.state) > 1
-                THEN string_agg(DISTINCT NULLIF(sf.county, '') || COALESCE(' ' || sf.state, ''), ', ')
-                ELSE string_agg(DISTINCT NULLIF(sf.county, ''), ', ')
+           CASE WHEN count(DISTINCT NULLIF(btrim(sf.state), '')) > 1
+                THEN string_agg(DISTINCT NULLIF(btrim(sf.county), '') || COALESCE(' ' || NULLIF(btrim(sf.state), ''), ''), ', ')
+                ELSE string_agg(DISTINCT NULLIF(btrim(sf.county), ''), ', ')
            END AS counties,
-           string_agg(DISTINCT NULLIF(sf.state, ''), ', ') AS states
+           string_agg(DISTINCT NULLIF(btrim(sf.state), ''), ', ') AS states
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
-     WHERE arf.application_record_id = ar.id AND (arf.acres > 0 OR ar.sprayed_revision IS NULL)
+     WHERE arf.application_record_id = ar.id
+       -- Planned on the job but 0 acres recorded: not sprayed.
+       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
+             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
   WHERE ar.application_date >= p_start_date
@@ -330,7 +341,9 @@ BEGIN
       FROM filed
       JOIN application_records ar ON ar.id = filed.application_record_id
      WHERE ar.season = v_season
-       AND (NOT filed.several_fields OR filed.acres > 0 OR ar.sprayed_revision IS NULL)
+       -- Planned on the job but 0 acres recorded: not sprayed.
+       AND NOT (filed.several_fields AND filed.acres = 0 AND EXISTS (SELECT 1 FROM job_fields jf
+             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = p_field_id AND jf.acres_to_treat > 0))
   )
   SELECT jsonb_build_object(
     'total_applications', count(*)::integer,

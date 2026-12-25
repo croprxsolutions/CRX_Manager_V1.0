@@ -188,3 +188,16 @@ it('says volume and products are for the whole record on By Field, where acres a
   await screen.findByText('Shared record');
   expect(headings()).toContain('Volume');
 });
+
+it('prints each state once when one aerial record covers fields in two states (#3807)', async () => {
+  rpc.mockImplementation(() => pagedRpcReply({ data: [
+    { ...row('Two states'), field_county: 'Adams IN, Paulding OH', field_state: 'IN, OH' },
+    { ...row('One state'), field_county: 'Adams, Wells', field_state: 'IN' },
+  ], error: null }));
+  render(<LogbookReport />);
+  fireEvent.click(screen.getByRole('button', { name: 'FAA Aerial' }));
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  expect(await screen.findByText('Adams IN, Paulding OH')).toBeInTheDocument();
+  expect(screen.getByText('Adams, Wells, IN')).toBeInTheDocument();
+});

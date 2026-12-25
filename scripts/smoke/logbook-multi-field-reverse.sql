@@ -1,17 +1,18 @@
 -- Undo for supabase/migrations/20270503140000_logbook_multi_field_records.sql (#3807).
 -- Puts back the five earlier reads (20270502010000) exactly. No stored value changes either way: after this a job on
 -- several fields shows under its first field only, with the whole job's acres, as it did before.
--- Refuses unless all five functions are exactly the ones that migration created.
+-- Refuses unless all five functions are exactly the ones that migration created. To undo Field 2.5 lite as well
+-- (field-25-lite-reverse.sql), run this one first: that file refuses while these newer bodies are in place.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE logbook_multi_field_pin ON COMMIT DROP AS
 SELECT * FROM (VALUES
-  ('public.get_logbook_by_applicator(uuid,date,date)', '885283950c7c2282db704a053d7929ca', '13e0e462dd85d507b5c6de2cdca927dd'),
-  ('public.get_logbook_by_customer(uuid,date,date)', '438befc17ea610585021737bcb581c32', '92a1adad6538d6009d72e08a23e5ac3c'),
-  ('public.get_logbook_by_field(uuid,date,date)', '0f455eb596e74d8981b3928cbbd5d2cd', '1bcb25f9dd1594ef47f3ea708a900613'),
-  ('public.get_logbook_faa(date,date)', '9b40be0566b96f3e921659fc30da50f7', '4b9212597603be34e3d5d3951d62a19f'),
-  ('public.get_field_dashboard(uuid,integer)', 'ba7cd9a6dfac38026181c954ebad0f55', 'c032b6392f2a90d64ac97cd06b4ba8fa')
+  ('public.get_logbook_by_applicator(uuid,date,date)', 'f6c20858e328f4f6565c4297ac4507c4', '13e0e462dd85d507b5c6de2cdca927dd'),
+  ('public.get_logbook_by_customer(uuid,date,date)', 'f6873598b75b08da0a0a56546664aa68', '92a1adad6538d6009d72e08a23e5ac3c'),
+  ('public.get_logbook_by_field(uuid,date,date)', '1fa5018b5b84f5c9468fcc90ebd53f1f', '1bcb25f9dd1594ef47f3ea708a900613'),
+  ('public.get_logbook_faa(date,date)', '56ab194387cecad893d228621b8e06ab', '4b9212597603be34e3d5d3951d62a19f'),
+  ('public.get_field_dashboard(uuid,integer)', '4295194763d2a6828008334ef50428bb', 'c032b6392f2a90d64ac97cd06b4ba8fa')
 ) AS x(sig, current_md5, restored_md5);
 
 DO $preflight$

@@ -23,7 +23,7 @@ const FARM = id('c1'), FARM_ONE = id('c2'), PROD = id('b1'), PROD2 = id('b2'), P
 const [NORTH, SOUTH, WEST] = [id('f1'), id('f2'), id('f3')];
 const [ONE, TICKET, OLD] = [id('f4'), id('f5'), id('f6')];
 const NAMES = { [NORTH]: 'North', [SOUTH]: 'South', [WEST]: 'West' };
-const DAY = '2027-03-10', ONE_DAY = '2027-03-11', ZERO_DAY = '2027-03-12', UNKNOWN_DAY = '2027-03-13';
+const DAY = '2027-03-10', ONE_DAY = '2027-03-11', ZERO_DAY = '2027-03-12', UNKNOWN_DAY = '2027-03-13', BLANK_DAY = '2027-03-14';
 const SEASON = 2027;
 
 const SMOKE = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-logbook-multi-field.sql'), 'utf8');
@@ -47,18 +47,21 @@ const dashboard = (f, uid = USERS.admin) => read(uid, `SELECT public.get_field_d
 const summary = (d) => [d.season_summary.total_applications, d.season_summary.total_acres_treated, d.season_summary.distinct_products];
 
 let n = 0;
-/** Files one application record through the real complete_job. `fields`: [[field, acres sprayed]]. Returns the record id. */
-function completeJob(day, customer, fields, { products = [PROD] } = {}) {
+/**
+ * Files one application record through the real complete_job. `fields`: [[field, acres sprayed, acres planned]]. With
+ * `office`, no sprayed acres are sent, as the job page's Complete button does. Returns the record id.
+ */
+function completeJob(day, customer, fields, { products = [PROD], office = false } = {}) {
   n += 1;
   const job = id(`d${n}`);
   seed(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, applicator_id, vehicle_id, season, total_acres, stock_path)
       VALUES ('${job}', 'LOGBOOK-J${n}', '${customer}', '${day}', 'in_progress', '${USERS.admin}', '${USERS.applicator}', '${PLANE}', ${SEASON}, ${fields.length * 50}, 'at_completion');
-    ${fields.map(([f], i) => `INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${f}', 50, ${i + 1});`).join('\n')}
+    ${fields.map(([f, , planned = 50], i) => `INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${f}', ${planned}, ${i + 1});`).join('\n')}
     ${products.map((p, i) => `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order)
       VALUES ('${job}', '${p}', ${fields.length * 50}, 'Gal', 1, 'Gal', 1500, 500, ${i + 1});`).join('\n')}`);
   const info = JSON.stringify({
     actual_start_time: `${day}T12:00:00-06:00`, actual_gallons_applied: 750, wind_speed: 5, wind_direction: 'N', temperature: 60, humidity: 50,
-    field_acres: fields.map(([field_id, acres_applied]) => ({ field_id, acres_applied })),
+    ...(office ? {} : { field_acres: fields.map(([field_id, acres_applied]) => ({ field_id, acres_applied })) }),
   });
   const r = as(USERS.admin, `SELECT public.complete_job('${job}', '${info}'::jsonb, '${USERS.admin}', 'logbook-${n}');`);
   assert.equal(r.status, 0, r.stderr);
@@ -109,7 +112,11 @@ function access() {
     out[`${name}/signed out`] = answer(run(`BEGIN; SET LOCAL ROLE anon; ${sql} COMMIT;`));
     seed(`UPDATE public.profiles SET denied_pages = ARRAY['reports'] WHERE id = '${USERS.rep}';`);
     out[`${name}/rep with Reports hidden`] = answer(as(USERS.rep, sql));
-    seed(`UPDATE public.profiles SET denied_pages = '{}' WHERE id = '${USERS.rep}';`);
+    seed(`UPDATE public.profiles SET denied_pages = '{}', role = 'office' WHERE id = '${USERS.rep}';`);
+    out[`${name}/office`] = answer(as(USERS.rep, sql));
+    seed(`UPDATE public.profiles SET role = 'sales_rep', is_active = false WHERE id = '${USERS.rep}';`);
+    out[`${name}/inactive rep`] = answer(as(USERS.rep, sql));
+    seed(`UPDATE public.profiles SET is_active = true WHERE id = '${USERS.rep}';`);
   }
   return out;
 }
@@ -137,6 +144,8 @@ export function prove() {
   const firstSkipped = completeJob(ZERO_DAY, FARM, [[NORTH, 0], [SOUTH, 20], [WEST, 15]]);
   // A blend ticket whose second field's acres were never known (stored as 0).
   const unknownAcres = storedRecord(UNKNOWN_DAY, FARM, SOUTH, 12, [[SOUTH, 12], [WEST, 0]]);
+  // A job saved with North's acres left blank (stored as 0) and completed from the job page: North was sprayed too.
+  const blankPlan = completeJob(BLANK_DAY, FARM, [[NORTH, null, 0], [SOUTH, null, 50]], { office: true });
   // One-field records: a completed job, a ticket of 80 acres whose row fell back to the 160-acre field, and one with no rows.
   const moved = completeJob(ONE_DAY, FARM_ONE, [[ONE, 33]]);
   storedRecord(ONE_DAY, FARM_ONE, TICKET, 80, [[TICKET, 160]]);
@@ -187,18 +196,18 @@ export function prove() {
 
   // The dashboard lists the same records with the same acres, and its season figures add up to them.
   const expected = {
-    [NORTH]: [[three, 40]],
-    [SOUTH]: [[unknownAcres, 12], [firstSkipped, 20], [three, 25.5]],
+    [NORTH]: [[blankPlan, 0], [three, 40]],
+    [SOUTH]: [[blankPlan, 50], [unknownAcres, 12], [firstSkipped, 20], [three, 25.5]],
     [WEST]: [[unknownAcres, 0], [firstSkipped, 15], [three, 10]],
   };
   for (const [field, list] of Object.entries(expected)) {
     const d = dashboard(field);
     assert.deepEqual(brief(d.application_records), list);
-    assert.deepEqual(brief(byField(field, DAY, UNKNOWN_DAY)), list, 'the logbook and the dashboard agree');
+    assert.deepEqual(brief(byField(field, DAY, BLANK_DAY)), list, 'the logbook and the dashboard agree');
     assert.deepEqual(summary(d), [list.length, list.reduce((s, [, a]) => s + a, 0), 2]);
   }
   assert.deepEqual(byField(NORTH, ZERO_DAY), [], 'the field that was not sprayed no longer shows the job');
-  console.log('[after] dashboards match the logbooks; the unsprayed first field is gone, the unknown-acres field stays');
+  console.log('[after] dashboards match the logbooks; the unsprayed first field is gone, the blank-acres fields stay, showing 0');
 
   // The other logbooks: one row, the whole total, every sprayed field named.
   for (const list of [byCustomer(FARM), byApplicator(USERS.applicator), faa(), byCustomer(FARM, DAY, DAY, USERS.rep)]) {
@@ -212,7 +221,8 @@ export function prove() {
   seed(`UPDATE public.fields SET county = 'Adams', state = 'IN' WHERE id = '${WEST}';`);
   assert.equal(byCustomer(FARM, ZERO_DAY)[0].field_name, 'South, West');
   assert.equal(byCustomer(FARM, UNKNOWN_DAY)[0].field_name, 'South, West');
-  assert.equal(byCustomer(FARM, DAY, UNKNOWN_DAY).length, 3, 'one row per record');
+  assert.equal(byCustomer(FARM, BLANK_DAY)[0].field_name, 'North, South');
+  assert.equal(byCustomer(FARM, DAY, BLANK_DAY).length, 4, 'one row per record');
   console.log('[after] customer, applicator and FAA logbooks: one row, 75.5 acres, "North, South, West"');
 
   assert.deepEqual(unchanged(), unchangedBefore, 'one-field and old records read exactly as before');
@@ -222,7 +232,7 @@ export function prove() {
   assert.deepEqual(access(), accessBefore, 'every caller gets the same answer or refusal as before');
   assert.deepEqual(Object.entries(accessBefore).filter(([, v]) => v === 'ok').map(([k]) => k).sort(), [
     ...Object.keys(CALLS).flatMap((c) => [`${c}/admin`, `${c}/rep`]), 'dashboard/rep with Reports hidden'].sort());
-  console.log('[access] admin and rep read; a rep with Reports hidden, driver, applicator and signed out are refused as before');
+  console.log('[access] admin and rep read; a rep with Reports hidden (logbooks), office, inactive, driver, applicator and signed out are refused as before');
 
   assert.match(run(SMOKE).stderr, /SMOKE_PASS_ROLLBACK/);
   console.log('[smoke] smoke-logbook-multi-field.sql: failed before, passes after');

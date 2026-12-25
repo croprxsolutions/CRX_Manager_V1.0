@@ -8,5 +8,6 @@
    job's version. Nothing wrong is filed: the record gets the day the person confirmed. A pass date only sets the suggested day and
    a note on the form.
 2. **The harvest warning on an older job can count from another day than its spray record.** The job page counts from the later
-   of the planned day and the day the job was started, so the warning can come early but not late. A job completed before migration
+   of the planned day and the day the job was started, so the warning can last longer than needed,
+   and never ends too soon. A job completed before migration
    `20260707050000` has its record under the planned day. The grower's notice reads the record's own day.

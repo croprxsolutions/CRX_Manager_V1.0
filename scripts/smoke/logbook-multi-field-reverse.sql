@@ -10,10 +10,16 @@ CREATE TEMP TABLE logbook_multi_field_pin ON COMMIT DROP AS
 SELECT * FROM (VALUES
   ('public.get_logbook_by_applicator(uuid,date,date)', 'cf9f0bcb67cedd8e7b8bf7392d996919', '13e0e462dd85d507b5c6de2cdca927dd'),
   ('public.get_logbook_by_customer(uuid,date,date)', '7d578b364515c0a0b935de363e96ee99', '92a1adad6538d6009d72e08a23e5ac3c'),
-  ('public.get_logbook_by_field(uuid,date,date)', '12adf89f01661fbca49198f277565398', '1bcb25f9dd1594ef47f3ea708a900613'),
-  ('public.get_logbook_faa(date,date)', '7c3b4b967f23bc9f59c7988d678a7902', '4b9212597603be34e3d5d3951d62a19f'),
-  ('public.get_field_dashboard(uuid,integer)', 'c87dae8ae0dfc83cb224a24fbee727ac', 'c032b6392f2a90d64ac97cd06b4ba8fa')
+  ('public.get_logbook_by_field(uuid,date,date)', 'dc54ff2b61f55572b2cc8a0a426a8886', '1bcb25f9dd1594ef47f3ea708a900613'),
+  ('public.get_logbook_faa(date,date)', '1e09297d77c99dde2151765883819fcb', '4b9212597603be34e3d5d3951d62a19f'),
+  ('public.get_field_dashboard(uuid,integer)', '459b8fd05ed40b18b5c524faf8040129', 'c032b6392f2a90d64ac97cd06b4ba8fa')
 ) AS x(sig, current_md5, restored_md5);
+
+-- Everything about the five functions except their bodies: the undo refuses if putting the bodies back would change it.
+CREATE TEMP TABLE logbook_multi_field_settings ON COMMIT DROP AS
+SELECT x.sig, ROW(p.prosecdef, p.provolatile, p.proconfig, p.proowner, p.proacl, p.procost, p.prorows, p.proparallel,
+                  p.proisstrict, p.proleakproof)::text AS settings
+  FROM pg_temp.logbook_multi_field_pin x JOIN pg_proc p ON p.oid = to_regprocedure(x.sig);
 
 DO $preflight$
 DECLARE
@@ -289,6 +295,12 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(v_fn.sig)
         AND md5(replace(p.prosrc, chr(13), '')) = v_fn.restored_md5) THEN
       RAISE EXCEPTION 'LOGBOOK_MULTI_FIELD_REVERSE: % did not come back as the earlier body', v_fn.sig;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_temp.logbook_multi_field_settings s ON s.sig = v_fn.sig
+        WHERE p.oid = to_regprocedure(v_fn.sig)
+          AND ROW(p.prosecdef, p.provolatile, p.proconfig, p.proowner, p.proacl, p.procost, p.prorows, p.proparallel,
+                  p.proisstrict, p.proleakproof)::text = s.settings) THEN
+      RAISE EXCEPTION 'LOGBOOK_MULTI_FIELD_REVERSE: % has settings changed since; nothing was changed', v_fn.sig;
     END IF;
   END LOOP;
 END

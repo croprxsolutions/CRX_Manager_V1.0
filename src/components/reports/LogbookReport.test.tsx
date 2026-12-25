@@ -191,8 +191,8 @@ it('says volume and products are for the whole record on By Field, where acres a
 
 it('puts each state beside its own county when one aerial record covers several (#3807)', async () => {
   rpc.mockImplementation(() => pagedRpcReply({ data: [
-    { ...row('Two states'), field_county: 'Adams IN, Paulding OH', field_state: 'IN, OH' },
-    { ...row('State missing'), field_county: 'Adams IN, Wells', field_state: 'IN' },
+    { ...row('Two states'), field_county: 'Adams IN, Paulding OH', field_state: null },
+    { ...row('Comma in the county'), field_county: 'Adams, Wells', field_state: 'IN' },
     { ...row('One county'), field_county: 'Adams', field_state: 'IN' },
   ], error: null }));
   render(<LogbookReport />);
@@ -200,6 +200,6 @@ it('puts each state beside its own county when one aerial record covers several 
   changeDate('start', '2026-11-01');
   changeDate('end', '2026-11-30');
   expect(await screen.findByText('Adams IN, Paulding OH')).toBeInTheDocument();
-  expect(screen.getByText('Adams IN, Wells')).toBeInTheDocument();
+  expect(screen.getByText('Adams, Wells, IN')).toBeInTheDocument();
   expect(screen.getByText('Adams, IN')).toBeInTheDocument();
 });

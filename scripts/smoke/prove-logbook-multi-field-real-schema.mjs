@@ -23,7 +23,7 @@ const FARM = id('c1'), FARM_ONE = id('c2'), PROD = id('b1'), PROD2 = id('b2'), P
 const [NORTH, SOUTH, WEST] = [id('f1'), id('f2'), id('f3')];
 const [ONE, TICKET, OLD] = [id('f4'), id('f5'), id('f6')];
 const NAMES = { [NORTH]: 'North', [SOUTH]: 'South', [WEST]: 'West' };
-const DAY = '2027-03-10', ONE_DAY = '2027-03-11', ZERO_DAY = '2027-03-12', UNKNOWN_DAY = '2027-03-13', BLANK_DAY = '2027-03-14';
+const DAY = '2027-03-10', ONE_DAY = '2027-03-11', ZERO_DAY = '2027-03-12', UNKNOWN_DAY = '2027-03-13', BLANK_DAY = '2027-03-14', TICKET_DAY = '2027-03-15';
 const SEASON = 2027;
 
 const SMOKE = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-logbook-multi-field.sql'), 'utf8');
@@ -80,9 +80,25 @@ function storedRecord(day, customer, field, total, fieldRows) {
   return rec;
 }
 
+/**
+ * Files one application record from an approved blend ticket through the real function. `fields`: [[field, planned acres or
+ * null, actual acres or null]]. Returns the record id and the ticket id.
+ */
+function fileTicket(day, customer, total, fields) {
+  n += 1;
+  const ticket = id(`b${n}0`);
+  seed(`INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, ticket_date, status, review_status, customer_id, applicator_id, vehicle_id, total_acres, source)
+      VALUES ('${ticket}', 'LOGBOOK-T${n}', '${USERS.admin}', '${day}', 'completed', 'approved', '${customer}', '${USERS.applicator}', '${PLANE}', ${total}, 'manual');
+    ${fields.map(([f, planned, actual = null], i) => `INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, planned_acres, actual_acres, sort_order) VALUES ('${ticket}', '${f}', ${planned}, ${actual}, ${i + 1});`).join('\n')}`);
+  const r = as(USERS.admin, `SELECT public.create_application_record_from_blend_ticket('${ticket}', '${USERS.admin}', 'logbook-t${n}');`);
+  assert.equal(r.status, 0, r.stderr);
+  return [scalar(`SELECT id FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${ticket}';`), ticket];
+}
+
 /** Definition, settings, owner and grants of the five functions, as stored. */
 const functions = () => scalar(`SELECT jsonb_object_agg(p.oid::regprocedure::text, jsonb_build_array(md5(replace(p.prosrc, chr(13), '')), p.prosecdef,
-      p.provolatile, p.proconfig, pg_get_function_result(p.oid), p.proowner::regrole::text, p.proacl::text))::text
+      p.provolatile, p.proconfig, pg_get_function_result(p.oid), p.proowner::regrole::text, p.proacl::text,
+      p.procost, p.prorows, p.proparallel, p.proisstrict, p.proleakproof))::text
     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
      AND p.proname IN ('get_logbook_by_field', 'get_logbook_by_customer', 'get_logbook_by_applicator', 'get_logbook_faa', 'get_field_dashboard');`);
 /** The same without the body, so before and after must match exactly. */
@@ -146,6 +162,9 @@ export function prove() {
   const unknownAcres = storedRecord(UNKNOWN_DAY, FARM, SOUTH, 12, [[SOUTH, 12], [WEST, 0]]);
   // A job saved with North's acres left blank (stored as 0) and completed from the job page: North was sprayed too.
   const blankPlan = completeJob(BLANK_DAY, FARM, [[NORTH, null, 0], [SOUTH, null, 50]], { office: true });
+  // An 80-acre ticket: 80 entered for North, nothing for South, whose whole 100 acres are filed.
+  const [halfTicket, halfTicketId] = fileTicket(TICKET_DAY, FARM, 80, [[NORTH, 80], [SOUTH, null]]);
+  assert.equal(scalar(`SELECT string_agg(acres::float8::text, ',' ORDER BY sort_order) FROM public.application_record_fields WHERE application_record_id = '${halfTicket}';`), '80,100');
   // One-field records: a completed job, a ticket of 80 acres whose row fell back to the 160-acre field, and one with no rows.
   const moved = completeJob(ONE_DAY, FARM_ONE, [[ONE, 33]]);
   storedRecord(ONE_DAY, FARM_ONE, TICKET, 80, [[TICKET, 160]]);
@@ -196,17 +215,22 @@ export function prove() {
 
   // The dashboard lists the same records with the same acres, and its season figures add up to them.
   const expected = {
-    [NORTH]: [[blankPlan, 0], [firstSkipped, 0], [three, 40]],
-    [SOUTH]: [[blankPlan, 50], [unknownAcres, 12], [firstSkipped, 20], [three, 25.5]],
+    [NORTH]: [[halfTicket, 80], [blankPlan, 0], [firstSkipped, 0], [three, 40]],
+    [SOUTH]: [[halfTicket, null], [blankPlan, 50], [unknownAcres, 12], [firstSkipped, 20], [three, 25.5]],
     [WEST]: [[unknownAcres, 0], [firstSkipped, 15], [three, 10]],
   };
   for (const [field, list] of Object.entries(expected)) {
     const d = dashboard(field);
     assert.deepEqual(brief(d.application_records), list);
-    assert.deepEqual(brief(byField(field, DAY, BLANK_DAY)), list, 'the logbook and the dashboard agree');
+    assert.deepEqual(brief(byField(field, DAY, TICKET_DAY)), list, 'the logbook and the dashboard agree');
     assert.deepEqual(summary(d), [list.length, list.reduce((s, [, a]) => s + a, 0), 2]);
   }
   console.log('[after] dashboards match the logbooks; a field recorded with 0 acres shows 0, never the whole job');
+
+  assert.match(as(USERS.admin, `UPDATE public.blend_ticket_fields SET planned_acres = 30 WHERE blend_ticket_id = '${halfTicketId}' AND field_id = '${SOUTH}';`).stderr,
+    /BLEND_TICKET_DOWNSTREAM_FIELDS_LOCKED/, 'a filed ticket keeps the acres it was filed with');
+  assert.equal(byCustomer(FARM, TICKET_DAY)[0].total_acres, 80);
+  console.log('[after] a ticket field nobody entered acres for shows no acres, not its whole 100; the ticket field list is locked once filed');
 
   // The other logbooks: one row, the whole total, every sprayed field named.
   for (const list of [byCustomer(FARM), byApplicator(USERS.applicator), faa(), byCustomer(FARM, DAY, DAY, USERS.rep)]) {
@@ -214,13 +238,18 @@ export function prove() {
     assert.equal(list[0].field_name, 'North, South, West');
     assert.equal(list[0].field_legal_description, 'North: NE 1/4 Sec 4; West: SW 1/4 Sec 9');
   }
-  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Wells IN', 'IN'], 'several counties: each carries its state');
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Wells IN', null], 'several counties: each carries its state');
   seed(`UPDATE public.fields SET county = 'Paulding', state = 'OH' WHERE id = '${WEST}';`);
-  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding OH, Wells IN', 'IN, OH'], 'two states: each county carries its own');
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding OH, Wells IN', null], 'two states: each county carries its own');
   seed(`UPDATE public.fields SET state = ' ' WHERE id = '${WEST}';`);
-  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding, Wells IN', 'IN'], 'a field with no state is not given another field\'s');
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding, Wells IN', null], 'a field with no state is not given another field\'s');
   seed(`UPDATE public.fields SET county = NULL, state = 'OH' WHERE id = '${WEST}';`);
-  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, OH, Wells IN', 'IN, OH'], 'a state with no county is still listed');
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, OH, Wells IN', null], 'a state with no county is still listed');
+  seed(`UPDATE public.fields SET county = NULL, state = 'IL' WHERE id IN ('${NORTH}', '${SOUTH}', '${WEST}');`);
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['IL', null], 'no county anywhere: the state still shows');
+  seed(`UPDATE public.fields SET county = 'Adams', state = 'IN' WHERE id IN ('${NORTH}', '${SOUTH}', '${WEST}');`);
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams', 'IN'], 'one county and state: two columns, as before');
+  seed(`UPDATE public.fields SET county = 'Wells' WHERE id = '${SOUTH}';`);
   seed(`UPDATE public.fields SET county = 'Adams', state = 'IN' WHERE id = '${WEST}';`);
   assert.equal(byCustomer(FARM, ZERO_DAY)[0].field_name, 'North (0 acres), South, West');
   assert.equal(byCustomer(FARM, UNKNOWN_DAY)[0].field_name, 'South, West (0 acres)');
@@ -262,11 +291,16 @@ export function prove() {
 
   // Undo: the five functions are exactly the originals again, and the reverse refuses a second run.
   const reverse = readFileSync(REVERSE, 'utf8');
+  psql(`ALTER FUNCTION public.get_field_dashboard(uuid, integer) SECURITY INVOKER;`);
+  const hardened = functions();
+  assert.match(run(reverse).stderr, /LOGBOOK_MULTI_FIELD_REVERSE: .*get_field_dashboard.* has settings changed since/);
+  assert.equal(functions(), hardened, 'a refused undo changes nothing');
+  psql(`ALTER FUNCTION public.get_field_dashboard(uuid, integer) SECURITY DEFINER;`);
   const undone = run(reverse);
   assert.equal(undone.status, 0, undone.stderr);
   assert.equal(functions(), original, 'bodies, settings, owner and grants are the originals');
   assert.deepEqual(brief(byField(NORTH)), [[three, 75.5]]);
-  assert.match(run(reverse).stderr, /LOGBOOK_MULTI_FIELD_REVERSE/);
+  assert.match(run(reverse).stderr, /LOGBOOK_MULTI_FIELD_REVERSE: .* is not the 20270503140000 body/);
   console.log('[undo] the reverse restores all five functions exactly');
   console.log('LOGBOOK_MULTI_FIELD_PROOF_PASS');
 }

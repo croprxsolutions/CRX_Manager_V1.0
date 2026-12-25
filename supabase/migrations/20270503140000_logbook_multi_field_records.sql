@@ -10,6 +10,9 @@
 --     acres. One, or none (an older record, found through field_id): the record's total, as before.
 --   * A field recorded with 0 acres stays listed, showing 0, and is named "(0 acres)" beside the others. The stored 0 can
 --     mean "not sprayed" or "acres left blank", so no field is hidden on a guess.
+--   * A blend ticket on several fields files a field's whole size when nobody entered its acres. That field shows no acres
+--     instead. The ticket's fields are locked once it is filed (enforce_blend_ticket_fields_downstream_lock), so the answer
+--     cannot change later.
 --   * get_logbook_by_customer, _by_applicator, _faa: still one row per record with its total acres; every field is named.
 --   Volume, products, weather and notes stay as filed for the whole record.
 -- rls: no table or policy changes. The logbooks still run as the caller; admins and sales reps read every field row.
@@ -38,6 +41,7 @@ $tx$;
 -- Everything about the five functions except their bodies, to compare at the end.
 CREATE TEMP TABLE logbook_multi_field_before ON COMMIT DROP AS
 SELECT x.sig, x.md5, p.oid, p.prosrc, p.prosecdef, p.provolatile, p.proconfig, p.proowner, p.proacl,
+       ROW(p.procost, p.prorows, p.proparallel, p.proisstrict, p.proleakproof)::text AS options,
        pg_get_function_arguments(p.oid) AS args, pg_get_function_result(p.oid) AS result
   FROM (VALUES
     ('public.get_logbook_by_applicator(uuid,date,date)', '13e0e462dd85d507b5c6de2cdca927dd'),
@@ -168,7 +172,12 @@ BEGIN
   SELECT
     ar.id, ar.record_number, ar.application_date, ar.application_time,
     c.farm_name, COALESCE(ar.applicator_name, p.full_name), f.field_name, f.legal_description, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
-    CASE WHEN filed.several_fields THEN filed.acres ELSE COALESCE(ar.total_acres, filed.acres) END,
+    CASE WHEN NOT filed.several_fields THEN COALESCE(ar.total_acres, filed.acres)
+         -- No acres were entered for this field on the ticket: its whole size was filed, so show the acres as not known.
+         WHEN filed.acres > 0 AND ar.source_type = 'blend_ticket' AND EXISTS (SELECT 1 FROM public.blend_ticket_fields btf
+              WHERE btf.blend_ticket_id = ar.source_id AND btf.field_id = p_field_id
+                AND btf.actual_acres IS NULL AND btf.planned_acres IS NULL) THEN NULL
+         ELSE filed.acres END,
     ar.total_volume, ar.total_volume_unit,
     v.vehicle_name, v.vehicle_type, registration.registration,
     ar.weather_conditions, ar.product_data, inv.invoice_number,
@@ -237,14 +246,18 @@ BEGIN
            CASE WHEN count(*) = 1 THEN min(sf.legal_description)
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions,
-           -- Fields in different places: list each place as its own county and state, with whichever of the two is on file.
-           CASE WHEN count(DISTINCT NULLIF(btrim(concat_ws(' ', btrim(sf.county), btrim(sf.state))), '')) > 1
-                THEN string_agg(DISTINCT NULLIF(btrim(concat_ws(' ', btrim(sf.county), btrim(sf.state))), ''), ', ')
-                ELSE min(NULLIF(btrim(sf.county), ''))
-           END AS counties,
-           string_agg(DISTINCT NULLIF(btrim(sf.state), ''), ', ') AS states
+           -- One county and state: as filed on the field. Fields in different places, or with no county: county lists each
+           -- place as "county state" with whichever is on file, and state stays blank because the list already carries it.
+           CASE WHEN count(*) = 1 OR (count(DISTINCT place.label) = 1 AND min(place.county) IS NOT NULL) THEN min(place.county)
+                ELSE string_agg(DISTINCT place.label, ', ') END AS counties,
+           CASE WHEN count(*) = 1 OR (count(DISTINCT place.label) = 1 AND min(place.county) IS NOT NULL) THEN min(place.state)
+           END AS states
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
+      CROSS JOIN LATERAL (
+        SELECT NULLIF(btrim(sf.county), '') AS county, NULLIF(btrim(sf.state), '') AS state,
+               NULLIF(btrim(concat_ws(' ', btrim(sf.county), btrim(sf.state))), '') AS label
+      ) place
      WHERE arf.application_record_id = ar.id
   ) sprayed ON true
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
@@ -331,7 +344,13 @@ BEGIN
      WHERE old.field_id = p_field_id
        AND NOT EXISTS (SELECT 1 FROM application_record_fields arf WHERE arf.application_record_id = old.id)
   ), treated AS (
-    SELECT ar.*, CASE WHEN filed.several_fields THEN filed.acres ELSE COALESCE(ar.total_acres, filed.acres) END AS field_acres
+    SELECT ar.*,
+           CASE WHEN NOT filed.several_fields THEN COALESCE(ar.total_acres, filed.acres)
+                -- No acres were entered for this field on the ticket: its whole size was filed, so show the acres as not known.
+                WHEN filed.acres > 0 AND ar.source_type = 'blend_ticket' AND EXISTS (SELECT 1 FROM blend_ticket_fields btf
+                     WHERE btf.blend_ticket_id = ar.source_id AND btf.field_id = p_field_id
+                       AND btf.actual_acres IS NULL AND btf.planned_acres IS NULL) THEN NULL
+                ELSE filed.acres END AS field_acres
       FROM filed
       JOIN application_records ar ON ar.id = filed.application_record_id
      WHERE ar.season = v_season
@@ -401,6 +420,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_proc p
         WHERE p.oid = v_fn.oid AND p.prosrc <> v_fn.prosrc AND p.prosecdef = v_fn.prosecdef AND p.provolatile = v_fn.provolatile
           AND p.proconfig = v_fn.proconfig AND p.proowner = v_fn.proowner AND p.proacl IS NOT DISTINCT FROM v_fn.proacl
+          AND ROW(p.procost, p.prorows, p.proparallel, p.proisstrict, p.proleakproof)::text = v_fn.options
           AND pg_get_function_arguments(p.oid) = v_fn.args AND pg_get_function_result(p.oid) = v_fn.result) THEN
       RAISE EXCEPTION 'LOGBOOK_MULTI_FIELD_POSTFLIGHT: % changed more than its body', v_fn.sig;
     END IF;

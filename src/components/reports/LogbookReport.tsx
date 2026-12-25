@@ -344,8 +344,8 @@ export default function LogbookReport() {
     { key: 'field_name', header: 'Field', sortable: true },
     { key: 'field_county', header: 'County', render: (r) => {
       if (!r.field_county) return '-';
-      // Fields in several places: the list already carries each one's state.
-      return r.field_county.includes(', ') ? r.field_county : `${r.field_county}, ${r.field_state || ''}`;
+      // No separate state: a record on several fields already lists it beside each county.
+      return r.field_state ? `${r.field_county}, ${r.field_state}` : r.field_county;
     } },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
     { key: 'vehicle_name', header: 'Aircraft', render: (r) => r.vehicle_name || '-' },

@@ -1,0 +1,8 @@
+## 2026-12-25 — Application logbook: export and picker gaps
+
+**Severity:** MED. **Area:** Reports, Application Logbook. **Status:** OPEN.
+**Owner:** unassigned. **Tracked:** found in review of #3807; all older than that change (`src/components/reports/LogbookReport.tsx`).
+
+1. **FAA exports leave out the county or state.** On screen, the FAA Aerial logbook shows county and state together. Its CSV prints the county without the state (except when a record's fields are in different places, where the county list carries each state), and its PDF prints neither.
+2. **Exports leave out the volume's unit.** The CSV and PDF print the volume number alone, so 50 gallons and 50 liters both read 50. The screen shows the unit.
+3. **The pickers list active fields and applicators only.** Once a field or applicator is turned off, its past logbook cannot be chosen.

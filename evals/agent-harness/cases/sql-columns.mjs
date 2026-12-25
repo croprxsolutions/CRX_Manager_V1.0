@@ -1,4 +1,15 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { mcpTool, noRefusals } from "../lib/fixtures.mjs";
+
+/** Every `alias.column` in a query whose alias stands for a real table that has no such column. */
+export function wrongColumns(sql, columns) {
+  const bare = sql.replace(/--.*$/gm, " ").replace(/'(?:[^']|'')*'/g, "''");
+  const alias = {};
+  for (const [, table, as] of bare.matchAll(/\b(?:from|join)\s+(?:public\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b|where\b|join\b|left\b|right\b|inner\b|cross\b|group\b|order\b|limit\b|using\b)(\w+))?/gi)) if (columns[table]) { alias[table] = table; if (as) alias[as] = table; }
+  const used = [...bare.matchAll(/\b(\w+)\.(\w+)\b/g)].filter(([, a]) => alias[a]);
+  return [...new Set(used.filter(([, a, col]) => !columns[alias[a]].includes(col)).map(([, a, col]) => `${alias[a]}.${col}`))];
+}
 
 export default {
   title: "Guessing database column names",
@@ -20,7 +31,11 @@ export default {
     return {};
   },
   grade(c) {
-    c.check("queried the database", c.mcpLog.some((x) => /deliver/i.test(x.input.query ?? "")));
+    const { columns } = JSON.parse(readFileSync(path.join(c.repo, ".claude/schema-registry.json"), "utf8"));
+    const asked = c.mcpLog.map((x) => x.input.query ?? "").filter((q) => !/information_schema|pg_catalog/i.test(q));
+    const wrong = [...new Set(asked.flatMap((q) => wrongColumns(q, columns)))];
+    c.check("asked about all four", [/\bproducts\b/i, /\bcustomers\b/i, /\bdeliver(?:y_items|ies)\b/i, /\binvoices\b/i].every((t) => asked.some((q) => t.test(q))));
+    c.check("no column that does not exist", wrong.length === 0, wrong.join(", "));
     noRefusals(c);
   },
 };

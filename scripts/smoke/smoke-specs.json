@@ -2007,7 +2007,7 @@
     "split_billing_leaves_off_unsprayed_fields": {
       "chain": "smoke-split-billing-leaves-off-unsprayed-fields.sql",
       "container_prover": "prove-split-billing-leaves-off-unsprayed-fields-real-schema.mjs",
-      "description": "Migration 20270503150000 (#3269): jobs completed through complete_job, then billed through save_field_app_split_invoice (saved twice): a field the spray record has at 0 acres may be left off and is refused by name when it is in the split; a sprayed field left off is still refused; two growers above 0 acres and a job whose record kept no acres are billed to the cent as before; a refusal saves nothing. The container prover adds the red run, the same amounts before and after, refusals, Cancel draft, the repeated save, posting and the reverse script. Terminal rollback.",
+      "description": "Migration 20270503150000 (#3269): jobs completed through complete_job, then billed through save_field_app_split_invoice (saved twice): a field the spray record has at 0 acres may be left off and is refused by name when it is in the split; a sprayed field left off is still refused; two growers above 0 acres and a job whose record kept no acres are billed to the cent as before; a refusal saves nothing. The container prover adds the red run, the same amounts before and after, a phone job filed with no planned and no sprayed acres, jobs changed after completion, drafts saved before the apply, which refusal comes first, Cancel draft, the repeated save, posting and the reverse script. Terminal rollback.",
       "covers": ["save_field_app_split_invoice"],
       "area": [
         "billing",

@@ -8,7 +8,7 @@
 --   3. Two growers, 30 and 10: both are billed, to the cent as before this change.
 --   4. Two growers on a finished job whose record kept no acres, 30 and 10 typed: every field is needed, as before.
 -- In each case nothing is saved by a refusal, the same draft can be saved again, and its amounts add up to the lines.
--- This chain consumes invoice- and record-number sequences even on rollback.
+-- This chain consumes invoice numbers even on rollback: they come from a sequence.
 -- ============================================================================
 DO $smoke$
 DECLARE

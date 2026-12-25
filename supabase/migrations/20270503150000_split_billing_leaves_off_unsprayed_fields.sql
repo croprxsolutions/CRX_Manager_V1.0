@@ -4,20 +4,29 @@
 -- ============================================================================
 -- Decision: docs/manual/decision-log.d/2026-12-25-split-billing-leaves-off-unsprayed-fields.md.
 --
--- WHY: a job covers two growers; one field was sprayed, the other was recorded at 0 acres. Transfer to Invoice bills the
---   first alone (20270420150100). The split save refused 0 acres and also refused to leave the field out, so the only way
---   on was to type acres for a field nobody sprayed.
+-- WHY: Transfer to Invoice bills the sprayed fields of a job and leaves off one its spray record has at 0 acres
+--   (20270420150100). Split Billing now does the same.
 --
--- WHAT: one function body, _save_field_app_split_invoice_impl, with two conditions changed. For a split with a source job:
---   1. a job field filed at 0 acres does not count as missing (SPLIT_JOB_FIELDS_INCOMPLETE). A field above 0 still does.
+-- WHAT: one function body, _save_field_app_split_invoice_impl. For a split with a source job:
+--   1. a job field filed at 0 acres does not count as missing (SPLIT_JOB_FIELDS_INCOMPLETE, which now names the missing fields). A
+--      field above 0 still does.
 --   2. a field filed at 0 acres is refused when it is in the split (SPLIT_FIELD_NOT_SPRAYED, naming the field). Nothing is saved.
---   The filed acres are those Transfer to Invoice reads (_job_field_sprayed_20270418), under the job lock already taken.
---   A job whose record kept no acres (completed before KI-185, or a field-work job) behaves as before; so does a split
---   without a source job.
+--   3. _job_sprayed_check_20270418 runs first, as in the transfer: JOB_CHANGED_AFTER_COMPLETION when the job's fields or chemicals no
+--      longer match its spray record, NOTHING_SPRAYED when nothing was sprayed.
+--   4. the checks on which split, whose, and its source job move up, in front of the grower-share, payer and line checks, so 1 to 3
+--      are said first. Role, ownership, already billed and not completed still come before them.
+--   The filed acres are those the transfer reads (_job_field_sprayed_20270418), under the job lock.
+--   As before: a job whose completion record kept no acres (completed before KI-185, or with no planned and no sprayed acres), and a
+--   split without a source job. A field-work job keeps its acres on a record per pass, which this does not read; such a job cannot
+--   be invoiced yet.
 --
--- NOT CHANGED: how anything is priced or divided, the acres typed for the other fields (still not compared with the filed
---   ones), the public function save_field_app_split_invoice with its checks and retry key, Cancel draft, posting, owner,
---   grants, SECURITY DEFINER, search_path and every row.
+-- NOT CHANGED: how anything is priced or divided among the growers on the split, the acres typed for the other fields (not compared
+--   with the filed ones), the public function save_field_app_split_invoice with its checks and retry key, Cancel draft, posting,
+--   owner, grants, SECURITY DEFINER, search_path and every row.
+--
+-- REFUSES TO APPLY while an open draft split holds a field its job's record has at 0 acres, and says how many: a saved draft can be
+--   posted without being saved again. Cancel those drafts first. A save already running under the earlier body can still finish
+--   after the check, so count again after the apply.
 --
 -- ORDERING: after 20270502120000 (Cancel draft) and 20270502210000 (date sprayed). Both check the earlier body when they are
 --   applied, so they must be applied first. Not re-runnable.
@@ -36,6 +45,7 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 DO $preflight$
 DECLARE
   v_fn record;
+  v_drafts integer;
 BEGIN
   -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.split_unsprayed_tx') IS NULL THEN
@@ -47,16 +57,29 @@ BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '64acc9fc21ce7d251c34cefde4ac3ff9'),
       ('public._job_field_sprayed_20270418(uuid,uuid)', '60292507d61bf9adf919d75cb2b0ec53'),
-      ('public._job_sprayed_record_20270418(uuid)', 'b1576877acbff5e2de4d9d14843f0a43')) f(signature, body_md5)
+      ('public._job_sprayed_record_20270418(uuid)', 'b1576877acbff5e2de4d9d14843f0a43'),
+      ('public._job_sprayed_total_20270418(uuid)', '417205b0da658c978058f7f1ec13d306'),
+      ('public._job_sprayed_check_20270418(uuid)', '63bd7c02d03aa1eb4dff52d68d79e31d'),
+      -- 20270502120000 and 20270502210000: applied first.
+      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba'),
+      ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', 'd39fcaba1b68b5db841b5cc8bd1fb0ff'),
+      ('public._field_invoice_date_sprayed_20270502()', 'c265be1b9963abaecea64bae15667c5a')) f(signature, body_md5)
   LOOP
     IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(v_fn.signature)) IS DISTINCT FROM v_fn.body_md5 THEN
       RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % is not the reviewed function', v_fn.signature;
     END IF;
   END LOOP;
-  -- Cancel draft's own preflight checks the body this file replaces: it must be there first.
-  IF to_regprocedure('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)') IS NULL
-     OR to_regprocedure('public._field_invoice_date_sprayed_20270502()') IS NULL THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: apply 20270502120000 and 20270502210000 first';
+  -- No draft may be written between this count and the new body.
+  LOCK TABLE public.field_app_locations IN SHARE MODE;
+  SELECT count(DISTINCT s.id) INTO v_drafts
+    FROM public.field_app_billing_sets s
+    JOIN public.field_app_locations l ON l.invoice_group_id = s.invoice_group_id
+   WHERE s.source_job_id IS NOT NULL
+     AND public._job_field_sprayed_20270418(s.source_job_id, l.field_id) <= 0
+     AND EXISTS (SELECT 1 FROM public.invoices i WHERE i.field_app_billing_set_id = s.id AND i.invoice_group_id = s.invoice_group_id
+                    AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted'));
+  IF v_drafts > 0 THEN
+    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % open draft split(s) hold a field their job''s spray record has at 0 acres. An admin cancels them first (Cancel draft); then apply this file.', v_drafts;
   END IF;
 END
 $preflight$;
@@ -75,7 +98,7 @@ DECLARE
   v_applied_acres_map  jsonb  := '{}'::jsonb;
   v_fld                jsonb;
   v_this_acres         numeric;
-  v_unsprayed          text;           -- names of billed fields the spray record has at 0 acres
+  v_field_names_said   text;           -- field names a refusal below names
   v_vector             jsonb;          -- default vector [{customer_id, micro_pct}]
   v_micro_map          jsonb := '{}'::jsonb;
   v_members            text[];         -- billing-set member customer_ids, sorted ASC
@@ -134,7 +157,6 @@ DECLARE
   -- #E source-job double-bill guard (Codex round-2 P1) + round-3 season/freeze
   v_job                record;
   v_other_set          uuid;
-  v_set_child_ids      uuid[];    -- this set's child invoice ids captured BEFORE orphan-cancel (round-5 B1)
   v_set_source_job     uuid;     -- the set's frozen source_job_id on re-save (round-3 P1)
   v_season             integer;  -- job/invoice season for pricing + stamping (round-3 P1)
   v_job_app_date       date;     -- source job's application/scheduled date for child invoices (round-3 P2)
@@ -235,6 +257,160 @@ BEGIN
      (SELECT count(DISTINCT x) FROM unnest(v_field_ids) AS x) THEN
     RAISE EXCEPTION 'SPLIT_DUPLICATE_FIELD: a field id appears more than once in p_fields'
       USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- 20270503150000: which split this is, for which job and whose it is come first, then its source job, then payers and lines, so a
+  -- field that is not billed is named first and only to someone who may save the split.
+  IF p_billing_set_id IS NOT NULL THEN
+    SELECT id, invoice_group_id, source_job_id INTO v_set_id, v_group_id, v_set_source_job
+      FROM field_app_billing_sets WHERE id = p_billing_set_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Billing set not found: %', p_billing_set_id;
+    END IF;
+
+    -- Freeze the source job on re-save (Codex round-3 P1): the set's source_job_id is set
+    -- once at first Save and drives the #E consume/guard below. Allowing it to change would
+    -- let one billing set consume TWO jobs (the new one gets marked invoiced while the old
+    -- stays invoiced and linked). Reject any change; the operator must start a new set.
+    IF p_source_job_id IS DISTINCT FROM v_set_source_job THEN
+      RAISE EXCEPTION 'SPLIT_JOB_IMMUTABLE: the source job cannot be changed on a saved split set (was %, got %)',
+        v_set_source_job, p_source_job_id USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- Ownership on re-save (Codex P1 #4; narrowed 2026-10-13 by 20261013220000): reps may
+    -- re-save a split set for ANY customer (Mason, 2026-10-13), but only when every EXISTING
+    -- child is under their own name: they are its salesperson, or it has none and they created
+    -- it (before any delete/insert).
+    IF NOT is_admin() AND EXISTS (
+      SELECT 1 FROM invoices i
+      WHERE i.field_app_billing_set_id = v_set_id AND i.deleted_at IS NULL
+        AND NOT (i.salesman_id IS NOT DISTINCT FROM v_actor
+             OR (i.salesman_id IS NULL AND i.created_by IS NOT DISTINCT FROM v_actor))
+    ) THEN
+      RAISE EXCEPTION 'SPLIT_SET_NOT_OWNED: not authorized to modify this billing set'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+
+  -- ---- #E SOURCE-JOB DOUBLE-BILL GUARD (Codex round-2 P1, 2026-07-18) ---------
+  -- source_job_id was recorded as provenance only, so the SAME job could be billed
+  -- here AND again through the normal transfer_job_to_invoice flow (double-bill).
+  -- Lock the job, refuse it if it was already billed elsewhere, and (after the child
+  -- invoices exist) consume it exactly like transfer_job_to_invoice does — flipping
+  -- jobs.status to 'invoiced' so that path's own "Job already invoiced" guard fires.
+  -- All checks are re-save-safe: this set's own already-consumed job passes.
+  IF p_source_job_id IS NOT NULL THEN
+    SELECT * INTO v_job FROM jobs WHERE id = p_source_job_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'SPLIT_JOB_NOT_FOUND: source job % not found', p_source_job_id
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- Reps bill ANY customer's job (Mason, 2026-10-13; 20261013220000 removed the
+    -- assigned-rep test). A job with a NULL or missing customer is still REFUSED for a
+    -- non-admin (NOT EXISTS is true when customer_id is null).
+    IF NOT is_admin()
+       AND NOT EXISTS (SELECT 1 FROM customers c
+                        WHERE c.id = v_job.customer_id) THEN
+      RAISE EXCEPTION 'SPLIT_JOB_NOT_ASSIGNED: not authorized to bill source job %', p_source_job_id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Already tied to a DIFFERENT split billing set?
+    SELECT id INTO v_other_set FROM field_app_billing_sets
+      WHERE source_job_id = p_source_job_id AND id IS DISTINCT FROM v_set_id
+      LIMIT 1;
+    IF v_other_set IS NOT NULL THEN
+      RAISE EXCEPTION 'SPLIT_JOB_ALREADY_BILLED: source job % is already on split billing set %',
+        p_source_job_id, v_other_set USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- Already invoiced by the normal flow (linked to an invoice that is NOT one of THIS set's children)?
+    -- Round-5 B1: a re-save that drops the payer jobs.invoice_id names must pass. No payer is detached yet here.
+    IF v_job.status = 'invoiced' AND v_job.invoice_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM invoices i
+                        WHERE i.id = v_job.invoice_id AND i.field_app_billing_set_id = v_set_id) THEN
+      RAISE EXCEPTION 'SPLIT_JOB_ALREADY_INVOICED: source job % was already invoiced (invoice %)',
+        p_source_job_id, v_job.invoice_id USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- #2063: a live invoice on any blend ticket of this job (soft-deleted ticket or not) already billed this spray
+    -- pass. Same live rule create_invoice_from_blend_ticket uses for the other direction. Read under the job lock.
+    -- The message carries only system-made invoice numbers, and only those invoices_select already lets the caller
+    -- read (admin, creator or salesman; the preflight pins that policy). No user-typed text (no ticket number).
+    SELECT count(*),
+           string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number)
+             FILTER (WHERE (is_admin() OR i.created_by = p_performed_by OR i.salesman_id = p_performed_by) IS TRUE),
+           count(*) FILTER (WHERE (is_admin() OR i.created_by = p_performed_by OR i.salesman_id = p_performed_by) IS NOT TRUE)
+      INTO v_blend_invoice_count, v_blend_invoice_number, v_blend_hidden_count
+      FROM blend_tickets bt
+      JOIN invoices i ON i.blend_ticket_id = bt.id
+     WHERE bt.job_id = p_source_job_id
+       AND COALESCE(i.status, '') NOT IN ('voided', 'cancelled')
+       AND i.deleted_at IS NULL;
+    IF v_blend_invoice_count > 0 THEN
+      RAISE EXCEPTION 'BLEND_TICKET_ALREADY_BILLED: a blend ticket for this job is already billed (%); billing the job here too would double-bill the customer. If you meant to bill the job here, ask an admin to void or delete that blend-ticket invoice first.',
+        concat_ws('; ', 'invoice ' || v_blend_invoice_number,
+          CASE WHEN v_blend_hidden_count > 0 THEN 'an invoice you cannot open' END)
+        USING ERRCODE = 'P0001';
+    END IF;
+    -- Must be completed (or already this set's) to bill — mirrors transfer_job_to_invoice.
+    IF v_job.status NOT IN ('completed', 'invoiced') THEN
+      RAISE EXCEPTION 'SPLIT_JOB_NOT_COMPLETED: source job % must be completed to bill (status: %)',
+        p_source_job_id, v_job.status USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- 20270503150000: the same check Transfer to Invoice makes. It refuses a job whose fields or chemicals no longer match its spray
+    -- record, and one with nothing sprayed. A job whose record kept no acres passes: one completed before KI-185, or with no
+    -- planned and no sprayed acres.
+    PERFORM public._job_sprayed_check_20270418(p_source_job_id);
+    -- Codex round-4 P1 + round-5 P1: the billed fields must EXACTLY EQUAL the job's SPRAYED job_fields.
+    -- Consuming the job marks the WHOLE job 'invoiced', so billing only a subset (or unrelated
+    -- fields) would silently orphan the job's other fields — normal transfer then refuses the
+    -- now-invoiced job, so that work can never be billed. Enforce set equality (⊆ AND ⊇), exactly
+    -- like transfer_job_to_invoice which always bills every job_field. (a) no billed field outside
+    -- the job:
+    IF EXISTS (
+      SELECT 1 FROM unnest(v_field_ids) AS fid
+       WHERE NOT EXISTS (SELECT 1 FROM job_fields jf
+                          WHERE jf.job_id = p_source_job_id AND jf.field_id = fid)
+    ) THEN
+      RAISE EXCEPTION 'SPLIT_FIELD_NOT_ON_JOB: one or more billed fields do not belong to source job %', p_source_job_id
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- 20270503150000 (Mason, 2026-12-25: "Leave Jones off"): a field the job's spray record has at 0 acres is not billed here, as the
+    -- transfer leaves it off. A job whose record kept no acres (NULL) bills every field, as before.
+    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name'), ', ' ORDER BY f.field_name, f.id)
+      INTO v_field_names_said
+      FROM unnest(v_field_ids) AS fid
+      JOIN fields f ON f.id = fid
+     WHERE public._job_field_sprayed_20270418(p_source_job_id, fid) <= 0;
+    IF v_field_names_said IS NOT NULL THEN
+      RAISE EXCEPTION 'SPLIT_FIELD_NOT_SPRAYED: this job''s spray record has 0 acres for %, so it is not billed. Remove it from the split, then save again. Nothing was saved.', v_field_names_said
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- (b) no sprayed job field left unbilled:
+    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name'), ', ' ORDER BY f.field_name, f.id)
+      INTO v_field_names_said
+      FROM job_fields jf
+      LEFT JOIN fields f ON f.id = jf.field_id
+     WHERE jf.job_id = p_source_job_id
+       AND NOT (jf.field_id = ANY (v_field_ids))
+       AND COALESCE(public._job_field_sprayed_20270418(p_source_job_id, jf.field_id), 1) > 0;
+    IF v_field_names_said IS NOT NULL THEN
+      RAISE EXCEPTION 'SPLIT_JOB_FIELDS_INCOMPLETE: this job also has %. Every field of a job must be on its split, except one its spray record has at 0 acres. Add it, then save again. Nothing was saved.', v_field_names_said
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    v_job_app_date := v_job.job_date;          -- carried onto each child (round-3 P2); the LIVE
+                                               -- jobs table has job_date (no scheduled_date), and
+                                               -- live transfer_job_to_invoice uses job_date too.
+    v_season       := v_job.season;            -- capture here (v_job is a bare record, only assigned
+                                               -- inside this guard; referencing v_job.season outside
+                                               -- it — even in a not-taken CASE branch — raises 55000).
+    -- Codex round-8 P2: denormalize the job's applicator + vehicle onto each child (like
+    -- transfer_job_to_invoice) — field-invoice lists and PDFs read these invoice columns, so without
+    -- them a split child loses who applied it and with what equipment. Job-less splits stay NULL.
+    IF v_job.applicator_id IS NOT NULL THEN
+      SELECT full_name INTO v_inv_applicator_name FROM profiles WHERE id = v_job.applicator_id;
+    END IF;
+    IF v_job.vehicle_id IS NOT NULL THEN
+      SELECT vehicle_name INTO v_inv_vehicle_name FROM vehicles WHERE id = v_job.vehicle_id;
+    END IF;
   END IF;
 
   -- Mode-A: reject the ENTIRE feature for any grower-share field (spec §5).
@@ -341,35 +517,6 @@ BEGIN
   -- newly-added customer. The freeze trigger permits the share rewrite because every
   -- member is draft/unposted (not posted).
   IF p_billing_set_id IS NOT NULL THEN
-    SELECT id, invoice_group_id, source_job_id INTO v_set_id, v_group_id, v_set_source_job
-      FROM field_app_billing_sets WHERE id = p_billing_set_id;
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'Billing set not found: %', p_billing_set_id;
-    END IF;
-
-    -- Freeze the source job on re-save (Codex round-3 P1): the set's source_job_id is set
-    -- once at first Save and drives the #E consume/guard below. Allowing it to change would
-    -- let one billing set consume TWO jobs (the new one gets marked invoiced while the old
-    -- stays invoiced and linked). Reject any change; the operator must start a new set.
-    IF p_source_job_id IS DISTINCT FROM v_set_source_job THEN
-      RAISE EXCEPTION 'SPLIT_JOB_IMMUTABLE: the source job cannot be changed on a saved split set (was %, got %)',
-        v_set_source_job, p_source_job_id USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
-    -- Ownership on re-save (Codex P1 #4; narrowed 2026-10-13 by 20261013220000): reps may
-    -- re-save a split set for ANY customer (Mason, 2026-10-13), but only when every EXISTING
-    -- child is under their own name: they are its salesperson, or it has none and they created
-    -- it (before any delete/insert).
-    IF NOT is_admin() AND EXISTS (
-      SELECT 1 FROM invoices i
-      WHERE i.field_app_billing_set_id = v_set_id AND i.deleted_at IS NULL
-        AND NOT (i.salesman_id IS NOT DISTINCT FROM v_actor
-             OR (i.salesman_id IS NULL AND i.created_by IS NOT DISTINCT FROM v_actor))
-    ) THEN
-      RAISE EXCEPTION 'SPLIT_SET_NOT_OWNED: not authorized to modify this billing set'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-
     -- Only EDITABLE children are cleared for the rebuild. A voided/cancelled child keeps its
     -- invoice_items/invoice_shares as the printed audit record of what was billed then reversed
     -- (RLS review M1) — its billing-line links are NULLed below so the line DELETE stays FK-safe.
@@ -393,14 +540,6 @@ BEGIN
     DELETE FROM field_app_billing_lines WHERE billing_set_id = v_set_id;
     -- Clear the prior group's field snapshots; PASS 3 re-creates them from p_fields (Codex P1 #7).
     DELETE FROM field_app_locations WHERE invoice_group_id = v_group_id;
-
-    -- Round-5 B1: snapshot this set's current child ids BEFORE the orphan-cancel below detaches any
-    -- dropped member (it nulls field_app_billing_set_id). The #E already-invoiced guard uses this so a
-    -- re-save that drops the member currently stored in jobs.invoice_id still recognizes that anchor as
-    -- OURS — otherwise the just-detached anchor looks like a foreign invoice and trips a false
-    -- SPLIT_JOB_ALREADY_INVOICED, blocking the drop-member re-save entirely.
-    SELECT array_agg(id) INTO v_set_child_ids
-      FROM invoices WHERE field_app_billing_set_id = v_set_id AND deleted_at IS NULL;
 
     -- Any existing EDITABLE child whose customer is no longer a billing-set member is
     -- soft-cancelled + detached from the set (its snapshots stay pointing at it,
@@ -436,124 +575,6 @@ BEGIN
     INSERT INTO field_app_billing_sets (invoice_group_id, source_job_id, created_by)
     VALUES (v_group_id, p_source_job_id, p_performed_by)
     RETURNING id INTO v_set_id;
-  END IF;
-
-  -- ---- #E SOURCE-JOB DOUBLE-BILL GUARD (Codex round-2 P1, 2026-07-18) ---------
-  -- source_job_id was recorded as provenance only, so the SAME job could be billed
-  -- here AND again through the normal transfer_job_to_invoice flow (double-bill).
-  -- Lock the job, refuse it if it was already billed elsewhere, and (after the child
-  -- invoices exist) consume it exactly like transfer_job_to_invoice does — flipping
-  -- jobs.status to 'invoiced' so that path's own "Job already invoiced" guard fires.
-  -- All checks are re-save-safe: this set's own already-consumed job passes.
-  IF p_source_job_id IS NOT NULL THEN
-    SELECT * INTO v_job FROM jobs WHERE id = p_source_job_id FOR UPDATE;
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'SPLIT_JOB_NOT_FOUND: source job % not found', p_source_job_id
-        USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- Reps bill ANY customer's job (Mason, 2026-10-13; 20261013220000 removed the
-    -- assigned-rep test). A job with a NULL or missing customer is still REFUSED for a
-    -- non-admin (NOT EXISTS is true when customer_id is null).
-    IF NOT is_admin()
-       AND NOT EXISTS (SELECT 1 FROM customers c
-                        WHERE c.id = v_job.customer_id) THEN
-      RAISE EXCEPTION 'SPLIT_JOB_NOT_ASSIGNED: not authorized to bill source job %', p_source_job_id
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    -- Already tied to a DIFFERENT split billing set?
-    SELECT id INTO v_other_set FROM field_app_billing_sets
-      WHERE source_job_id = p_source_job_id AND id IS DISTINCT FROM v_set_id
-      LIMIT 1;
-    IF v_other_set IS NOT NULL THEN
-      RAISE EXCEPTION 'SPLIT_JOB_ALREADY_BILLED: source job % is already on split billing set %',
-        p_source_job_id, v_other_set USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- Already invoiced by the normal flow (linked to an invoice that is NOT one of THIS set's children)?
-    -- Round-5 B1: accept the anchor if it is STILL attached to this set OR was one of this set's
-    -- children before the orphan-cancel above detached it (a drop-anchor re-save) — v_set_child_ids is
-    -- the pre-cancel snapshot; NULL on a first save (COALESCE to empty, so the EXISTS still governs).
-    IF v_job.status = 'invoiced' AND v_job.invoice_id IS NOT NULL
-       AND NOT (v_job.invoice_id = ANY (COALESCE(v_set_child_ids, ARRAY[]::uuid[])))
-       AND NOT EXISTS (SELECT 1 FROM invoices i
-                        WHERE i.id = v_job.invoice_id AND i.field_app_billing_set_id = v_set_id) THEN
-      RAISE EXCEPTION 'SPLIT_JOB_ALREADY_INVOICED: source job % was already invoiced (invoice %)',
-        p_source_job_id, v_job.invoice_id USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- #2063: a live invoice on any blend ticket of this job (soft-deleted ticket or not) already billed this spray
-    -- pass. Same live rule create_invoice_from_blend_ticket uses for the other direction. Read under the job lock.
-    -- The message carries only system-made invoice numbers, and only those invoices_select already lets the caller
-    -- read (admin, creator or salesman; the preflight pins that policy). No user-typed text (no ticket number).
-    SELECT count(*),
-           string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number)
-             FILTER (WHERE (is_admin() OR i.created_by = p_performed_by OR i.salesman_id = p_performed_by) IS TRUE),
-           count(*) FILTER (WHERE (is_admin() OR i.created_by = p_performed_by OR i.salesman_id = p_performed_by) IS NOT TRUE)
-      INTO v_blend_invoice_count, v_blend_invoice_number, v_blend_hidden_count
-      FROM blend_tickets bt
-      JOIN invoices i ON i.blend_ticket_id = bt.id
-     WHERE bt.job_id = p_source_job_id
-       AND COALESCE(i.status, '') NOT IN ('voided', 'cancelled')
-       AND i.deleted_at IS NULL;
-    IF v_blend_invoice_count > 0 THEN
-      RAISE EXCEPTION 'BLEND_TICKET_ALREADY_BILLED: a blend ticket for this job is already billed (%); billing the job here too would double-bill the customer. If you meant to bill the job here, ask an admin to void or delete that blend-ticket invoice first.',
-        concat_ws('; ', 'invoice ' || v_blend_invoice_number,
-          CASE WHEN v_blend_hidden_count > 0 THEN 'an invoice you cannot open' END)
-        USING ERRCODE = 'P0001';
-    END IF;
-    -- Must be completed (or already this set's) to bill — mirrors transfer_job_to_invoice.
-    IF v_job.status NOT IN ('completed', 'invoiced') THEN
-      RAISE EXCEPTION 'SPLIT_JOB_NOT_COMPLETED: source job % must be completed to bill (status: %)',
-        p_source_job_id, v_job.status USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- Codex round-4 P1 + round-5 P1: the billed fields must EXACTLY EQUAL the job's job_fields.
-    -- Consuming the job marks the WHOLE job 'invoiced', so billing only a subset (or unrelated
-    -- fields) would silently orphan the job's other fields — normal transfer then refuses the
-    -- now-invoiced job, so that work can never be billed. Enforce set equality (⊆ AND ⊇), exactly
-    -- like transfer_job_to_invoice which always bills every job_field. (a) no billed field outside
-    -- the job:
-    IF EXISTS (
-      SELECT 1 FROM unnest(v_field_ids) AS fid
-       WHERE NOT EXISTS (SELECT 1 FROM job_fields jf
-                          WHERE jf.job_id = p_source_job_id AND jf.field_id = fid)
-    ) THEN
-      RAISE EXCEPTION 'SPLIT_FIELD_NOT_ON_JOB: one or more billed fields do not belong to source job %', p_source_job_id
-        USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- 20270503150000 (Mason, 2026-12-25: "Leave Jones off"): a field the job's spray record has at 0 acres is not billed here, as the
-    -- transfer leaves it off. A job whose record kept no acres (NULL) bills every field, as before.
-    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name'), ', ' ORDER BY f.field_name, f.id)
-      INTO v_unsprayed
-      FROM unnest(v_field_ids) AS fid
-      JOIN fields f ON f.id = fid
-     WHERE COALESCE(public._job_field_sprayed_20270418(p_source_job_id, fid), 1) <= 0;
-    IF v_unsprayed IS NOT NULL THEN
-      RAISE EXCEPTION 'SPLIT_FIELD_NOT_SPRAYED: this job''s spray record has 0 acres for %, so it is not billed. Remove it from the split, then save again. Nothing was saved.', v_unsprayed
-        USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    -- (b) no sprayed job field left unbilled:
-    IF EXISTS (
-      SELECT 1 FROM job_fields jf
-       WHERE jf.job_id = p_source_job_id
-         AND NOT (jf.field_id = ANY (v_field_ids))
-         AND COALESCE(public._job_field_sprayed_20270418(p_source_job_id, jf.field_id), 1) > 0
-    ) THEN
-      RAISE EXCEPTION 'SPLIT_JOB_FIELDS_INCOMPLETE: billing a source job must include every field on it, except one its spray record has at 0 acres (the whole job is consumed as invoiced); job % has fields not in this split', p_source_job_id
-        USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    v_job_app_date := v_job.job_date;          -- carried onto each child (round-3 P2); the LIVE
-                                               -- jobs table has job_date (no scheduled_date), and
-                                               -- live transfer_job_to_invoice uses job_date too.
-    v_season       := v_job.season;            -- capture here (v_job is a bare record, only assigned
-                                               -- inside this guard; referencing v_job.season outside
-                                               -- it — even in a not-taken CASE branch — raises 55000).
-    -- Codex round-8 P2: denormalize the job's applicator + vehicle onto each child (like
-    -- transfer_job_to_invoice) — field-invoice lists and PDFs read these invoice columns, so without
-    -- them a split child loses who applied it and with what equipment. Job-less splits stay NULL.
-    IF v_job.applicator_id IS NOT NULL THEN
-      SELECT full_name INTO v_inv_applicator_name FROM profiles WHERE id = v_job.applicator_id;
-    END IF;
-    IF v_job.vehicle_id IS NOT NULL THEN
-      SELECT vehicle_name INTO v_inv_vehicle_name FROM vehicles WHERE id = v_job.vehicle_id;
-    END IF;
   END IF;
 
   -- Season for per-customer service-rate lookups AND the child invoice stamp (Codex round-3 P1):
@@ -1456,7 +1477,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'c9106d661b2e819382c021a5fdab139c'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '043a77efad50e8c77c931c6a0973ab7f'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

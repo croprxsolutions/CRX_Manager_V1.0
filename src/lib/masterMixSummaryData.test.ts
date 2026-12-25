@@ -309,6 +309,64 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(Math.round(totalIn(gB) * 10000) / 10000).toBe(200); // Job B's own 200 pt
   });
 
+  /** One 1,000 gal tank; the total is in gallons while the rate is in fluid ounces, as the job screen saves it. */
+  const gallonJob = (name: string, acres: number, rate: number, total: number, rate_unit = 'fl oz/ac', driver?: 'rate' | 'qty') => job(name, {
+    job_number: name,
+    fields: [field({ acres })],
+    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit, driver, total_quantity: total, unit: 'gal', product_form: 'liquid' })],
+  }, { tank_capacity: 1000, carrier_rate_gpa: 10 });
+
+  it('STOCK: small ounce rates totalled in gallons stay apart, so neither tank gets the average', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 100, 0.53, 0.4141)]);
+    expect(out.load_groups.map((g) => g.worksheet.loads[0].products[0].amount)).toEqual([0.4063, 0.4141]);
+  });
+
+  it('jobs at one rate combine: made from a quote with 2-decimal totals, a tiny one, or on long acreage', () => {
+    const groups = (...jobs: ReturnType<typeof gallonJob>[]) => buildMasterMixSummaryData(jobs).load_groups.length;
+    expect(groups(gallonJob('A', 33, 22, 5.67), gallonJob('B', 50, 22, 8.59))).toBe(1);
+    expect(groups(gallonJob('A', 1, 0.25, 0.002, 'fl oz/ac', 'rate'), gallonJob('B', 100, 0.25, 0.1953, 'fl oz/ac', 'rate'))).toBe(1);
+    expect(groups(gallonJob('A', 33.33333, 20, 666.6666, 'gal/ac', 'rate'), gallonJob('B', 80, 20, 1600, 'gal/ac', 'rate'))).toBe(1);
+    // Only a 2-decimal total can be a quote's: these two really differ by 1.8%.
+    expect(groups(gallonJob('A', 4, 16, 0.4955), gallonJob('B', 4, 16, 0.5045))).toBe(2);
+    // A total typed by the office is still compared as the total it is.
+    expect(groups(gallonJob('A', 33, 22, 5.67, 'fl oz/ac', 'qty'), gallonJob('B', 50, 22, 8.59, 'fl oz/ac', 'qty'))).toBe(2);
+  });
+
+  it('STOCK: two typed totals that differ only past the ninth digit per acre stay apart', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 200, 19.9111, 31.1099, 'fl oz/ac', 'qty'), gallonJob('B', 201.82, 19.9103, 31.393, 'fl oz/ac', 'qty')]);
+    expect(out.load_groups).toHaveLength(2);
+    const same = buildMasterMixSummaryData([gallonJob('A', 30, 12.8, 3, 'fl oz/ac', 'qty'), gallonJob('B', 70, 12.8, 7, 'fl oz/ac', 'qty')]);
+    expect(same.load_groups).toHaveLength(1);
+  });
+
+  it('the same ounce rate on different acres still combines, although its gallon totals are rounded', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 37, 0.52, 0.1503)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
+  it('STOCK: tiny totals whose worked-out rates round alike stay apart', () => {
+    const tiny = (name: string, total: number) => gallonJob(name, 5, 0.0002, total, 'qt/ac');
+    expect(buildMasterMixSummaryData([tiny('A', 0.0002), tiny('B', 0.0003)]).load_groups).toHaveLength(2);
+  });
+
+  it('STOCK: two typed totals stay apart although both work out to the same rounded rate', () => {
+    // 1.5149 and 1.5151 gal on 300 ac are both 0.6464 fl oz/ac. Combined, each tank would get 1.5150.
+    const typed = (name: string, total: number) => gallonJob(name, 300, 0.6464, total, 'fl oz/ac', 'qty');
+    const out = buildMasterMixSummaryData([typed('A', 1.5149), typed('B', 1.5151), typed('C', 1.5149)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'C'], ['B']]);
+  });
+
+  it('a partly sprayed job, whose total is rounded twice, still combines with the same rate', () => {
+    // 0.4063 gal for 52 acres, 26 of them sprayed: 0.2032 gal, where 1 fl oz/ac gives 0.203125.
+    const out = buildMasterMixSummaryData([gallonJob('A', 26, 1, 0.2032), gallonJob('B', 100, 1, 0.7813)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
+  it('STOCK: a rate that does not account for its total is ignored, so the loads follow the totals', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 100, 0.52, 0.8126)]);
+    expect(out.load_groups).toHaveLength(2);
+  });
+
   it('QUANTITY-ONLY lines with the SAME effective concentration DO merge (one valid batch)', () => {
     // Both hand-entered 100 pt on 100 ac (1 pt/ac each) → same effective concentration → merge.
     const a = job('jA', { job_number: 'JOB-A', fields: [field({ acres: 100, sort_order: 0 })], products: [product({ product_name: 'Roundup', rate_per_acre: null, total_quantity: 100, rate_unit: 'pt', unit: 'pt', product_form: 'liquid' })] }, { tank_capacity: 1000, carrier_rate_gpa: 10 });

@@ -68,6 +68,7 @@ interface ReportJobRow {
     unit: string | null;
     rate_per_acre: number | null;
     rate_unit: string | null;
+    driver: string | null;
     rei_hours: number | null;
     phi_days: number | null;
     sort_order: number | null;
@@ -112,7 +113,7 @@ export async function fetchChemicalApplicationReportData(
       vehicle:vehicles(vehicle_name),
       job_fields(field_id, acres_to_treat, crop, pests, sort_order,
         field:fields(field_name, county, state, crop_type)),
-      job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order,
+      job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, driver, rei_hours, phi_days, sort_order,
         product:products(product_name))
     `)
     : supabase.from('jobs_crew').select(`
@@ -130,7 +131,7 @@ export async function fetchChemicalApplicationReportData(
     if (!office) {
       const { data: chemicals, error: chemicalError } = await supabase
         .from('job_chemicals_crew')
-        .select('id, product_id, quantity, unit, rate_per_acre, rate_unit, rei_hours, phi_days, sort_order, product:products(product_name)')
+        .select('id, product_id, quantity, unit, rate_per_acre, rate_unit, driver, rei_hours, phi_days, sort_order, product:products(product_name)')
         .eq('job_id', jobId);
       if (chemicalError) throw chemicalError;
       row.job_chemicals = chemicals;
@@ -228,6 +229,7 @@ export async function fetchChemicalApplicationReportData(
         product_name: c.product?.product_name || 'Product',
         rate_per_acre: c.rate_per_acre,
         rate_unit: c.rate_unit,
+        driver: c.driver,
         unit: c.unit,
         total_quantity: c.quantity,
         product_form: lbl?.product_form ?? null,

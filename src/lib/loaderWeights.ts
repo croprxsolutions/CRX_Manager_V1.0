@@ -67,6 +67,13 @@ function roundsBadly(ws: LoaderWorksheet, index: number, total: number): boolean
   });
 }
 
+/** An on-page load amount: the same refusal as the printed worksheet, so the two never give different doses. */
+export function previewAmountText(ws: LoaderWorksheet, index: number, load: LoaderWorksheet['loads'][number]): string {
+  const total = ws.loads.reduce((sum, each) => sum + (each.products[index]?.amount ?? 0), 0);
+  if (roundsBadly(ws, index, total)) return 'Too small per load';
+  return fmtNum(load.products[index]?.amount) || '—';
+}
+
 const savedBasis = (row: JobLoaderWorksheetWeight): WeightBasis =>
   ({ kind: row.weight_kind, none_reason: row.none_reason, lb_per_unit: row.lb_per_unit, per_unit: row.per_unit });
 

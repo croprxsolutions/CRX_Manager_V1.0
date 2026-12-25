@@ -10,8 +10,12 @@ import {
   toGallonOrLbEquivalent,
   fieldAppPricedQuantity,
   baseUnitOfRate,
-  reconcileChemAutofillUnits,
-  autofillPriceText,
+  applyChemUnitEdit,
+  zeroAmountDefect,
+  chemUnitSizes,
+  chemLineEntryDefect,
+  chemLineCostNotice,
+  productStockUnit,
   priceTextInLineUnit,
   chemLineBillingHazard,
   chemUnitUnspecifiedSides,
@@ -21,6 +25,9 @@ import {
   chemQuantityExpectedButZero,
   type ChemCalcRow,
 } from './chemCalculator';
+import { invoiceRoundingDefect } from './stockUnitDefect';
+import { chemHazardText } from './chemHazardText';
+import { stockUnitDefect } from './stockUnitDefect';
 import { normalizeRateUnit } from './labelGuardrails';
 
 const row = (over: Partial<ChemCalcRow> = {}): ChemCalcRow => ({
@@ -232,8 +239,7 @@ describe('chemCalculator — toGallonOrLbEquivalent branches on product_form (se
   // priced quantity is the applied ounces both before and after (SQL field_app_priced_quantity agrees: oz == dry oz == 1).
   it('RT-2: a dry Dry-oz-stock product bills the same on an oz rate and on a Dry oz rate', () => {
     for (const rate of ['oz', 'Dry oz']) {
-      expect(reconcileChemAutofillUnits('Dry oz', rate, 125, 250, 'dry')).toEqual(
-        { unit: 'Dry oz', costPerUnitCents: 125, pricePerUnitCents: 250, priceIsExact: true });
+      expect(chemUnitSizes(rate, 'Dry oz', 'dry')).toEqual({ from: 1, to: 1 });
       expect(fieldAppPricedQuantity(30, rate, 'Dry oz', 'dry')).toBe(30);
     }
     expect(chemLineBillingHazard({ quantity: '30', rate_per_acre: '0.3', rate_unit: 'Dry oz/ac', unit: 'Dry oz' }, 100, 'dry').hazard).toBe(false);
@@ -347,50 +353,6 @@ describe('chemCalculator — baseUnitOfRate (strip the per-acre suffix)', () => 
   });
 });
 
-// ── P1 MONEY fix: the bug was stock unit (GAL) != rate base unit (pt) → the saved
-// row read "240 GAL" with per-GAL cost/price, inflating cost/price/loader ~8×. ──
-describe('chemCalculator — autofillPriceText', () => {
-  it('MONEY: blanks a positive price that rounds to 0 cents in the reconciled unit, never $0', () => {
-    // $0.50/GAL per oz: 50 / 128 rounds to 0.
-    const r = reconcileChemAutofillUnits('GAL', 'oz/ac', 0, 50, 'liquid');
-    expect(r.pricePerUnitCents).toBe(0);
-    expect(r.priceIsExact).toBe(false);
-    expect(autofillPriceText(50, r)).toBe('');
-  });
-  it('MONEY: blanks a price that loses part of a cent in the reconciled unit (150¢/GAL per oz)', () => {
-    // 150 / 128 = 1.17¢/oz: a rounded 1¢ would bill 128 oz at $1.28 instead of $1.50.
-    const oz = reconcileChemAutofillUnits('GAL', 'oz/ac', 0, 150, 'liquid');
-    expect(oz.unit).toBe('oz');
-    expect(oz.priceIsExact).toBe(false);
-    expect(autofillPriceText(150, oz)).toBe('');
-    // 2850 / 8 = 356.25¢/pt would round to 356¢ (an under-bill): blanked too.
-    const pt = reconcileChemAutofillUnits('GAL', 'pt/ac', 0, 2850, 'liquid');
-    expect(pt.priceIsExact).toBe(false);
-    expect(autofillPriceText(2850, pt)).toBe('');
-    // Dry: 450¢/LB per oz is 28.125¢.
-    expect(autofillPriceText(450, reconcileChemAutofillUnits('LB', 'oz/ac', 0, 450, 'dry'))).toBe('');
-    // The finest step (ton → oz, 1/32000): 1¢/ton is 0.00003¢/oz, never filled as $0.
-    const tonOz = reconcileChemAutofillUnits('ton', 'oz/ac', 0, 1, 'dry');
-    expect(tonOz.priceIsExact).toBe(false);
-    expect(autofillPriceText(1, tonOz)).toBe('');
-    // Past 2^53 the stated cents are already rounded, so no conversion of them counts as exact.
-    expect(reconcileChemAutofillUnits('GAL', 'oz/ac', 0, 2 ** 53 + 128, 'liquid').priceIsExact).toBe(false);
-  });
-  it('keeps a price that converts to whole cents, a stated $0, and an unconverted price', () => {
-    // 1280 / 128 = 10¢/oz exactly; 128 oz bills $12.80 = 1 GAL.
-    expect(autofillPriceText(1280, reconcileChemAutofillUnits('GAL', 'oz/ac', 0, 1280, 'liquid'))).toBe('10');
-    expect(autofillPriceText(2800, reconcileChemAutofillUnits('GAL', 'pt/ac', 0, 2800, 'liquid'))).toBe('350');
-    // Tons: 4000¢/ton per lb is 2¢ (1/2000 is not exact in binary; float noise is not a lost cent).
-    expect(autofillPriceText(4000, reconcileChemAutofillUnits('ton', 'lb/ac', 0, 4000, 'dry'))).toBe('2');
-    expect(autofillPriceText(0, reconcileChemAutofillUnits('GAL', 'oz/ac', 0, 0, 'liquid'))).toBe('0');
-    // Same unit: no conversion, any price kept as stated.
-    expect(autofillPriceText(151, reconcileChemAutofillUnits('GAL', 'gal/ac', 0, 151, 'liquid'))).toBe('151');
-  });
-  it('blanks no stated price', () => {
-    expect(autofillPriceText(null, { pricePerUnitCents: 0, priceIsExact: true })).toBe('');
-  });
-});
-
 describe('chemCalculator — priceTextInLineUnit', () => {
   it('MONEY: fills the stated price only for a line billed in the stock unit, whatever the rate unit', () => {
     expect(priceTextInLineUnit('oz', 'oz', 100)).toBe('100');
@@ -410,70 +372,6 @@ describe('chemCalculator — priceTextInLineUnit', () => {
   it('keeps a stated $0 price in any line unit (zero converts exactly)', () => {
     expect(priceTextInLineUnit('GAL', 'oz', 0)).toBe('0');
     expect(priceTextInLineUnit('GAL', '', 0)).toBe('');
-  });
-});
-
-describe('chemCalculator — reconcileChemAutofillUnits (P1 money fix)', () => {
-  it('THE BUG CASE: GAL stock + pt/ac rate → unit pt, cost/price per pint (÷8), so the line is NOT ~8× inflated', () => {
-    // Roundup PowerMax: unit_size=GAL, rate_unit=pt/ac, cost $22.50/GAL (2250¢),
-    // tier1 price $28.00/GAL (2800¢), liquid. 1 GAL = 8 pt.
-    const r = reconcileChemAutofillUnits('GAL', 'pt/ac', 2250, 2800, 'liquid');
-    expect(r.unit).toBe('pt');                 // NOT 'GAL'
-    expect(r.costPerUnitCents).toBe(281);      // 2250 / 8 = 281.25 → 281¢ per pint
-    expect(r.pricePerUnitCents).toBe(350);     // 2800 / 8 = 350¢ per pint
-
-    // 1.5 pt/ac × 160 ac = 240 (pints). The grid bills quantity × per-unit cents.
-    const quantity = 1.5 * 160; // 240
-    const lineCost = quantity * r.costPerUnitCents;   // 240 × 281 = 67,440¢ = $674.40
-    const linePrice = quantity * r.pricePerUnitCents; // 240 × 350 = 84,000¢ = $840.00
-
-    // The BUGGY row would have billed 240 × per-GAL cents:
-    const buggyLineCost = quantity * 2250;   // 540,000¢ = $5,400 (≈8× too high)
-    const buggyLinePrice = quantity * 2800;  // 672,000¢ = $6,720
-
-    // Correct line ≈ the gal-equivalent (30 gal) × per-GAL price.
-    expect(lineCost).toBe(67440);
-    expect(linePrice).toBe(84000);
-    // 30 gal × $22.50 = $675 (off by the 281 vs 281.25 rounding); within 1%.
-    expect(Math.abs(lineCost - 30 * 2250)).toBeLessThan(2250 * 0.01 * 30);
-    expect(linePrice).toBe(30 * 2800); // 84,000 exactly
-    // And it is ~8× below the bug.
-    expect(buggyLineCost / lineCost).toBeCloseTo(8, 0);
-    expect(buggyLinePrice / linePrice).toBe(8);
-  });
-
-  it('SAME-UNIT case is unchanged: stock unit == rate base unit (most products)', () => {
-    // unit_size=pt, rate_unit=pt/ac → no conversion; stock cost/price kept verbatim.
-    const r = reconcileChemAutofillUnits('pt', 'pt/ac', 1000, 1500, 'liquid');
-    expect(r.unit).toBe('pt');
-    expect(r.costPerUnitCents).toBe(1000);
-    expect(r.pricePerUnitCents).toBe(1500);
-  });
-
-  it('dry product: LB stock + oz/ac rate → unit oz, cost ÷16', () => {
-    const r = reconcileChemAutofillUnits('LB', 'oz/ac', 1600, 3200, 'dry');
-    expect(r.unit).toBe('oz');
-    expect(r.costPerUnitCents).toBe(100);  // 1600 / 16
-    expect(r.pricePerUnitCents).toBe(200); // 3200 / 16
-  });
-
-  it('infers the form from the stock unit when product_form is omitted', () => {
-    const r = reconcileChemAutofillUnits('GAL', 'qt/ac', 400, 800); // 1 GAL = 4 qt
-    expect(r.unit).toBe('qt');
-    expect(r.costPerUnitCents).toBe(100); // 400 / 4
-    expect(r.pricePerUnitCents).toBe(200);
-  });
-
-  it('SAFE FALLBACK: unknown / unreconcilable units keep the stock unit + per-stock cost/price', () => {
-    // unknown stock unit → can't convert → keep as-is (no worse than before, no guess).
-    const r1 = reconcileChemAutofillUnits('widgets', 'pt/ac', 1000, 2000, 'liquid');
-    expect(r1).toEqual({ unit: 'widgets', costPerUnitCents: 1000, pricePerUnitCents: 2000, priceIsExact: true });
-    // cross-form (liquid stock, dry-only rate unit) → don't guess, keep stock.
-    const r2 = reconcileChemAutofillUnits('GAL', 'lb/ac', 1000, 2000, 'liquid');
-    expect(r2).toEqual({ unit: 'GAL', costPerUnitCents: 1000, pricePerUnitCents: 2000, priceIsExact: true });
-    // no rate unit → keep stock.
-    const r3 = reconcileChemAutofillUnits('GAL', '', 1000, 2000, 'liquid');
-    expect(r3).toEqual({ unit: 'GAL', costPerUnitCents: 1000, pricePerUnitCents: 2000, priceIsExact: true });
   });
 });
 
@@ -515,7 +413,7 @@ describe('chemCalculator — fieldAppPricedQuantity (PARKED-010 field-app billin
   });
 });
 
-describe('seed and each equivalents and stock-unit reconciliation', () => {
+describe('seed and each equivalents', () => {
   it('never invents a gallon or pound equivalent', () => {
     for (const form of ['seed', 'each'] as const) {
       expect(toGallonOrLbEquivalent(16, 'oz', form)).toBeNull();
@@ -524,10 +422,6 @@ describe('seed and each equivalents and stock-unit reconciliation', () => {
     }
     expect(toGallonOrLbEquivalent(128, 'oz', 'liquid')).toEqual({ value: 1, unit: 'gal' });
     expect(toGallonOrLbEquivalent(16, 'oz', 'dry')).toEqual({ value: 1, unit: 'lb' });
-  });
-  it('keeps the stock unit when a seed/each rate uses another measure', () => {
-    expect(reconcileChemAutofillUnits('Lb', 'oz/ac', 100, 200, 'seed').unit).toBe('Lb');
-    expect(reconcileChemAutofillUnits('Ea', 'gal/ac', 100, 200, 'each').unit).toBe('Ea');
   });
 });
 
@@ -1182,5 +1076,313 @@ describe('unitHasCharacterSaveJobRefuses (mirror of save_job, KI-16)', () => {
     for (const bad of [`o${String.fromCharCode(0x00ad)}z/ac`, `fl${String.fromCharCode(0x2007)}oz`, `o${String.fromCharCode(0x2060)}z`, `oz${String.fromCharCode(0x2215)}cwt`, 'oz	ac']) {
       expect(unitHasCharacterSaveJobRefuses(bad)).toBe(true);
     }
+  });
+});
+
+describe('chemCalculator — job lines counted in the stock unit (contract 2026-12-22)', () => {
+  it('only says a total was counted in the rate unit when it is rate × acres in that unit', () => {
+    const line = (quantity: string, acres: number) => chemLineBillingHazard({ quantity, rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Gal' }, acres, 'liquid');
+    expect(line('2560', 80)).toMatchObject({ hazard: true, reason: 'rate_unit' });
+    // 20 Gal was right for 80 acres. On 40 acres it does not match, but it was never counted in ounces.
+    expect(line('20', 80).hazard).toBe(false);
+    expect(line('20', 40)).toMatchObject({ hazard: true, reason: 'mismatch' });
+    // A small number near rate × acres is still not rate × acres.
+    expect(chemLineBillingHazard({ quantity: '0.05', rate_per_acre: '0.1', rate_unit: 'fl oz', unit: 'Gal' }, 1, 'liquid'))
+      .toMatchObject({ hazard: true, reason: 'mismatch' });
+    // Large acreage does not widen it without limit.
+    expect(chemLineBillingHazard({ quantity: '5000.2', rate_per_acre: '1', rate_unit: 'fl oz', unit: 'Gal' }, 5000, 'liquid'))
+      .toMatchObject({ hazard: true, reason: 'mismatch' });
+  });
+
+  it('STOCK: a total too small for the new line unit goes blank, never 0', () => {
+    const tiny = row({ rate_unit: 'fl oz/ac', unit: 'fl oz', quantity: '0.0001', rate_per_acre: '0.0001', driver: 'qty' });
+    expect(applyChemUnitEdit(tiny, 'unit', 'Gal', '1', 'liquid')).toMatchObject({ quantity: '', rate_per_acre: '' });
+    expect(applyChemUnitEdit({ ...tiny, driver: undefined }, 'unit', 'Gal', '1', 'liquid').quantity).toBe('');
+    expect(applyChemUnitEdit({ ...tiny, quantity: '0' }, 'unit', 'Gal', '1', 'liquid').quantity).toBe('0');
+  });
+
+  it('refuses a unit the invoice could not convert to the stock unit, with or without a product form', () => {
+    expect(stockUnitDefect('Ea', { inventory_unit: 'Unit' }, null)).toMatch(/cannot be converted to Unit/);
+    expect(stockUnitDefect('MG', { inventory_unit: 'Lb' }, 'dry')).toMatch(/cannot be converted to Lb/);
+    expect(stockUnitDefect('Unit', { inventory_unit: 'Unit' }, null)).toBeNull();
+    expect(stockUnitDefect('fl oz', { inventory_unit: 'Gal' }, null)).toBeNull();
+    expect(stockUnitDefect('Dry oz', { inventory_unit: 'Lb' }, 'dry')).toBeNull();
+    expect(stockUnitDefect('Gal', undefined, 'liquid')).toBeNull();
+    expect(stockUnitDefect('Gal', { inventory_unit: null }, 'liquid')).toMatch(/no Inventory Unit/);
+  });
+
+  it('says to add the fields, not that the total is wrong, when the job has no acres', () => {
+    const hazard = chemLineBillingHazard({ quantity: '20', rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Gal' }, 0, 'liquid');
+    expect(hazard).toMatchObject({ hazard: true, reason: 'no_acres' });
+    expect(chemHazardText(hazard, '20', 'Gal')).toMatch(/no acres\. Add the fields treated/);
+    expect(chemHazardText(hazard, '20', 'Gal')).not.toMatch(/does not match|too much/);
+  });
+  it('a dry product in fluid ounces is told to use weights, not to re-type the same units', () => {
+    const hazard = chemLineBillingHazard({ quantity: '20', rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Lb' }, 0, 'dry');
+    expect(hazard).toMatchObject({ hazard: true, billedRatio: null, reason: 'fluid_on_dry' });
+    expect(chemHazardText(hazard, '20', 'Lb')).toMatch(/dry product.*Pick weights/);
+    expect(chemHazardText(hazard, '20', 'Lb')).not.toMatch(/counted in|Re-type/);
+  });
+  it.each(['fl oz/ac', 'fl oz per ac', 'fl oz per acre', 'fl oz per acres', 'fl oz per a', 'fl oz-per-acre'])('converts every per-acre spelling save_job accepts: %s', (unit) => {
+    expect(chemUnitSizes(unit, 'Gal', 'liquid')).toEqual({ from: 1, to: 128 });
+    expect(chemUnitSizes('oz per cwt', 'Gal', 'liquid')).toBeNull();
+  });
+
+  it('does not convert a dry ounce on a product that is not dry, even on both sides', () => {
+    expect(chemUnitSizes('Dry oz/ac', 'Dry oz', 'liquid')).toBeNull();
+    expect(chemUnitSizes('Dry oz/ac', 'Lb', 'liquid')).toBeNull();
+    expect(chemUnitSizes('Dry oz/ac', 'Dry oz', 'dry')).toEqual({ from: 1, to: 1 });
+  });
+
+  const gal = (over: Partial<ChemCalcRow> = {}): ChemCalcRow => row({ rate_unit: 'fl oz/ac', unit: 'Gal', ...over });
+
+  it('carries a typed rate into gallons and a typed total back into the rate', () => {
+    expect(applyChemEdit(gal({ rate_per_acre: '32' }), 'rate_per_acre', '32', '80', 'liquid'))
+      .toMatchObject({ quantity: '20', driver: 'rate' });
+    expect(applyChemEdit(gal({ quantity: '20' }), 'quantity', '20', '80', 'liquid'))
+      .toMatchObject({ rate_per_acre: '32', driver: 'qty' });
+    expect(applyChemEdit(row({ rate_per_acre: '32', rate_unit: 'Dry oz/ac', unit: 'Lb' }), 'rate_per_acre', '32', '100', 'dry').quantity)
+      .toBe('200');
+  });
+  it('follows the acres in the line unit, holding a typed total', () => {
+    expect(recomputeChemRowForAcres(gal({ rate_per_acre: '32', quantity: '20', driver: 'rate' }), '160', 'liquid').quantity).toBe('40');
+    expect(recomputeChemRowForAcres(gal({ rate_per_acre: '32', quantity: '20', driver: 'qty' }), '160', 'liquid'))
+      .toMatchObject({ quantity: '20', rate_per_acre: '16' });
+  });
+  it('rounds a tie like PostgreSQL, which floating point does not', () => {
+    // 1.005 × 0.01 = 0.01005 exactly, so numeric rounds up.
+    expect(applyChemEdit(row({ rate_per_acre: '1.005' }), 'rate_per_acre', '1.005', '0.01').quantity).toBe('0.0101');
+    // The acres are the exact sum of the fields: 0.5 × 0.3 = 0.15.
+    expect(applyChemEdit(row({ rate_per_acre: '0.5' }), 'rate_per_acre', '0.5', sumAcresExact([{ acres_to_treat: '0.1' }, { acres_to_treat: '0.2' }])!).quantity).toBe('0.15');
+  });
+  it('clearing the typed side clears the side worked out from it', () => {
+    expect(applyChemEdit(gal({ rate_per_acre: '', quantity: '20', driver: 'rate' }), 'rate_per_acre', '', '80', 'liquid'))
+      .toMatchObject({ quantity: '', driver: undefined });
+    expect(applyChemEdit(gal({ rate_per_acre: '32', quantity: '', driver: 'qty' }), 'quantity', '', '80', 'liquid'))
+      .toMatchObject({ rate_per_acre: '', driver: undefined });
+  });
+  it('leaves the worked-out side blank when the units do not convert', () => {
+    for (const [rateUnit, unit, form] of [
+      ['lb/ac', 'Gal', 'liquid'], ['Dry oz/ac', 'Gal', 'liquid'], ['fl oz/ac', 'Lb', 'dry'], ['fl oz/ac', 'fl oz', 'dry'],
+      ['', 'Gal', 'liquid'], ['fl oz/ac', '', 'liquid'], ['pt/ac', 'Gal', null], ['oz/ac', 'Lb', 'seed'],
+      ['constructor', 'Gal', 'liquid'], ['oz/100 gal', 'Gal', 'liquid'], ['oz/ac', 'Gal/ac', 'liquid'],
+    ] as const) {
+      expect(chemUnitSizes(rateUnit, unit, form)).toBeNull();
+      expect(applyChemEdit(row({ rate_per_acre: '32', quantity: '20', rate_unit: rateUnit, unit }), 'rate_per_acre', '32', '80', form).quantity).toBe('');
+    }
+    expect(chemUnitSizes('Bag', 'Bag', 'seed')).toEqual({ from: 1, to: 1 });
+  });
+
+  describe('changing a unit never re-labels a number', () => {
+    const typedRate = gal({ rate_per_acre: '32', quantity: '20', driver: 'rate' });
+    const typedTotal = gal({ rate_per_acre: '32', quantity: '20', driver: 'qty' });
+    const unknown = gal({ rate_per_acre: '32', quantity: '20' });
+    it('rate unit: a typed rate clears with its total', () => {
+      expect(applyChemUnitEdit(typedRate, 'rate_unit', 'pt/ac', '80', 'liquid'))
+        .toMatchObject({ rate_unit: 'pt/ac', rate_per_acre: '', quantity: '', driver: undefined });
+    });
+    it('rate unit: a typed total stays and gives the rate again', () => {
+      expect(applyChemUnitEdit(typedTotal, 'rate_unit', 'pt/ac', '80', 'liquid')).toMatchObject({ rate_per_acre: '2', quantity: '20', driver: 'qty' });
+      expect(applyChemUnitEdit(typedTotal, 'rate_unit', 'pt/ac', '0', 'liquid')).toMatchObject({ rate_per_acre: '', quantity: '20', driver: 'qty' });
+    });
+    it('rate unit: with no known side the total stays and the rate clears', () => {
+      expect(applyChemUnitEdit(unknown, 'rate_unit', 'pt/ac', '80', 'liquid')).toMatchObject({ rate_per_acre: '', quantity: '20' });
+    });
+    it('another spelling of the same measure changes only the label', () => {
+      expect(applyChemUnitEdit(typedRate, 'rate_unit', 'oz/ac', '80', 'liquid')).toEqual({ ...typedRate, rate_unit: 'oz/ac' });
+      expect(applyChemUnitEdit(typedRate, 'unit', 'gallon', '80', 'liquid')).toEqual({ ...typedRate, unit: 'gallon' });
+    });
+    it('naming a blank rate unit keeps the rate and works out the total', () => {
+      expect(applyChemUnitEdit(gal({ rate_unit: '', rate_per_acre: '32', quantity: '', driver: 'rate' }), 'rate_unit', 'fl oz/ac', '40', 'liquid'))
+        .toMatchObject({ rate_per_acre: '32', quantity: '10', driver: 'rate' });
+    });
+    it('choosing blank clears the number that unit described', () => {
+      expect(applyChemUnitEdit(typedRate, 'rate_unit', '', '80', 'liquid')).toMatchObject({ rate_per_acre: '', quantity: '' });
+      expect(applyChemUnitEdit(typedTotal, 'unit', '', '80', 'liquid')).toMatchObject({ rate_per_acre: '', quantity: '' });
+    });
+    it('line unit: a typed rate gives the total again; any other total is converted', () => {
+      expect(applyChemUnitEdit(typedRate, 'unit', 'Qt', '80', 'liquid')).toMatchObject({ rate_per_acre: '32', quantity: '80' });
+      expect(applyChemUnitEdit(typedTotal, 'unit', 'Qt', '80', 'liquid')).toMatchObject({ rate_per_acre: '32', quantity: '80', driver: 'qty' });
+      expect(applyChemUnitEdit(unknown, 'unit', 'Qt', '80', 'liquid')).toMatchObject({ rate_per_acre: '32', quantity: '80' });
+      expect(applyChemUnitEdit(gal({ unit: 'fl oz', quantity: '1', driver: 'qty' }), 'unit', 'Gal', '80', 'liquid').quantity).toBe('0.0078');
+      expect(applyChemUnitEdit(typedTotal, 'unit', 'Lb', '80', 'liquid')).toMatchObject({ rate_per_acre: '', quantity: '' });
+    });
+  });
+
+  // Read from PostgreSQL 2026-12-23: round(field_app_priced_quantity(rate * acres, from, to, form), 4); '' = NULL.
+  // Columns: 0.5 on 78.31 ac, 1.005 on 0.1 ac, 22 on 33 ac, 9.6 on 5,000 ac.
+  it.each([
+    ['liquid', 'fl oz', 'Gal', ['0.3059', '0.0008', '5.6719', '375']],
+    ['liquid', 'pt', 'Gal', ['4.8944', '0.0126', '90.75', '6000']],
+    ['liquid', 'qt', 'Gal', ['9.7888', '0.0251', '181.5', '12000']],
+    ['liquid', 'Gal', 'fl oz', ['5011.84', '12.864', '92928', '6144000']],
+    ['liquid', 'Dry oz', 'Gal', ['', '', '', '']],
+    ['dry', 'Dry oz', 'Lb', ['2.4472', '0.0063', '45.375', '3000']],
+    ['dry', 'oz', 'Lb', ['2.4472', '0.0063', '45.375', '3000']],
+    ['dry', 'Lb', 'ton', ['0.0196', '0.0001', '0.363', '24']],
+    ['dry', 'fl oz', 'Lb', ['', '', '', '']],
+    ['dry', 'g', 'Lb', ['', '', '', '']],
+    ['dry', 'Lb', 'g', ['', '', '', '']],
+    ['dry', 'g', 'g', ['39.155', '0.1005', '726', '48000']],
+    ['seed', 'Unit', 'Unit', ['39.155', '0.1005', '726', '48000']],
+    ['seed', 'Bag', 'Unit', ['', '', '', '']],
+    ['each', 'ea', 'ea', ['39.155', '0.1005', '726', '48000']],
+  ] as const)('gives the total PostgreSQL gives: %s %s to %s', (form, from, to, want) => {
+    const got = ([['0.5', '78.31'], ['1.005', '0.1'], ['22', '33'], ['9.6', '5000']] as const).map(([rate, acres]) =>
+      applyChemEdit(row({ rate_per_acre: rate, rate_unit: from, unit: to }), 'rate_per_acre', rate, acres, form).quantity);
+    expect(got).toEqual([...want]);
+  });
+
+  it('rounds like exact integer arithmetic over every unit pair, and a typed total survives', () => {
+    const units = { liquid: ['fl oz', 'pt', 'qt', 'Gal'], dry: ['Dry oz', 'oz', 'Lb', 'ton'] } as const;
+    const size: Record<string, bigint> = { 'fl oz': 1n, pt: 16n, qt: 32n, Gal: 128n, 'Dry oz': 1n, oz: 1n, Lb: 16n, ton: 32000n };
+    // A second, integer-only formula; the values PostgreSQL itself gives are pinned in the test above.
+    const scaled = (text: string) => BigInt(Math.round(Number(text) * 10000));
+    for (const form of ['liquid', 'dry'] as const) {
+      for (const from of units[form]) for (const to of units[form]) {
+        for (const rate of ['0.5', '1.005', '9.6', '32', '128']) for (const acres of ['0.1', '78.31', '80', '5000']) {
+          const top = scaled(rate) * scaled(acres) * size[from];
+          const bottom = 10000n * size[to];
+          const want = Number((2n * top + bottom) / (2n * bottom)) / 10000;
+          const got = applyChemEdit(row({ rate_per_acre: rate, rate_unit: from, unit: to }), 'rate_per_acre', rate, acres, form);
+          expect(Number(got.quantity), `${rate} ${from} x ${acres} -> ${to}`).toBe(want);
+          // The same total typed instead: it stays, and the rate worked out from it is one the save accepts.
+          const typed = applyChemEdit({ ...got, rate_per_acre: '', quantity: got.quantity }, 'quantity', got.quantity, acres, form);
+          expect(typed.quantity).toBe(got.quantity);
+          if (Number(typed.rate_per_acre) > 0 && Number(acres) <= 2000) {
+            const priced = { ...typed, price_per_unit_cents: '100', cost_per_unit_cents: '0' };
+            expect(chemLineBillingHazard(priced, Number(acres), form).hazard, `${got.quantity} ${to} typed over ${acres} at ${from}`).toBe(false);
+            expect(chemQuantityDisagreesWithRate(typed, acres)).toBeNull();
+          }
+        }
+      }
+    }
+  });
+
+  describe('chemLineEntryDefect', () => {
+    const line = (over: object = {}) => ({ ...gal({ rate_per_acre: '32', quantity: '20', driver: 'rate' }), price_per_unit_cents: '2700', ...over });
+    const defect = (over: object, acres = '80') => chemLineEntryDefect(line(over), acres, 'liquid', 'fl oz/ac');
+    it('accepts a good line, one with no fields yet, and a customer-supplied one', () => {
+      expect(defect({})).toBeNull();
+      expect(defect({ quantity: '0' }, '0')).toBeNull();
+      expect(defect({ quantity: '0.0001', price_per_unit_cents: '1', customer_supplied: true })).toBeNull();
+    });
+    it('a priced line the customer supplied still needs a rate and acres, as the save does', () => {
+      expect(defect({ rate_per_acre: '', driver: 'qty', customer_supplied: true })).toMatch(/no rate per acre/);
+      expect(defect({ customer_supplied: true }, '0')).toMatch(/no acres.*or clear the price/);
+      expect(defect({}, '0')).toMatch(/Add the fields treated$/);
+      expect(defect({ price_per_unit_cents: '', customer_supplied: true }, '0')).toBeNull();
+    });
+    it('names a rate with no unit, showing the number and the usual unit', () => {
+      expect(defect({ rate_unit: '', quantity: '' })).toMatch(/rate of 32 has no unit.*usually uses fl oz\/ac/);
+      expect(defect({ rate_unit: '', quantity: '', customer_supplied: true })).toMatch(/has no unit/);
+    });
+    it('refuses what the line cannot hold', () => {
+      expect(defect({ rate_unit: 'lb/ac', quantity: '' })).toMatch(/cannot be converted/);
+      expect(defect({ rate_per_acre: '0.00001' })).toMatch(/rate has more than 4/);
+      expect(defect({ quantity: '20.00001' })).toMatch(/quantity has more than 4/);
+      expect(defect({ rate_per_acre: '32.50000' })).toBeNull();
+      expect(defect({ rate_per_acre: '0.0001', quantity: '0' })).toMatch(/too small to record in Gal/);
+      expect(defect({ driver: 'qty', rate_per_acre: '0', quantity: '1' })).toMatch(/too small to record in fl oz/);
+      expect(defect({ quantity: '0.0001', price_per_unit_cents: '2700' })).toMatch(/\$0\.00/);
+      expect(defect({ quantity: '0.0002', price_per_unit_cents: '2500' })).toBeNull(); // exactly half a cent bills 1¢
+    });
+    it('refuses a priced total the server has nothing to check against', () => {
+      expect(defect({ driver: undefined, rate_per_acre: '' })).toMatch(/no rate per acre/);
+      expect(defect({ driver: 'qty', rate_per_acre: '' }, '0')).toMatch(/no acres/);
+      expect(defect({ driver: undefined, rate_per_acre: '', price_per_unit_cents: '0' })).toBeNull();
+    });
+    it('a typed exponent cannot freeze the page', () => {
+      expect(defect({ rate_per_acre: '1e-9999999' })).toMatch(/no rate per acre/);
+      expect(applyChemEdit(gal({ rate_per_acre: '1e-9999999' }), 'rate_per_acre', '1e-9999999', '80', 'liquid')).toBeDefined();
+    });
+  });
+
+  it('with no fields yet, a rate cleared and typed again has a total of 0, not blank, and fills in later', () => {
+    const cleared = applyChemEdit(gal({ rate_per_acre: '', quantity: '0', driver: 'rate' }), 'rate_per_acre', '', '0', 'liquid');
+    const again = applyChemEdit({ ...cleared, rate_per_acre: '24' }, 'rate_per_acre', '24', '0', 'liquid');
+    expect(again).toMatchObject({ quantity: '0', driver: 'rate' });
+    expect(recomputeChemRowForAcres(again, '80', 'liquid').quantity).toBe('15');
+    const newUnit = applyChemUnitEdit(gal({ rate_per_acre: '32', quantity: '0', driver: 'rate' }), 'rate_unit', 'pt/ac', '0', 'liquid');
+    expect(applyChemEdit({ ...newUnit, rate_per_acre: '2' }, 'rate_per_acre', '2', '0', 'liquid').quantity).toBe('0');
+  });
+
+  it('a total whose Unit was cleared is refused, also on a line the customer supplied', () => {
+    const row = gal({ rate_per_acre: '', quantity: '20', unit: '', driver: 'qty' });
+    expect(chemLineEntryDefect({ ...row, customer_supplied: true }, '80', 'liquid')).toMatch(/its total of 20 has no unit/);
+    expect(chemLineEntryDefect({ ...row, quantity: '0', customer_supplied: true }, '80', 'liquid')).toBeNull();
+  });
+
+  describe('invoiceRoundingDefect', () => {
+    // 0.0162 and 0.004 fl oz at 31 cents are refused by _job_transfer_line_price itself (JOB_LINE_ROUNDING); 0.5 at 4 cents bills.
+    const ounces = (quantity: string, price: string) => invoiceRoundingDefect({ unit: 'fl oz', quantity, price_per_unit_cents: price }, 'Gal', 'liquid');
+    it('MONEY: refuses a line worth a cent here and nothing once the invoice converts it', () => {
+      expect(zeroAmountDefect('31', '0.0162')).toBeNull(); // 0.5022 cents as typed
+      expect(ounces('0.0162', '31')).toMatch(/bills it as 0\.0001 Gal, which comes to \$0\.00/);
+      expect(ounces('0.5', '1')).toMatch(/bills it as 0\.0039 Gal, which comes to \$0\.00/);
+      expect(ounces('0.004', '31')).toMatch(/under 0\.0001 Gal/);
+      expect(ounces('0.004', '0')).toMatch(/under 0\.0001 Gal/);
+    });
+    it('MONEY: refuses a price that whole cents per stock unit would move by over 50 cents', () => {
+      const quarts = (price: string, quantity = '100') => invoiceRoundingDefect({ unit: 'Gal', quantity, price_per_unit_cents: price }, 'qt', 'liquid');
+      expect(quarts('2701')).toMatch(/change this line by more than \$0\.50\. Set the Unit to qt/); // $2,701 becomes $2,700
+      expect(quarts('2700')).toBeNull();
+      expect(quarts('2701', '50')).toBeNull(); // exactly 50 cents is allowed
+      expect(quarts('2701', '50.01')).toMatch(/more than \$0\.50/); // 50.01 cents, which is 50 once rounded
+    });
+    it('MONEY: a product with no form is judged as the liquid the database takes it for', () => {
+      expect(invoiceRoundingDefect({ unit: 'fl oz', quantity: '0.5', price_per_unit_cents: '1' }, 'Gal', null)).toMatch(/comes to \$0\.00/);
+      expect(chemLineCostNotice({ unit: 'fl oz', quantity: '100', price_per_unit_cents: '1', customer_supplied: false },
+        { current_cost: 30, inventory_unit: 'Gal', product_form: null })).toBe('below_cost');
+      expect(chemLineCostNotice({ unit: 'Dry oz', quantity: '10', price_per_unit_cents: '1', customer_supplied: false },
+        { current_cost: 2, inventory_unit: 'Dry oz', product_form: null })).toBe('below_cost');
+    });
+    it('MONEY: a stock unit is accepted only in a spelling the invoice reads', () => {
+      const ok = (unit: string, stock: string, form: 'liquid' | 'dry' | 'seed' | 'each') => stockUnitDefect(unit, { inventory_unit: stock }, form) === null;
+      for (const [unit, form] of [['Gal', 'liquid'], ['qt', 'liquid'], ['Lb', 'dry'], ['oz', 'dry'], ['Dry oz', 'dry'], ['g', 'dry'], ['Unit', 'seed'], ['ea', 'each']] as const) {
+        expect(ok(unit, unit, form), unit).toBe(true);
+      }
+      expect(ok('fl. oz', 'Gal', 'liquid')).toBe(true);
+      expect(ok('gallons', 'Gal', 'liquid')).toBe(true);
+      expect(stockUnitDefect('Grams', { inventory_unit: 'Grams' }, 'dry')).toMatch(/cannot read its product's Inventory Unit, Grams/);
+    });
+    it('leaves alone what the invoice can bill, and what other checks own', () => {
+      expect(ounces('0.5', '4')).toBeNull();
+      expect(ounces('2560', '21')).toBeNull();
+      expect(ounces('2560', '0')).toBeNull();
+      expect(invoiceRoundingDefect({ unit: 'Gal', quantity: '0.0001', price_per_unit_cents: '1' }, 'gallon', 'liquid')).toBeNull();
+      expect(invoiceRoundingDefect({ unit: 'Lb', quantity: '1', price_per_unit_cents: '1' }, 'Gal', 'liquid')).toBeNull();
+    });
+  });
+
+  describe('chemLineCostNotice', () => {
+    const product = { current_cost: 1, inventory_unit: 'Dry oz', product_form: 'dry' as const, no_cost_item: false };
+    const lb = (price: string) => ({ unit: 'Lb', price_per_unit_cents: price, customer_supplied: false });
+    it('compares exactly, in the stock unit', () => {
+      expect(chemLineCostNotice(lb('1599'), product)).toBe('below_cost');
+      expect(chemLineCostNotice(lb('1600'), product)).toBeNull();
+    });
+    it('says nothing while the line has no amount, which the invoice skips', () => {
+      expect(chemLineCostNotice({ ...lb('1'), quantity: '0' }, product)).toBeNull();
+      expect(chemLineCostNotice({ ...lb('1'), quantity: '2' }, product)).toBe('below_cost');
+    });
+    it('names a cost the invoice refuses', () => {
+      for (const current_cost of [null, -1, 1.005, 0]) {
+        expect(chemLineCostNotice(lb('1600'), { ...product, current_cost })).toBe('no_usable_cost');
+      }
+      expect(chemLineCostNotice(lb('1600'), { ...product, current_cost: 0, no_cost_item: true })).toBeNull();
+    });
+    it('says nothing for a customer-supplied line, an unread cost, or a blank price', () => {
+      expect(chemLineCostNotice({ ...lb('1'), customer_supplied: true }, product)).toBeNull();
+      expect(chemLineCostNotice(lb('1'), { ...product, current_cost: undefined })).toBeNull();
+      expect(chemLineCostNotice(lb(''), product)).toBeNull();
+      expect(chemLineCostNotice(lb('1'), undefined)).toBeNull();
+    });
+  });
+
+  it('the stock unit is the inventory unit, then the pack unit', () => {
+    expect(productStockUnit({ inventory_unit: 'Gal', unit_size: 'pt' })).toBe('Gal');
+    expect(productStockUnit({ inventory_unit: ' ', unit_size: 'pt' })).toBe('pt');
+    expect(productStockUnit(undefined)).toBe('');
   });
 });

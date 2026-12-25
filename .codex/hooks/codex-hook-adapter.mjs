@@ -11,7 +11,8 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
   try {
     const parsed = JSON.parse(trimmed);
     const hookOutput = parsed?.hookSpecificOutput;
-    if (hookOutput?.permissionDecision === "allow" && hookOutput.updatedInput === undefined) {
+    if (hookOutput?.permissionDecision === "allow" && hookOutput.updatedInput === undefined &&
+        [undefined, "approve"].includes(parsed.decision)) {
       // Swallowing the allow payload must not swallow its loud fail-open
       // warning (Codex P2 2026-07-13 round 5): the schema-registry hooks
       // attach a systemMessage when they had to skip their check — forward

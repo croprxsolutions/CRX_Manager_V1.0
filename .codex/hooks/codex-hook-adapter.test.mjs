@@ -102,6 +102,7 @@ assert.throws(() => resolveSharedHook(root, "../outside.mjs"), /must be a file u
     { hookSpecificOutput: { permissionDecision: "ask", updatedInput: { command: "x" } } },
     { decision: "ask", reason: "Needs approval." },
     { decision: "defer" },
+    { decision: "ask", hookSpecificOutput: { permissionDecision: "allow" } },
     { hookSpecificOutput: { permissionDecision: null } },
     { hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: { toString: 1 } } },
   ]) {

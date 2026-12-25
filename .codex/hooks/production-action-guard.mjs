@@ -1682,7 +1682,7 @@ export function evaluateProductionAction({
   const vercelText = command.replace(/[\\^`]\r?\n/g, " ")
     .replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, (quoted) => quoted.replace(/[;&|]/g, " "));
   const productionDeploy =
-    /\b(?:vercel|vc)\b[^\r\n]*(?:--prod|--production)(?:\s|$)/i.test(command) ||
+    /\b(?:vercel|vc)\b[^\r\n]*(?:--prod|--production)(?:\s|$)/i.test(vercelText) ||
     /\b(?:vercel|vc)(?:\.(?:cmd|exe|ps1))?(?:@[\w.^~-]+)?["']?\s+(?:-[^\r\n;&|]*?\s)?["']?(?:promote|rollback)(?![\w-])/i.test(vercelText) ||
     /\bsupabase\s+functions\s+deploy\b/i.test(command) ||
     /\bsupabase\s+(?:db\s+push|migration\s+up)\b/i.test(command) ||

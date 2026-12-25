@@ -9,7 +9,7 @@
     "lint": "eslint . --max-warnings=0",
     "check:code-health": "node scripts/check-code-health.test.mjs && node scripts/check-code-health.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.app.json",
+    "typecheck": "node scripts/typecheck.mjs",
     "test:e2e": "playwright test",
     "test:e2e:smoke": "playwright test --grep @smoke",
     "test:e2e:ui": "playwright test --ui",

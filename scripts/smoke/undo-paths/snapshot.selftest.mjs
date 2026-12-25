@@ -69,6 +69,13 @@ try {
   assert.deepEqual(readdirSync(dir).map((n) => n.slice(0, 16)).sort(),
     [`crx-proof-${first.slice(0, 6)}`, `crx-proof-333333`, 'someone-else.tar'].sort(), 'newest two, plus the foreign file');
 
+  // Two builders of one key leave one archive behind after pruning.
+  const twice = path.join(root, 'twice');
+  const [older, newer] = ['first build', 'second build'].map((text) => writeSnapshot(twice, first, (fd, write) => write(fd, text)));
+  utimesSync(older, new Date(2000, 0, 1), new Date(2000, 0, 1));
+  pruneSnapshots(twice);
+  assert.deepEqual(readdirSync(twice), [path.basename(newer)]);
+
   assert.equal(snapshotsEnabled({}), true);
   assert.equal(snapshotsEnabled({ CRX_PROOF_FRESH: '1' }), false);
   assert.equal(snapshotsEnabled({ CI: 'true' }), false);

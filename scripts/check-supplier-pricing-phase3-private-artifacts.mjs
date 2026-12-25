@@ -11,9 +11,11 @@ import { closeSync, existsSync, fstatSync as fstatNumberSync, lstatSync as lstat
 const lstatSync = file => lstatNumberSync(file, { bigint: true });
 const statSync = file => statNumberSync(file, { bigint: true });
 const fstatSync = fd => fstatNumberSync(fd, { bigint: true });
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { APPROVED_SERIALIZED_FORMATS, OWNER_DECISION_HEADERS, PRIVATE_ARTIFACT_BASENAMES, REPO_ROOT } from './supplier-pricing-phase3-private-artifacts.mjs';
 
 // These are resource bounds, not format allowlists. They are deliberately
@@ -36,6 +38,15 @@ export const GIT_OUTPUT_MAX_BUFFER = 64 * 1024 * 1024;
 export const GITHUB_EVENT_HANDOFF_PROTOCOL = 'phase3c-github-event-root-v2';
 export const GITHUB_EVENT_HANDOFF_FLAG = '--attest-github-handoff';
 const WORKTREE_SCAN_CHUNK_BYTES = 64 * 1024;
+// Git objects are scanned on several threads once there is enough to share out.
+// Every byte still goes through the same structural scanner; below these sizes
+// starting threads costs more than it saves.
+const PARALLEL_SCAN_MIN_ENTRIES = 16;
+const PARALLEL_SCAN_MIN_BYTES = 2 * 1024 * 1024;
+const MAX_SCAN_THREADS = 12;
+const SCAN_SHARD_ROLE = 'phase3c-git-object-shard';
+// Commits per `diff-tree --stdin` process; keeps each output well inside the buffer bound.
+const HISTORY_DIFF_BATCH_COMMITS = 200;
 const UTF16_REPLAY_BYTES = 4096;
 const UTF16_LE_BOM = Buffer.from([0xff, 0xfe]);
 const UTF16_BE_BOM = Buffer.from([0xfe, 0xff]);
@@ -146,8 +157,8 @@ export function hermeticGitEnvironment(environment = process.env) {
 export function gitOutput(args, root = REPO_ROOT, execute = execFileSync, { encoding = 'utf8', input, maxBuffer = GIT_OUTPUT_MAX_BUFFER } = {}) {
   return execute('git', args, { cwd: root, encoding, input, maxBuffer, env: hermeticGitEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] });
 }
-function gitNulRecords(args, root = REPO_ROOT, execute = execFileSync, label = 'Git path') {
-  const output = gitOutput(args, root, execute, { encoding: null });
+function gitNulRecords(args, root = REPO_ROOT, execute = execFileSync, label = 'Git path', input = undefined) {
+  const output = gitOutput(args, root, execute, { encoding: null, input });
   if (!Buffer.isBuffer(output)) throw new Error(`private Phase 3C containment requires Buffer output for ${label}`);
   if (output.length === 0) return [];
   if (output.at(-1) !== 0) throw new Error(`private Phase 3C containment received unterminated ${label} records`);
@@ -1489,7 +1500,7 @@ class AsyncByteReader {
   }
 }
 
-async function scanGitObjectEntries(entries, root, budget) {
+async function scanGitObjectEntriesInThread(entries, root, budget) {
   if (entries.length === 0) return new Map();
   const child = spawn('git', ['cat-file', '--batch'], { cwd: root, env: hermeticGitEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] });
   const exit = new Promise((resolve, reject) => {
@@ -1527,6 +1538,60 @@ async function scanGitObjectEntries(entries, root, budget) {
     try { await exit; } catch (_ignored) { /* preserve the containment error */ }
     throw error;
   }
+}
+// The sizes and types of every entry, checked as the content stream checks them.
+function gitObjectHeaders(entries, root) {
+  const lines = String(gitOutput(['cat-file', '--batch-check'], root, execFileSync, { input: `${entries.map(entry => entry.spec).join('\n')}\n` })).split('\n');
+  if (lines.pop() !== '' || lines.length !== entries.length) throw new Error('private Phase 3C containment received an invalid Git blob header');
+  return entries.map((entry, index) => {
+    const match = /^([0-9a-f]{40,64}) (blob|commit) ([0-9]+)$/i.exec(lines[index]);
+    if (!match) throw new Error('private Phase 3C containment received an invalid Git blob header');
+    if (match[1].toLowerCase() !== entry.spec.toLowerCase()) throw new Error('private Phase 3C containment received a mismatched Git blob header');
+    if (match[2] !== (entry.type ?? 'blob')) throw new Error('private Phase 3C containment received an unexpected Git object type');
+    return { id: `${match[2]} ${entry.spec}`, size: Number(match[3]) };
+  });
+}
+function startScanShard(shard, root) {
+  const worker = new Worker(new URL(import.meta.url), { workerData: { role: SCAN_SHARD_ROLE, entries: shard, root } });
+  const done = new Promise((resolve, reject) => {
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    // A thread that stops without a result has proved nothing; after a result this is a no-op.
+    worker.once('exit', () => reject(new Error('private Phase 3C containment scan thread stopped without a result')));
+  });
+  return { worker, done };
+}
+async function scanGitObjectEntries(entries, root, budget) {
+  const threads = Math.min(MAX_SCAN_THREADS, availableParallelism());
+  if (threads < 2 || entries.length < PARALLEL_SCAN_MIN_ENTRIES) return scanGitObjectEntriesInThread(entries, root, budget);
+  const headers = gitObjectHeaders(entries, root);
+  // An object listed twice has the same bytes, so it is scanned once; the budget still charges every entry.
+  const unique = new Map();
+  headers.forEach(({ id, size }, index) => {
+    const { spec, type, repoPath } = entries[index];
+    if (!unique.has(id)) unique.set(id, { key: id, size, spec, type, repoPath });
+  });
+  if ([...unique.values()].reduce((total, item) => total + item.size, 0) < PARALLEL_SCAN_MIN_BYTES) return scanGitObjectEntriesInThread(entries, root, budget);
+  headers.forEach(({ size }, index) => budget.admit(size, entries[index].repoPath));
+  const shards = Array.from({ length: Math.min(threads, unique.size) }, () => ({ bytes: 0, items: [] }));
+  for (const item of [...unique.values()].sort((left, right) => right.size - left.size)) {
+    const lightest = shards.reduce((best, shard) => (shard.bytes < best.bytes ? shard : best));
+    lightest.bytes += item.size;
+    lightest.items.push(item);
+  }
+  const running = [];
+  let results;
+  try {
+    for (const shard of shards) running.push(startScanShard(shard.items, root));
+    results = new Map((await Promise.all(running.map(shard => shard.done))).flat());
+  } catch (error) {
+    await Promise.allSettled(running.map(shard => shard.worker.terminate()));
+    throw error;
+  }
+  return new Map(entries.map((entry, index) => {
+    if (!results.has(headers[index].id)) throw new Error('private Phase 3C containment scan thread returned no result for a Git object');
+    return [entry.key, results.get(headers[index].id)];
+  }));
 }
 function currentIndexEntries(root, execute) {
   const entries = [];
@@ -1896,22 +1961,33 @@ function commitsForRange(range, root, execute) {
   if (extra.length || !base || !head) throw new Error('private Phase 3C history containment requires an explicit base..head range');
   return gitLines(['rev-list', '--reverse', `--max-count=${MAX_HISTORY_COMMITS + 1}`, `${assertCommitSha(base, 'base')}..${assertCommitSha(head, 'head')}`], root, execute);
 }
-function changedEntriesForCommit(commit, root, execute) {
-  // -m compares a merge result with every parent, so a conflict-resolution
-  // blob that exists only in the merge commit cannot disappear from history
-  // containment. Raw output already includes the destination mode and object,
-  // avoiding one ls-tree process per path during a new branch's ancestry scan.
-  // Rename detection is disabled so every record is one header/path pair.
-  const records = gitNulRecords(['diff-tree', '--root', '-m', '-r', '--no-commit-id', '--diff-filter=AMT', '--no-renames', '--raw', '-z', commit], root, execute, 'raw history');
-  if (records.length % 2 !== 0) throw new Error('private Phase 3C containment received malformed raw history entries');
-  const entries = new Map();
-  for (let index = 0; index < records.length; index += 2) {
-    const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(decodeGitAsciiRecord(records[index], 'raw history header'));
-    const repoPath = decodeGitPathRecord(records[index + 1], 'raw history path');
-    if (!match || !repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
-    entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
+// The changed entries of each commit, in the order given. One `diff-tree --stdin`
+// process covers a batch: it prints the commit's name ahead of that commit's
+// records (once per parent for a merge, not at all when nothing changed).
+function changedEntriesForCommits(commits, root, execute) {
+  const byCommit = new Map(commits.map(commit => [commit, new Map()]));
+  for (let start = 0; start < commits.length; start += HISTORY_DIFF_BATCH_COMMITS) {
+    const batch = commits.slice(start, start + HISTORY_DIFF_BATCH_COMMITS);
+    const asked = new Set(batch);
+    // -m compares a merge result with every parent, so a conflict-resolution
+    // blob that exists only in the merge commit cannot disappear from history
+    // containment. Raw output already includes the destination mode and object,
+    // avoiding one ls-tree process per path during a new branch's ancestry scan.
+    // Rename detection is disabled so every record is one header/path pair.
+    const records = gitNulRecords(['diff-tree', '--stdin', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${batch.join('\n')}\n`);
+    let entries = null;
+    for (let index = 0; index < records.length; index += 1) {
+      const header = decodeGitAsciiRecord(records[index], 'raw history header');
+      if (asked.has(header)) { entries = byCommit.get(header); continue; }
+      const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(header);
+      index += 1;
+      if (!match || !entries || index >= records.length) throw new Error('private Phase 3C containment received malformed raw history entries');
+      const repoPath = decodeGitPathRecord(records[index], 'raw history path');
+      if (!repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
+      entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
+    }
   }
-  return [...entries.values()];
+  return commits.map(commit => [...byCommit.get(commit).values()]);
 }
 function commitTreeEntries(commit, root, execute) {
   const entries = [];
@@ -1959,8 +2035,9 @@ async function historyViolations(commits, root, execute, budget, historyBudget) 
     const reason = commitReasons.get(entry.key);
     if (reason) violations.push({ repoPath: entry.repoPath, reason });
   }
-  for (const commit of commits) {
-    const changedEntries = changedEntriesForCommit(assertCommitSha(commit, 'history'), root, execute);
+  const changedPerCommit = changedEntriesForCommits(commitEntries.map(entry => entry.spec), root, execute);
+  for (const [position, commit] of commits.entries()) {
+    const changedEntries = changedPerCommit[position];
     historyBudget.admit(changedEntries.length);
     for (const tree of changedEntries) {
       const { repoPath } = tree;
@@ -2306,4 +2383,8 @@ async function main() {
   else console.log(`PHASE3_PRIVATE_ARTIFACT_CONTAINMENT_PASS checked_paths=${result.checked_path_count} checked_commits=${result.checked_commit_count} scanned_candidates=${result.scanned_candidate_count} scanned_logical_bytes=${result.scanned_logical_bytes}`);
 }
 
-if (process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+// A scan thread inherits process.argv, so only the main thread may run the command.
+if (!isMainThread && workerData?.role === SCAN_SHARD_ROLE) {
+  scanGitObjectEntriesInThread(workerData.entries, workerData.root, new ScanBudget()).then(reasons => parentPort.postMessage([...reasons]));
+}
+if (isMainThread && process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main().catch(error => { console.error(error.message); process.exitCode = 1; });

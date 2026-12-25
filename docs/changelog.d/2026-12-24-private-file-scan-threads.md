@@ -1,0 +1,5 @@
+## 2026-12-24 - Private-file safety scan runs on several threads
+
+- `scripts/check-supplier-pricing-phase3-private-artifacts.mjs` scans Git objects on up to 12 threads once there are at least 16 objects and 2 MB to share out (fewer run on one thread, as before). An object listed more than once in one pass is read once; every listed entry still counts against the scan limits.
+- History now reads changed files with one `git diff-tree --stdin` per 200 commits instead of one process per commit.
+- What is scanned, the detection rules and the verdicts are unchanged. Nothing is remembered between runs. A thread that fails or returns nothing fails the scan.

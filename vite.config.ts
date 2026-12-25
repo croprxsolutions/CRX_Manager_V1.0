@@ -175,7 +175,7 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     // pre-commit use the host-wide worker default starves fixed-timeout file and
     // decompression tests; the same suite is stable with bounded concurrency.
     // GitHub CI owns its own isolated runner, so retain Vitest's CI default there.
-    maxWorkers: process.env.CI ? 4 : 2,
+    maxWorkers: process.env.CI ? undefined : 2,
     include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
     setupFiles: ['src/setupTests.ts'],
     env: liveSchemaTests

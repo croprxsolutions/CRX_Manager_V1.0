@@ -708,6 +708,12 @@ export function readWorktreeCandidate(root, repoPath, { beforeRead, afterRead, m
     return { bytes: buffer.subarray(0, read), size: Number(entry.size), complete: read === Number(entry.size) };
   } finally { closeSync(fd); }
 }
+const RECORD_DELIMITER_SEARCH_RE = new RegExp(OWNER_HEADER_RECORD_DELIMITER_RE.source, 'g');
+/** Index of the next header record delimiter at or after `from`, or -1. */
+function nextRecordDelimiter(text, from) {
+  RECORD_DELIMITER_SEARCH_RE.lastIndex = from;
+  return RECORD_DELIMITER_SEARCH_RE.exec(text)?.index ?? -1;
+}
 function createOwnerHeaderStreamDetector() {
   const canonicalHeader = OWNER_DECISION_HEADERS.join(',');
   let line = '';
@@ -726,13 +732,20 @@ function createOwnerHeaderStreamDetector() {
   };
   return {
     feed(text) {
-      for (const character of text) {
+      for (let index = 0; index < text.length; index += 1) {
+        if (discarded) {
+          index = nextRecordDelimiter(text, index);
+          if (index === -1) return;
+          finishLine();
+          continue;
+        }
+        const character = text[index];
         if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character)) { finishLine(); continue; }
         // Header names contain no whitespace or quote characters. Compacting
         // only those legal CSV wrappers keeps arbitrary padding bounded while
         // retaining every meaningful byte in the exact ordered comparison.
         if (character === '"' || isPaddingWhitespace(character)) continue;
-        if (line.length < canonicalHeader.length) line += character;
+        if (character === canonicalHeader[line.length]) line += character;
         else discarded = true;
       }
     },
@@ -759,27 +772,39 @@ function createProductHeaderStreamDetector() {
   };
   return {
     feed(text) {
-      for (const character of text) {
+      for (let index = 0; index < text.length; index += 1) {
+        if (discarded) {
+          index = nextRecordDelimiter(text, index);
+          if (index === -1) return;
+          finishLine();
+          continue;
+        }
+        const character = text[index];
         if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character) && character !== '\t') { finishLine(); continue; }
         if (character === '"' || isPaddingWhitespace(character)) continue;
-        if (line.length < canonicalHeader.length) line += character;
+        const expected = canonicalHeader[line.length];
+        if (character === expected || (expected === ',' && character === '\t')) line += character;
         else discarded = true;
       }
     },
     finish() { finishLine(); return found; },
   };
 }
+// Built once: a scanner is created per decoded token, and compiling these for
+// each one dominated the scan. The exec loops reset lastIndex before every use.
+const STRUCTURAL_ALTERNATION = ['format', ...new Set(STRUCTURAL_KEY_GROUPS.flat())].map(escapedRegex).join('|');
+const STRUCTURAL_PROPERTY_RE = new RegExp(`"(${STRUCTURAL_ALTERNATION})"\\s*:`, 'g');
+const DEFERRED_STRUCTURAL_PROPERTY_RE = new RegExp(`"(${STRUCTURAL_ALTERNATION})"\\s*$`);
+const FORMAT_VALUE_RE = new RegExp(`"(${[...JSON_FORMATS].map(escapedRegex).join('|')})(?:"|(?=\\s*[,}\\]]|$))`, 'g');
 function createStructuralTextStreamScanner() {
   let tail = '';
   let incompleteUnicodeEscape = '';
   let formatPropertySignal = false;
   const formatValueSignals = new Set();
   const propertySignals = new Set();
-  const structuralKeys = ['format', ...new Set(STRUCTURAL_KEY_GROUPS.flat())];
-  const structuralAlternation = structuralKeys.map(escapedRegex).join('|');
-  const propertyPattern = new RegExp(`"(${structuralAlternation})"\\s*:`, 'g');
-  const deferredPropertyPattern = new RegExp(`"(${structuralAlternation})"\\s*$`);
-  const formatValuePattern = new RegExp(`"(${[...JSON_FORMATS].map(escapedRegex).join('|')})(?:"|(?=\\s*[,}\\]]|$))`, 'g');
+  const propertyPattern = STRUCTURAL_PROPERTY_RE;
+  const deferredPropertyPattern = DEFERRED_STRUCTURAL_PROPERTY_RE;
+  const formatValuePattern = FORMAT_VALUE_RE;
   const ownerHeader = createOwnerHeaderStreamDetector();
   const productHeader = createProductHeaderStreamDetector();
   let pendingProperty = null;
@@ -1092,7 +1117,7 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     if ((quartet.length === 2 || quartet.length === 3) && !feedDecoded(quartet.padEnd(4, '='))) return null;
     return finishDecoded();
   };
-  const reset = () => { characterSkip = initialCharacterSkip; quartet = ''; decoded = null; pendingQuartets = ''; batch = null; used = 0; length = 0; whitespace = 0; whitespaceOverbound = false; active = true; preserveDecodedPrefix = false; terminal = false; terminalTail = 0; };
+  const reset = () => { characterSkip = initialCharacterSkip; quartet = ''; decoded = null; pendingQuartets = ''; used = 0; length = 0; whitespace = 0; whitespaceOverbound = false; active = true; preserveDecodedPrefix = false; terminal = false; terminalTail = 0; };
   const flush = () => { found ??= finishToken(); reset(); };
   const receive = byte => {
     const alphabet = base64AlphabetValue(byte);
@@ -1130,6 +1155,62 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     finish() { flush(); return found; },
   };
 }
+// Byte classes for the short-token gate below.
+const GATE_DELIMITER = 0; const GATE_SYMBOL = 1; const GATE_WHITESPACE = 2; const GATE_PADDING = 3;
+function gateClasses(isSymbol, paddingByte = -1) {
+  const classes = new Uint8Array(256);
+  for (let byte = 0; byte < 256; byte += 1) {
+    if (isSymbol(byte)) classes[byte] = GATE_SYMBOL;
+    else if (byte === paddingByte) classes[byte] = GATE_PADDING;
+    else if (isHexTransferWhitespace(byte)) classes[byte] = GATE_WHITESPACE;
+  }
+  return classes;
+}
+const BASE64_GATE_CLASSES = gateClasses(byte => base64AlphabetValue(byte) !== null, 0x3d);
+const HEX_GATE_CLASSES = gateClasses(byte => hexNibble(byte) !== -1);
+const GATE_HOLD_BYTES = 256;
+/**
+ * Hands the phase lanes only tokens long enough to matter. A lane ignores any
+ * token that a delimiter ends before `minimumSymbols` symbols, and every lane
+ * is back in its initial state after a delimiter, so dropping such a token
+ * whole cannot change a result. Anything else reaches the lanes byte for byte:
+ * a token that hits the minimum, contains padding (lanes can then disagree
+ * about where it ends), or outgrows the hold buffer is replayed from its start.
+ */
+function createShortTokenGate(phases, classes, minimumSymbols) {
+  const hold = Buffer.alloc(GATE_HOLD_BYTES);
+  let held = 0; let symbols = 0; let live = false;
+  const feedLanes = bytes => { for (const phase of phases) phase.feed(bytes); };
+  return {
+    feed(bytes) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      let liveStart = 0;
+      for (let index = 0; index < source.length; index += 1) {
+        const kind = classes[source[index]];
+        if (live) {
+          if (kind !== GATE_DELIMITER) continue;
+          feedLanes(source.subarray(liveStart, index + 1));
+          live = false;
+          continue;
+        }
+        if (kind === GATE_DELIMITER) { held = 0; symbols = 0; continue; }
+        if (kind === GATE_WHITESPACE && held === 0) continue;
+        hold[held++] = source[index];
+        if (kind === GATE_SYMBOL) symbols += 1;
+        if (symbols < minimumSymbols && kind !== GATE_PADDING && held < hold.length) continue;
+        feedLanes(hold.subarray(0, held));
+        held = 0; symbols = 0; live = true; liveStart = index + 1;
+      }
+      if (live && liveStart < source.length) feedLanes(source.subarray(liveStart));
+    },
+    // Bytes still held are a token below the minimum: no lane would report it.
+    finish() {
+      let found = null;
+      for (const phase of phases) found ??= phase.finish();
+      return found;
+    },
+  };
+}
 function createEmbeddedBase64TokenScanner({ checkArchives = true } = {}) {
   // Whitespace-tolerant source tokens can begin with ordinary Base64-alphabet
   // prose (for example `x <encoded packet>`). Four fixed lanes cover every
@@ -1137,14 +1218,7 @@ function createEmbeddedBase64TokenScanner({ checkArchives = true } = {}) {
   // Every lane retains the same bounded batch/state and never recursively
   // re-enters transfer decoding.
   const phases = [0, 1, 2, 3].map(initialCharacterSkip => createEmbeddedBase64PhaseScanner({ checkArchives, initialCharacterSkip }));
-  return {
-    feed(bytes) { for (const phase of phases) phase.feed(bytes); },
-    finish() {
-      let found = null;
-      for (const phase of phases) found ??= phase.finish();
-      return found;
-    },
-  };
+  return createShortTokenGate(phases, BASE64_GATE_CLASSES, 32);
 }
 function hexNibble(byte) {
   if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
@@ -1199,7 +1273,12 @@ function createHexTransferScanner({ checkArchives = true, wholeFile = false, ini
     flush();
   };
   return {
-    feed(bytes) { for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) receive(byte); },
+    feed(bytes) {
+      for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) {
+        if (wholeFile && !active) return;
+        receive(byte);
+      }
+    },
     finish() { if (wholeFile) return finishToken(); flush(); return found; },
   };
 }
@@ -1225,7 +1304,7 @@ function createEmbeddedWhitespaceHexPhaseScanner({ checkArchives = true, initial
     feedBatch();
     return scanner?.finish() ?? null;
   };
-  const reset = () => { nibbleSkip = initialNibbleSkip; scanner = null; high = -1; length = 0; effectiveLength = 0; whitespace = 0; whitespaceOverbound = false; prefix = ''; batch = null; used = 0; };
+  const reset = () => { nibbleSkip = initialNibbleSkip; scanner = null; high = -1; length = 0; effectiveLength = 0; whitespace = 0; whitespaceOverbound = false; prefix = ''; used = 0; };
   const flush = () => { if (length > 0) found ??= finishToken(); reset(); };
   const receive = byte => {
     const nibble = hexNibble(byte);
@@ -1265,14 +1344,7 @@ function createEmbeddedWhitespaceHexTokenScanner({ checkArchives = true } = {}) 
   // Two fixed lanes cover both nibble phases without retaining an unbounded
   // token or recursively decoding the resulting bytes.
   const phases = [0, 1].map(initialNibbleSkip => createEmbeddedWhitespaceHexPhaseScanner({ checkArchives, initialNibbleSkip }));
-  return {
-    feed(bytes) { for (const phase of phases) phase.feed(bytes); },
-    finish() {
-      let found = null;
-      for (const phase of phases) found ??= phase.finish();
-      return found;
-    },
-  };
+  return createShortTokenGate(phases, HEX_GATE_CLASSES, 64);
 }
 function createPemBase64Scanner({ checkArchives = true } = {}) {
   let line = ''; let overflow = false; let body = null; let found = null;
@@ -1289,7 +1361,17 @@ function createPemBase64Scanner({ checkArchives = true } = {}) {
   };
   return {
     feed(bytes) {
-      for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      for (let index = 0; index < source.length; index += 1) {
+        // Outside a PEM body only a BEGIN marker line matters, and it starts
+        // with '-', so jump over every other line without building it.
+        if (body === null && line === '' && !overflow && source[index] !== 0x2d) {
+          const newline = source.indexOf(0x0a, index);
+          if (newline === -1) { line = ' '; return; }
+          index = newline;
+          continue;
+        }
+        const byte = source[index];
         if (byte === 0x0a) { finishLine(); continue; }
         if (overflow) { body?.feed(Buffer.from([byte])); continue; }
         if (line.length < 256) { line += String.fromCharCode(byte); continue; }

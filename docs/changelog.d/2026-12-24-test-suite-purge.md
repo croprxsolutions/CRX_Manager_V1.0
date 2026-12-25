@@ -4,5 +4,6 @@
 - React no longer records a debug trace for every element it draws in tests. That was about a third of the time in `QuoteBuilder.test.tsx`, the file the slowest CI job waited on. Same change as #4692.
 - Flaky failures: page tests waited at most 1 second for a screen to update and 5 seconds in all, which a busy runner exceeds. The limits are now 5 and 20 seconds. A wait still has to come true.
 - `DeliveryDetail.completion.test.tsx` waited 3 seconds in every test for text that never appears; it now waits for text that does.
+- The two Excel round-trip test files no longer scramble the sheet password 100,000 times per sheet (51s to 13s together).
 - `docs/reference/good-tests.md` lists the tests with a recorded catch in the last 30 days. `npm run check:docs` fails if one of those files disappears.
 - No app code changed.

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import '../test-utils/fastSheetProtection';
 import {
   buildSetupPreview,
   rebaseRateRowsAfterSetup,

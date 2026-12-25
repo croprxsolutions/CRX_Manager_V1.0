@@ -272,7 +272,7 @@ code_review:
   assert.match(report(), /unavailable/);
   assert.match(report({ patch: { isDraft: true } }), /outside automatic/);
   assert.match(report({ comments: [request] }), /requested.*unconfirmed.*request-url/);
-  assert.match(report({ comments: [{ ...request, body: request.body.replace("\n", "\r\n") }] }), /requested/);
+  assert.match(report({ comments: [{ ...request, body: request.body.replace(/\n/g, "\r\n") }] }), /requested/);
   assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
     reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit.*late feedback/);
   assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },

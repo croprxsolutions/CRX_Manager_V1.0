@@ -24,9 +24,11 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
     // fails the hook run and the tool call continues (learn.chatgpt.com/docs/hooks,
     // read 2026-12-25). So "ask", or a verdict this adapter does not know, is a
     // refusal here, and it names who can take the step.
-    const verdict = hookOutput?.permissionDecision ?? (parsed?.decision === "ask" ? "ask" : undefined);
-    if (verdict !== undefined && verdict !== "allow" && verdict !== "deny") {
-      const why = String(hookOutput?.permissionDecisionReason ?? parsed?.reason ?? "This step needs a person's approval.").trim();
+    // ("block" and "approve" are the older top-level spellings.)
+    const unknown = (value, known) => value !== undefined && !known.includes(value);
+    if (unknown(hookOutput?.permissionDecision, ["allow", "deny"]) || unknown(parsed?.decision, ["block", "approve"])) {
+      const why = [hookOutput?.permissionDecisionReason, parsed.reason].find((text) => typeof text === "string" && text.trim())?.trim()
+        ?? "This step needs a person's approval.";
       const systemMessage = parsed.systemMessage ?? hookOutput?.systemMessage;
       return JSON.stringify({
         ...(typeof systemMessage === "string" && systemMessage ? { systemMessage } : {}),

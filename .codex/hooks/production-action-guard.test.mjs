@@ -572,6 +572,7 @@ try {
     "vercel --scope team-example --yes promote https://example.vercel.app",
     "vercel.cmd rollback",
     "vc promote dpl_example",
+    "vc deploy --prod",
     "vc --cwd \"C:\\Program Files\\CRX\" rollback dpl_example",
     "vercel --cwd 'a & b' rollback",
     "vercel \\\n  rollback dpl_example",

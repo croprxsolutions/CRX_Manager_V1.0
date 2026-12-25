@@ -5,8 +5,8 @@ The agent guards only got stricter. Nothing in the app or its database changes.
 - **Every live table is covered.** The live-data guard (`.claude/hooks/live-testdata-lib.mjs`) used a short
   hand-kept table list. It now reads the table names in `.claude/schema-registry.json` as well, so money, stock,
   permission and settings tables are all treated as real data, and a new table is covered once the registry is
-  regenerated. If the registry cannot be read, every table except a `pg_temp` one counts as real. A write to any
-  schema other than `public` or `pg_temp` counts as real too.
+  regenerated. If the registry cannot be read, every table except a `pg_temp` one counts as real. A table written
+  with its schema counts as real whether or not it is listed, unless the schema is `pg_temp`.
 - **More statement shapes.** Schema, permission and wipe statements are recognised in more places: next to
   comments, inside one-line DO blocks, and in more spellings of a table name. A DO block whose body is a quoted
   string is refused; write the body between `$$` and `$$`.

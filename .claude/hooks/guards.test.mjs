@@ -366,7 +366,15 @@ for (const [sql, kind] of [
 ok(!classifySql("UPDATE vendors SET phone = '1' WHERE id = 1", { realDataOk: true }).block, "REAL-DATA-OK covers an ordinary update of any live table");
 ok(!classifySql("INSERT INTO finance_charges (id) VALUES (1)", { realDataOk: true }).block, "REAL-DATA-OK covers an ordinary insert into any live table");
 eq(classifySql("DELETE FROM vendors WHERE id = 1", { realDataOk: true }).kind, "real-delete", "REAL-DATA-OK never covers a delete");
-eq(classifySql("UPDATE finance_charges SET status = 'voided' WHERE id = 1", { realDataOk: true }).kind, "financial-cancel", "REAL-DATA-OK never covers a void");
+for (const sql of [
+  "UPDATE cycle_counts SET status = 'cancelled' WHERE id = 1",
+  "UPDATE cycle_counts SET \"status\" = 'cancelled' WHERE id = 1",
+  "UPDATE orders SET \"status\" = E'voided' WHERE id = 1",
+]) eq(classifySql(sql, { realDataOk: true }).kind, "financial-cancel", `REAL-DATA-OK never covers a void: ${sql}`);
+// Words in a label or a note name no write, and never hide the real one after them.
+eq(classifySql("SELECT 1 AS \"status update\"; DELETE FROM \"invoices\" WHERE id = 1").kind, "financial-delete", "a write after a quoted label is still read");
+eq(classifySql("DO $$ BEGIN RAISE NOTICE 'functions that UPDATE jobs.commission_split'; END $$").kind, "dynamic-sql-write", "a core table named in a DO block's string is still refused");
+eq(classifySql("DELETE FROM public.not_in_the_registry WHERE id = 1").kind, "real-delete", "a public table counts even before the registry lists it");
 // The allowed cases stay allowed on the added tables and shapes.
 for (const sql of [
   "INSERT INTO vendors (name) VALUES ('[E2E] Vendor')",
@@ -376,6 +384,9 @@ for (const sql of [
   "CREATE TEMP TABLE scratch (id int); INSERT INTO scratch VALUES (1); UPDATE scratch SET id = 2; DELETE FROM scratch;",
   "CREATE TEMP TABLE scratch (id int); INSERT INTO pg_temp.scratch VALUES (1);",
   "UPDATE pg_temp_3.scratch SET id = 2",
+  "CREATE TEMP TABLE financial_audit_log (id int); INSERT INTO pg_temp.financial_audit_log VALUES (1);",
+  "CREATE TEMP TABLE scratch (note text); INSERT INTO scratch VALUES ('update vendors');",
+  "SELECT count(*) AS \"update vendors\" FROM vendors",
   "DO $$ BEGIN CREATE TEMP TABLE scratch AS SELECT 1 AS id; INSERT INTO scratch VALUES (2); END $$;",
   "BEGIN; /* a */ DELETE FROM vendors WHERE id = 1; ALTER TABLE vendors ADD COLUMN x int; ROLLBACK;",
   "DO $$ BEGIN DROP TABLE public.vendors; RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'; END $$;",

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -181,6 +182,65 @@ describe('Sidebar', () => {
     expect(screen.getByRole('dialog', { name: 'Navigation menu' })).toHaveAttribute('aria-modal', 'true');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  // Sol r4 #3: from md up the drawer is hidden by CSS. Left open, it kept the page locked with no menu on screen,
+  // through navigation too. Getting that wide closes it. Sol r5 #3: md is 48rem in the stylesheet (Tailwind's
+  // --breakpoint-md), which is 768px only at a 16px browser font, so the listener asks in rem too.
+  const listeners: ((event: { matches: boolean }) => void)[] = [];
+  const stubMatchMedia = (matches: boolean) => {
+    listeners.length = 0;
+    const matchMedia = vi.fn((query: string) => ({
+      matches, media: query,
+      addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => { listeners.push(listener); },
+      removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+        const at = listeners.indexOf(listener);
+        if (at >= 0) listeners.splice(at, 1); // a wrong callback must stay listed, so a leak fails the test
+      },
+    }));
+    vi.stubGlobal('matchMedia', matchMedia);
+    return matchMedia;
+  };
+  function Shell({ onClose }: { onClose: () => void }) {
+    const [open, setOpen] = useState(true);
+    return <Sidebar mobileOpen={open} onClose={() => { onClose(); setOpen(false); }} />;
+  }
+
+  // Sol r5 #4: the window can get that wide before the menu's effect runs. No change is coming then.
+  it('closes the phone menu at once, taking no page lock, when the window is already desktop width', () => {
+    mockProfile.mockReturnValue({ id: '1', role: 'admin', full_name: 'Admin User' });
+    stubMatchMedia(true);
+    const onClose = vi.fn();
+    try {
+      render(<MemoryRouter initialEntries={['/']}><Shell onClose={onClose} /></MemoryRouter>);
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(document.documentElement).not.toHaveClass('crx-scroll-locked');
+      expect(listeners).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes the phone menu, and unlocks the page, when the window becomes desktop width', () => {
+    mockProfile.mockReturnValue({ id: '1', role: 'admin', full_name: 'Admin User' });
+    const matchMedia = stubMatchMedia(false);
+    const onClose = vi.fn();
+    try {
+      render(<MemoryRouter initialEntries={['/']}><Shell onClose={onClose} /></MemoryRouter>);
+      expect(document.documentElement).toHaveClass('crx-scroll-locked');
+      expect(matchMedia).toHaveBeenCalledWith('(min-width: 48rem)');
+
+      // Still phone width: nothing happens.
+      act(() => { listeners.forEach((listener) => listener({ matches: false })); });
+      expect(onClose).not.toHaveBeenCalled();
+      act(() => { listeners.forEach((listener) => listener({ matches: true })); });
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(document.documentElement).not.toHaveClass('crx-scroll-locked');
+      // Closed: it listens no more.
+      expect(listeners).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps a workspace entry visible when only its lead page is denied, linking to the first allowed sibling', () => {

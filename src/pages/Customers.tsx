@@ -25,6 +25,7 @@ import { filteredEmptyProps } from '../components/ui/filteredEmpty';
 import { listSortParam, oneOf, parseListSort, useUrlListState } from '../hooks/useUrlListState';
 import type { Customer } from '../types';
 import { phoneDialHref } from '../lib/phoneDial';
+import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 /** Sentinel for the "no rep assigned" option — a real rep id is never this. */
 const UNASSIGNED_REP = '__unassigned__';
@@ -40,6 +41,7 @@ const STATUS_VALUES: readonly StatusFilter[] = ['active', 'inactive', 'all'];
 const TIER_VALUES = ['', '1', '2', '3'] as const;
 const NEEDS_VALUES: readonly ProfileNeedFilter[] = ['', 'missing-rep', 'missing-phone', 'missing-email', 'missing-crops', 'ready'];
 const SORTABLE_KEYS = ['farm_name', 'contact_name', 'assigned_sales_rep', 'assigned_tier', 'total_acres'];
+const SEARCH_KEYS = ['farm_name', 'contact_name', 'phone', 'email'];
 
 interface CustomerAssignmentResult {
   success: boolean;
@@ -83,6 +85,8 @@ export default function Customers() {
   const [assignableRepsError, setAssignableRepsError] = useState(false);
   const [repsLoadNonce, setRepsLoadNonce] = useState(0);
   const [loadError, setLoadError] = useState(false);
+  // The rows on screen are known to be out of date (a refresh after an assignment failed): readable, but not for bulk actions.
+  const [reloadNeeded, setReloadNeeded] = useState(false);
   // Only the newest read may change the list or its error state: a slow older read must not overwrite a newer one.
   const loadSeqRef = useRef(0);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -110,6 +114,8 @@ export default function Customers() {
       if (options.reportError !== false) {
         toast('error', 'Failed to load customers. Please try again.');
         setLoadError(true);
+      } else {
+        setReloadNeeded(true);
       }
       setLoading(false);
       return false;
@@ -117,6 +123,7 @@ export default function Customers() {
     const rows = (data || []) as Customer[];
     setCustomers(rows);
     setLoadError(false);
+    setReloadNeeded(false);
     setLoading(false);
     return true;
   }, [toast]);
@@ -201,13 +208,16 @@ export default function Customers() {
     .sort((a, b) => a.name.localeCompare(b.name));
   const unassignedCount = customers.filter((c) => c.is_active && !c.assigned_sales_rep).length;
 
-  const canBulkAction = profile?.role === 'admin' || profile?.role === 'sales_rep';
+  // Bulk actions act on the selection, so they wait while the rows are hidden by a failed load or known to be out of date.
+  const canBulkAction = (profile?.role === 'admin' || profile?.role === 'sales_rep') && !loadError && !reloadNeeded;
 
+  // DataTable applies the text search after the page filters. Bulk actions must see the same matches.
+  const selectable = applyTableSearchSort(filtered, SEARCH_KEYS, search, null, 'asc').filter((c) => c.is_active);
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
-      data: filtered,
+      data: selectable,
+      pruneTo: selectable,
       getId: (c) => c.id,
-      isSelectable: (c) => c.is_active,
     });
   const assignmentIntentScope = `${assignmentRepId}|${selectedRows.map((customer) => customer.id).sort().join(',')}`;
   const assignmentIdem = useIdempotencyKey(
@@ -333,19 +343,30 @@ export default function Customers() {
   };
 
   const handleDeactivate = async () => {
+    if (!selectedRows.length || !canBulkAction) return;
     setDeactivating(true);
     try {
       const ids = selectedRows.map((c) => c.id);
 
       // H21: Block deactivation if any selected customer has open (posted) invoices
-      const { data: openInvoices } = await supabase
+      const { data: openInvoices, error: openInvoicesError } = await supabase
         .from('invoices')
         .select('id, customer_id')
         .in('customer_id', ids)
         .in('status', ['posted', 'overdue'])
         .is('deleted_at', null)
         .limit(1);
-      if (openInvoices && openInvoices.length > 0) {
+      if (openInvoicesError || !openInvoices) {
+        Sentry.captureException(
+          openInvoicesError ?? new Error('open-invoice check returned no list'),
+          { tags: { source: 'fetch', action: 'check_open_invoices_before_deactivate' } },
+        );
+        // The question stays open with the same customers selected, so its Deactivate button is the retry.
+        toast('error', 'Could not check for open invoices, so nothing was deactivated. Please try again.');
+        setDeactivating(false);
+        return;
+      }
+      if (openInvoices.length > 0) {
         toast('error', 'Cannot deactivate: one or more selected customers have open invoices. Resolve all invoices first.');
         setDeactivating(false);
         setDeactivateModalOpen(false);
@@ -472,8 +493,7 @@ export default function Customers() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex-1">
-          {/* Bulk actions act on the selection, so they wait while the rows are hidden by a failed load. */}
-          {canBulkAction && !loadError && (
+          {canBulkAction && (
             <BulkActionBar
               selectedCount={selectedCount}
               actions={bulkActions}
@@ -501,6 +521,13 @@ export default function Customers() {
         onSuccess={fetchCustomers}
       />
 
+      {reloadNeeded && !loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>This customer list may be out of date. Reload it before selecting customers.</span>
+          <Button variant="secondary" className="min-h-11" onClick={retryCustomers}>Reload customers</Button>
+        </div>
+      )}
+
       {!loadError && unassignedCount > 0 && repFilter !== UNASSIGNED_REP && (
         <div className="flex items-start gap-2 rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-secondary">
           <UserX className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
@@ -519,7 +546,8 @@ export default function Customers() {
 
       <BulkDeleteConfirmModal
         open={deactivateModalOpen}
-        onClose={() => setDeactivateModalOpen(false)}
+        // Closing cannot call back a request already on its way, so the question stays until it answers.
+        onClose={() => { if (!deactivating) setDeactivateModalOpen(false); }}
         count={selectedCount}
         entityName="customer"
         actionWord="deactivate"
@@ -618,7 +646,7 @@ export default function Customers() {
             columns={columns}
             searchable
             searchPlaceholder="Search customers..."
-            searchKeys={['farm_name', 'contact_name', 'phone', 'email']}
+            searchKeys={SEARCH_KEYS}
             searchValue={search}
             onSearchChange={(q) => setList({ q })}
             sortState={sort}
@@ -694,7 +722,7 @@ export default function Customers() {
                   <option value="missing-crops">Missing crops</option>
                   <option value="ready">Core profile ready</option>
                 </select>
-                {canBulkAction && !loadError && filtered.length > 0 && (
+                {canBulkAction && selectable.length > 0 && (
                   <button
                     onClick={toggleAll}
                     className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"

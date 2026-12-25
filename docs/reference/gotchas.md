@@ -315,9 +315,9 @@ Two more consequences worth knowing before you carve a column out:
 
 ## A green CodeRabbit check does not mean a review happened (2026-08-17)
 
-Since 2026-10-19 CodeRabbit is advisory (comments only, no approval required to merge; since
-2026-10-21 no automatic reviews, only requested ones), but a CodeRabbit review that arrives before the merge must still be read and every comment
-fixed or refuted. The check row is **not** evidence that a review happened. On PR #411, `gh pr checks` reported:
+CodeRabbit is optional: only a PR labelled `needs-coderabbit` needs its review (`.claude/commands/ship.md`
+Step 8). When a review is expected or has arrived, read it and fix or refute every comment.
+The check row is **not** evidence that a review happened. On PR #411, `gh pr checks` reported:
 
 ```text
 CodeRabbit	pass	0		Review completed
@@ -338,34 +338,9 @@ gh pr view "$PR_NUMBER" --repo "$REPO" --json reviews,comments
 ```
 
 Zero `reviews` plus a `coderabbitai` comment containing "Review failed" or "rate limited" means no
-CodeRabbit review was submitted. Say so rather than treating green as clean. Current rule (Mason,
-2026-10-19, narrowed 2026-10-21): CodeRabbit makes no automatic reviews, reviews only when an
-agent requests one, and only comments; the merge gates and GitHub's `protect-main` ruleset no longer require its approval. If no
-review has arrived by the time checks are green and Sol is clean, merge without it — never post
-`@coderabbitai review` to buy one. Exception: only a PR labelled `needs-coderabbit` (added when Mason
-asks) needs one completed CodeRabbit review, requested once with `@coderabbitai full review`; never
-post `@coderabbitai` commands on an unlabelled PR, money PRs included (`.claude/commands/ship.md`
-Step 8, `docs/reference/coderabbit-native-review.md`). The 2026-10-21 money-or-Mason-named rule is
-superseded (`docs/manual/DECISION_LOG.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
-CodeRabbit's APPROVED verdict on the exact head, the ruleset required one approving review, and
-agents posted `@coderabbitai review` once for a skipped or rate-limited head.) The
-`ready-for-coderabbit` label no longer triggers a review — the rest of this paragraph describes that
-legacy route. On it, `coderabbit-review-requested` deliberately prevents an
-accidental duplicate. Native attempts retain a trusted head/base receipt even after a reset.
-For pending or uncertain delivery, preserve requested/dispatch state and check the actual formal
-review. After late delivery, reapply `ready-for-coderabbit` to reconcile the existing request;
-do not remove and re-add the provider label. A retained same-head attempt cannot be retried as
-unspent merely by clearing labels: a relabel of that head reconciles against its receipt and never
-dispatches again. Since 2026-09-26 a fix goes on the SAME PR — the push records a new candidate
-epoch, and a relabel of the new head earns one follow-up review; a fresh PR is needed only for the
-rare cases the reference names (e.g. a same-head review with no receipt of this epoch). Only the
-workflow's verified cleanup before any provider call permits a same-head retry. Follow
-`docs/reference/coderabbit-native-review.md` for native and bootstrap recovery. Never claim a
-CodeRabbit review from the ordinary check row alone, and never merge over a `CHANGES_REQUESTED`
-verdict. (Legacy, until 2026-10-19: an agent merge needed CodeRabbit's `APPROVED` review with the
-native receipt's head SHA, that review's `commit_id` and the live PR head matching, and the receipt
-and live base SHAs matching the expected base.) The generic Actions-authored marker is dedupe
-evidence, not an independent trust identity.
+CodeRabbit review was submitted. Say so rather than treating green as clean, and never merge over a
+`CHANGES_REQUESTED` verdict. The retired label-triggered route and its recovery steps are in
+`docs/reference/coderabbit-native-review.md`; the rule history is in `docs/manual/DECISION_LOG.md`.
 
 ---
 
@@ -533,6 +508,10 @@ These lived only in one machine's agent-memory notes, where a session finds them
 | A parked migration whose md5/baseline preflight fails is obsolete; the live schema has moved past it. | Retire it with the `SUPERSEDED-` prefix. Never refresh its pinned hashes to make it run. |
 | A parked migration without the exact header and pin sends the candidate guard to `unknown` and fails CI. | It needs a bare `-- STATUS: NOT APPLIED` header and an exact `` SQL sha256: `<hex>` `` pin matching its LOCAL CANDIDATE record in `docs/reference/migrations.d/`. |
 | A pinned function fingerprint that hashes `p.prolang` (the language OID, e.g. `p.prolang::regproc::text \|\| '\|' \|\| p.prolang::text`) differs between databases for plpgsql: 13619 on staging and in the provers, 13573 on live. v0.3.0's row 23 refused live on 2026-12-10 for this alone. | Hash the language name: `JOIN pg_catalog.pg_language l ON l.oid = p.prolang` and use `l.lanname`. Never put an OID in a pinned hash. |
+| `get_quote_price_for_line` treats a quote version as sent even when its email failed: the version is frozen before the email goes out, and `email_log` cannot say which version an email carried (T1.4, Sol r4 MED). | Known limit, the note is advisory: re-send the quote, or ignore the note. |
+| `get_quote_price_for_line` gives no answer for a line whose own quote's latest sent version was frozen before `20261027` (its snapshot lines carry no `quote_item_id`), nor for a line of the customer's quote sent as another product, and never falls back to the customer's other quotes for such a line. Asked with one customer and another customer's quote line (a split-bill payer) it answers from the asked customer's own newest open quote, or NULL. | Re-send an old quote to get a note. A screen must not ask for a split payer's invoice at all (T1.4 R71): whose quote applies to a payer is not decided. |
+| The T1.4 quote-price note shows the lookup's last answer. "Use $X" asks again and applies only an unchanged price (R74), but a quote revised between that check and the save is not caught: nothing on the server checks a saved price against the quote. | Known limit, the note is advisory. A rep who changes a quote while a sale is open should re-check the sale. |
+| Units in `get_quote_price_for_line` go through one rule only (`_quote_unit_text_20270502`, `_quote_units_same_20270502`): a unit that is blank after it (only no-break or other odd spaces) is the stock unit, never a match for any unit. | Compare sale and quote units only through those helpers; never add a second trim or case rule in the lookup. |
 
 ---
 

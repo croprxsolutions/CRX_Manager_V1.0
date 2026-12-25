@@ -1,12 +1,12 @@
 {
   "_meta": {
     "registry_version": 2,
-    "generated_at": "2026-12-14",
+    "generated_at": "2026-12-21",
     "generated_from": "Supabase project rhyzpcqhnizqbxphqdkr — public schema introspection",
     "regenerate_with": "node scripts/regenerate-schema-registry.mjs --live (or --from-introspection <queries.json>; queries in INTROSPECTION_QUERIES)",
     "purpose": "Single source of truth for hooks: generated columns, status enums, ALL parseable CHECK IN-lists, NOT NULL columns, full column lists, sequences, tables-with/without updated_at, applied-migration high water.",
     "note": "For a fresh refresh from the live DB, ask Claude Code: 'regenerate the schema-registry from Supabase' (/regen-schema-registry). skipped_constraints lists every CHECK the hooks can NOT validate — review it when touching those tables.",
-    "migrations_high_water": "20261214092124",
+    "migrations_high_water": "20261219164456",
     "applied_migration_names": [
       "20260207_gap_analysis_fixes.sql",
       "20260209050000_inventory_overhaul",
@@ -848,6 +848,34 @@
       "20270426170000_quote_sales_rep",
       "20270427150000_statement_amount_due_after_prepay",
       "20270427160000_field_invoice_money_batch",
+      "20270427160100_dec14_new_products_no_return_policy",
+      "20270427160300_quoting_release",
+      "20270427160400_quote_first_send_check",
+      "20270427160600_v050_quoting_handover",
+      "20270427170000_one_check_one_receipt",
+      "20270428100000_quote_expiry_own_season",
+      "20270428130000_schedule_job_rep_only",
+      "20270428140000_keep_job_version_on_print",
+      "20270428150000_field_job_authority_and_notes",
+      "20270428170000_quote_per_acre_from_rate",
+      "20270428230900_quote_per_acre_finite_rate",
+      "20270429001200_check_receipt_scope_and_binding",
+      "20270429011900_job_actor_mismatch",
+      "20270429020000_release_apply_review_fixes",
+      "20270429040000_cmp2_brand_vs_generic",
+      "20270429050000_just_quoting_demand",
+      "20270429060000_booking_draws_firm_first",
+      "20270429070000_quote_job_schedule_checks",
+      "20270429090000_release_apply_review_fixes_2",
+      "20270429100000_receipt_review_fixes_3",
+      "20270429100100_office_start_job_batch_path",
+      "20270429100200_quote_finite_and_prepay_insert",
+      "20270429100300_cmp2_label_link_and_job_rate_units",
+      "20270429110000_release_apply_review_fixes_4",
+      "20270429120000_release_apply_review_fixes_5",
+      "20270429130000_release_apply_review_fixes_7",
+      "20270429140000_release_apply_review_fixes_8",
+      "20270429140100_dec16_new_sizes_no_return_policy",
       "a1_dispatched_list_recent_completed",
       "a1b_dispatched_to_me_completed_tail",
       "accounting_and_integrity_fixes",
@@ -1868,6 +1896,7 @@
     "blend_ticket_to_order_items",
     "blend_ticket_weight_basis",
     "brand_document_link_events",
+    "cmp_choice_history",
     "commission_earned_state_ledger",
     "commission_history_cutover",
     "commission_payment_items",
@@ -2277,6 +2306,26 @@
       ],
       "constraints": [
         "chemistry_change_proposals_status_check"
+      ]
+    },
+    "cmp_choice_history.event_type": {
+      "values": [
+        "cmp_generic_parent",
+        "cmp_reference_generic",
+        "cmp_copy"
+      ],
+      "constraints": [
+        "cmp_choice_history_event_type_check"
+      ]
+    },
+    "cmp_copy_overrides.mode": {
+      "values": [
+        "automatic",
+        "selected",
+        "suppressed"
+      ],
+      "constraints": [
+        "cmp_copy_overrides_mode_check"
       ]
     },
     "commission_earned_state_ledger.event_kind": {
@@ -4660,6 +4709,12 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "application_record_fields",
+      "constraint": "application_record_fields_acres_finite_nonneg_chk",
+      "def": "CHECK (((acres IS NULL) OR ((acres >= (0)::numeric) AND (acres < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "application_record_lots",
       "constraint": "application_record_lots_lot_number_not_blank",
       "def": "CHECK ((btrim(lot_number) <> ''::text))",
@@ -4673,6 +4728,12 @@
     },
     {
       "table": "application_records",
+      "constraint": "application_records_application_date_finite_chk",
+      "def": "CHECK (((application_date IS NULL) OR isfinite(application_date))) NOT VALID",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
       "constraint": "application_records_crew_members_array_check",
       "def": "CHECK (((crew_members IS NULL) OR (jsonb_typeof(crew_members) = 'array'::text)))",
       "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
@@ -4681,6 +4742,12 @@
       "table": "application_records",
       "constraint": "application_records_planned_acres_check",
       "def": "CHECK (((planned_acres IS NULL) OR (planned_acres >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_planned_acres_finite_nonneg_chk",
+      "def": "CHECK (((planned_acres IS NULL) OR ((planned_acres >= (0)::numeric) AND (planned_acres < 'Infinity'::numeric)))) NOT VALID",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -4705,6 +4772,18 @@
       "table": "application_records",
       "constraint": "application_records_time_order_check",
       "def": "CHECK (((start_at IS NULL) OR (end_at IS NULL) OR (end_at >= start_at)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_total_acres_finite_nonneg_chk",
+      "def": "CHECK (((total_acres IS NULL) OR ((total_acres >= (0)::numeric) AND (total_acres < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_total_volume_finite_nonneg_chk",
+      "def": "CHECK (((total_volume IS NULL) OR ((total_volume >= (0)::numeric) AND (total_volume < 'Infinity'::numeric)))) NOT VALID",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -4831,6 +4910,60 @@
       "table": "chemistry_change_proposals",
       "constraint": "chemistry_change_proposals_proposal_version_check",
       "def": "CHECK ((proposal_version >= 1))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_choice_history",
+      "constraint": "cmp_choice_history_check",
+      "def": "CHECK ((before_values <> after_values))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_choice_history",
+      "constraint": "cmp_choice_history_row_version_check",
+      "def": "CHECK ((row_version > 1))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_copy_overrides",
+      "constraint": "cmp_copy_overrides_check",
+      "def": "CHECK (((product_id IS NULL) = (picked_parent_id IS NULL)))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_copy_overrides",
+      "constraint": "cmp_copy_overrides_check1",
+      "def": "CHECK (((mode = 'selected'::text) = (product_id IS NOT NULL)))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_copy_overrides",
+      "constraint": "cmp_copy_overrides_check2",
+      "def": "CHECK ((picked_parent_id <> brand_parent_id))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_copy_overrides",
+      "constraint": "cmp_copy_overrides_row_version_check",
+      "def": "CHECK ((row_version > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_generic_parents",
+      "constraint": "cmp_generic_parents_row_version_check",
+      "def": "CHECK ((row_version > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_reference_generics",
+      "constraint": "cmp_reference_generics_check",
+      "def": "CHECK (((product_id IS NULL) = (picked_parent_id IS NULL)))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cmp_reference_generics",
+      "constraint": "cmp_reference_generics_row_version_check",
+      "def": "CHECK ((row_version > 0))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5650,6 +5783,12 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "fields",
+      "constraint": "fields_total_acres_finite_nonneg_chk",
+      "def": "CHECK (((total_acres IS NULL) OR ((total_acres >= (0)::numeric) AND (total_acres < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "interaction_transcripts",
       "constraint": "interaction_transcripts_extraction_check",
       "def": "CHECK (((extraction IS NULL) OR (jsonb_typeof(extraction) = 'object'::text)))",
@@ -5854,6 +5993,18 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "job_applied_info",
+      "constraint": "job_applied_info_gallons_finite_nonneg_chk",
+      "def": "CHECK (((actual_gallons_applied IS NULL) OR ((actual_gallons_applied >= (0)::numeric) AND (actual_gallons_applied < 'Infinity'::numeric))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_info",
+      "constraint": "job_applied_info_times_finite_chk",
+      "def": "CHECK ((((actual_start_time IS NULL) OR isfinite(actual_start_time)) AND ((actual_end_time IS NULL) OR isfinite(actual_end_time))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "job_applied_record_fields",
       "constraint": "job_applied_record_fields_acres_left_check",
       "def": "CHECK (((acres_left IS NULL) OR (acres_left >= (0)::numeric)))",
@@ -5968,6 +6119,12 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "job_chemicals",
+      "constraint": "job_chemicals_rate_per_acre_finite_chk",
+      "def": "CHECK (((rate_per_acre IS NULL) OR ((rate_per_acre > '-Infinity'::numeric) AND (rate_per_acre < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "job_dispatch_preservation",
       "constraint": "job_dispatch_preservation_one_assignee_check",
       "def": "CHECK (((applicator_id IS NOT NULL) <> (crew_id IS NOT NULL)))",
@@ -5977,6 +6134,12 @@
       "table": "job_field_shares",
       "constraint": "job_field_shares_split_pct_check",
       "def": "CHECK (((split_pct > (0)::numeric) AND (split_pct <= (100)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_fields",
+      "constraint": "job_fields_acres_to_treat_finite_nonneg_chk",
+      "def": "CHECK (((acres_to_treat IS NULL) OR ((acres_to_treat >= (0)::numeric) AND (acres_to_treat < 'Infinity'::numeric)))) NOT VALID",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6061,6 +6224,12 @@
       "table": "jobs",
       "constraint": "jobs_loader_tank_capacity_pos",
       "def": "CHECK (((loader_tank_capacity IS NULL) OR (loader_tank_capacity > (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "jobs",
+      "constraint": "jobs_total_acres_finite_nonneg_chk",
+      "def": "CHECK (((total_acres IS NULL) OR ((total_acres >= (0)::numeric) AND (total_acres < 'Infinity'::numeric)))) NOT VALID",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6737,6 +6906,12 @@
     },
     {
       "table": "product_parent_ingredients",
+      "constraint": "product_parent_ingredients_label_precision",
+      "def": "CHECK (((label_decimal_places IS NULL) OR ((source = 'label'::text) AND ((label_decimal_places >= 0) AND (label_decimal_places <= 10)) AND ((strength_value = round(strength_value, (label_decimal_places)::integer)) IS TRUE))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_parent_ingredients",
       "constraint": "product_parent_ingredients_replaced_only_retired",
       "def": "CHECK (((replaced_by_row_id IS NULL) OR ((status = 'retired'::text) AND (replaced_by_row_id <> id))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -7301,6 +7476,30 @@
     },
     {
       "table": "quote_items",
+      "constraint": "quote_items_acres_finite_nonneg_chk",
+      "def": "CHECK (((acres IS NULL) OR ((acres >= (0)::numeric) AND (acres < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "quote_items",
+      "constraint": "quote_items_actual_rate_finite_chk",
+      "def": "CHECK (((actual_rate IS NULL) OR ((actual_rate > '-Infinity'::numeric) AND (actual_rate < 'Infinity'::numeric)))) NOT VALID",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "quote_items",
+      "constraint": "quote_items_oz_per_acre_finite_chk",
+      "def": "CHECK (((oz_per_acre IS NULL) OR ((oz_per_acre > '-Infinity'::numeric) AND (oz_per_acre < 'Infinity'::numeric))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "quote_items",
+      "constraint": "quote_items_price_per_acre_finite_chk",
+      "def": "CHECK (((price_per_acre IS NULL) OR ((price_per_acre > '-Infinity'::numeric) AND (price_per_acre < 'Infinity'::numeric))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "quote_items",
       "constraint": "quote_items_price_per_unit_cent_scale_chk",
       "def": "CHECK (((price_per_unit IS NULL) OR ((price_per_unit = round(price_per_unit, 2)) AND (price_per_unit > '-Infinity'::numeric) AND (price_per_unit < 'Infinity'::numeric))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -7622,6 +7821,12 @@
       "constraint": "uncertain_request_clear_check_key_singleton_check",
       "def": "CHECK (singleton)",
       "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "unit_conversions",
+      "constraint": "unit_conversions_factor_oz_finite",
+      "def": "CHECK (((factor_oz >= (0)::numeric) AND (factor_oz <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric]))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "user_list_settings",
@@ -8055,6 +8260,51 @@
         "id",
         "proposal_version",
         "status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "cmp_choice_history": {
+      "no_default": [
+        "event_type",
+        "related_entity_id",
+        "row_version",
+        "performed_by",
+        "before_values",
+        "after_values"
+      ],
+      "with_default": [
+        "created_at"
+      ]
+    },
+    "cmp_copy_overrides": {
+      "no_default": [
+        "brand_parent_id"
+      ],
+      "with_default": [
+        "mode",
+        "row_version",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "cmp_generic_parents": {
+      "no_default": [
+        "parent_id"
+      ],
+      "with_default": [
+        "enabled",
+        "row_version",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "cmp_reference_generics": {
+      "no_default": [
+        "acid_ingredient_id"
+      ],
+      "with_default": [
+        "row_version",
         "created_at",
         "updated_at"
       ]
@@ -11526,6 +11776,42 @@
       "decided_at",
       "updated_at"
     ],
+    "cmp_choice_history": [
+      "event_type",
+      "related_entity_id",
+      "row_version",
+      "performed_by",
+      "before_values",
+      "after_values",
+      "created_at"
+    ],
+    "cmp_copy_overrides": [
+      "brand_parent_id",
+      "mode",
+      "product_id",
+      "picked_parent_id",
+      "row_version",
+      "set_by",
+      "created_at",
+      "updated_at"
+    ],
+    "cmp_generic_parents": [
+      "parent_id",
+      "enabled",
+      "row_version",
+      "set_by",
+      "created_at",
+      "updated_at"
+    ],
+    "cmp_reference_generics": [
+      "acid_ingredient_id",
+      "product_id",
+      "picked_parent_id",
+      "row_version",
+      "set_by",
+      "created_at",
+      "updated_at"
+    ],
     "commission_earned_state_ledger": [
       "id",
       "commission_id",
@@ -13247,7 +13533,8 @@
       "review_resolution",
       "review_note",
       "resolved_at",
-      "resolved_by"
+      "resolved_by",
+      "staged_version"
     ],
     "order_item_field_allocations": [
       "id",
@@ -13768,7 +14055,12 @@
       "updated_by",
       "created_at",
       "updated_at",
-      "replaced_by_row_id"
+      "replaced_by_row_id",
+      "label_precision_registration",
+      "label_precision_registration_version",
+      "label_precision_date",
+      "label_precision_url",
+      "label_decimal_places"
     ],
     "product_parent_members": [
       "product_id",
@@ -13777,7 +14069,8 @@
       "fill_source_product_id",
       "added_by",
       "added_at",
-      "updated_at"
+      "updated_at",
+      "cmp_verify_after"
     ],
     "product_parent_modes_of_action": [
       "id",

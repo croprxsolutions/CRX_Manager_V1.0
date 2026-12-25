@@ -58,6 +58,7 @@ import type { UserRole } from '../../types';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import SidebarLinkRow from './SidebarLinkRow';
 import ConfirmModal from '../ui/ConfirmModal';
+import { lockPageScroll } from '../../lib/scrollLock';
 
 // --- Types ---
 
@@ -463,6 +464,14 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
   useEffect(() => {
     if (!mobileOpen) return;
 
+    // From md up CSS hides this drawer (`md:hidden`, Tailwind's --breakpoint-md: 48rem): close it there, or its
+    // lock stays on a page that shows no menu. Already that wide: close at once, no change is coming.
+    const desktopWidth = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 48rem)') : null;
+    if (desktopWidth?.matches) {
+      onClose();
+      return;
+    }
+
     const drawer = mobileDrawerRef.current;
     if (!drawer) return;
 
@@ -474,11 +483,10 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
       'textarea:not([disabled])',
       '[tabindex]:not([tabindex="-1"])',
     ].join(',');
-    const previousOverflow = document.body.style.overflow;
     const focusableElements = () => Array.from(drawer.querySelectorAll<HTMLElement>(focusableSelector));
     const firstFocusable = focusableElements()[0];
 
-    document.body.style.overflow = 'hidden';
+    const unlockPageScroll = lockPageScroll();
     firstFocusable?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -508,10 +516,15 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
       }
     };
 
+    // Safari before 14 has no addEventListener here (see useIsPhone); it keeps the old behaviour.
+    const closeAtDesktopWidth = (event: MediaQueryListEvent) => { if (event.matches) onClose(); };
+    desktopWidth?.addEventListener?.('change', closeAtDesktopWidth);
+
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = previousOverflow;
+      unlockPageScroll();
       document.removeEventListener('keydown', handleKeyDown);
+      desktopWidth?.removeEventListener?.('change', closeAtDesktopWidth);
     };
   }, [mobileOpen, onClose]);
 

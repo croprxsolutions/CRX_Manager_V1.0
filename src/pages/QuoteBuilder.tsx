@@ -70,6 +70,7 @@ import {
 } from '../lib/quoteLifecycleRpc';
 import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
@@ -119,12 +120,13 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { drawQuantity, lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
-import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
 import QuoteSplitNote, { type SplitNote } from '../components/quotes/QuoteSplitNote';
 import { customerSplit, sameSplit } from '../lib/commissionSplitSource';
+import { quoteCostRefusalMessage } from '../lib/quoteCostRefusal';
 import { customerRepDefault, NO_REP, preparedByName, quoteRepErrorMessage, repOptions, useStaffDirectory } from '../lib/quoteSalesRep';
 import { useStaleQuoteCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
@@ -370,10 +372,11 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 const plansOnZeroAcres = (items: LocalItem[]) =>
   items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
-/** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
+/** KI-193: the database names the line, rolled-over product or passed expiry date a send refused and what to do. */
 const isNamedSendRefusal = (err: unknown) =>
   [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
-    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
+    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT,
+    RpcErrorCodes.ROLLOVER_ALREADY_ROLLED, RpcErrorCodes.QUOTE_EXPIRY_IN_PAST].some((code) => hasRpcCode(err, code));
 
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
@@ -702,6 +705,7 @@ function QuoteBuilder() {
   // quantities into an order; the quote stays open with the remaining balance.
   const [showDrawModal, setShowDrawModal] = useState(false);
   const [drawRows, setDrawRows] = useState<DrawRow[]>([]);
+  const invalidDraw = drawRows.some(row => drawQuantity(row.qty) === null);
   const [drawLoading, setDrawLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   // S14: a draw whose reply never came, kept in this tab across a reload (see pendingRetry).
@@ -946,6 +950,8 @@ function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // The balance describes the last save, even while a section is removed in the editor.
+  const [sentStatus, setSentStatus] = useState('presented');
   // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
   // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
   const shownExpiry = chosenExpiryDate
@@ -1034,7 +1040,7 @@ function QuoteBuilder() {
     setSectionAcresFilled(new Map());
     setSectionAcresInput({});
   }, []);
-  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [editorInstanceId, setEditorInstanceId] = useState(() => `new-quote-${nextKey()}`);
   const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
@@ -1280,6 +1286,8 @@ function QuoteBuilder() {
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
     rolloverOpeningRef.current += 1;
+    // A Book and draw all question asked about the quote the rep left must not book the one now open (Luna).
+    setConfirmBookAsOrderOpen(false);
   }, [id]);
   // A screen closed by New (QuoteBuilderPage starts a fresh one) has left its quote: every late reply it still
   // awaits (tier check, save, below-cost approval, auto-save tick, draw) sees the route and load move, and stops.
@@ -2041,6 +2049,7 @@ function QuoteBuilder() {
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
     setLoadedSections(localSections);
+    setSentStatus(quoteDisplayStatus('sent', localSections));
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -2187,7 +2196,13 @@ function QuoteBuilder() {
     keepPdfLayoutForRef.current = null;
     pdfLayoutPickedRef.current = false;
     // Hidden totals stay off on another quote, so one quote's choice never hides another's unseen.
-    if (!keepPdfLayout) setHidePdfTotals(false);
+    if (!keepPdfLayout) {
+      setHidePdfTotals(false);
+      setCustomColumns(null);
+      setSelectedTemplateId(null);
+      setProductSearchOpen(null);
+      if (id) setEditorInstanceId(id);
+    }
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -2222,7 +2237,7 @@ function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
-      setDraftInstanceId(`new-quote-${nextKey()}`);
+      setEditorInstanceId(`new-quote-${nextKey()}`);
       setPickedRep(null);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
@@ -3247,8 +3262,12 @@ function QuoteBuilder() {
     if (!selectedCustomer) return null;
     if (!auto) setSaveProblemsFor(null);
     const checkedAcres = uncheckedAcres(sections);
+    // Taken before the acres question: the operator may open another quote while it is open (Sol).
+    const routeAtTierRead = routeQuoteIdRef.current;
+    const loadAtTierRead = quoteLoadSerialRef.current;
     // The acres check is a question, so only a pressed Save asks it.
     if (auto ? checkedAcres.size > 0 : !(await confirmAutoAcres())) return null;
+    if (routeQuoteIdRef.current !== routeAtTierRead || quoteLoadSerialRef.current !== loadAtTierRead) return null;
 
     if (priceLocked) {
       const unconfirmed = sections.flatMap((sec) => sec.items).find((item) => {
@@ -3266,8 +3285,6 @@ function QuoteBuilder() {
     // Screen-only BY DECISION (Mason, 2026-11-05, DECISION_LOG): anyone may quote at any tier, so
     // save_quote does not check the tick, and an admin change landing after this read is not caught.
     // The operator may open another quote during the read; this save then belongs to neither (Codex, #1605).
-    const routeAtTierRead = routeQuoteIdRef.current;
-    const loadAtTierRead = quoteLoadSerialRef.current;
     const currentAssignedTier = await readAssignedTier(customerId).catch((err: unknown) => {
       Sentry.captureException(err, { tags: { action: 'quote_tier_check' } });
       return null;
@@ -3551,7 +3568,7 @@ function QuoteBuilder() {
           say('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
           return null;
         }
-        const repMessage = quoteRepErrorMessage(error);
+        const repMessage = quoteRepErrorMessage(error) ?? quoteCostRefusalMessage(error, products);
         if (repMessage) {
           say('error', repMessage);
           return null;
@@ -3656,6 +3673,7 @@ function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
+      setSentStatus(quoteDisplayStatus('sent', sections));
       // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
       const saved = (sec: LocalSection): LocalSection => ({
         ...sec,
@@ -3755,7 +3773,7 @@ function QuoteBuilder() {
         toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Reload the quote to see the saved prices before sending it.`);
         return null;
       }
-      // Not after an auto-save: the form stayed open, so it could reprice over a tier changed meanwhile.
+      // An auto-save does this itself, only while the form still matches what it sent (runAutoSave).
       if (isAdmin && !auto && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
@@ -4007,6 +4025,7 @@ function QuoteBuilder() {
           .map((i) => ({
             product_name: i.product?.product_name || '',
             category: i.product?.category || '',
+            manufacturer: i.product?.manufacturer?.trim() || undefined,
             notes: i.notes || undefined,
             suggested_rate: i.product?.suggested_rate || undefined,
             calc_mode: i.calc_mode,
@@ -4476,7 +4495,10 @@ function QuoteBuilder() {
         customerId,
       });
     } catch (err) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (same as Mark as presented).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      }
       if (!emailStillShown()) return;
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
@@ -4494,16 +4516,41 @@ function QuoteBuilder() {
     }
   };
 
+  // Hand-set prices are named before Mark as presented saves.
+  const confirmPresentPrices = async () => priceLocked || confirmManualPrices('Keep prices and mark as presented');
+
+  const logQuotePresented = async (versionNumber: number | undefined, presentedId: string, performedBy: string) => {
+    try {
+      await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${versionNumber} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy, entityType: 'quote', entityId: presentedId, customerId });
+    } catch (logError) {
+      // The version/status change already committed. Do not strand Book as Order
+      // because the secondary activity-feed write failed.
+      Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
+    }
+  };
+
   const handleMarkPresented = async (): Promise<boolean> => {
     if (!quoteId) {
       toast('error', 'Save the quote first, then mark it presented');
       return false;
     }
     if (!profile) return false;
-    if (!priceLocked && !(await confirmManualPrices('Keep prices and mark as presented'))) return false;
+    // Opening another quote while this runs must not paint that quote as sent (Sol on #4187, MED).
+    const presentingFor = quoteId;
+    const presentLoad = quoteLoadSerialRef.current;
+    const presentStillShown = () => routeQuoteIdRef.current === presentingFor && quoteLoadSerialRef.current === presentLoad;
+    // This quote's version key, so a mark confirmed after the rep opened another quote still retires it.
+    const retireVersionKey = resetCreateVersionIdempotencyKey;
+    const notMarkedAfterLeaving = () => {
+      toast('warning', `Quote ${quoteNumber} was NOT marked as presented. Reopen it and try again.`);
+      return false;
+    };
+    if (!(await confirmPresentPrices())) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // Save current state first
     const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // The save moved the quote to a new row version: an attempt held from an earlier refused press names an old one
     // (same as the email path; Claude review, 15 Dec).
     resetCreateVersionAttempt();
@@ -4520,6 +4567,14 @@ function QuoteBuilder() {
       });
       if (error) throw error;
       const ver = versionData;
+      // Committed for the quote the rep left: retire its key and log it, but leave the open quote's screen alone.
+      const markedAfterLeaving = async () => {
+        retireVersionKey();
+        toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`);
+        await logQuotePresented(ver.version_number, savedId, profile.id);
+        return false;
+      };
+      if (!presentStillShown()) return await markedAfterLeaving();
       // Version creation can update the quote. Keep the committed sent status
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
@@ -4531,18 +4586,14 @@ function QuoteBuilder() {
         previousRowVersion === null ? null : readRowVersion(ver.row_version),
         'presented',
       );
+      // The rep may have opened another quote during that read: never close its preview or reset its state (Sol).
+      if (!presentStillShown()) return await markedAfterLeaving();
       resetCreateVersionAttempt();
       setShowPreviewModal(false);
       setPreviewPdfBlob(null);
       setIsDirty(false);
       fetchVersions();
-      try {
-        await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${ver.version_number} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy: profile.id, entityType: 'quote', entityId: savedId, customerId });
-      } catch (logError) {
-        // The version/status change already committed. Do not strand Book as Order
-        // because the secondary activity-feed write failed.
-        Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
-      }
+      await logQuotePresented(ver.version_number, savedId, profile.id);
       if (rowVersionConfirmed) {
         toast('success', `Quote marked as presented (version ${ver.version_number})`);
       }
@@ -4551,23 +4602,39 @@ function QuoteBuilder() {
       // including during the supported pre-migration compatibility window.
       return rowVersionConfirmed;
     } catch (err: unknown) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
-      if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
-        || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
-        resetCreateVersionAfterReloadRef.current = true;
-        quoteVersionRecoveryRequiredRef.current = true;
-        staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
-        setStaleSaveOpen(true);
-        toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
-      } else {
-        toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (Sentry 26).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'create_quote_version' } });
       }
+      // The failure is about the quote the rep left: never open recovery on the one now shown.
+      if (!presentStillShown()) {
+        if (isDefinitiveRpcRejection(err)) return notMarkedAfterLeaving();
+        // A lost reply may still have committed (Luna): never claim it was not marked.
+        toast('warning', `Quote ${quoteNumber} may not have been marked as presented. Reopen it to check before trying again.`);
+        return false;
+      }
+      showPresentFailure(err);
       return false;
+    }
+  };
+
+  // Mark as presented failed on the quote still open: a changed quote asks for a reload, a named refusal says why.
+  const showPresentFailure = (err: unknown) => {
+    if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
+      || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
+      resetCreateVersionAfterReloadRef.current = true;
+      quoteVersionRecoveryRequiredRef.current = true;
+      staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
+      setStaleSaveOpen(true);
+      toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
+    } else {
+      toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
     }
   };
 
   const AVAILABLE_PDF_COLUMNS = [
     { key: 'product', label: 'Product' },
+    { key: 'manufacturer', label: 'Manufacturer' },
     { key: 'category', label: 'Category' },
     { key: 'notes', label: 'Notes' },
     { key: 'sug_rate', label: 'Suggested rate' },
@@ -4951,8 +5018,9 @@ function QuoteBuilder() {
     if (resume) {
       drawPayload = resume.request;
     } else {
+      if (invalidDraw) return;
       const draws = drawRows
-        .map((r) => ({ ...r, quantity: parseFloat(r.qty) || 0 }))
+        .map((r) => ({ ...r, quantity: Number(r.qty) }))
         .filter((d) => d.quantity > 0);
       if (draws.length === 0) {
         toast('warning', 'Enter a quantity for at least one product');
@@ -4961,13 +5029,6 @@ function QuoteBuilder() {
       const closed = draws.find((d) => d.remaining <= 0);
       if (closed) {
         toast('error', `${closed.product_name}: nothing left on this booking`);
-        return;
-      }
-      // S02: bookings are saved to 0.01, so a finer draw (333.333) would leave a remainder nothing can draw.
-      // Read from the typed text, not the float: 333.33 * 100 is not exactly 33333.
-      const tooFine = draws.find((d) => !/^\d*(\.\d{0,2})?$/.test(d.qty.trim()));
-      if (tooFine) {
-        toast('error', `${tooFine.product_name}: use at most 2 decimal places (for example 333.33), the same as the booking.`);
         return;
       }
       // The price choice is sent only for a quantity over what is left, so every other draw
@@ -5156,7 +5217,7 @@ function QuoteBuilder() {
         // (e.g. another draw landed from a second tab) — surface it as-is.
         toast('error', errMsg);
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a booked or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.EMPTY_DRAW)) {
         toast('warning', 'Enter a quantity for at least one product');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_QUANTITY_INVALID)) {
@@ -5442,7 +5503,7 @@ function QuoteBuilder() {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
         toast('warning', 'This booking has already been partly drawn. Use "Choose amounts" under Draw from booking for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a booked or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         toast('error', resendRequiredMessage(error));
       } else if (hasRpcCode(error, RpcErrorCodes.COST_BASIS_REQUIRED)) {
@@ -5470,6 +5531,9 @@ function QuoteBuilder() {
   // first step succeeds but conversion fails, the quote stays sent, so staff can
   // retry with the normal Convert button.
   const handleBookAsOrder = async () => {
+    const bookingFor = quoteId;
+    const bookingLoad = quoteLoadSerialRef.current;
+    const bookingStillShown = () => routeQuoteIdRef.current === bookingFor && quoteLoadSerialRef.current === bookingLoad;
     setBookingAsOrder(true);
     try {
       if (quoteVersionRecoveryRequiredRef.current) {
@@ -5488,6 +5552,11 @@ function QuoteBuilder() {
             .select('status')
             .eq('id', quoteId)
             .maybeSingle();
+          // A late answer about the quote the rep left must not set the open quote's status (Sol).
+          if (!bookingStillShown()) {
+            toast('warning', `The order was not created for quote ${quoteNumber}. Reopen it and try Book and draw all again.`);
+            return;
+          }
           if (liveQuoteError) throw liveQuoteError;
           const liveStatus = liveQuote?.status;
           if (liveStatus === 'sent' || liveStatus === 'revised') {
@@ -5505,6 +5574,11 @@ function QuoteBuilder() {
           return;
         }
       }
+      // The rep may have opened another quote while the mark was logged: never convert from that screen (Sol).
+      if (!bookingStillShown()) {
+        toast('warning', `Quote ${quoteNumber} was marked as presented, but no order was created. Reopen it and use Convert to order.`);
+        return;
+      }
       setConfirmBookAsOrderOpen(false);
       await handleConvertToOrder();
     } finally {
@@ -5515,11 +5589,14 @@ function QuoteBuilder() {
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
+  const marginColor = (percent: number, normal: string) => percent < 0 ? 'text-red-700' : normal;
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
   // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving;
+  // A send in flight runs its own save on this quote: a second save then would race it on the same key and version (Sol).
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving
+    || markingPresented || emailingGrower || bookingAsOrder;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
@@ -5550,7 +5627,7 @@ function QuoteBuilder() {
     && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
   const planningLocked = editLocked || otherRepsQuote;
 
-  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteId = id ?? editorInstanceId;
   const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
   const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
     && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
@@ -5606,6 +5683,11 @@ function QuoteBuilder() {
         autoSaveSentRef.current = editSnapshot;
         setIsDirty(false);
         setAutoSaveNote({ kind: 'saved', at: new Date() });
+        // A new line can be recorded above today's cost (20270430140000), so an admin sees the recorded costs here
+        // too, as after Save. Dropped if the form changed meanwhile (a new tier, say): the next save shows them.
+        if (isAdmin && savedLineIdsRef.current.size > 0) {
+          void refreshSavedLineCosts(() => !sameSession() || !matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current));
+        }
       } else if (saved) {
         // Typed while it ran: saved up to the request, the rest waits for the next one.
         cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
@@ -5719,9 +5801,40 @@ function QuoteBuilder() {
     return true;
   };
 
+  // Keep the picker mounted through the new draft's first save and reload.
+  const productPicker = (
+    <ProductPickerModal
+      key={editorInstanceId}
+      open={!loading && productSearchOpen !== null}
+      onClose={closeProductPicker}
+      products={products}
+      onPick={pickQuoteProduct}
+      keepOpen={keepProductPickerOpen}
+      onKeepOpenChange={setKeepProductPickerOpen}
+      showTier2={!customerView && tier !== 2}
+      trailing={(p) => {
+        // P2-5: catalog $/acre at this tier, computed correctly from the
+        // product's own rate + units (NOT the broken tierN_price_per_acre
+        // columns) — matches what the line will show once added.
+        const perAcre = catalogPricePerAcre(p, tier, unitConversions);
+        const priceLabel = tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`;
+        return (
+          <>
+            <p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p>
+            <p className="text-xs text-secondary">{customerView ? 'Catalog price' : priceLabel}</p>
+            {perAcre != null && (
+              <p className="text-xs font-mono text-crx-green" title="Approx. $/acre at this product's standard rate">{fmt(perAcre)}/ac</p>
+            )}
+          </>
+        );
+      }}
+    />
+  );
+
   if (loading) {
     return (
       <div className="animate-pulse space-y-4">
+        {productPicker}
         <div className="h-10 bg-gray-200 rounded w-48" />
         <div className="h-64 bg-gray-200 rounded" />
         <div className="h-64 bg-gray-200 rounded" />
@@ -5753,13 +5866,13 @@ function QuoteBuilder() {
       id: 'convert', label: 'Whole booking', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmConvertOpen(true),
       disabled: !canConvert || converting,
-      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is booked (sent) or revised.',
+      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is sent or revised.',
     },
     {
       id: 'draw', label: 'Choose amounts…', icon: <PackageOpen className="w-4 h-4" />,
       onAction: () => { openDrawDownModal(); },
       disabled: !canDraw || drawLoading,
-      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is booked (sent) or revised.',
+      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is sent or revised.',
     },
   ];
   const moreItems: ActionMenuItem[] = [
@@ -5854,8 +5967,11 @@ function QuoteBuilder() {
     : primary === 'createOrder' && showCreateOrder
       ? createOrderMenu('primary')
       : null;
+  const sentLabel = customerView ? 'sent' : sentStatus;
+  const displayStatus = currentStatus === 'sent' ? sentLabel : currentStatus;
+  const balanceLabel = sentLabel === 'booked' ? 'Booked' : 'Quoted';
   const statusBadge = isEditing && (
-    <Badge normalCase dot variant={quoteBadgeVariant(currentStatus)}>{quoteStatusLabel(currentStatus)}</Badge>
+    <Badge normalCase dot variant={quoteBadgeVariant(displayStatus)}>{quoteStatusLabel(displayStatus)}</Badge>
   );
   const plannedChip = isPlanned && <Badge normalCase variant="warning">Planned</Badge>;
   const unsavedNote = isDirty && (
@@ -5916,18 +6032,18 @@ function QuoteBuilder() {
   if (!hideCost) {
     summaryFigures.push(
       { label: 'Total cost', value: fmt(totals.totalCost) },
-      { label: 'Profit · margin', value: <>{fmt(totals.totalProfit)} <span className="text-[15px] font-medium text-secondary">· {totals.totalMarginPct.toFixed(1)}%</span></> },
+      { label: 'Profit · margin', value: <>{fmt(totals.totalProfit)} <span className={`text-[15px] font-medium ${marginColor(totals.totalMarginPct, 'text-secondary')}`}>· {totals.totalMarginPct.toFixed(1)}%</span></> },
     );
   }
   if (settlement) {
     summaryFigures.push(
-      { label: 'Booked', value: formatCents(settlement.booked_cents ?? 0) },
+      { label: balanceLabel, value: formatCents(settlement.booked_cents ?? 0) },
       { label: 'Drawn', value: formatCents(settlement.drawn_cents ?? 0) },
       { label: 'Left to draw', value: formatCents(settlement.remaining_cents ?? 0) },
     );
   }
   const drawnBar = settlement && (
-    <div role="progressbar" aria-label="Drawn of booked" aria-valuemin={0} aria-valuemax={100} aria-valuenow={drawnPct} className="h-1.5 rounded-full bg-cream-dark">
+    <div role="progressbar" aria-label={`Drawn of ${balanceLabel.toLowerCase()}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={drawnPct} className="h-1.5 rounded-full bg-cream-dark">
       <div className="h-1.5 rounded-full bg-crx-green" style={{ width: `${drawnPct}%` }} />
     </div>
   );
@@ -5969,6 +6085,7 @@ function QuoteBuilder() {
     // Scroll margins keep a focused control clear of the sticky bars: TopBar + quote header above
     // (about 112 px on a phone, up to about 210 px on desktop), MobileBottomNav + bottom bar below (about 115 px).
     <div className="space-y-4 [&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-32 md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-56 max-md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mb-32">
+      {productPicker}
       {isPhone ? (
         <>
           {/* top-14 = TopBar phone height (h-14); -mx-4 -mt-4 undo AppLayout main padding (p-4). */}
@@ -6060,13 +6177,13 @@ function QuoteBuilder() {
 
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
-          <span>This quote is in <strong>{quoteStatusLabel(currentStatus)}</strong> status and cannot be edited.</span>
+          <span>This quote is in <strong>{quoteStatusLabel(displayStatus)}</strong> status and cannot be edited.</span>
         </Notice>
       )}
 
       {isEditing && currentStatus === 'sent' && !canEdit && (
         <Notice tone="info" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
-          <span>This quote is booked (sent to the customer). Click <strong>Revise quote</strong> to make changes, then re-send.</span>
+          <span>This version is locked. Click <strong>Revise quote</strong> to make changes, then present it again.</span>
         </Notice>
       )}
 
@@ -6742,7 +6859,7 @@ function QuoteBuilder() {
                   : null}
                 pricePerUnit={item.price_per_unit}
               />
-              <div className="mt-0.5 font-medium text-crx-green tabular-nums whitespace-nowrap">
+              <div className={`mt-0.5 font-medium tabular-nums whitespace-nowrap ${marginColor(item.net_margin, 'text-crx-green')}`}>
                 {fmt(item.profit)} · {pct(item.net_margin)}
               </div>
             </div>
@@ -7264,7 +7381,7 @@ function QuoteBuilder() {
                 <thead>
                   <tr className="border-b border-gray-100 text-secondary">
                     <th className="px-2 py-1 text-left font-medium">Product</th>
-                    <th className="px-2 py-1 text-right font-medium">Booked</th>
+                    <th className="px-2 py-1 text-right font-medium">{balanceLabel}</th>
                     <th className="px-2 py-1 text-right font-medium">Drawn</th>
                     <th className="px-2 py-1 text-right font-medium">Remaining</th>
                   </tr>
@@ -7429,7 +7546,7 @@ function QuoteBuilder() {
               <div className="text-sm text-secondary mb-3">
                 Total: {fmt(selectedVersion.snapshot_data?.quote?.total_price || 0)}
                 {' '}&middot;{' '}
-                {!hideCost && <>Margin: {(selectedVersion.snapshot_data?.quote?.total_margin_pct || 0).toFixed(1)}%</>}
+                {!hideCost && <span className={marginColor(selectedVersion.snapshot_data?.quote?.total_margin_pct ?? 0, '')}>Margin: {(selectedVersion.snapshot_data?.quote?.total_margin_pct || 0).toFixed(1)}%</span>}
               </div>
               {selectedVersion.snapshot_data?.sections?.map((sec, si) => (
                 <div key={si} className="mb-3">
@@ -7617,23 +7734,6 @@ function QuoteBuilder() {
         onClose={closeCropProgram}
       />
 
-      <ProductPickerModal
-        open={productSearchOpen !== null}
-        onClose={closeProductPicker}
-        products={products}
-        onPick={pickQuoteProduct}
-        keepOpen={keepProductPickerOpen}
-        onKeepOpenChange={setKeepProductPickerOpen}
-        resetKey={productSearchOpen?.itemKey}
-        trailing={(p) => {
-          // P2-5: catalog $/acre at this tier, computed correctly from the
-          // product's own rate + units (NOT the broken tierN_price_per_acre
-          // columns) — matches what the line will show once added.
-          const perAcre = catalogPricePerAcre(p, tier, unitConversions);
-          return <><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>;
-        }}
-      />
-
       <Modal
         open={confirmConvertOpen}
         onClose={() => { if (!converting) setConfirmConvertOpen(false); }}
@@ -7692,6 +7792,7 @@ function QuoteBuilder() {
             <div className="flex flex-col gap-5 p-4 md:overflow-y-auto md:border-l md:border-gray-200 md:px-6 md:py-5">
               <Dropdown
                 label="PDF layout"
+                disabled={emailingGrower}
                 value={selectedTemplateId}
                 placeholder="Default layout"
                 onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
@@ -7706,11 +7807,14 @@ function QuoteBuilder() {
                     return (
                       <button
                         key={col.key}
+                        disabled={emailingGrower}
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => {
                           const cols = [...activePdfColumns];
                           if (isActive) cols.splice(cols.indexOf(col.key), 1);
+                          else if (col.key === 'manufacturer') cols.splice(cols.indexOf('product') + 1, 0, col.key);
+                          else if (col.key === 'product') cols.splice(Math.max(0, cols.indexOf('manufacturer')), 0, col.key);
                           else cols.push(col.key);
                           setCustomColumns(cols);
                         }}
@@ -7856,7 +7960,7 @@ function QuoteBuilder() {
             </Button>
             <Button
               onClick={() => handleDrawDown()}
-              disabled={drawing || drawLoading || !drawRows.some((r) => (parseFloat(r.qty) || 0) > 0)}
+              disabled={drawing || drawLoading || invalidDraw || !drawRows.some((r) => Number(r.qty) > 0)}
               className="min-h-11 w-full sm:w-auto"
             >
               {drawing ? 'Creating…' : 'Create order'}
@@ -8023,9 +8127,10 @@ function QuoteBuilder() {
             message={removeSectionMessage({
               name: target.section_name,
               lineCount: passLineCount(target.items),
-              booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              booked: !customerView && target.confidence_loaded === 'firm',
               // Held now: the same per-product match the section's "Held for this booking" line uses.
-              held: target.confidence_loaded === 'firm'
+              held: !customerView && target.confidence_loaded === 'firm'
                 && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
             })}
             confirmLabel="Remove section"
@@ -8184,7 +8289,7 @@ function QuoteBuilder() {
         }>
           <div className="space-y-4">
             <p className="text-sm text-secondary">
-              Reopens quote {quoteNumber} back to <strong>Booked</strong> so it can be edited,
+              Reopens quote {quoteNumber} back to <strong>{quoteStatusLabel(sentLabel)}</strong> so it can be edited,
               re-sent, or drawn from again.{' '}
               {currentStatus === 'accepted'
                 ? 'Blocked if an order has already been created from this quote.'

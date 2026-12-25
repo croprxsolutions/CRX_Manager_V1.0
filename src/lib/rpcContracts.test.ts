@@ -2830,6 +2830,33 @@ const MIGRATIONS_AWAITING_TYPE_REGENERATION = new Set<string>([
   '20270419210200',
   '20270420150000',
   '20270420150100',
+  // v0.5.0 (in the live registry refreshed 2026-12-20): src/types/supabase.ts not yet regenerated from production.
+  '20270427160300',
+  '20270427160400',
+  '20270427160600',
+  '20270427170000',
+  '20270428100000',
+  '20270428130000',
+  '20270428140000',
+  '20270428150000',
+  '20270428170000',
+  '20270428230900',
+  '20270429001200',
+  '20270429011900',
+  '20270429020000',
+  '20270429040000',
+  '20270429050000',
+  '20270429060000',
+  '20270429070000',
+  '20270429090000',
+  '20270429100000',
+  '20270429100100',
+  '20270429100200',
+  '20270429100300',
+  '20270429110000',
+  '20270429120000',
+  '20270429130000',
+  '20270429140000',
 ]);
 
 /**
@@ -3001,6 +3028,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
   // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
   '_cmp_choice',
+  'save_cmp_label',
+  'set_cmp_copy_v2',
+  'set_cmp_generic_parent_v2',
+  'set_cmp_reference_generic_v2',
   'set_cmp_copy',
   'set_cmp_generic_parent',
   'set_cmp_reference_generic',
@@ -3022,6 +3053,13 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'save_field_work_pass',
   'save_restricted_use_state_prompt',
   'set_field_job_done',
+  // 20270502010000 (Field 2.5 lite, local candidate): keyed office RPCs not in generated live types yet; each also keeps
+  // its key on the row it writes. Prune each entry once the generated types cover its current signature.
+  'confirm_field_job_zero_price',
+  'decide_field_job_product',
+  'finish_field_job_correction',
+  'save_field_job_label_note',
+  'start_field_job_correction',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
@@ -3053,6 +3091,13 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _end_no_cost_eligibility:
+    'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
+  // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.
+  _return_price_from_invoice_lines_20270315:
+    'private A2 pricing helper called only inside the keyed create, receive and credit return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
+  _return_store_lot_allocation_20270315:
+    'private A2 lot-allocation writer called only inside the keyed create and receive return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
   _activity_feed_from_billing_record:
     'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
   _apply_label_correction:
@@ -3070,6 +3115,11 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
+  // 20270502010000 (Field 2.5 lite): close and Finish share these private helpers; API-role EXECUTE is revoked.
+  _field_job_capture_close_prices:
+    'private first-spray price capture called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
+  _field_job_file_records:
+    'private spray-record filing called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
   bump_cycle_count_item_revision:
     'BEFORE row trigger on cycle_count_items with API-role EXECUTE revoked; updates the revision in the count writer transaction. PostgreSQL refuses direct calls of a trigger function.',
   _order_create_set_rep_20270412:
@@ -3164,6 +3214,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _epa_registration_event: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_insert: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_update: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
+  trg_inventory_significant_change:
+    'AFTER UPDATE row trigger on inventory (re-emitted by 20270430120000) that writes the large-change feed line inside the stock writer\'s own transaction; its API-role EXECUTE is revoked and PostgreSQL refuses direct calls of a trigger function.',
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
   // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
@@ -3187,6 +3239,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _active_ingredient_event: 'internal DM-1 helper (20261209100000): appends one ingredient event inside the calling keyed writer; every API-role EXECUTE is revoked',
   _apply_parent_chemistry: 'internal DM-1 helper (20261209100000): the one chemistry row writer, called only by the keyed writers after their own replay check (and by the coming DM-4 EPA writer); every API-role EXECUTE is revoked',
   _edit_active_ingredient: 'internal DM-1 helper (20261209100000): called only by save_active_ingredient after its replay check, and by the preview inside a rolled-back subtransaction; every API-role EXECUTE is revoked',
+  _guard_rep_cancel_20270501: 'internal check (20270501090000): locks the named deliveries and their orders and refuses or returns; it writes no row; called only by the keyed cancel_delivery and batch_cancel_deliveries; every API-role EXECUTE is revoked',
   _lock_parent_chemistry: 'internal DM-1 helper (20261209100000): creates the per-parent version row ON CONFLICT DO NOTHING and locks it inside the calling keyed writer; every API-role EXECUTE is revoked',
   _resolve_active_ingredient: 'internal DM-1 helper (20261209100000): finds or creates one ingredient by CAS or name inside the calling keyed writer; every API-role EXECUTE is revoked',
   preview_active_ingredient_change:
@@ -3282,6 +3335,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   save_idempotency: 'idempotency infrastructure helper that stores the parent operation result',
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  _advance_jobs_on_crew_delete:
+    'BEFORE DELETE row trigger on ground_crews (#3540, 20270430110200) that only advances updated_at on open jobs still holding a dispatched row for the crew; the deleter owns the write; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot.',
+  _sync_job_location_dispatch_on_applicator_qualify:
+    'KI-28 row trigger on profiles, re-emitted by #3540 (20270430110200): adds missing dispatch rows for a newly active applicator and advances only those jobs; ON CONFLICT DO NOTHING is replay-safe; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _field_acres_advance_jobs:
     'AFTER UPDATE OF total_acres/override_acres/measured_acres trigger on fields (20270429140000 round 29) that only touches the open jobs on that field so their version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent',
   _job_applied_info_advances_job:

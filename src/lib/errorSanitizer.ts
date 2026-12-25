@@ -4,6 +4,8 @@
  * that could leak schema information.
  */
 
+import { productRefusalMessage } from './productRefusalMessage';
+
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
@@ -15,6 +17,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
   [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
+  [/^APPLICATION_RECORD_BEING_CORRECTED\b/, 'Nothing was saved. This spray record is being corrected. Finish the correction, then enter its lots'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_EDIT_DUPLICATE_RECEIPT\b/, 'Nothing was saved. Another receipt already has this check number and amount'],
@@ -98,7 +101,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^INVOICE_SAVE_NOT_DRAFT\b/, 'Nothing was saved. This invoice was posted or changed by someone else after you opened it. Reload it to see the current version'],
   // Delivery edit "Unassigned" (20270225170000, 20270226163000): the whole edit rolled back.
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
+  [/^DELIVERY_CHANGED\b/, 'Your latest changes were not saved. This delivery changed after you opened this form: someone else changed it, or an earlier save of yours went through. The page now shows the current delivery; check it before editing again'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],
+  [/^Cannot edit an? (completed|cancelled|voided) delivery$/, 'Nothing was saved. This delivery was completed, cancelled or voided after you opened this form. The page now shows it'],
   [/^Cannot edit delivery items once delivery is in progress/, 'Nothing was saved. This delivery has started, so its items cannot be edited. The page now shows it'],
   // A completion retried under a fresh key after an earlier attempt already completed the record.
   [/^Delivery must be in_progress to complete \(current status: completed\)/,
@@ -158,10 +163,14 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
+  [/^SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales\b/i,
+   'This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it'],
   [/^SALESMAN_SCOPE_DENIED\b/i,
    "Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work"],
   [/^INVOICE_SCOPE_DENIED\b/i,
    'You can only change or post invoices under your own name'],
+  [/^CREDIT_MEMO_SCOPE_DENIED\b/i,
+   'You can only apply credit memos under your own name. Ask an admin to apply this one'],
   [/^CUSTOMER_HAS_OPEN_INVOICES\b/i,
    'This customer has posted or overdue invoices. Resolve them before deactivating the customer'],
   // Purchase-order cost corrections (20261021140000, Mason 2026-10-20).
@@ -459,6 +468,14 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
   return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
 }
 
+// 20270501090000 (Mason, 2026-12-22): a sales rep changes deliveries on their own orders. A refused cancel names the deliveries.
+function otherRepsDeliveryMessage(message: string): string {
+  const named = /^DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: (.+)$/.exec(message)?.[1];
+  return named
+    ? `Nothing was cancelled. On another sales rep's order: ${named}. That rep or an admin can cancel it`
+    : "Nothing was saved. This delivery is on another sales rep's order. That rep or an admin can change it; you can still move its date from the Deliveries list";
+}
+
 export function sanitizeError(error: unknown): string {
   if (!error) return 'An unexpected error occurred';
 
@@ -475,12 +492,11 @@ export function sanitizeError(error: unknown): string {
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
     return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
-  if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
-    return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
-      || 'This product is turned off. Ask an admin to reactivate it.';
-  }
+  const productRefusal = productRefusalMessage(message);
+  if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
+  if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();
@@ -525,7 +541,7 @@ export function sanitizeError(error: unknown): string {
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
   // KI-193 (20270427160400): so does the first-send check.
-  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY):\s*(.+)$/s.exec(message)?.[2];
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();

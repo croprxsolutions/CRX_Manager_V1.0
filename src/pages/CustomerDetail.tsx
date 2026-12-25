@@ -62,17 +62,19 @@ import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
 import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
 import { hasPageAccess } from '../lib/pagePermissions';
+import { clearRepeatSource, isServerRefusal, pickRepeatSource } from '../lib/pendingRepeatSource';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import Modal, { ALERT_BUTTON } from '../components/ui/Modal';
 import { findLikelyDuplicateCustomers, type CustomerDuplicateMatch } from '../lib/customerDuplicates';
 import { downloadYearEndSummaryPdf, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 
 // P3 perf: lazy-load the heavy Mapbox map components so CustomerDetail (a
 // high-traffic page) doesn't pull the ~1.68 MB vendor-mapbox chunk on initial
@@ -213,7 +215,7 @@ export default function CustomerDetail() {
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
   const { runWithBelowCostApproval } = useBelowCostApproval();
-  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '');
+  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '', '', true);
   // Scoped by the ROUTE ID because F1 makes this key OUTLIVE an ambiguous reply, and
   // this page does not remount when only `:id` changes (no `<x>/:id` route in
   // src/App.tsx carries a `key` prop). Unscoped, customer B would inherit customer A's
@@ -265,6 +267,7 @@ export default function CustomerDetail() {
   const [timelineLoading, setTimelineLoading] = useState(false);
 
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [showCancelledQuotes, setShowCancelledQuotes] = useState(false);
   const [orders, setOrders] = useState<(Order & { fulfillment_pct: number })[]>([]);
   const [deliveries, setDeliveries] = useState<(Delivery & { driver_name: string })[]>([]);
   const [fields, setFields] = useState<(Field & { customer_name: string })[]>([]);
@@ -618,6 +621,7 @@ export default function CustomerDetail() {
     latestSectionLoad.current = {};
     setLoadingSections(new Set());
     setQuotes([]);
+    setShowCancelledQuotes(false);
     setOrders([]);
     setDeliveries([]);
     setFields([]);
@@ -727,9 +731,9 @@ export default function CustomerDetail() {
     } else if (selectedTab === 'quotes') {
       const { data } = await supabase
         .from('quotes')
-        .select(QUOTE_COLUMNS)
+        .select(`${QUOTE_COLUMNS}, quote_sections(confidence)`)
         .eq('customer_id', id!)
-        // "Repeat last quote" copies quotes[0]: a deleted quote must never be it.
+        // Deleted quotes never appear in history or Repeat last quote.
         .is('deleted_at', null)
         .order('created_at', { ascending: false });
       // Cost is admin-only (Mason, 2026-10-15).
@@ -1040,24 +1044,53 @@ export default function CustomerDetail() {
     openSection(section);
   };
 
-  // "Repeat last quote": copies the newest quote into a new draft through duplicate_quote.
-  const repeatLastQuote = async () => {
-    const lastQuote = quotes[0];
-    if (!lastQuote) return;
+  // Keep the original source. Never silently substitute an older quote for a hidden one.
+  const lastQuote = quotes[0];
+  // A rep with Quotes turned off cannot start a quote here either: Repeat made the draft before the redirect (#4242).
+  const canQuote = !!profile && hasPageAccess(profile.role, profile.denied_pages ?? [], 'quotes');
+  const repeatVisible = canQuote && lastQuote && (lastQuote.status !== 'cancelled'
+    || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
+  // An unconfirmed earlier Repeat whose newest quote has changed since: the rep picks Open or Copy (Mason, 2026-12-21).
+  const [repeatChoiceOpen, setRepeatChoiceOpen] = useState(false);
+  const repeatLastQuote = async (copyNewest = false) => {
+    if (!repeatVisible) return;
+    const repId = profile?.id ?? '';
+    const customerKey = customer.id ?? '';
+    const pick = pickRepeatSource(repId, customerKey, lastQuote.id, copyNewest, duplicateQuoteIdem.hasKeyFor);
+    if (pick.ask) { setRepeatChoiceOpen(true); return; }
+    const { sourceId, fresh } = pick;
+    // The copy can finish after the rep has opened another customer or page; then it must not pull them back.
+    // The address changes at once, even while a lazy page still shows this one, so check it too.
+    const visitAtClick = visitRef.current;
+    const addressAtClick = window.location.href;
+    const stillHere = () => visitRef.current === visitAtClick && window.location.href === addressAtClick;
+    const farmAtClick = customer.farm_name;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
-      const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
+      const idemKey = duplicateQuoteIdem.getKeyFor(sourceId);
       const { data, error } = await runWithBelowCostApproval((reason) => supabaseUntyped.rpc('duplicate_quote', withBelowCostReason('duplicate_quote', {
-        p_source_quote_id: lastQuote.id,
+        p_source_quote_id: sourceId,
         p_performed_by: profile?.id as string,
         p_idempotency_key: idemKey,
-      }, reason)));
-      if (error) { toast('error', 'Failed to duplicate quote'); return; }
+      }, reason)), { isCurrent: stillHere }); // a late below-cost refusal never prompts on the next screen (#4211)
+      // After an unconfirmed earlier try the marker is kept on a refusal or a cancelled prompt: the server
+      // checks below cost before its replay receipt, so either can follow a copy that saved.
+      if (error) {
+        if (fresh && isServerRefusal(error)) clearRepeatSource(repId, customerKey);
+        toast('error', 'Failed to duplicate quote');
+        return;
+      }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
-      duplicateQuoteIdem.resetKeyFor(lastQuote.id);
+      clearRepeatSource(repId, customerKey);
+      duplicateQuoteIdem.resetKeyFor(sourceId);
+      if (!stillHere()) {
+        toast('info', `The repeated quote for ${farmAtClick || 'the previous customer'} was saved as a draft. Open it from Quotes.`);
+        return;
+      }
       navigate(`/quotes/${result.quote_id}`);
     } catch (error: unknown) {
       if (!isBelowCostApprovalHandledError(error)) toast('error', 'Failed to duplicate quote');
+      else if (fresh) clearRepeatSource(repId, customerKey);
     }
   };
 
@@ -1575,6 +1608,30 @@ export default function CustomerDetail() {
         variant="info"
         loading={reactivating}
       />
+      <Modal
+        open={repeatChoiceOpen && !!repeatVisible}
+        onClose={() => setRepeatChoiceOpen(false)}
+        title="Your last Repeat didn't confirm"
+        size="alert"
+        footer={repeatVisible ? (
+          <>
+            <Button variant="secondary" className={ALERT_BUTTON} onClick={() => {
+              setRepeatChoiceOpen(false);
+              // The record stays: leaving can still be cancelled (unsaved edits), and a retry must ask again.
+              navigate(`/quotes/${lastQuote.id}`);
+            }}>
+              Open {lastQuote.quote_number}
+            </Button>
+            <Button className={ALERT_BUTTON} onClick={() => { setRepeatChoiceOpen(false); void repeatLastQuote(true); }}>
+              Copy {lastQuote.quote_number}
+            </Button>
+          </>
+        ) : null}
+      >
+        {repeatVisible
+          ? `The last Repeat for this customer got no reply, so it may already have made a draft. ${lastQuote.quote_number} is now the newest quote. Open it to check, or make a copy of it.`
+          : null}
+      </Modal>
       <RecordVersionConflictDialog
         open={staleSaveOpen}
         entityLabel="customer"
@@ -1600,9 +1657,11 @@ export default function CustomerDetail() {
         {!isNew && (
           <CustomerHeaderActions
             canSell={profile?.role === 'admin' || profile?.role === 'sales_rep'}
+            canQuote={canQuote}
             canReactivate={(isAdmin || profile?.role === 'sales_rep') && customer.is_active === false}
             reactivateDisabled={saving}
-            hasLastQuote={quotes.length > 0}
+            repeatLabel={repeatVisible ? (lastQuote.status === 'cancelled'
+              ? `Repeat cancelled quote ${lastQuote.quote_number}` : 'Repeat last quote') : null}
             onReactivate={() => setReactivateOpenFor(id ? { id, rowVersion: customerRowVersionRef.current } : null)}
             customerId={id ?? ''}
             onRepeatLastQuote={() => void repeatLastQuote()}
@@ -1636,12 +1695,27 @@ export default function CustomerDetail() {
 
       {!isNew && <FoldBand section={FOLD_BY_ID.quotes} open={openSections.has('quotes')} onToggle={() => toggleSection('quotes')} />}
       {openSections.has('quotes') && !isNew && (() => {
-        const filteredQuotes = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const matching = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const cancelled = matching.filter((q) => q.status === 'cancelled').length;
+        const filteredQuotes = showCancelledQuotes ? matching : matching.filter((q) => q.status !== 'cancelled');
+        const statusBadge = (q: Quote) => {
+          const status = quoteDisplayStatus(q.status, q.quote_sections);
+          return (
+            <Badge variant={quoteBadgeVariant(status)}>
+              {status === 'closed_by_application' ? 'Fulfilled (Applied)' : status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(status)}
+            </Badge>
+          );
+        };
         return (
         <Card padding={false}>
           <div className="p-5">
             {/* The fold band above names this section; New quote and Repeat last quote sit in the page header. */}
             <div className="flex flex-wrap justify-end gap-2 items-center">
+              {cancelled > 0 && (
+                <Button variant="secondary" onClick={() => setShowCancelledQuotes(!showCancelledQuotes)}>
+                  {showCancelledQuotes ? 'Hide' : 'Show'} cancelled ({cancelled})
+                </Button>
+              )}
               <button
                 onClick={() => setQuotePlannedFilter(!quotePlannedFilter)}
                 className={`px-3 py-1.5 text-xs rounded-lg transition-colors ${quotePlannedFilter ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'border border-gray-200 text-secondary hover:bg-gray-50'}`}
@@ -1658,7 +1732,7 @@ export default function CustomerDetail() {
             </div>
           ) : filteredQuotes.length === 0 ? (
             <div className="px-5 pb-5">
-              <p className="text-sm text-secondary">{quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
+              <p className="text-sm text-secondary">{cancelled ? 'Cancelled quotes are hidden.' : quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1683,9 +1757,7 @@ export default function CustomerDetail() {
                       <td className="px-5 py-3 font-medium text-nav-dark">{q.quote_number}</td>
                       <td data-label="Status" className="px-4 py-3">
                         <>
-                          <Badge variant={statusToBadgeVariant[q.status] || 'default'}>
-                            {q.status === 'closed_by_application' ? 'Fulfilled (Applied)' : q.status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(q.status)}
-                          </Badge>
+                          {statusBadge(q)}
                           {q.is_planned && (
                             <span className="ml-1 px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-800 rounded">
                               Planned
@@ -1695,7 +1767,7 @@ export default function CustomerDetail() {
                       </td>
                       <td data-label="Tier" className="px-4 py-3">T{q.tier}</td>
                       <td data-label="Total" className="px-4 py-3 font-mono">{fmt(q.total_price)}</td>
-                      {isAdmin && <td data-label="Margin" className="px-4 py-3 font-mono text-emerald-600">{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
+                      {isAdmin && <td data-label="Margin" className={`px-4 py-3 font-mono ${(q.total_margin_pct ?? 0) < 0 ? 'text-red-700' : 'text-emerald-600'}`}>{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
                       <td data-label="Created" className="px-4 py-3 text-secondary">
                         {new Date(q.created_at).toLocaleDateString()}
                       </td>

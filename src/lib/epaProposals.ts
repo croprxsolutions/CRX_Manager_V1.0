@@ -42,6 +42,30 @@ export async function startEpaLookup(parentId: string, epaRegistration: string, 
   return assertRpcResult<StartedEpaLookup>(data, 'start_epa_lookup');
 }
 
+export type NewRegistrationRup = 'yes' | 'no' | 'unknown';
+
+export interface AddedEpaRegistration {
+  epa_registration: string;
+  registration_version: number;
+  event_type: 'created';
+  /** Posted invoice lines sold under this number that have no restricted-use record yet (only when answered Yes). */
+  posted_sales_to_record: unknown[];
+}
+
+/** Adds one missing EPA registration (admin only). Sends no expected version, so the database refuses if it already exists. */
+export async function addEpaRegistration(
+  epaRegistration: string, rup: NewRegistrationRup, labelUrl: string | null, reason: string, idempotencyKey: string,
+): Promise<AddedEpaRegistration> {
+  const changes: Record<string, string> = { rup_status: rup };
+  if (labelUrl) changes.label_url = labelUrl;
+  const { data, error } = await supabaseUntyped.rpc('set_epa_registration', {
+    p_epa_registration: epaRegistration, p_expected_version: null, p_changes: changes, p_reason: reason,
+    p_label_draft_id: null, p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  return assertRpcResult<AddedEpaRegistration>(data, 'set_epa_registration');
+}
+
 export async function commitEpaProposal(
   proposalId: string, expectedVersion: number, decisions: EpaDecision[], idempotencyKey: string,
 ): Promise<EpaCommitResult> {

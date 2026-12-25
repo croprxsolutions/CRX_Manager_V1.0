@@ -145,6 +145,57 @@ test('field review compares three passes, holds unknown mix and preserves End un
   }
 });
 
+test('field review removes the one look-alike past the tank-history limit (#3858)', async ({ page }) => {
+  test.setTimeout(240_000);
+  const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}' AND role = 'admin';`);
+  const original = localSql("SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';");
+  const tag = randomUUID().slice(0, 6);
+  try {
+    const batch = makeBatchJob(actor, tag);
+    // 100 more tanks behind tank 0: tank 1 then has 101 earlier tanks (past the limit) and tank 0 has 100 (at it).
+    const chain = [batch.tank0, ...Array.from({ length: 100 }, () => randomUUID())];
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      ${chain.slice(1).map((id) => `INSERT INTO public.field_loads SELECT (jsonb_populate_record(l, jsonb_build_object('id','${id}','current_revision_id',r.id))).*
+        FROM public.field_loads l, (SELECT gen_random_uuid() AS id) r WHERE l.id='${batch.tank0}';
+      INSERT INTO public.field_load_revisions SELECT (jsonb_populate_record(v, jsonb_build_object('id',l.current_revision_id,'load_id',l.id))).*
+        FROM public.field_load_revisions v JOIN public.field_loads t ON t.current_revision_id=v.id, public.field_loads l WHERE t.id='${batch.tank0}' AND l.id='${id}';`).join('\n')}
+      ${chain.slice(0, -1).map((id, i) => `UPDATE public.field_loads SET carried_in_from_load_id='${chain[i + 1]}', carried_in_gallons=10 WHERE id='${id}';`).join('\n')}
+      UPDATE public.job_applied_record_segments s SET load_id=l.id, sprayed_revision_id=l.current_revision_id
+        FROM public.field_loads l, public.job_applied_record_fields f, public.job_applied_records r
+        WHERE l.id='${batch.tank0}' AND f.id=s.record_field_id AND r.id=f.application_record_id AND r.job_id='${batch.job}' AND r.notes='Typed from the paper sheet';
+      COMMIT;`);
+    const tooLong = () => localSql(`SELECT public._field_work_history_too_long('${batch.job}'::uuid);`);
+    expect(tooLong()).toBe('t');
+
+    await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);
+    await page.goto(`/jobs/${batch.job}`);
+    const panel = page.getByRole('region', { name: 'Field work review' });
+    const over = panel.getByRole('listitem').filter({ hasText: `Crew: Ann Crew ${tag}` });
+    const good = panel.getByRole('listitem').filter({ hasText: 'Typed from the paper sheet' });
+    await expect(over.getByText(/^This pass cannot be filed/)).toBeVisible();
+    await expect(panel.getByText(/A sprayed tank has more than 100 carried-in tanks/)).toBeVisible();
+    await expect(panel.getByRole('button', { name: /^(Keep|Remove) pass Followup Field/ })).toHaveCount(1);
+    await expect(good.getByText(/cannot be filed.*is the repeat, remove it/)).toBeVisible();
+    await panel.screenshot({ path: test.info().outputPath('overlong-before.png') });
+
+    await over.getByRole('button', { name: /^Remove pass/ }).click();
+    await page.locator('#reason-modal-textarea').fill('Logged twice');
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove pass' }).click();
+    await expect(over.getByRole('button', { name: /^Restore pass/ })).toBeVisible();
+    await page.reload();
+    await expect(over.getByText('Removed: Logged twice')).toBeVisible();
+    await expect(panel.getByText('Possible duplicate')).toHaveCount(0);
+    await expect(panel.getByText(/A sprayed tank has more than 100 carried-in tanks/)).toHaveCount(0);
+    await expect(panel.getByText(/A pass may duplicate another/)).toHaveCount(0);
+    expect(tooLong()).toBe('f');
+    expect(Number(localSql(`SELECT applied_acres FROM public.jobs WHERE id='${batch.job}';`))).toBe(20);
+    await panel.screenshot({ path: test.info().outputPath('overlong-after.png') });
+  } finally {
+    setRole(actor, 'admin');
+    localSql(`UPDATE public.app_settings SET setting_value='${original.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
+  }
+});
+
 async function checkLogbookDate(page: Page, job: string) {
   // Use the date save_field_work_pass stored for the after-midnight UTC start, even if the database day differs.
   const saved = localSql(`SELECT DISTINCT spray_date FROM public.job_applied_records WHERE job_id='${job}';`);

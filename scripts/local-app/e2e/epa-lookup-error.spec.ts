@@ -40,7 +40,7 @@ test('Product Chemistry keeps lookup refusals beside the affected EPA number', a
     expect(await refused.json()).toMatchObject({ message: expect.stringContaining('EPA_REGISTRATION_MISSING') });
     await expect(run).toBeEnabled();
     await page.screenshot({ path: test.info().outputPath('epa-lookup-refusal.png') });
-    await expect(row.getByRole('alert')).toHaveText('This EPA registration has not been added. Add it on the registration screen, then try again.');
+    await expect(row.getByRole('alert')).toHaveText('This EPA registration has not been added. Use Add registration, then try the lookup again.');
     await expect(panel.getByText('EPA_REGISTRATION_MISSING', { exact: false })).toHaveCount(0);
     expect(localSql(`SELECT count(*) FROM public.epa_lookups WHERE parent_id = '${parent}';`)).toBe('0');
 

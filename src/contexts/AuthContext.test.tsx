@@ -7,7 +7,7 @@
 
 import { AuthRetryableFetchError, type Session } from '@supabase/supabase-js';
 import { IDBFactory } from 'fake-indexeddb';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, renderHook, act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -72,6 +72,8 @@ vi.mock('../lib/db', () => ({
 import type { MarkerPlacement } from '../lib/fieldMarkerData';
 import { readPendingMarker, reservePendingMarker, syncPendingMarkerSession } from '../lib/fieldMarkerPending';
 import { AuthProvider, useAuth } from './AuthContext';
+const { mockCapture } = vi.hoisted(() => ({ mockCapture: vi.fn() }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockCapture } }));
 import ProtectedRoute from '../components/auth/ProtectedRoute';
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -676,6 +678,10 @@ describe('AuthContext', () => {
       await act(async () => {});
       await act(async () => {});
       await act(async () => {});
+      // Held by a screen that has since closed: it must still see the sign-out.
+      const { isSignedInAs } = result.current;
+      expect(isSignedInAs(session.user.id)).toBe(true);
+      expect(isSignedInAs('someone-else')).toBe(false);
 
       await act(async () => {
         await result.current.signOut();
@@ -684,6 +690,7 @@ describe('AuthContext', () => {
       // State should be cleared even though signOut threw
       expect(result.current.session).toBeNull();
       expect(result.current.profile).toBeNull();
+      expect(isSignedInAs(session.user.id)).toBe(false);
     });
 
     it('keeps a pending marker across an offline startup and the same session refreshing', async () => {
@@ -867,6 +874,152 @@ describe('AuthContext', () => {
 
       consoleSpy.mockRestore();
       vi.useRealTimers();
+    });
+
+    it('reports a failed sign-in read or Try again once, and a failed focus-time re-check not at all', async () => {
+      const capture = mockCapture;
+      const session = makeSession();
+      mockGetSession.mockResolvedValue({ data: { session }, error: null });
+      const failing = vi.fn().mockResolvedValue({ data: null, error: { message: 'signal timed out' } });
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: failing }) }) }) });
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      vi.useRealTimers();
+      expect(failing).toHaveBeenCalledTimes(3);
+      expect(capture).toHaveBeenCalledTimes(1);
+
+      capture.mockClear();
+      mockProfileQuery({ data: makeProfile(), error: null });
+      await act(async () => { await result.current.reloadProfile(); });
+      expect(result.current.profile).not.toBeNull();
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: failing }) }) }) });
+      failing.mockClear();
+      // Same user, tab regains focus: Supabase re-emits SIGNED_IN and the profile is re-checked once.
+      await act(async () => { triggerAuthChange('SIGNED_IN', session); });
+      await waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(capture).not.toHaveBeenCalled();
+      expect(result.current.profile).not.toBeNull();
+
+      // The user's own Try again still reports a failure, once.
+      vi.useFakeTimers();
+      await act(async () => { const done = result.current.reloadProfile(); await vi.advanceTimersByTimeAsync(4000); await done; });
+      vi.useRealTimers();
+      expect(capture).toHaveBeenCalledTimes(1);
+      capture.mockClear();
+    });
+  });
+
+  // ── Timed profile re-check ───────────────────────────────────────────
+
+  describe('timed profile re-check', () => {
+    const RECHECK_MS = 3 * 60 * 1000;
+    const countingQuery = (result: { data: unknown; error: unknown }) => {
+      const query = vi.fn().mockResolvedValue(result);
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: query }) }) }) });
+      return query;
+    };
+    const tick = async (ms = RECHECK_MS) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    async function startSignedIn() {
+      const session = makeSession();
+      mockGetSession.mockResolvedValue({ data: { session }, error: null });
+      mockProfileQuery({ data: makeProfile(), error: null });
+      vi.useFakeTimers();
+      const hook = renderHook(() => useAuth(), { wrapper });
+      await tick(10);
+      expect(hook.result.current.profile).not.toBeNull();
+      return hook;
+    }
+
+    it('closes a page the admin turned off without any click, and never shows the loader', async () => {
+      const { result } = await startSignedIn();
+      expect(result.current.deniedPages).toEqual([]);
+      const query = countingQuery({ data: makeProfile({ denied_pages: ['rebates'] }), error: null });
+      await tick(RECHECK_MS - 1000);
+      expect(query).not.toHaveBeenCalled();
+      await tick(1000);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(result.current.deniedPages).toEqual(['rebates']);
+      expect(result.current.loading).toBe(false);
+    });
+
+    it('keeps the same profile object and an unsaved form through several unchanged re-checks', async () => {
+      mockGetSession.mockResolvedValue({ data: { session: makeSession() }, error: null });
+      mockProfileQuery({ data: makeProfile(), error: null });
+      vi.useFakeTimers();
+      let renders = 0;
+      function Counted() { renders++; return <StatefulForm />; }
+      render(
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/orders/new']}>
+            <ProtectedRoute allowedRoles={['admin', 'sales_rep']}><Counted /></ProtectedRoute>
+          </MemoryRouter>
+        </AuthProvider>,
+      );
+      await tick(10);
+      fireEvent.change(screen.getByLabelText('Unsaved form field'), { target: { value: 'Half-filled entry' } });
+      const rendersBefore = renders;
+      const query = countingQuery({ data: makeProfile(), error: null });
+      await tick(RECHECK_MS * 4);
+      expect(query).toHaveBeenCalledTimes(4);
+      expect(screen.getByLabelText('Unsaved form field')).toHaveValue('Half-filled entry');
+      expect(renders).toBe(rendersBefore);
+    });
+
+    it('keeps the profile and reports nothing when a re-check fails', async () => {
+      const { result } = await startSignedIn();
+      const original = result.current.profile;
+      mockCapture.mockClear();
+      const query = countingQuery({ data: null, error: { message: 'weak signal' } });
+      await tick(RECHECK_MS * 2);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(result.current.profile).toBe(original);
+      expect(mockCapture).not.toHaveBeenCalled();
+    });
+
+    it('skips hidden tabs and offline phones', async () => {
+      await startSignedIn();
+      const query = countingQuery({ data: makeProfile(), error: null });
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await tick(RECHECK_MS * 2);
+      expect(query).not.toHaveBeenCalled();
+      visibility.mockReturnValue('visible');
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      await tick(RECHECK_MS);
+      expect(query).not.toHaveBeenCalled();
+      online.mockReturnValue(true);
+      await tick(RECHECK_MS);
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start a second read while one is still running', async () => {
+      await startSignedIn();
+      const query = vi.fn().mockReturnValue(new Promise(() => {}));
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: query }) }) }) });
+      await tick(RECHECK_MS * 3);
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops after sign-out and after unmount', async () => {
+      const { result, unmount } = await startSignedIn();
+      const query = countingQuery({ data: makeProfile(), error: null });
+      await act(async () => { await result.current.signOut(); });
+      await tick(RECHECK_MS * 2);
+      expect(query).not.toHaveBeenCalled();
+
+      const second = await startSignedIn();
+      const query2 = countingQuery({ data: makeProfile(), error: null });
+      second.unmount();
+      unmount();
+      await tick(RECHECK_MS * 2);
+      expect(query2).not.toHaveBeenCalled();
     });
   });
 

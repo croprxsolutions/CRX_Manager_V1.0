@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import SearchableSelect from './SearchableSelect';
+import Modal from './Modal';
 
 const options = [
   { value: 'north', label: 'North Farm', sublabel: '1001' },
@@ -11,6 +12,25 @@ const options = [
 describe('SearchableSelect', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('reveals the keyboard highlight before committing it', () => {
+    const choose = vi.fn();
+    render(<SearchableSelect options={options} value="" onChange={choose} />);
+    const input = screen.getByRole('combobox');
+    fireEvent.focus(input);
+    const [, south] = screen.getAllByRole('option');
+    const list = screen.getByRole('listbox');
+    Object.defineProperty(list, 'clientHeight', { value: 40 });
+    Object.defineProperty(south, 'offsetTop', { value: 40 });
+    Object.defineProperty(south, 'offsetHeight', { value: 40 });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(list.scrollTop).toBe(40);
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(list.scrollTop).toBe(0);
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(choose).toHaveBeenCalledWith('north');
   });
 
   it('filters options by label and sublabel', () => {
@@ -94,5 +114,33 @@ describe('SearchableSelect', () => {
 
     expect(input).toHaveValue('North Farm');
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['South', ''])('Escape puts the chosen name back after typing "%s", and leaving the box keeps the choice', (typed) => {
+    const onChange = vi.fn();
+    render(<SearchableSelect options={options} value="north" onChange={onChange} label="Customer" />);
+    const input = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('North Farm');
+    fireEvent.blur(input);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('inside a dialog, the first Escape closes the list and the second closes the dialog', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open onClose={onClose} title="Pick">
+        <SearchableSelect options={options} value="" onChange={vi.fn()} label="Customer" />
+      </Modal>,
+    );
+    const input = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.click(input);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

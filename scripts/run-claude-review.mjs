@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 
@@ -194,16 +193,6 @@ function writeClaudePushProof({ root = ROOT, headSha, baseSha, verdict }) {
   return proofPath;
 }
 
-// A clean Opus 5.5 review leaves a head receipt so Codex's push guard can warn when one is missing.
-function recordOpusReceipt(headSha, model) {
-  if (!String(model || "").startsWith("claude-opus-5-5")) return;
-  try {
-    const commonDir = path.resolve(ROOT, runGit(["rev-parse", "--git-common-dir"], ""));
-    recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "opus", head: headSha, verdict: "clean" });
-  } catch (error) {
-    process.stderr.write(`WARNING: review receipt not saved (${error.message}).\n`);
-  }
-}
 
 function clearClaudePushProof(root = ROOT) {
   const proofPath = claudePushProofPath(root);
@@ -568,6 +557,12 @@ export function buildClaudeCommandArgs({
     outputFormat,
     "--permission-mode",
     permissionMode,
+    // --allowedTools only pre-approves tools; it removes none. --tools is what limits the
+    // built-in set, and --strict-mcp-config drops every configured connector. Without both, a
+    // reviewer could start a subagent on another model, which one did on 2026-12-22 (#4498).
+    "--tools",
+    "Read,Grep,Glob",
+    "--strict-mcp-config",
     "--allowedTools",
     "Read,Grep,Glob",
     "--no-session-persistence",
@@ -703,11 +698,14 @@ function getClaudeCliVersion(claudeBin) {
   return (version.stdout || version.stderr || "unavailable").trim() || "unavailable";
 }
 
-// VERIFIED only means the reviewer ran; base-staging also needs a clean verdict.
+// VERIFIED only means the reviewer ran; base-staging also needs a clean verdict from the
+// requested model alone. Any other model in the list means it did part of the work.
 export function baseStagingReviewDecision({ executionState, status, stdout, resolvedModels = [], requestedModel } = {}) {
-  const requested = Boolean(requestedModel) && resolvedModels.some((model) => model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
-  const clean = executionState === "VERIFIED" && requested && claudeReviewProofVerdict({ status, stdout }) === "clean";
-  return { clean, label: clean ? "CLEAN" : "NOT CLEAN" };
+  const [model = ""] = resolvedModels;
+  const requestedOnly = Boolean(requestedModel) && resolvedModels.length === 1
+    && (model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
+  const clean = executionState === "VERIFIED" && requestedOnly && claudeReviewProofVerdict({ status, stdout }) === "clean";
+  return { clean, label: clean ? "CLEAN" : "NOT CLEAN", requestedOnly };
 }
 
 export function runClaudeReview(options) {
@@ -868,7 +866,6 @@ export function runClaudeReview(options) {
     if (!withholdReason) {
       const proofPath = writeClaudePushProof({ headSha, baseSha, verdict: proofVerdict });
       process.stdout.write(`Claude push proof written to ${proofPath}\n`);
-      if (proofVerdict === "clean") recordOpusReceipt(headSha, options.model);
     } else {
       clearClaudePushProof();
       process.stdout.write(`Claude push proof withheld: ${withholdReason}.\n`);
@@ -897,7 +894,9 @@ export function runClaudeReview(options) {
   if (options.scope === "base-staging") {
     const decision = baseStagingReviewDecision({ executionState, status: result.status, stdout: parsed.result, resolvedModels: parsed.resolvedModels, requestedModel: options.model });
     process.stdout.write(`Base-staging review decision: ${decision.label}\n`);
-    if (decision.clean) recordOpusReceipt(gitContext.headSha, options.model);
+    if (!decision.requestedOnly) {
+      process.stdout.write(`This run does not count: it lists ${parsed.resolvedModels.join(", ") || "no model"}, not ${options.model} alone. Run a fresh review.\n`);
+    }
     return { status: decision.clean ? 0 : 1, output, archiveOutput, prompt, executionState };
   }
   return { status: 0, output, archiveOutput, prompt, executionState };

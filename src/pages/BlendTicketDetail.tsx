@@ -1,7 +1,7 @@
 import { toSentryError } from '../lib/sentryError';
 import { useState, useEffect, useLayoutEffect, useRef , useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, RefreshCw, MapPin, FileText, Undo2 } from 'lucide-react';
+import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, MapPin, FileText, Undo2 } from 'lucide-react';
 import { sanitizeError, supabase, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { blendQuotePriceSaveErrorMessage, blendTicketInvoiceRefusalMessage, blendTicketMissingPriceMessage, getBlendQuotePriceChoices, type BlendQuotePriceChoice } from '../lib/blendTicketPricing';
@@ -34,6 +34,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 import type { BlendTicket, BlendTicketProduct, BlendTicketImage, Product, Field, UnitConversion } from '../types';
 import JobSearchPicker from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
+import { canChangeBlendTicket } from '../lib/myRecords';
 import { batchAppRecordLoadWarning } from '../lib/jobSourcedFrom';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import UnitSelect from '../components/blendtickets/UnitSelect';
@@ -49,6 +50,25 @@ const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 
 const readActiveApplicationServices = () => supabase.from('application_services')
   .select('id, name, vehicle_id').eq('is_active', true).order('sort_order');
+
+type DuplicateWarning = { message: string; dupeId: string; dupeNumber: string };
+
+/** Another ticket with the same number and date, if there is one. Informational only. */
+async function findDuplicateTicket(ticket: Pick<BlendTicket, 'id' | 'ticket_number' | 'ticket_date'>): Promise<DuplicateWarning | null> {
+  if (!ticket.ticket_number || !ticket.ticket_date) return null;
+  const { data, error } = await supabase.rpc('check_duplicate_blend_ticket', {
+    p_ticket_number: ticket.ticket_number,
+    p_ticket_date: ticket.ticket_date,
+  });
+  if (error) throw error;
+  assertRpcResult(data, 'check_duplicate_blend_ticket');
+  const dupe = (data || []).find((d: { id: string }) => d.id !== ticket.id) as { id: string; ticket_number: string } | undefined;
+  return dupe ? {
+    message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
+    dupeId: dupe.id,
+    dupeNumber: dupe.ticket_number,
+  } : null;
+}
 
 type UndoFilingResult = {
   status?: string; inventory_transactions_reversed?: number; kept_on_job_lines?: number; over_taken_lines?: number;
@@ -163,11 +183,13 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   // Confirm modal states
   const [approveConfirmOpen, setApproveConfirmOpen] = useState(false);
   const [rejectConfirmOpen, setRejectConfirmOpen] = useState(false);
+  // One approve or reject at a time: a repeat would replay the same result and log it twice.
+  const reviewInFlightRef = useRef(false);
+  const [reviewing, setReviewing] = useState(false);
+  const setReviewInFlight = (busy: boolean) => { reviewInFlightRef.current = busy; setReviewing(busy); };
   const [removeProductConfirmOpen, setRemoveProductConfirmOpen] = useState(false);
   const [removeProductIndex, setRemoveProductIndex] = useState<number | null>(null);
-  const [reprocessConfirmOpen, setReprocessConfirmOpen] = useState(false);
-  const [reprocessing, setReprocessing] = useState(false);
-  const [duplicateWarning, setDuplicateWarning] = useState<{ message: string; dupeId: string; dupeNumber: string } | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<DuplicateWarning | null>(null);
   const [createInvoiceConfirmOpen, setCreateInvoiceConfirmOpen] = useState(false);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const invoiceIdem = useIdempotencyKey('create_invoice_from_blend_ticket', profile?.id || '');
@@ -176,6 +198,23 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const [quotePriceChoices, setQuotePriceChoices] = useState<BlendQuotePriceChoice[] | null>(null);
   const [savingQuotePrices, setSavingQuotePrices] = useState(false);
   const quotePriceIdem = useIdempotencyKey('set_blend_ticket_product_quote_price', profile?.id || '');
+  // Each of these ends by reloading or leaving the ticket, so an edit made meanwhile would be lost.
+  const actionInFlight = saving || savingFields || creatingInvoice || savingQuotePrices || reviewing;
+  // The price picker counts too: saving its pick reloads the ticket.
+  const editorLocked = actionInFlight || refreshing || ticketLoadFailed || quotePriceChoices !== null;
+  // Leaving stays possible while a review or invoice waits on the server; its late reply is handled.
+  const leaveLocked = saving || savingFields || refreshing || ticketLoadFailed;
+  // The lock disables the button that opened the confirmation, so the dialog cannot hand focus back to it.
+  // Give it back once the ticket unlocks, unless the person has moved on.
+  const approveButtonRef = useRef<HTMLButtonElement>(null);
+  const rejectButtonRef = useRef<HTMLButtonElement>(null);
+  const invoiceButtonRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (editorLocked) return;
+    if (document.activeElement === document.body) returnFocusRef.current?.focus();
+    returnFocusRef.current = null;
+  }, [editorLocked]);
 
   const [formData, setFormData] = useState({
     customer_id: '',
@@ -203,6 +242,13 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     products: null,
   });
 
+  // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
+  const ticketOwner = ticket?.salesman_id ? ticket.salesman : ticket?.uploader;
+  // A switched-off owner, or one known to hold another role now, cannot change it any more either.
+  const whoCanChange = ticketOwner?.is_active === false || (ticketOwner?.role && ticketOwner.role !== 'sales_rep') ? 'an admin' : 'they or an admin';
+  const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
+    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
+    : null;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
     || ticket.payment_status !== 'unbilled'
@@ -219,7 +265,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     || hasActiveInvoice
     || hasApplicationRecord
   ));
-  const fieldControlsDisabled = fieldsLocked || saveHydrationRequired || fieldsLoadFailed;
+  const fieldControlsDisabled = Boolean(viewOnlyReason) || fieldsLocked || saveHydrationRequired || fieldsLoadFailed;
   // The saved customer's row did not come back with the ticket (deleted or hidden),
   // so its name is unknown. Nothing is saved or billed against it until a customer is chosen.
   const customerRowMissing = Boolean(
@@ -242,12 +288,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
             : products.length === 0
               ? 'Add at least one product before creating an invoice.'
               : null;
-
-  const canReprocessOcr = ticket?.source === 'ocr'
-    && ticket.review_status === 'unreviewed'
-    && ticket.order_link_status === 'unlinked'
-    && ticket.payment_status === 'unbilled'
-    && !hasUnsavedChanges;
 
   const applyAppServices = useCallback((result: Awaited<ReturnType<typeof readActiveApplicationServices>>) => {
     if (result.error) {
@@ -350,14 +390,16 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       // profile_public_view (safe columns only). UI uses .full_name.
       const tdata = ticketResult.data as { uploaded_by?: string | null; reviewed_by?: string | null; salesman_id?: string | null };
       const profIds = [tdata?.uploaded_by, tdata?.reviewed_by, tdata?.salesman_id].filter(Boolean) as string[];
-      const profMap: Record<string, { id: string; full_name: string }> = {};
+      const profMap: Record<string, { id: string; full_name: string; role: string | null; is_active: boolean | null }> = {};
       if (profIds.length > 0) {
-        const { data: profRows } = await supabase
+        const { data: profRows, error: profError } = await supabase
           .from('profile_public_view')
-          .select('id, full_name')
+          .select('id, full_name, role, is_active')
           .in('id', profIds);
         ensureCurrent();
-        ((profRows || []) as { id: string; full_name: string }[]).forEach((p: { id: string; full_name: string }) => {
+        // The names and the view-only note go missing; the database still decides who may change the ticket.
+        if (profError) Sentry.captureException(profError, { tags: { source: 'fetch', action: 'load_blend_ticket_people' } });
+        ((profRows || []) as { id: string; full_name: string; role: string | null; is_active: boolean | null }[]).forEach((p) => {
           profMap[p.id] = p;
         });
       }
@@ -475,30 +517,14 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         setLoading(false);
         setRefreshing(false);
       });
-      // Duplicate detection is informational and can fail independently of the editor load.
+      // Duplicate detection is informational: nothing waits for it, and it can fail on its own.
       setDuplicateWarning(null);
-      if (ticketResult.data.ticket_number && ticketResult.data.ticket_date) {
-        try {
-          const { data: dupeData, error: dupeError } = await supabase.rpc('check_duplicate_blend_ticket', {
-            p_ticket_number: ticketResult.data.ticket_number,
-            p_ticket_date: ticketResult.data.ticket_date,
-          });
-          ensureCurrent();
-          if (dupeError) throw dupeError;
-          assertRpcResult(dupeData, 'check_duplicate_blend_ticket');
-          const dupe = (dupeData || []).find((d: { id: string }) => d.id !== ticketResult.data.id) as { id: string; ticket_number: string } | undefined;
-          if (dupe) {
-            setDuplicateWarning({
-              message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
-              dupeId: dupe.id,
-              dupeNumber: dupe.ticket_number,
-            });
-          }
-        } catch (error) {
-          ensureCurrent();
-          Sentry.captureException(error, { level: 'warning', extra: { context: 'blend_ticket_duplicate_check' } });
-        }
-      }
+      void findDuplicateTicket(ticketResult.data).then(
+        (warning) => { if (isCurrent()) setDuplicateWarning(warning); },
+        (error: unknown) => {
+          if (isCurrent()) Sentry.captureException(error, { level: 'warning', extra: { context: 'blend_ticket_duplicate_check' } });
+        },
+      );
     } catch (error) {
       if (error === STALE_TICKET_LOAD || !isCurrent()) return;
       Sentry.captureException(error, { tags: { source: 'fetch', page: 'blend_ticket_detail' } });
@@ -602,8 +628,12 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       toast('error', 'Save the Application Fields section before saving ticket details.');
       return;
     }
-    if (reprocessing || ticket.status === 'processing') {
+    if (ticket.status === 'processing') {
       toast('error', 'Wait for OCR processing to finish before saving ticket details.');
+      return;
+    }
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
       return;
     }
     if (contentLocked) {
@@ -701,14 +731,16 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   };
 
   async function handleApprove() {
-    if (!ticket || !profile || ticketLoadFailed || refreshing) return;
+    if (!ticket || !profile || ticketLoadFailed || refreshing || reviewInFlightRef.current) return;
     setApproveConfirmOpen(false);
     if (hasUnsavedChanges) {
       toast('error', 'Save your ticket changes before approving it.');
       return;
     }
 
-    await runCriticalAction({
+    returnFocusRef.current = approveButtonRef.current;
+    setReviewInFlight(true);
+    const reviewed = await runCriticalAction({
       action: async () => {
         // Route through the RPC (not a raw .update) for DB-level role/actor
         // enforcement, the status='completed' & review_status='unreviewed' guard,
@@ -725,6 +757,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           throw new Error('Blend ticket could not be approved — it may already be reviewed or not yet completed.');
         }
         logActivity({ event: 'blend_ticket_approved', description: `Blend ticket ${ticket.ticket_number} approved`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
+        return true;
       },
       toast: toastForTicket(ticket),
       sentryTag: 'approve_blend_ticket',
@@ -733,17 +766,21 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         else toast('success', `Blend ticket ${ticket.ticket_number} was approved.`);
       },
     });
+    // A finished review leaves this page, so only a failed one can be tried again.
+    if (!reviewed) setReviewInFlight(false);
   }
 
   async function handleReject() {
-    if (!ticket || !profile || ticketLoadFailed || refreshing) return;
+    if (!ticket || !profile || ticketLoadFailed || refreshing || reviewInFlightRef.current) return;
     setRejectConfirmOpen(false);
     if (hasUnsavedChanges) {
       toast('error', 'Save or discard your ticket changes before rejecting it.');
       return;
     }
 
-    await runCriticalAction({
+    returnFocusRef.current = rejectButtonRef.current;
+    setReviewInFlight(true);
+    const reviewed = await runCriticalAction({
       action: async () => {
         // Route through the RPC (not a raw .update) for DB-level role/actor
         // enforcement, the status='completed' & review_status='unreviewed' guard,
@@ -760,6 +797,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           throw new Error('Blend ticket could not be rejected — it may already be reviewed or not yet completed.');
         }
         logActivity({ event: 'blend_ticket_rejected', description: `Blend ticket ${ticket.ticket_number} rejected`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
+        return true;
       },
       toast: toastForTicket(ticket),
       sentryTag: 'reject_blend_ticket',
@@ -768,10 +806,16 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         else toast('success', `Blend ticket ${ticket.ticket_number} was rejected.`);
       },
     });
+    // A finished review leaves this page, so only a failed one can be tried again.
+    if (!reviewed) setReviewInFlight(false);
   }
 
   async function handleSaveFields() {
     if (!ticket || !profile || !fieldsDirty) return;
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -812,6 +856,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
 
   function addTicketField() {
     if (!ticket) return;
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -832,6 +880,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function updateTicketField(index: number, updates: Partial<(typeof ticketFields)[number]>) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -847,6 +899,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function removeTicketField(index: number) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -859,51 +915,11 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     setFieldsDirty(true);
   }
 
-  async function handleReprocessOCR() {
-    if (!ticket || !profile) return;
-    setReprocessConfirmOpen(false);
-    if (!canReprocessOcr) {
-      toast('error', 'OCR can only be reprocessed while the ticket is unreviewed, unlinked, and unbilled.');
+  function updateProduct(index: number, field: keyof BlendTicketProduct, value: BlendTicketProduct[keyof BlendTicketProduct]) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
       return;
     }
-    setReprocessing(true);
-    try {
-      const { data: imgs, error: imageLookupError } = await supabase.from('blend_ticket_images').select('id').eq('blend_ticket_id', ticket.id).order('upload_order').limit(1);
-      if (imageLookupError) throw imageLookupError;
-      if (!imgs?.length) { toast('error', 'No image found'); setReprocessing(false); return; }
-      const resp = await supabase.functions.invoke('process-blend-ticket', { body: { blend_ticket_id: ticket.id, reprocess: true } });
-      if (resp.error) {
-        // The function answers 410 once scanned-ticket OCR is turned off (#2563).
-        if ((resp.error as { context?: { status?: number } }).context?.status === 410) {
-          toast('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.');
-          setReprocessing(false);
-          return;
-        }
-        throw resp.error;
-      }
-      const edgeResult = resp.data as { success?: boolean; status?: string; error?: string } | null;
-      if (edgeResult?.status === 'already_processing') {
-        toast('info', 'OCR is already processing this ticket.');
-        await loadTicketData();
-        setReprocessing(false);
-        return;
-      }
-      if (!edgeResult?.success) {
-        throw new Error(edgeResult?.error || 'OCR re-processing did not complete');
-      }
-      toast('success', 'OCR re-processing complete');
-      await logActivity({ event: 'blend_ticket_reprocessed', description: `Re-processed OCR for ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id });
-      // loadTicketData suspends dirty tracking itself and restores the prior mode if the
-      // reload fails; clearing it here first would leave later edits untracked after a failure.
-      await loadTicketData();
-    } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'reprocess_ocr' } });
-      toast('error', sanitizeError(err));
-    }
-    setReprocessing(false);
-  }
-
-  function updateProduct(index: number, field: keyof BlendTicketProduct, value: BlendTicketProduct[keyof BlendTicketProduct]) {
     if (contentLocked) {
       toast('error', 'Ticket details are locked after billing or application record creation.');
       return;
@@ -923,6 +939,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     if (!ticket) return;
     if (catalogLoadFailed) {
       toast('error', 'The Product catalog could not be loaded. Reload this ticket before adding products.');
+      return;
+    }
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
       return;
     }
     if (contentLocked) {
@@ -954,6 +974,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function removeProduct(index: number) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (contentLocked) {
       toast('error', 'Ticket details are locked after billing or application record creation.');
       return;
@@ -974,6 +998,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       return;
     }
 
+    let invoiced = false;
+    returnFocusRef.current = invoiceButtonRef.current;
     await runCriticalAction({
       action: async () => {
         const key = invoiceIdem.getKey();
@@ -1009,6 +1035,11 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           // Goal 3 pricing: nothing was invoiced; staff pick the quoted price, then bill again.
           const choices = getBlendQuotePriceChoices(error);
           if (choices) {
+            // Picking a price changes the ticket, so another rep's ticket stops here with the reason.
+            if (viewOnlyReason) {
+              toastForTicket(ticket)('error', 'Nothing was invoiced. A quoted price must be picked first, and only the sales rep this ticket belongs to or an admin can pick it.');
+              throw new CriticalActionHandledError('quote price choice belongs to another rep');
+            }
             if (isCurrent()) setQuotePriceChoices(choices);
             else toastForTicket(ticket)('info', 'Open the ticket to choose a quoted price before creating the invoice.');
             throw new CriticalActionHandledError('quote price choice required');
@@ -1036,10 +1067,12 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           entityType: 'invoice',
           entityId: firstInvoiceId,
         });
+        invoiced = true;
         if (isCurrent()) navigate(`/invoices/${firstInvoiceId}`);
       },
       toast: toastForTicket(ticket),
-      setLoading: (busy) => { if (isCurrent()) setCreatingInvoice(busy); },
+      // Once invoiced, the ticket stays locked until the invoice page replaces it.
+      setLoading: (busy) => { if (isCurrent() && !invoiced) setCreatingInvoice(busy); },
       successMessage: 'Invoice created from blend ticket',
       sentryTag: 'create_invoice_from_blend_ticket',
     });
@@ -1264,15 +1297,21 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           </Button>
         </Card>
       )}
-    <fieldset
-      disabled={saving || savingFields || refreshing || ticketLoadFailed}
-      className="m-0 min-w-0 space-y-6 border-0 p-0"
-      aria-busy={saving || savingFields || refreshing}
-    >
+    <fieldset disabled={leaveLocked} className="m-0 min-w-0 border-0 p-0">
       <Breadcrumbs items={[
         { label: 'Blend Tickets', href: '/blend-tickets' },
         { label: ticket.ticket_number },
       ]} />
+    </fieldset>
+    <fieldset
+      disabled={editorLocked}
+      className="m-0 min-w-0 space-y-6 border-0 p-0"
+      aria-busy={actionInFlight || refreshing}
+    >
+
+      {viewOnlyReason && (
+        <p id="view-only-reason" className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">{viewOnlyReason}</p>
+      )}
 
       {duplicateWarning && (
         <div className="flex items-center justify-between gap-2 bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg px-4 py-3 text-sm">
@@ -1392,7 +1431,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         </Card>
 
         <fieldset
-          disabled={contentLocked}
+          disabled={Boolean(viewOnlyReason) || contentLocked}
           className="m-0 min-w-0 border-0 p-0"
           aria-label="Ticket details editor"
         >
@@ -1657,7 +1696,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       </div>
 
       <fieldset
-        disabled={contentLocked || catalogLoadFailed}
+        disabled={Boolean(viewOnlyReason) || contentLocked || catalogLoadFailed}
         className="m-0 min-w-0 border-0 p-0"
         aria-label="Ticket products editor"
       >
@@ -1737,7 +1776,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   inventoryUnit={inventoryUnit}
                   value={product.unit || ''}
                   onChange={(value) => updateProduct(index, 'unit', value)}
-                  disabled={contentLocked}
+                  disabled={Boolean(viewOnlyReason) || contentLocked}
                   ariaLabel={`Quantity unit for ${product.product_name || 'product'}`}
                 />
               </div>
@@ -1764,7 +1803,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   inventoryUnit={inventoryUnit}
                   value={product.rate_per_acre_unit || ''}
                   onChange={(value) => updateProduct(index, 'rate_per_acre_unit', value)}
-                  disabled={contentLocked}
+                  disabled={Boolean(viewOnlyReason) || contentLocked}
                   ariaLabel={`Rate unit per acre for ${product.product_name || 'product'}`}
                 />
               </div>
@@ -1943,7 +1982,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           </div>
         ) : (
           <p className="text-gray-500 text-center py-4 text-sm">
-            No fields assigned. {ticket.review_status === 'unreviewed' ? 'Click "Add Field" to assign application fields.' : ''}
+            No fields assigned. {ticket.review_status === 'unreviewed' && !viewOnlyReason ? 'Click "Add Field" to assign application fields.' : ''}
           </p>
         )}
       </Card>
@@ -1970,6 +2009,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
             </div>
             <Button
               size="sm"
+              ref={invoiceButtonRef}
               onClick={() => setCreateInvoiceConfirmOpen(true)}
               loading={creatingInvoice}
           disabled={Boolean(invoiceActionBlockReason)}
@@ -1992,14 +2032,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".`}
         confirmLabel="Create Invoice"
         variant="info"
-      />
-
-      {/* Pick the quoted price (Goal 3 pricing) */}
-      <QuotePriceChoiceModal
-        choices={quotePriceChoices}
-        saving={savingQuotePrices}
-        onClose={() => setQuotePriceChoices(null)}
-        onConfirm={handleSaveQuotePrices}
       />
 
       {/* Two tiers, deliberately. A "couldn't check this" note is the COMMON case
@@ -2048,30 +2080,21 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         </div>
       )}
 
+    </fieldset>
       <div className="flex flex-wrap justify-end gap-3">
         <BlendTicketPrintButton ticketId={ticket.id} pageRead={weightPageRead}
-          disabled={hasUnsavedChanges || saving || savingFields || savingQuotePrices || reprocessing} />
-        {ticket.source === 'ocr' && (
-          <Button
-            variant="secondary"
-            onClick={() => setReprocessConfirmOpen(true)}
-            loading={reprocessing}
-            disabled={!canReprocessOcr}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Re-process OCR
-          </Button>
-        )}
-        <Button variant="secondary" onClick={() => navigate('/blend-tickets')}>
+          disabled={hasUnsavedChanges || editorLocked} />
+        <Button variant="secondary" onClick={() => navigate('/blend-tickets')} disabled={leaveLocked}>
           Cancel
         </Button>
+        <fieldset disabled={editorLocked} className="contents">
         {ticket.status === 'completed' && ticket.review_status === 'unreviewed' && (
           <>
-            <Button variant="secondary" onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-red-600 hover:text-red-700">
+            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined} className="text-red-600 hover:text-red-700">
               <X className="h-4 w-4" />
               Reject
             </Button>
-            <Button variant="secondary" onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-green-600 hover:text-green-700">
+            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined} className="text-green-600 hover:text-green-700">
               <Check className="h-4 w-4" />
               Approve
             </Button>
@@ -2079,7 +2102,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         {ticket.review_status === 'approved' && (
           <span className="inline-flex items-center gap-1">
-            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges}>
+            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined}>
               <ClipboardCheck className="h-4 w-4" />
               Create App Record
             </Button>
@@ -2097,13 +2120,25 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         <Button
           onClick={handleSave}
-          disabled={saveHydrationRequired || saving || fieldsDirty || reprocessing || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
+          aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined}
+          disabled={Boolean(viewOnlyReason) || saveHydrationRequired || saving || fieldsDirty || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
         >
           <Save className="h-4 w-4" />
           {saving ? 'Saving...' : 'Save Changes'}
         </Button>
+        </fieldset>
       </div>
 
+      {/* Pick the quoted price (Goal 3 pricing) */}
+      <QuotePriceChoiceModal
+        choices={quotePriceChoices}
+        saving={savingQuotePrices}
+        onClose={() => setQuotePriceChoices(null)}
+        onConfirm={handleSaveQuotePrices}
+      />
+
+      {/* Confirmations lock with the editor, so one left open cannot be confirmed during a refresh. */}
+      <fieldset disabled={editorLocked} className="contents">
       <UnsavedChangesModal
         open={blocker.state === 'blocked'}
         onStay={() => blocker.reset?.()}
@@ -2163,17 +2198,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         confirmLabel="Remove"
         variant="danger"
       />
-
-      <ConfirmModal
-        open={reprocessConfirmOpen}
-        onClose={() => setReprocessConfirmOpen(false)}
-        onConfirm={handleReprocessOCR}
-        title="Re-process OCR"
-        message="This will re-run OCR on the stored images, preserve existing manual values, and refresh unmatched OCR products. Continue?"
-        confirmLabel="Re-process"
-        variant="warning"
-      />
-    </fieldset>
+      </fieldset>
     </div>
   );
 }

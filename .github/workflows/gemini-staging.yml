@@ -1,0 +1,79 @@
+# Gemini staging review requests (Mason, 2026-12-15; opt-in per PR since 2026-12-20). Advisory pilot: posts the fixed
+# comment `/gemini review`, with a second-line HTML marker naming the PR and head, at most once per head, on an
+# open, ready PR into staging in this repository. It never waits for Gemini's answer and changes no merge requirement.
+# Strictly opt-in: nothing runs on its own. A request happens only when a person adds the label `needs-gemini` to a
+# PR (once per label added; later pushes are not asked again until the label is added again) or runs the manual
+# one-PR dispatch. No schedule, no CI-triggered run and no on/off variable exist.
+# The label run uses pull_request_target, which GitHub always runs from the default branch (main), whatever the PR's
+# base: so the label works only once this file is on main. It never checks out PR code and uses no secrets. The
+# manual run also works only from main.
+# Token: issues: write for the one REST comment, everything else read (Mason, 2026-12-15). taha-ready's first
+# live run (2026-11-24) needed pull-requests: write to comment on a PR; if GitHub refuses here too, the run
+# fails red and posts nothing, and widening the permission is a person's decision.
+# Script: .github/scripts/gemini-staging.mjs.
+name: Gemini staging review requests
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number (one PR, manual trial)
+        required: true
+        type: number
+  pull_request_target:
+    types: [labeled]
+  pull_request:
+    paths:
+      - .github/scripts/gemini-staging*.mjs
+      - .github/workflows/gemini-staging.yml
+
+permissions: {}
+
+jobs:
+  test:
+    name: Gemini staging request tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/gemini-staging.test.mjs
+
+  request:
+    name: Request Gemini review
+    # A manual run from any branch but main is refused here; a label run also runs from main, and only counts for
+    # the label `needs-gemini` on a PR into staging. The script refuses to write unless
+    # GITHUB_WORKFLOW_REF is this file on main.
+    if: >-
+      github.repository == 'croprxsolutions/CRX_Manager_V1.0' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'pull_request_target' && github.ref == 'refs/heads/main' && github.event.pull_request.base.ref == 'staging' && github.event.label.name == 'needs-gemini'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # One run at a time per PR, never cancelled midway (a label on another PR never replaces a queued one); each run re-reads GitHub, so a queued run cannot double-post.
+    concurrency: { group: "gemini-staging-${{ inputs.pr || github.event.pull_request.number }}", cancel-in-progress: false }
+    permissions:
+      contents: read # the trusted branch's own scripts; the head commit's date
+      issues: write # the one REST comment
+      pull-requests: read # PR state, listing and reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Event data reaches the script only through env, never pasted into the shell.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ inputs.pr }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          LABEL_PR: ${{ github.event.pull_request.number }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) node .github/scripts/gemini-staging.mjs one "$PR" ;;
+            pull_request_target) node .github/scripts/gemini-staging.mjs label ;;
+            *) echo "::error::unexpected event $EVENT"; exit 1 ;;
+          esac

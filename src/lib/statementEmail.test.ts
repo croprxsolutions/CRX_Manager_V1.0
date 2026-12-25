@@ -17,7 +17,7 @@ const statement = {
     zip: null,
     payment_terms: 'Net 30',
   },
-  transactions: [{ invoice_number: 'INV-1' }],
+  transactions: [{ invoice_number: 'INV-1', total_amount_cents: 10_000, balance_cents: 10_000, activity: [] }],
   aging: {
     current_cents: 10_000,
     days_30_cents: 0,
@@ -32,7 +32,7 @@ const statement = {
   amount_due_cents: 7_500,
   as_of_date: '2026-08-03',
   mode: 'summary',
-} as DetailedStatementData;
+} as unknown as DetailedStatementData;
 
 describe('statement email account position', () => {
   it('keeps gross invoices separate from unapplied credits', () => {
@@ -46,7 +46,9 @@ describe('statement email account position', () => {
     const html = buildStatementEmailContent(statement, '2026-08-03');
     expect(html).toContain('Gross Open Invoices');
     expect(html).toContain('Unapplied Credits');
-    expect(html).toContain('Net Account Position');
+    expect(html).toContain('>Balance</td>');
+    expect(html).toContain('leaving a balance of');
+    expect(html).not.toContain('Net Account Position');
     expect(html).toContain('$100.00');
     expect(html).toContain('$25.00');
     expect(html).toContain('$75.00');
@@ -57,6 +59,7 @@ describe('statement email account position', () => {
     const html = buildStatementEmailContent({
       ...statement, prepay_available_cents: 7036874417766401, amount_due_cents: 0, net_account_position_cents: 7036874417766401,
       outstanding_balance_cents: 7036874417766401, open_credit_cents: 0,
+      aging: { current_cents: 7036874417766401, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
     } as unknown as DetailedStatementData, '2026-08-03');
     expect(html).toContain('$70,368,744,177,664.01');
   });
@@ -122,6 +125,7 @@ describe('statement email account position', () => {
     const prepayStatement = {
       ...statement,
       outstanding_balance_cents: 100_01,
+      aging: { current_cents: 100_01, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
       open_credit_cents: 0,
       net_account_position_cents: 100_01,
       prepay_available_cents: 25_02,
@@ -142,6 +146,7 @@ describe('statement email account position', () => {
       const both = {
         ...statement,
         outstanding_balance_cents: 100_00,
+        aging: { current_cents: 100_00, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
         open_credit_cents: 25_00,
         net_account_position_cents: 75_00,
         prepay_available_cents: 10_00,
@@ -157,6 +162,7 @@ describe('statement email account position', () => {
       const over = {
         ...statement,
         outstanding_balance_cents: 100_00,
+        aging: { current_cents: 100_00, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
         open_credit_cents: 0,
         net_account_position_cents: 100_00,
         prepay_available_cents: 150_00,

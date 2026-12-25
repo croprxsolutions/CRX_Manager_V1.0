@@ -14,7 +14,7 @@ may still appear inside pages the role can open, as RLS allows.
 | Quotes CRUD | Full | Read all; edit own | No access | No access |
 | Orders CRUD | Full | Create/Read/Edit lines | No access | No access |
 | Inventory | Full | Read + holds | No page access | No access |
-| Deliveries | Full | Create/Edit/Cancel | Own + confirm/complete/photos/issues/quick delivery | No access |
+| Deliveries | Full | Create/Edit/Cancel | Own + confirm/complete/photos/issues | No access |
 | Purchase Orders | Full | Create/Edit/Submit/Cancel/Receive (no delete, no reversing a receipt, no over-receiving) | No access | No access |
 | Blend Tickets | Full | Upload/review | No access | No access |
 | Jobs | Full | Create/Edit | No access | Own assigned + record applied info |
@@ -44,7 +44,7 @@ may still appear inside pages the role can open, as RLS allows.
 10. Record payment (updates the invoice's `paid_amount_cents`, so its generated `balance_cents` falls — orders carry no balance)
 
 ### Quick Delivery (ad-hoc)
-1. Open Quick Delivery modal (from Deliveries page or driver dashboard)
+1. Open Quick Delivery modal from the Deliveries page (admin, sales rep or office)
 2. Search/select customer
 3. Add products with quantities
 4. Optionally assign driver, set date, add notes
@@ -207,7 +207,9 @@ Every role has a ready login for agents, both locally and on staging (set up 202
 
 - **Claude:** `list_connected_browsers`, `select_browser` the one you need, open staging and confirm the name beside Sign Out before acting. Connection names are generic ("Browser 1"–"Browser 5"), so check by that name, not by number.
 - **Codex:** use these windows only through desktop control Mason has allowed; otherwise hand the staging screen check to Claude.
-- A role window works only while it is open. If one shows the Vercel sign-in or the app's sign-in page, stop and ask Mason to sign that window in again; never sign in yourself.
+- A role window works only while it is open. If a role is missing from `list_connected_browsers`, open the four role profiles yourself before reporting that role as unavailable: run `chrome.exe --new-window --profile-directory="CRX Staging Rep" https://staging.croprxsolutions.app/`, and the same for `CRX Staging Applicator`, `CRX Staging Driver` and `CRX Staging Office`, then list again after about ten seconds. The profile folder names do not match the roles, so open all four and pick by the name beside Sign Out. If the page offers a newer version, press Reload before checking.
+- When the check is done, close only the windows that command opened: each holds the single staging tab, because `--new-window` never adds a tab to a window that was already open. Leave every other window alone. Close the windows, never the Chrome process: every profile shares it with Mason's own windows. Closing a window keeps its sign-in.
+- If a role window shows the Vercel sign-in or the app's sign-in page, stop and ask Mason to sign that window in again; never sign in yourself.
 
 ### Sidebar Navigation Test Expectations
 

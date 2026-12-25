@@ -13,6 +13,8 @@ interface OrderCreateBarProps {
   onFinishPrevious?: () => void;
   /** 'bottom' is the phone bar stuck above the bottom navigation; 'inline' sits in the sticky desktop header. */
   placement: 'inline' | 'bottom';
+  /** T1.4: "2 prices differ from the quote; you can still save". */
+  quoteNote?: string;
 }
 
 const fmtUsd = (n: number) =>
@@ -22,13 +24,14 @@ const fmtUsd = (n: number) =>
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
  */
-export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement }: OrderCreateBarProps) {
+export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote }: OrderCreateBarProps) {
   const total = totalDollars === null ? null : (
     <div className={`flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`} aria-live="polite">
       <span className="text-xs text-secondary">Order total</span>
       <span className="font-mono text-lg font-semibold leading-tight text-nav-dark tabular-nums">
         {priceLater ? 'Priced later' : fmtUsd(totalDollars)}
       </span>
+      {quoteNote && <span className="text-xs text-amber-800">{quoteNote}</span>}
     </div>
   );
   const button = (

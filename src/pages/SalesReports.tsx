@@ -16,18 +16,22 @@ import { formatExactCents } from '../lib/money';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, fmtCurrency, type ReportPdfColumn } from '../lib/reportPdf';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
-import { formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { applyTableSearchSort, type SortDir } from '../lib/tableSearchSort';
+import { addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import type { SalesDetailRow, SalesSummaryRow, FarmGroupMember } from '../types';
 
 // ─── Types ──────────────────────────────────────────────────
 type Tab = 'detail' | 'by_product' | 'by_customer' | 'by_month' | 'by_sales_rep';
 const VALID_TABS: Tab[] = ['detail', 'by_product', 'by_customer', 'by_month', 'by_sales_rep'];
 
+const DETAIL_SEARCH = ['customer_name', 'product_name', 'order_number', 'sku', 'category', 'invoice_number'];
+const SUMMARY_SEARCH = ['group_key'];
+const NO_SORT = { key: null, dir: 'asc' } as const;
+
 interface FilterOption { id: string; name: string }
 
-// ─── Date preset logic (matches Reports.tsx / ReportShell) ──
+// ─── Date presets ──
 function getPresetDates(preset: string): { start: string; end: string } {
-  const now = new Date();
   switch (preset) {
     case 'this_season': return getSeasonDates();
     case 'last_season': {
@@ -38,13 +42,10 @@ function getPresetDates(preset: string): { start: string; end: string } {
       const s = computeSeason();
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
-    case 'last30': {
-      const d = new Date(now.getTime() - 30 * 86400000);
-      return { start: formatLocalDate(d), end: formatLocalDate(now) };
-    }
+    case 'last30':
     case 'last90': {
-      const d = new Date(now.getTime() - 90 * 86400000);
-      return { start: formatLocalDate(d), end: formatLocalDate(now) };
+      const end = todayInBusinessTz();
+      return { start: addDaysToDate(end, preset === 'last30' ? -29 : -89), end };
     }
     default: return { start: '', end: '' };
   }
@@ -93,7 +94,9 @@ export default function SalesReports() {
   // Bumped by Clear All to remount the product picker, so unselected typed text is cleared too.
   const [productPickerKey, setProductPickerKey] = useState(0);
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
-  const [salesRepId, setSalesRepId] = useState('');
+  const [staffRepId, setSalesRepId] = useState('');
+  const salesRepId = customerView ? '' : staffRepId;
+  const needsCustomer = customerView && selectedCustomerIds.length === 0;
   const [category, setCategory] = useState('');
   const [season, setSeason] = useState('');
   const [includeFarmGroup, setIncludeFarmGroup] = useState(false);
@@ -112,8 +115,8 @@ export default function SalesReports() {
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
 
   // ── Data state ──
-  const [detailData, setDetailData] = useState<SalesDetailRow[]>([]);
-  const [summaryData, setSummaryData] = useState<SalesSummaryRow[]>([]);
+  const [detailRows, setDetailData] = useState<SalesDetailRow[]>([]);
+  const [summaryRows, setSummaryData] = useState<SalesSummaryRow[]>([]);
   // Distinct orders behind the grouped rows: one order in two groups counts once (#2969).
   const [summaryOrderTotal, setSummaryOrderTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -317,10 +320,25 @@ export default function SalesReports() {
 
   useEffect(() => {
     // Ignore late results and error messages after leaving or changing the report.
+    if (needsCustomer) return;
     const request = new AbortController();
     void fetchData(request.signal);
     return () => request.abort();
-  }, [fetchData]);
+  }, [fetchData, needsCustomer]);
+
+  // Share the displayed rows with totals and both downloads. A different report starts unfiltered.
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<{ key: string | null; dir: SortDir }>(NO_SORT);
+  useEffect(() => {
+    setSearch('');
+    setSort(NO_SORT);
+  }, [tab, customerView]);
+  // Spaces alone are not a search: the rows and the download label must agree (#4196).
+  const tableSearch = search.trim();
+  const detailData = useMemo(() => applyTableSearchSort(detailRows, DETAIL_SEARCH, tableSearch, sort.key, sort.dir),
+    [detailRows, tableSearch, sort]);
+  const summaryData = useMemo(() => applyTableSearchSort(summaryRows, SUMMARY_SEARCH, tableSearch, sort.key, sort.dir),
+    [summaryRows, tableSearch, sort]);
 
   // ── Summary totals ──
   // Every row is whole-cent dollars: add them as integer cents, never as floating dollars (#3486).
@@ -337,12 +355,23 @@ export default function SalesReports() {
       revenueCents: summaryData.reduce((s, r) => s + salesCents(r.total_revenue)!, 0n),
       profitCents: showCost ? summaryData.reduce((s, r) => s + salesCents(r.total_profit)!, 0n) : null,
       quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
-      orders: summaryOrderTotal,
+      // Distinct orders can overlap groups. Only the server knows the whole report count.
+      orders: summaryData.length === summaryRows.length ? summaryOrderTotal : null,
     };
-  }, [tab, detailData, summaryData, summaryOrderTotal, showCost]);
+  }, [tab, detailData, summaryData, summaryRows.length, summaryOrderTotal, showCost]);
 
   // The shown report answers the current tab, filters and role (#3484).
-  const reportCurrent = !loadFailed && !loading && loadedKey === requestKey;
+  const reportCurrent = !needsCustomer && !loadFailed && !loading && loadedKey === requestKey;
+  const tableControls = {
+    serverSide: true, loading: !reportCurrent,
+    searchValue: search, onSearchChange: setSearch, sortState: sort, onSortChange: setSort,
+    emptyAction: search && <Button variant="secondary" onClick={() => setSearch('')}>Clear search</Button>,
+  };
+  const canExport = reportCurrent && !customerSearch.trim();
+  const rows = tab === 'detail' ? detailData : summaryData;
+  const rowCount = `${rows.length} ${tab === 'detail' ? 'line item' : 'group'}${rows.length === 1 ? '' : 's'}`;
+  // Downloads hold only rows matching the table search, so every export says so (#4196).
+  const filterNote = tableSearch ? `filtered by "${tableSearch}"` : '';
 
   // ── Preset helper ──
   const applyPreset = (preset: string) => {
@@ -353,7 +382,7 @@ export default function SalesReports() {
   // ── Clear all filters ──
   const clearFilters = () => {
     setStartDate(''); setEndDate(''); setProductId(''); setProductName(''); setProductPickerKey((k) => k + 1);
-    setSelectedCustomerIds([]); setSalesRepId('');
+    setSelectedCustomerIds([]); setSalesRepId(''); setSearch('');
     setCategory(''); setSeason(''); setIncludeFarmGroup(false);
     setCustomerSearch('');
   };
@@ -361,6 +390,7 @@ export default function SalesReports() {
   // ── Customer multi-select helpers ──
   const addCustomer = (id: string) => {
     if (!selectedCustomerIds.includes(id)) {
+      setIncludeFarmGroup(false);
       setSelectedCustomerIds(prev => [...prev, id]);
     }
     setCustomerSearch('');
@@ -368,6 +398,7 @@ export default function SalesReports() {
   };
 
   const removeCustomer = (id: string) => {
+    setIncludeFarmGroup(false);
     setSelectedCustomerIds(prev => prev.filter(c => c !== id));
   };
 
@@ -378,10 +409,16 @@ export default function SalesReports() {
 
   const getCustomerName = (id: string) => customerOptions.find(c => c.id === id)?.name || 'Unknown';
 
+  const linkedCount = effectiveCustomerIds.length - selectedCustomerIds.length;
+  const scope = selectedCustomerIds.length === 0 ? 'All customers'
+    : selectedCustomerIds.length > 1 ? `${selectedCustomerIds.length} selected customers`
+    : getCustomerName(selectedCustomerIds[0]) + (linkedCount ? ` + ${linkedCount} linked farm${linkedCount === 1 ? '' : 's'}` : '');
+
   // ── CSV export ──
   const handleCSV = () => {
     // exportToCSV writes no file for no rows, so say so rather than claim an export (#3521).
-    if ((tab === 'detail' ? detailData : summaryData).length === 0) {
+    if (!canExport) return;
+    if (!rows.length) {
       toast('info', 'Nothing to export: this report has no rows.');
       return;
     }
@@ -406,7 +443,7 @@ export default function SalesReports() {
         { key: 'invoice_number', header: 'Invoice #' },
       ];
       exportToCSV(detailData as unknown as Record<string, unknown>[], cols,
-        customerView ? 'purchase_history' : 'sales_detail');
+        (customerView ? 'purchase_history' : 'sales_detail') + (filterNote ? '_filtered' : ''));
     } else {
       const cols = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group' },
@@ -421,7 +458,7 @@ export default function SalesReports() {
         { key: 'line_count', header: 'Line Items' },
       ];
       exportToCSV(summaryData as unknown as Record<string, unknown>[], cols,
-        customerView ? 'purchase_summary' : `sales_by_${tab.replace('by_', '')}`);
+        (customerView ? 'purchase_summary' : `sales_by_${tab.replace('by_', '')}`) + (filterNote ? '_filtered' : ''));
     }
     toast('success', 'CSV exported');
   };
@@ -431,11 +468,13 @@ export default function SalesReports() {
   const pdfInFlightRef = useRef(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const handlePDF = async () => {
-    if (pdfInFlightRef.current) return;
+    if (!canExport || pdfInFlightRef.current) return;
+    if (!rows.length) {
+      toast('info', 'Nothing to export: this report has no rows.');
+      return;
+    }
     const pdfTitle = customerView ? 'Purchase History' : 'Sales Report';
-    const subtitle = customerView && selectedCustomerIds.length === 1
-      ? getCustomerName(selectedCustomerIds[0])
-      : undefined;
+    const subtitle = [selectedCustomerIds.length ? scope : '', filterNote ? `Search ${filterNote}` : ''].filter(Boolean).join(' · ') || undefined;
 
     let columns: ReportPdfColumn[];
     if (tab === 'detail') {
@@ -464,7 +503,6 @@ export default function SalesReports() {
         { key: 'order_count', header: 'Orders', align: 'right' as const },
       ];
     }
-    const data = tab === 'detail' ? detailData : summaryData;
     pdfInFlightRef.current = true;
     setPdfBusy(true);
     try {
@@ -473,8 +511,8 @@ export default function SalesReports() {
         subtitle,
         dateRange: startDate || endDate ? { start: startDate, end: endDate } : undefined,
         columns,
-        data: data as unknown as Record<string, unknown>[],
-        footerNote: `${data.length} ${tab === 'detail' ? 'line items' : 'groups'}  •  ${formatExactCents(totals.revenueCents)} total`,
+        data: rows as unknown as Record<string, unknown>[],
+        footerNote: `${rowCount}  •  ${formatExactCents(totals.revenueCents)} total${filterNote ? `  •  ${filterNote}` : ''}`,
       });
     } catch (e) {
       Sentry.captureException(e);
@@ -542,27 +580,36 @@ export default function SalesReports() {
   return (
     <div className="space-y-6">
       {/* ── Header ── */}
-      <SplitHeading title="Sales &" accent="Chemical History">
-        <button
-          onClick={() => setCustomerView(!customerView)}
-          className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors ${
-            customerView
-              ? 'bg-crx-green text-white border-crx-green'
-              : 'border-gray-200 text-secondary hover:border-crx-green hover:text-crx-green'
-          }`}
-        >
-          {customerView ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-          Customer View
-        </button>
-        <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={!reportCurrent}>CSV</Button>
-        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent} loading={pdfBusy}>PDF</Button>
-      </SplitHeading>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <SplitHeading title="Sales &" accent="Chemical History" />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setCustomerView(!customerView)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors ${
+              customerView
+                ? 'bg-crx-green text-white border-crx-green'
+                : 'border-gray-200 text-secondary hover:border-crx-green hover:text-crx-green'
+            }`}
+          >
+            {customerView ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            Customer View
+          </button>
+          <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={!canExport}>CSV</Button>
+          <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!canExport} loading={pdfBusy}>PDF</Button>
+        </div>
+      </div>
+
+      {customerSearch.trim() ? (
+        <p role="status">Select a customer from the list or clear the customer search to export.</p>
+      ) : reportCurrent && (
+        <p className="text-sm text-secondary">Export includes {scope} · {rowCount} · {formatExactCents(totals.revenueCents)} total{filterNote && ` · ${filterNote}`}</p>
+      )}
 
       {/* ── Customer View banner ── */}
       {customerView && (
         <div className="flex items-center gap-2 px-4 py-2 bg-crx-green-tint border border-crx-green/20 rounded-lg text-sm text-crx-green font-medium">
           <EyeOff className="w-4 h-4" />
-          Customer View — internal cost, profit, and margin data hidden from display and exports
+          {needsCustomer ? 'Select a customer to see purchase history.' : 'Customer View includes all sales reps. Cost, profit and margin are hidden.'}
         </div>
       )}
 
@@ -581,7 +628,7 @@ export default function SalesReports() {
               <input type="date" aria-label="End Date" value={endDate} onChange={e => setEndDate(e.target.value)}
                 className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {[
                 { key: 'all', label: 'All Time' },
                 { key: 'this_season', label: 'This Season' },
@@ -712,14 +759,14 @@ export default function SalesReports() {
         </div>
       </Card>
 
-      {loadFailed && (
+      {!needsCustomer && loadFailed && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           This report could not be loaded completely, so its totals are not shown and it cannot be exported. Reload to try again.
         </div>
       )}
 
       {/* ── Summary Cards ── */}
-      {!loadFailed && <div aria-busy={!reportCurrent} className={`grid gap-4 ${showCost ? 'grid-cols-4' : 'grid-cols-3'}`}>
+      {!needsCustomer && !loadFailed && <div aria-busy={!reportCurrent} className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${showCost ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Total Revenue</p>
           <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? formatExactCents(totals.revenueCents) : '—'}</p>
@@ -737,12 +784,12 @@ export default function SalesReports() {
         </Card>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Orders</p>
-          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? totals.orders.toLocaleString() : '—'}</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? totals.orders?.toLocaleString() ?? 'Unavailable for filtered groups' : '—'}</p>
         </Card>
       </div>}
 
       {/* ── Tabs ── */}
-      <div className="flex gap-1 border-b border-gray-200">
+      <div className="flex flex-wrap gap-1 border-b border-gray-200">
         {tabs.filter(t => !t.hidden).map(t => (
           <button
             key={t.key}
@@ -759,15 +806,14 @@ export default function SalesReports() {
       </div>
 
       {/* ── Data Table ── */}
-      {loadFailed ? null : tab === 'detail' ? (
+      {needsCustomer || loadFailed ? null : tab === 'detail' ? (
         <DataTable<SalesDetailRow>
           data={detailData}
           columns={detailColumns}
           searchable
           searchPlaceholder="Search sales..."
-          searchKeys={['customer_name', 'product_name', 'order_number', 'sku', 'category', 'invoice_number']}
-          loading={!reportCurrent}
-          emptyTitle="No sales found"
+          {...tableControls}
+          emptyTitle={search ? 'No sales match your search' : 'No sales found'}
           emptyDescription="Adjust your filters or date range to see results."
         />
       ) : (
@@ -776,9 +822,8 @@ export default function SalesReports() {
           columns={summaryColumns}
           searchable
           searchPlaceholder="Search..."
-          searchKeys={['group_key']}
-          loading={!reportCurrent}
-          emptyTitle="No data found"
+          {...tableControls}
+          emptyTitle={search ? 'No groups match your search' : 'No data found'}
           emptyDescription="Adjust your filters or date range to see results."
         />
       )}

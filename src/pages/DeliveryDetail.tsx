@@ -108,6 +108,8 @@ interface CreateDeliveryInvoiceResult {
 }
 
 
+type ParentOrder = { id: string; order_number: string; salesman_id?: string | null };
+
 export default function DeliveryDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -119,6 +121,10 @@ export default function DeliveryDetail() {
   const lastEditScopeRef = useRef<string | null>(null);
   // An Unassigned save with no confirmed reply may have cleared the driver (Sol r7 HIGH 4, #2364).
   const clearUnconfirmedRef = useRef(false);
+  // Each click on Edit gets a number, so a slower earlier opening never writes over the form now open.
+  const editOpeningRef = useRef(0);
+  // A save was tried from this form, so its result may be on the server even when no answer came back.
+  const editTriedRef = useRef(false);
   const cancelIdem = useIdempotencyKey('cancel_delivery', profile?.id || '');
   // F1: create_followup_delivery is the ONLY retained key on this page, and it is
   // scoped by the route id. Its payload is exactly (p_original_delivery_id,
@@ -205,6 +211,9 @@ export default function DeliveryDetail() {
   const [editing, setEditing] = useState(false);
   const [editDriver, setEditDriver] = useState('');
   const [editDriverAtOpen, setEditDriverAtOpen] = useState('');
+  // The delivery and its lines as the form opened them: the server refuses a save when the delivery changed since
+  // (#2923), and only what the user emptied or changed is sent (#2921, #2922).
+  const [editOpened, setEditOpened] = useState<{ delivery: Delivery; items: DeliveryItem[] } | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editWindowStart, setEditWindowStart] = useState('');
@@ -284,7 +293,7 @@ export default function DeliveryDetail() {
   const [orderItemContext, setOrderItemContext] = useState<Record<string, { ordered: number; delivered: number; remaining: number; otherOpen: number }>>({});
 
   // Parent order for cross-link
-  const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string } | null>(null);
+  const [parentOrder, setParentOrder] = useState<ParentOrder | null>(null);
 
   // Related invoices (cross-link via shared order)
   const [relatedInvoices, setRelatedInvoices] = useState<RelatedInvoice[]>([]);
@@ -338,9 +347,14 @@ export default function DeliveryDetail() {
   const isAdminOrRep = role === 'admin' || role === 'sales_rep';
   // Billing staff (admin or office, M8) read every invoice, so they see what is left to bill and Bill the rest.
   const canBill = isAdmin || role === 'office';
-  const canEdit = isAdminOrRep && delivery?.status !== 'completed' && delivery?.status !== 'cancelled';
+  const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
+  // A sales rep edits, takes or cancels only on their own order or one with no rep (Mason, 2026-12-22; the server
+  // refuses the rest with DELIVERY_OTHER_REP). Unknown while the order has not loaded: the server decides.
+  const otherRepsOrder = role === 'sales_rep' && !!profile && parentOrder?.id === delivery?.order_id
+    && !!parentOrder?.salesman_id && parentOrder.salesman_id !== profile.id;
+  const canEdit = isAdminOrRep && isOpen && !otherRepsOrder;
   // Only scheduled and in-progress deliveries cancel; a completed one is voided (admin-only).
-  const canCancel = isAdminOrRep && (delivery?.status === 'scheduled' || delivery?.status === 'in_progress');
+  const canCancel = canEdit;
   const canVoid = isAdmin && delivery?.status === 'completed';
   const [fixOpen, setFixOpen] = useState(false);
   const isAssignedDriver = isDriver && profile?.id === delivery?.assigned_driver;
@@ -515,7 +529,7 @@ export default function DeliveryDetail() {
             fetchOtherOpenByOrderLine(del.order_id, del.id),
             supabase
               .from('orders')
-              .select('id, order_number, quote_id')
+              .select('id, order_number, quote_id, salesman_id')
               .eq('id', del.order_id)
               .maybeSingle(),
             supabase
@@ -580,7 +594,7 @@ export default function DeliveryDetail() {
             });
             setOrderItemContext(ctx);
           }
-          setParentOrder(orderRes.data as { id: string; order_number: string } | null);
+          setParentOrder(orderRes.data as ParentOrder | null);
           setRelatedInvoices(mergeRelatedInvoices(invRes.data, byDelivery));
           setInvoicesLoaded(true);
 
@@ -762,6 +776,10 @@ export default function DeliveryDetail() {
     if (!delivery || !customer || editLocked) return;
     // A reload that starts while the form loads makes this copy of the delivery old (Sol #2364 r11).
     const openSeq = fetchSeqRef.current;
+    // A reload shows the new delivery before its lines arrive; editing then would pair old lines with the new version.
+    if (loadedSeq !== openSeq) { toast('info', 'This delivery is still loading. Try Edit again in a moment.'); return; }
+    const opening = ++editOpeningRef.current;
+    editTriedRef.current = false;
     setEditDriver(delivery.assigned_driver || '');
     setEditDriverAtOpen(delivery.assigned_driver || '');
     clearUnconfirmedRef.current = false;
@@ -838,6 +856,9 @@ export default function DeliveryDetail() {
       }
     }
 
+    if (opening !== editOpeningRef.current) return;
+    if (fetchSeqRef.current !== openSeq) { toast('info', 'This delivery just changed. Click Edit again.'); return; }
+
     // Map current items for editing with correct max_quantity
     const currentItemIds = new Set(items.map((i) => i.order_item_id));
     setEditItems(items.map((item) => {
@@ -879,7 +900,7 @@ export default function DeliveryDetail() {
       setAvailableOrderItems([]);
     }
 
-    if (fetchSeqRef.current !== openSeq) { toast('info', 'This delivery just changed. Click Edit again.'); return; }
+    setEditOpened({ delivery, items });
     setEditing(true);
   };
 
@@ -891,23 +912,21 @@ export default function DeliveryDetail() {
       return;
     }
 
-    // Validate: if scheduled and items changed, must have at least 1 item with qty > 0
-    const isScheduled = delivery.status === 'scheduled';
-    const activeEditItems = editItems.filter((i) => i.quantity > 0);
-    if (isScheduled && activeEditItems.length === 0) {
-      toast('error', 'Delivery must have at least one item. Cancel the delivery instead.');
+    if (!editOpened?.delivery.updated_at) {
+      toast('error', 'Nothing was saved. Close this form and click Edit again.');
       return;
     }
-
-    const editFraction = activeEditItems.map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);
-    if (editFraction) {
-      toast('error', `Nothing was saved. ${editFraction}`);
+    const opened = editOpened.delivery;
+    const activeEditItems = editItems.filter((i) => i.quantity > 0);
+    const itemsPayload = editItemsPayload(opened.status === 'scheduled', editOpened.items, activeEditItems);
+    const problem = editSaveProblem(opened, itemsPayload ? activeEditItems : null, { windowStart: editWindowStart, windowEnd: editWindowEnd });
+    if (problem) {
+      toast('error', problem);
       return;
     }
 
     setSavingEdit(true);
-
-    const itemsPayload = editItemsPayload(isScheduled, activeEditItems);
+    editTriedRef.current = true;
 
     const editArgs = {
       p_delivery_id: id!,
@@ -917,10 +936,12 @@ export default function DeliveryDetail() {
       p_delivery_window_start: editWindowStart || undefined,
       p_delivery_window_end: editWindowEnd || undefined,
       p_delivery_address_id: editAddress || undefined,
-      p_delivery_notes: editNotes || undefined,
+      p_delivery_notes: editNotes.trim() ? editNotes : undefined,
       p_priority: editPriority,
       p_items: itemsPayload,
       ...clearDriverArg(editDriver, editDriverAtOpen),
+      ...clearFieldsArg(opened, { address: editAddress, time: editTime, windowStart: editWindowStart, windowEnd: editWindowEnd, notes: editNotes }),
+      p_expected_updated_at: opened.updated_at,
     };
     // One key per delivery and exact edit: an exact retry reuses it, a different edit gets its own.
     const editScope = fingerprintIntentPayload([editArgs]);
@@ -939,7 +960,7 @@ export default function DeliveryDetail() {
         // The form is stale: close it and reload, so the next edit starts from the current delivery.
         if (isStaleEditFormError(error)) { setEditing(false); refreshAfterEdit(); }
       } else {
-        applyEditSaved(assertRpcResult<EditDeliveryResult>(data, 'edit_delivery'), editScope, isScheduled);
+        applyEditSaved(assertRpcResult<EditDeliveryResult>(data, 'edit_delivery'), editScope, !!itemsPayload);
       }
     } catch (err) {
       // An unconfirmed reply keeps the key, so Save again replays the server's answer.
@@ -950,7 +971,7 @@ export default function DeliveryDetail() {
     }
   };
 
-  const applyEditSaved = (edited: EditDeliveryResult, editScope: string, isScheduled: boolean) => {
+  const applyEditSaved = (edited: EditDeliveryResult, editScope: string, itemsSent: boolean) => {
     editIdem.resetKeyFor(editScope);
     // A changed or removed line loses its brand picks (20270104120000); say which, so they are picked again.
     const dropped = (edited.brand_lines_dropped ?? []).map((d) => (
@@ -958,7 +979,7 @@ export default function DeliveryDetail() {
     if (dropped.length > 0) toast('warning', `Brand picks were cleared for ${[...new Set(dropped)].join(', ')}. Pick the brands again.`);
     // Unsaved choices on those lines described the old line, so they are dropped too, never re-saved.
     void brandState.reload({ discard: (edited.brand_lines_dropped ?? []).map((d) => d.old_delivery_item_id) });
-    toast('success', isScheduled ? 'Delivery and items updated' : 'Delivery updated');
+    toast('success', itemsSent ? 'Delivery and items updated' : 'Delivery updated');
     setEditing(false);
     refreshAfterEdit();
   };
@@ -1806,7 +1827,7 @@ export default function DeliveryDetail() {
     profile &&
     delivery.assigned_driver !== profile.id &&
     (delivery.status === 'scheduled' || delivery.status === 'in_progress') &&
-    (isAdminOrRep || (isDriver && !delivery.assigned_driver));
+    (canEdit || (isDriver && !delivery.assigned_driver));
 
   const canUploadPhoto =
     delivery.status !== 'cancelled' &&
@@ -2433,6 +2454,12 @@ export default function DeliveryDetail() {
           </div>
         </div>
 
+        {otherRepsOrder && isOpen && (
+          <p className="mt-4 text-sm text-secondary">
+            This delivery is on another sales rep&apos;s order. That rep or an admin can edit or cancel it. You can still move its date from the Deliveries list.
+          </p>
+        )}
+
         {/* Delivery info — read mode */}
         {!editing && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-6">
@@ -2473,7 +2500,7 @@ export default function DeliveryDetail() {
 
         {/* Delivery info — edit mode */}
         {editing && (
-          <div className="mt-6 space-y-4">
+          <fieldset disabled={savingEdit} className="mt-6 space-y-4 min-w-0">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-secondary mb-1">Assigned Driver</label>
@@ -2545,6 +2572,12 @@ export default function DeliveryDetail() {
                 className="w-full px-3 py-2 text-sm text-nav-dark bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               >
                 <option value="">Use farm address (shipping, else billing)</option>
+                {/* Keyed on the address at open, so a failed or shorter list never makes it look like the farm address. */}
+                {editOpened?.delivery.delivery_address_id && !addresses.some((a) => a.id === editOpened.delivery.delivery_address_id) && (
+                  <option value={editOpened.delivery.delivery_address_id}>
+                    {address ? `Current address: ${address.label}` : 'Current address (not in list)'}
+                  </option>
+                )}
                 {addresses.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.label} - {[a.address_line, a.city, a.state].filter(Boolean).join(', ')}
@@ -2685,12 +2718,12 @@ export default function DeliveryDetail() {
             <div className="flex justify-end gap-3 pt-2">
               <Button variant="secondary" onClick={() => {
                 setEditing(false);
-                // After a clear whose reply never came, reload: the cached driver may no longer be true.
-                if (clearUnconfirmedRef.current) refreshAfterEdit();
+                // After a save with no confirmed answer, reload: the page may no longer show what was saved.
+                if (editTriedRef.current) refreshAfterEdit();
               }} disabled={savingEdit}>Cancel</Button>
               <Button onClick={saveEdit} loading={savingEdit}>Save Changes</Button>
             </div>
-          </div>
+          </fieldset>
         )}
       </Card>
 
@@ -3285,9 +3318,9 @@ async function fetchInvoicesByDelivery(deliveryId: string): Promise<Record<strin
 // A form that opened with no driver never clears (a Take Delivery since then must survive its save).
 type EditDeliveryResult = { brand_lines_dropped?: { old_delivery_item_id: string; product_id: string | null }[] };
 
-// Refusals that mean the form showed an older delivery (driver changed, or the delivery started).
+// Refusals that mean the form showed an older delivery (it changed, its driver changed, it started, or it was completed, cancelled or voided).
 function isStaleEditFormError(error: { message?: string }): boolean {
-  return /^(DRIVER_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress)\b/.test(error.message ?? '');
+  return /^(DRIVER_CHANGED|DELIVERY_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress|Cannot edit an? \w+ delivery)\b/.test(error.message ?? '');
 }
 
 // Send a driver only when the user changed it: an untouched list keeps whatever driver the delivery has now,
@@ -3301,11 +3334,46 @@ function clearDriverArg(chosen: string, atOpen: string): { p_clear_driver?: true
   return !chosen && atOpen ? { p_clear_driver: true, p_expected_driver: atOpen } : {};
 }
 
-/** The edit's line items: sent only for a scheduled delivery. */
-function editItemsPayload(isScheduled: boolean, active: { order_item_id: string; product_id: string; quantity: number; unit_size?: string | null }[]) {
-  return isScheduled
-    ? active.map((i) => ({ order_item_id: i.order_item_id, product_id: i.product_id, quantity: i.quantity, unit_size: i.unit_size || null }))
-    : null;
+type EditLine = { order_item_id: string; product_id: string; product_name: string; quantity: number; unit_size?: string | null };
+
+/** Why an edit cannot be saved yet, or null. `lines` is null when the load is unchanged and not sent. A changed
+ *  window needs both ends or neither: the delivery screen hides a window with one time (#2922). */
+function editSaveProblem(
+  opened: { delivery_window_start: string | null; delivery_window_end: string | null },
+  lines: EditLine[] | null,
+  now: { windowStart: string; windowEnd: string },
+): string | null {
+  if (lines && lines.length === 0) return 'Delivery must have at least one item. Cancel the delivery instead.';
+  const windowChanged = now.windowStart !== (opened.delivery_window_start || '') || now.windowEnd !== (opened.delivery_window_end || '');
+  if (windowChanged && !now.windowStart !== !now.windowEnd) return 'Nothing was saved. Set both delivery window times, or clear both.';
+  const fraction = (lines ?? []).map((i) => wholeItemMessage(i.product_name, i.unit_size || '', i.quantity)).find(Boolean);
+  return fraction ? `Nothing was saved. ${fraction}` : null;
+}
+
+// The server keeps a field it is not given, so a field the form opened with and now left empty is cleared by name
+// (20270429220200): "Use farm address", and an emptied time, window or notes (#2922).
+function clearFieldsArg(
+  opened: { delivery_address_id: string | null; scheduled_time: string | null; delivery_window_start: string | null; delivery_window_end: string | null; delivery_notes: string | null },
+  now: { address: string; time: string; windowStart: string; windowEnd: string; notes: string },
+): { p_clear_fields?: string[] } {
+  const fields = [
+    opened.delivery_address_id && !now.address ? 'address' : '',
+    opened.scheduled_time && !now.time ? 'time' : '',
+    (opened.delivery_window_start || opened.delivery_window_end) && !now.windowStart && !now.windowEnd ? 'window' : '',
+    opened.delivery_notes && now.notes !== opened.delivery_notes && !now.notes.trim() ? 'notes' : '',
+  ].filter(Boolean);
+  return fields.length > 0 ? { p_clear_fields: fields } : {};
+}
+
+/** The edit's line items: sent only for a scheduled delivery whose load changed (a line added, removed or given another
+ *  quantity), because a sent list re-creates every line. Null leaves the lines as they are. */
+function editItemsPayload(isScheduled: boolean, opened: { order_item_id: string; quantity: number }[], active: EditLine[]) {
+  if (!isScheduled) return null;
+  const before = new Map(opened.map((i) => [i.order_item_id, Number(i.quantity)]));
+  // Within a billionth: stepping 0.1 up and back down is not a change.
+  const same = (i: EditLine) => Math.abs((before.get(i.order_item_id) ?? NaN) - Number(i.quantity)) < 1e-9;
+  if (active.length === opened.length && active.every(same)) return null;
+  return active.map((i) => ({ order_item_id: i.order_item_id, product_id: i.product_id, quantity: i.quantity, unit_size: i.unit_size || null }));
 }
 
 /** The order's invoices plus those linked by delivery_id, one row per invoice id, newest first. */

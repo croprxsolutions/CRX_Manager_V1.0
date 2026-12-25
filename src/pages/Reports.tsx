@@ -19,6 +19,7 @@ import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
+import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
@@ -26,7 +27,7 @@ import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
 import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
-import { localToday, formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { localToday, addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
 import { getRecognizedInvoiceCustomerIds } from '../lib/recognizedInvoiceCustomers';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
@@ -138,23 +139,8 @@ function getPresetDates(preset: string): { start: string; end: string } {
   // to one in Chicago, where it is already tomorrow. On September 30 that
   // disagreement moves the SEASON, not just the end date: local Sep 30 / Chicago
   // Oct 1 would open "This Season" on the season that just closed.
-  //
-  // parseLocalDate() rebuilds the Chicago Y-M-D at LOCAL midnight, so the season
-  // helpers (which read getMonth/getFullYear) and formatLocalDate() all round-trip
-  // that same business day.
+  // Count both endpoints from one Chicago date, even across midnight or a clock change.
   const businessToday = todayInBusinessTz();
-  const now = parseLocalDate(businessToday);
-  // Day arithmetic goes through setDate rather than subtracting milliseconds:
-  // across a local DST spring-forward, `now - 30 * 86400000` lands at 23:00 on
-  // the previous day and formatLocalDate() then reports a date one day early.
-  const daysBefore = (days: number): string => {
-    // Clone the single captured business-day anchor. Sampling Chicago "today"
-    // again could straddle midnight and combine tomorrow's start with today's
-    // end, silently shortening the requested range by one day.
-    const d = new Date(now);
-    d.setDate(d.getDate() - days);
-    return formatLocalDate(d);
-  };
   switch (preset) {
     case 'this_season':
       return getSeasonDates();
@@ -167,9 +153,9 @@ function getPresetDates(preset: string): { start: string; end: string } {
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
     case 'last30':
-      return { start: daysBefore(30), end: formatLocalDate(now) };
+      return { start: addDaysToDate(businessToday, -29), end: businessToday };
     case 'last90':
-      return { start: daysBefore(90), end: formatLocalDate(now) };
+      return { start: addDaysToDate(businessToday, -89), end: businessToday };
     default:
       return { start: '', end: '' };
   }
@@ -834,7 +820,7 @@ export default function Reports() {
     const { data: pages, error } = await fetchAllRows((from, to) => {
       let query = supabase
         .from('application_records')
-        .select('id, record_number, application_date, customer:customers(farm_name), field:fields(field_name), applicator_id, applicator_name, applicator_license_number, total_acres, invoice_id, season', { count: 'exact' })
+        .select('id, record_number, application_date, customer:customers(farm_name), field:fields(field_name), applicator_id, applicator_name, applicator_license_number, total_acres, invoice_id, season, being_corrected', { count: 'exact' })
         .not('invoice_id', 'is', null);
       if (startDate) query = query.gte('application_date', startDate);
       if (endDate) query = query.lte('application_date', endDate);
@@ -1557,7 +1543,7 @@ export default function Reports() {
 
   const postedAppsCols: Column<Record<string, unknown>>[] = [
     { key: 'application_date', header: 'Date', sortable: true, render: (r) => new Date((r.application_date as string) + 'T00:00:00').toLocaleDateString() },
-    { key: 'record_number', header: 'Record #', render: (r) => <span className="font-medium text-nav-dark">{r.record_number as string}</span> },
+    { key: 'record_number', header: 'Record #', render: (r) => <RecordNumber record={{ record_number: r.record_number as string, being_corrected: r.being_corrected === true }} className="font-medium text-nav-dark" /> },
     { key: 'customer_name', header: 'Customer', sortable: true },
     { key: 'field_name', header: 'Field' },
     { key: 'applicator_name', header: 'Applicator' },

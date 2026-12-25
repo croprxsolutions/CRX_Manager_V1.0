@@ -7702,23 +7702,50 @@ export type Database = {
         Row: {
           epa_registration: string | null
           job_id: string
+          label_recorded_at: string | null
+          label_source: string | null
+          max_label_rate: number | null
+          max_label_rate_unit: string | null
           not_recorded: boolean
+          phi_days: number | null
+          phi_not_applicable: boolean
           product_id: string
           recorded_at: string
+          rei_hours: number | null
+          rei_not_applicable: boolean
+          signal_word: string | null
         }
         Insert: {
           epa_registration?: string | null
           job_id: string
+          label_recorded_at?: string | null
+          label_source?: string | null
+          max_label_rate?: number | null
+          max_label_rate_unit?: string | null
           not_recorded?: boolean
+          phi_days?: number | null
+          phi_not_applicable?: boolean
           product_id: string
           recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
         }
         Update: {
           epa_registration?: string | null
           job_id?: string
+          label_recorded_at?: string | null
+          label_source?: string | null
+          max_label_rate?: number | null
+          max_label_rate_unit?: string | null
           not_recorded?: boolean
+          phi_days?: number | null
+          phi_not_applicable?: boolean
           product_id?: string
           recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
         }
         Relationships: []
       }
@@ -11871,6 +11898,11 @@ export type Database = {
           max_label_rate: number | null
           max_label_rate_unit: string | null
           msrp_cents: number | null
+          no_cost_eligible: boolean
+          no_cost_item: boolean
+          no_cost_item_marked_at: string | null
+          no_cost_item_marked_by: string | null
+          no_cost_item_reason: string | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11925,6 +11957,11 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -11979,6 +12016,11 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -12021,6 +12063,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "product_categories"
             referencedColumns: ["name"]
+          },
+          {
+            foreignKeyName: "products_no_cost_item_marked_by_fkey"
+            columns: ["no_cost_item_marked_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
           },
           {
             foreignKeyName: "products_product_family_id_fkey"
@@ -16012,6 +16061,11 @@ export type Database = {
       // Source-verified staging overlay from 20270416010000; retain until live type regeneration.
       _activity_row_hidden_from_caller: {
         Args: { p_event_type: string; p_related_entity_type: string }
+        Returns: boolean
+      }
+      // Source-verified overlay from 20270422210000 (EXECUTE granted to authenticated); retain until live type regeneration.
+      caller_page_allowed: {
+        Args: { p_page: string }
         Returns: boolean
       }
       // Source-verified pending 20270110110000 overlay; retain until live type regeneration.
@@ -20340,7 +20394,9 @@ export type Database = {
         Args: {
           p_assigned_driver?: string
           p_clear_driver?: boolean
+          p_clear_fields?: string[]
           p_expected_driver?: string
+          p_expected_updated_at?: string
           p_delivery_address_id?: string
           p_delivery_id: string
           p_delivery_notes?: string
@@ -20480,6 +20536,10 @@ export type Database = {
       }
       get_ap_dashboard_summary: {
         Args: { p_idempotency_key?: string }
+        Returns: Json
+      }
+      get_application_record_lot_state: {
+        Args: { p_application_record_id: string }
         Returns: Json
       }
       get_ar_aging: {
@@ -21317,6 +21377,15 @@ export type Database = {
           quote_item_id: string
         }[]
       }
+      get_quote_price_for_line: {
+        Args: {
+          p_customer_id: string
+          p_product_id: string
+          p_quote_item_id?: string
+          p_unit_size: string | null
+        }
+        Returns: Json
+      }
       get_quote_versions: {
         Args: { p_quote_id: string }
         Returns: {
@@ -21365,6 +21434,7 @@ export type Database = {
           this_season_cents: number
         }[]
       }
+      get_request_status: { Args: { p_request_key: string }; Returns: Json }
       get_return_line_allowances: {
         Args: { p_customer_id: string; p_order_id: string }
         Returns: {
@@ -21715,6 +21785,14 @@ export type Database = {
         Returns: Json
       }
       mark_overdue_invoices: { Args: never; Returns: Json }
+      mark_product_no_cost_item: {
+        Args: {
+          p_idempotency_key?: string
+          p_product_id: string
+          p_reason: string
+        }
+        Returns: Json
+      }
       match_quick_receive_items: {
         Args: { p_items: Json; p_vendor?: string }
         Returns: Json
@@ -22890,6 +22968,7 @@ export type Database = {
         Args: {
           p_application_record_id: string
           p_expected_lots: Json
+          p_expected_record_version?: string
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

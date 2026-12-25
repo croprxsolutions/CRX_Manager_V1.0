@@ -140,6 +140,8 @@ export const RpcErrorCodes = {
   ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
   // 20270427160400 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
   QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY',
+  // 20261029100000: a send whose picked expiry date has already passed.
+  QUOTE_EXPIRY_IN_PAST: 'QUOTE_EXPIRY_IN_PAST',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing
@@ -219,6 +221,8 @@ export const RpcErrorCodes = {
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
   INVOICE_POSTED: 'INVOICE_POSTED',
   COST_BASIS_REQUIRED: 'COST_BASIS_REQUIRED',
+  // No-cost items (20270501100000): the line's price is not $0.
+  PRICE_FIXED_AT_ZERO: 'PRICE_FIXED_AT_ZERO',
   COST_BASIS_CENTS_REQUIRED: 'COST_BASIS_CENTS_REQUIRED',
   DRAW_ALLOCATION_MISMATCH: 'DRAW_ALLOCATION_MISMATCH',
   // Same migration: a draw line that matches no booked price tier, and a tier
@@ -393,6 +397,7 @@ export const RpcErrorCodes = {
   JOB_NOT_FOUND: 'JOB_NOT_FOUND',
   // B1 lot capture & trace — set_application_record_lots (2026-06-22)
   APPLICATION_RECORD_LOTS_STALE: 'APPLICATION_RECORD_LOTS_STALE',
+  APPLICATION_RECORD_BEING_CORRECTED: 'APPLICATION_RECORD_BEING_CORRECTED',
   APPLICATION_RECORD_NOT_FOUND: 'APPLICATION_RECORD_NOT_FOUND',
   INVALID_LOTS_PAYLOAD: 'INVALID_LOTS_PAYLOAD',
   LOT_MISSING_PRODUCT: 'LOT_MISSING_PRODUCT',

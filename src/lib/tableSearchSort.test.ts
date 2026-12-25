@@ -30,6 +30,19 @@ describe('applyTableSearchSort', () => {
     expect(out.map((r) => r.job_number)).toEqual(['FJOB-001', 'PUSE-9']);
   });
 
+  it('matches full-width and plain text either way, only in the searched fields, and leaves the row unchanged', () => {
+    const orders = [
+      { po_number: 'PO-1', reference: 'ＡＢＣ－４２', notes: 'x' },
+      { po_number: 'PO-2', reference: 'ABC-42', notes: 'x' },
+      { po_number: 'PO-3', reference: '', notes: 'ABC-42' },
+    ];
+    for (const typed of ['ABC-42', 'abc-42', 'ＡＢＣ-42', 'ａｂｃ－４２']) {
+      const found = applyTableSearchSort(orders, ['po_number', 'reference'], typed, null, 'asc');
+      expect(found).toEqual([orders[0], orders[1]]);
+      expect(found[0].reference).toBe('ＡＢＣ－４２');
+    }
+  });
+
   it('searches across multiple keys', () => {
     const out = applyTableSearchSort(rows, ['job_number', 'customer'], 'puse', null, 'asc');
     expect(out).toHaveLength(1);

@@ -22,6 +22,8 @@ assert.equal(chainConcurrency('test:agent-workflows', { CI: 'true' }, 4), 1, 'CI
 assert.equal(chainConcurrency('test:agent-workflows', {}, 24), 4, 'locally, four at once');
 assert.equal(chainConcurrency('test:agent-workflows', {}, 2), 2, 'never more than the cores');
 assert.equal(chainConcurrency(undefined, {}, 24), 2, 'the correction guards keep their setting');
+assert.equal(chainConcurrency('test:correction-guards', {}, 24), 2, 'also when they are named');
+assert.equal(chainConcurrency('test:correction-guards', { CI: 'true' }, 4), 2, 'and in CI');
 
 const temp = tempDir('run-correction-guards-');
 try {

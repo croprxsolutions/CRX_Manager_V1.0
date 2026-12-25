@@ -182,7 +182,7 @@ beforeEach(() => {
 
 async function renderPage() {
   render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-  await screen.findByText('DEL-1', undefined, { timeout: 3000 }).catch(() => undefined);
+  await screen.findAllByText(/DEL-1/);
 }
 
 function completeRpcCalls() {

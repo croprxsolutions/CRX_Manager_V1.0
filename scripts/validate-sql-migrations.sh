@@ -49,43 +49,6 @@ for arg in "$@"; do
   esac
 done
 
-# Tables that do NOT have an updated_at column
-TABLES_WITHOUT_UPDATED_AT=(
-  commissions
-  purchase_order_items
-  payments
-  write_offs
-  delivery_items
-  order_items
-  quote_items
-  return_items
-  finance_charges
-  prepay_applications
-  cycle_counts
-  cycle_count_items
-  activity_feed
-  financial_audit_log
-  idempotency_keys
-  receiving_records
-  inventory_transactions
-  invoice_line_allocations
-  order_line_allocations
-  invoice_shares
-  order_shares
-  commission_payment_items
-  blend_ticket_products
-  blend_ticket_images
-  blend_ticket_to_order_items
-  blend_recipe_items
-  delivery_photos
-  receiving_photos
-  email_log
-  ar_reminder_tracking
-  rup_sales_records
-  vendor_payments
-  cost_history
-)
-
 MIGRATION_DIR="supabase/migrations"
 
 if [ ! -d "$MIGRATION_DIR" ]; then
@@ -174,142 +137,19 @@ echo "  Scanning $FILE_COUNT migration file(s)..."
 echo "============================================"
 echo ""
 
-for file in $ALL_SQL; do
-  # Strip SQL comments for pattern matching
-  CODE_ONLY=$(grep -v '^\s*--' "$file" 2>/dev/null || true)
-
-  if [ -z "$CODE_ONLY" ]; then
-    continue
-  fi
-
-  # pg_get_functiondef exemption — scoped by name to specific already-applied
-  # migrations that reference the catalog fn ONLY inside a read-only post-apply
-  # verification DO block (a LIKE assertion that a patch landed), never to
-  # clone/re-emit function text. Named explicitly (not marker-based) so the count
-  # returns to the established baseline (61) with ZERO new headroom — the guard
-  # still fires on the next new violation. Add here ONLY with that same read-only
-  # justification.
-  EXEMPT_PGDEF=false
-  case "$(basename "$file")" in
-    20260707011000_start_complete_job_null_actor_guard.sql) EXEMPT_PGDEF=true ;;
-  esac
-
-  # ================================================================
-  # IDEMPOTENCY COLUMN NAME CHECKS (the recurring bug)
-  # Correct columns: idempotency_key, operation, result
-  # Wrong columns:   key, entity_type, entity_id, result_id
-  # ================================================================
-
-  # Only check files that reference idempotency_keys at all
-  if echo "$CODE_ONLY" | grep -qiE 'idempotency_keys'; then
-
-    # 1: WHERE key = p_idempotency_key (should be WHERE idempotency_key = ...)
-    if echo "$CODE_ONLY" | grep -qiE 'WHERE\s+key\s*=\s*p_idempotency_key'; then
-      echo "VIOLATION: $file"
-      echo "  Uses 'WHERE key = p_idempotency_key'"
-      echo "  CORRECT: WHERE idempotency_key = p_idempotency_key"
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-
-    # 2: INSERT INTO idempotency_keys (key, ...)
-    if echo "$CODE_ONLY" | grep -qiE 'INTO\s+idempotency_keys\s*\(\s*key\s*,'; then
-      echo "VIOLATION: $file"
-      echo "  Uses 'INSERT INTO idempotency_keys (key, ...'"
-      echo "  CORRECT: INSERT INTO idempotency_keys (idempotency_key, ..."
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-
-    # 3: ON CONFLICT (key)
-    if echo "$CODE_ONLY" | grep -qiE 'ON\s+CONFLICT\s*\(\s*key\s*\)'; then
-      echo "VIOLATION: $file"
-      echo "  Uses 'ON CONFLICT (key)'"
-      echo "  CORRECT: ON CONFLICT (idempotency_key)"
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-
-    # 4: entity_type/entity_id used AS idempotency_keys columns (the real bug) — an
-    #    INSERT INTO idempotency_keys (..., entity_type, entity_id ...), or a single-line lookup that
-    #    filters idempotency_keys by entity_type/entity_id. The first clause flattens newlines (tr)
-    #    so a MULTI-LINE INSERT col-list is caught (Codex fix-review). The second clause is line-based
-    #    so a DIFFERENT table's legit entity_type/entity_id columns (watchdog_flags, notifications,
-    #    activity_feed, financial_audit_log) do NOT false-flag — they never share a line OR an
-    #    idempotency_keys INSERT col-list (this was the CI red 2026-06-30..07-01 on watchdog_flags).
-    #    KNOWN LIMIT (accepted): a MULTI-LINE SELECT/WHERE lookup that filters idempotency_keys by
-    #    entity_type across lines is not caught — a statement-window match for it false-fires on a
-    #    legit fn that uses idempotency_keys AND activity_feed.entity_type together (e.g.
-    #    20260317100000_fix_idempotency_and_searchpath_final.sql). The gap is low-risk: new code uses
-    #    the check_idempotency/save_idempotency helpers, not raw idempotency_keys access, and the
-    #    original check never caught it either. The single-line + multi-line-INSERT cases are covered.
-    if echo "$CODE_ONLY" | tr '\n' ' ' | grep -qiE 'INTO[[:space:]]+idempotency_keys[[:space:]]*\([^)]*entity_(type|id)' \
-       || echo "$CODE_ONLY" | grep -iE 'idempotency_keys' | grep -qiE 'entity_(type|id)'; then
-      echo "VIOLATION: $file"
-      echo "  Uses 'entity_type/entity_id' as idempotency_keys columns"
-      echo "  CORRECT: operation, result"
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-
-    # 5: result_id
-    if echo "$CODE_ONLY" | grep -qiE 'result_id'; then
-      echo "VIOLATION: $file"
-      echo "  Uses 'result_id' column"
-      echo "  CORRECT: result (not result_id)"
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-  fi
-
-  # Skip remaining checks if --idempotency-only
-  if [ "$IDEMPOTENCY_ONLY" = true ]; then
-    continue
-  fi
-
-  # ================================================================
-  # OTHER CHECKS
-  # ================================================================
-
-  # pg_get_functiondef usage (BANNED) — unless the file is name-exempted above
-  # (read-only verification use only; see EXEMPT_PGDEF).
-  if [ "$EXEMPT_PGDEF" != true ] && echo "$CODE_ONLY" | grep -qiE 'pg_get_functiondef'; then
-    echo "VIOLATION: $file"
-    echo "  Uses pg_get_functiondef() — bakes in existing bugs."
-    echo "  Write the full CREATE OR REPLACE FUNCTION instead."
-    echo ""
-    VIOLATIONS=$((VIOLATIONS + 1))
-  fi
-
-  # updated_at on tables without that column
-  for tbl in "${TABLES_WITHOUT_UPDATED_AT[@]}"; do
-    if echo "$CODE_ONLY" | grep -qiE "UPDATE[[:space:]]+(public\.)?${tbl}[[:space:]]+SET" && \
-       echo "$CODE_ONLY" | grep -iE "UPDATE[[:space:]]+(public\.)?${tbl}[[:space:]]+SET" | grep -qiE 'updated_at'; then
-      echo "VIOLATION: $file"
-      echo "  References updated_at on '${tbl}' — that column does NOT exist."
-      echo ""
-      VIOLATIONS=$((VIOLATIONS + 1))
-    fi
-  done
-
-  # SECURITY DEFINER without search_path
-  # Strip SQL string literals first so SECURITY DEFINER inside COMMENT ON strings doesn't false-positive
-  CODE_NO_STRINGS=$(echo "$CODE_ONLY" | sed "s/'[^']*'//g")
-  if echo "$CODE_NO_STRINGS" | grep -qiE 'SECURITY\s+DEFINER' && ! echo "$CODE_ONLY" | grep -qiE 'SET\s+search_path'; then
-    echo "WARNING: $file"
-    echo "  Has SECURITY DEFINER without SET search_path."
-    echo ""
-    WARNINGS=$((WARNINGS + 1))
-  fi
-
-  # customer_name reference
-  if echo "$CODE_ONLY" | grep -qiE 'customer_name'; then
-    echo "WARNING: $file"
-    echo "  References 'customer_name' — verify this is a joined alias, not a direct column."
-    echo ""
-    WARNINGS=$((WARNINGS + 1))
-  fi
-done
+# The per-file checks live in validate-sql-migrations-scan.mjs. A scanner that
+# fails, or that ends without its COUNTS line, fails the audit.
+SCAN_ARGS=()
+if [ "$IDEMPOTENCY_ONLY" = true ]; then SCAN_ARGS+=(--idempotency-only); fi
+REPORT=$(printf '%s\n' $ALL_SQL | node "$(dirname "$0")/validate-sql-migrations-scan.mjs" ${SCAN_ARGS[@]+"${SCAN_ARGS[@]}"})
+COUNTS=$(printf '%s\n' "$REPORT" | tail -n 1)
+if ! [[ "$COUNTS" =~ ^COUNTS\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  echo "ERROR: the migration scanner did not report its counts."
+  exit 1
+fi
+VIOLATIONS=$((VIOLATIONS + BASH_REMATCH[1]))
+WARNINGS=$((WARNINGS + BASH_REMATCH[2]))
+printf '%s\n' "$REPORT" | sed '$d'
 
 echo "============================================"
 echo "  Audit Complete"

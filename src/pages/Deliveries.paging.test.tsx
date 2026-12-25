@@ -260,7 +260,7 @@ describe('Deliveries list pages in the database', () => {
     await waitFor(() => expect(showing()).toHaveTextContent('Page 2 · 50 shown'));
 
     fireEvent.change(screen.getByLabelText('Search deliveries'), { target: { value: 'DEL-1499' } });
-    await waitFor(() => expect(showing()).toHaveTextContent('Showing 1–1 of 1'), { timeout: 3000 });
+    await waitFor(() => expect(showing()).toHaveTextContent('Showing 1–1 of 1'));
     expect(screen.getByTestId('table-first')).toHaveTextContent('DEL-1499');
     expect(H.pageCalls[H.pageCalls.length - 1]).toMatchObject({ p_search: 'DEL-1499', p_limit: 50, p_offset: 0 });
     // The cards still count every delivery, whatever the search.

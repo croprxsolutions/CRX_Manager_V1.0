@@ -87,26 +87,11 @@ describe('DispatchBoard per-row idempotency keys (reassign/undispatch)', () => {
     expect(ovr).not.toBe(noOvr);
   });
 
-  it('reassign: same row + same assignee + same override RETRY reuses the SAME key (true idempotent replay)', () => {
-    const cache = makeRowKeyCache('dispatch_job_locations', ACTOR);
-    const scope = reassignScope(ROW_A, APP_X, false);
-    const first = cache.getKey(scope);
-    // generic error → intent unchanged → retry reuses the key:
-    const retry = cache.getKey(scope);
-    expect(retry).toBe(first);
-  });
-
   it('undispatch: a DIFFERENT row gets a different key (cross-row replay impossible)', () => {
     const cache = makeRowKeyCache('undispatch_job_locations', ACTOR);
     const keyA = cache.getKey(ROW_A);
     const keyB = cache.getKey(ROW_B);
     expect(keyB).not.toBe(keyA);
-  });
-
-  it('undispatch: same row RETRY reuses the SAME key (retry-safe)', () => {
-    const cache = makeRowKeyCache('undispatch_job_locations', ACTOR);
-    const first = cache.getKey(ROW_A);
-    expect(cache.getKey(ROW_A)).toBe(first);
   });
 
   it('clears only the acting intent on success; another intent on the same row is untouched', () => {

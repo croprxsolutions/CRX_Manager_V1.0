@@ -6,6 +6,19 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
 
+// These replace `window.location`, delete `window` or hook Node's module loader, which a shared
+// process cannot do, so each still gets a process of its own.
+const ownProcessTests = [
+  'src/components/ClearExpiredIntentButton.test.tsx',
+  'src/components/UpdatePrompt.test.tsx',
+  'src/components/watchdog/WatchdogFlagBanner.unmount.test.tsx',
+  'proofs/maps-step0/staging-probe.test.mjs',
+];
+// One file cannot be shared between workers, and this one alone outlasted a whole CI shard. It runs
+// as parallel parts; each test runs in exactly one part and shows as skipped in the others.
+// All parts have the same path, so Vitest's own sharding orders them by chance: keep them in one shard.
+const longFile = 'src/pages/QuoteBuilder.test.tsx';
+const longFileParts = 4;
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
@@ -165,13 +178,34 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // A busy CI runner can take several seconds over a full-page render. The 5s default made
+    // healthy tests fail there; a real hang still fails, just later.
+    testTimeout: 20_000,
     // Mason routinely runs several CRX worktrees at once. Letting every local
     // pre-commit use the host-wide worker default starves fixed-timeout file and
     // decompression tests; the same suite is stable with bounded concurrency.
     // GitHub CI owns its own isolated runner, so retain Vitest's CI default there.
     maxWorkers: process.env.CI ? undefined : 2,
-    include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
-    setupFiles: ['src/setupTests.ts'],
+    // Starting jsdom from cold for every file cost more than most files' own tests. vmForks loads it
+    // once per process and still gives each file its own window and modules.
+    pool: 'vmForks',
+    // That mode leaks a little memory per file, and a full process runs slower. 1GB measured fastest.
+    vmMemoryLimit: '1GB',
+    projects: [
+      { extends: true, test: { name: 'app', include: ['src/**/*.test.{ts,tsx}'], exclude: [...ownProcessTests, longFile] } },
+      { extends: true, test: { name: 'own-process', pool: 'forks', include: ownProcessTests } },
+      ...Array.from({ length: longFileParts }, (_, part) => ({
+        extends: true as const,
+        test: {
+          // Vitest starts projects in name order: the 0 puts the longest work first.
+          name: `0-quote-builder-${part + 1}`,
+          include: [longFile],
+          setupFiles: ['src/test-utils/runOnePart.ts'],
+          provide: { testPart: { part, parts: longFileParts } },
+        },
+      })),
+    ],
+    setupFiles: ['src/setupNodeGlobals.ts', 'src/setupTests.ts'],
     env: liveSchemaTests
       ? {
           NODE_ENV: 'test',

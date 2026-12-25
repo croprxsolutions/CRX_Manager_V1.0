@@ -391,9 +391,6 @@ try {
     writeApprovalRequest(dir, buildApprovalPayload({ ...base, migration: "20260914101500_casing", code: "121212" }));
     const r2 = rec({ code: "121212", dirs: ownerRequestDirs(variants), reply: "approve 121212", now: APPROVED });
     ok(r2.ok, `a valid reply is not refused as ambiguous when the folder is named with different casing: ${r2.reason}`);
-  } else {
-    ok(true, "(casing variants only apply on Windows)");
-    ok(true, "(casing variants only apply on Windows)");
   }
   // Mutation guard: the pre-fix signature took a worktree lister and added every
   // worktree it returned. Passing one must change nothing now.

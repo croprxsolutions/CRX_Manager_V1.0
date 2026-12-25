@@ -114,7 +114,7 @@ beforeEach(() => {
 
 async function editAndSave() {
   render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
   fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
 }
 
@@ -138,7 +138,7 @@ describe('DeliveryDetail edit: the driver choice (Mason 2026-11-23: the office m
   async function editDriverAndSave(choice?: string) {
     tables.data.profile_public_view = [{ id: 'user-1', full_name: 'Dana Driver', role: 'driver', is_active: true }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     const select = screen.getByRole('option', { name: 'Unassigned' }).closest('select')!;
     if (choice !== undefined) fireEvent.change(select, { target: { value: choice } });
@@ -167,7 +167,7 @@ describe('DeliveryDetail edit: the driver choice (Mason 2026-11-23: the office m
       { id: 'user-2', full_name: 'Lee Driver', role: 'driver', is_active: true },
     ];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Lee Driver/ });
     fireEvent.change(screen.getByRole('option', { name: 'Unassigned' }).closest('select')!, { target: { value: 'user-2' } });
     fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
@@ -183,7 +183,7 @@ describe('DeliveryDetail edit: the driver choice (Mason 2026-11-23: the office m
       { id: 'user-1', full_name: 'Dana Driver', role: 'driver', is_active: false },
     ];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: 'Current driver: Dana Driver' });
     const select = screen.getByRole('option', { name: 'Unassigned' }).closest('select')!;
     fireEvent.change(select, { target: { value: '' } });
@@ -195,7 +195,7 @@ describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)',
   const setDelivery = (extra: Record<string, unknown>) => { tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), ...extra }]; };
   async function openForm() {
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('button', { name: /Save Changes/ });
   }
   const setField = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -291,7 +291,7 @@ describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)',
   it('a second click on Edit: the slower opening never writes over what was typed', async () => {
     tables.data.order_items = [{ id: 'oi-1', order_id: 'ord-1', product_id: 'prod-1', quantity_remaining: 10 }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    const edit = await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 });
+    const edit = await screen.findByRole('button', { name: /^Edit$/ });
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
     let reads = 0;
@@ -313,7 +313,7 @@ describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)',
   it('Edit does not open while a reload has the new delivery but not yet its lines', async () => {
     setDelivery({ assigned_driver: null });
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 });
+    await screen.findByRole('button', { name: /^Edit$/ });
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
     mockFrom.mockImplementation((table: string) => {
@@ -341,7 +341,7 @@ describe('DeliveryDetail edit: a driver taken while the form is open (Sol r2 HIG
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null }];
     tables.data.profile_public_view = [{ id: 'user-1', full_name: 'Dana Driver', role: 'driver', is_active: true }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     // Take Delivery: the server assigns user-1, and the page re-reads the delivery.
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: 'user-1' }];
@@ -362,7 +362,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
       ? { data: null, error: { message: 'DRIVER_CHANGED: the driver was changed since the form opened; reload and try again' } }
       : { data: { success: true }, error: null }));
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     fireEvent.change(screen.getByRole('option', { name: 'Unassigned' }).closest('select')!, { target: { value: '' } });
     const deliveryLoads = () => mockFrom.mock.calls.filter(([t]) => t === 'deliveries').length;
@@ -382,7 +382,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
       ? { data: null, error: { message: 'Cannot edit delivery items once delivery is in progress' } }
       : { data: { success: true }, error: null }));
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(editCalls()).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole('button', { name: /Save Changes/ })).toBeNull());
@@ -391,7 +391,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
   it('Unassigned is greyed out on a started delivery that has a driver', async () => {
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), status: 'in_progress' }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     expect(((await screen.findByRole('option', { name: 'Unassigned' })) as HTMLOptionElement).disabled).toBe(true);
   });
 
@@ -401,7 +401,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
       ? { data: null, error: null }
       : { data: { success: true }, error: null }));
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     fireEvent.change(screen.getByRole('option', { name: 'Unassigned' }).closest('select')!, { target: { value: '' } });
     fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
@@ -416,7 +416,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
       ? { data: null, error: null }
       : { data: { success: true }, error: null }));
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     const select = () => screen.getByRole('option', { name: 'Unassigned' }).closest('select')!;
     fireEvent.change(select(), { target: { value: '' } });
@@ -436,7 +436,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
       ? new Promise(() => {})
       : Promise.resolve({ data: { success: true }, error: null })));
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     await screen.findByRole('option', { name: /Dana Driver/ });
     const select = screen.getByRole('option', { name: 'Unassigned' }).closest('select') as HTMLSelectElement;
     fireEvent.change(select, { target: { value: '' } });
@@ -450,7 +450,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
 describe('DeliveryDetail edit: Edit stays locked until the reload after a save lands (Sol r9 HIGH 8)', () => {
   it('greys out Edit while the saved delivery reloads, then frees it', async () => {
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }));
     const save = await screen.findByRole('button', { name: /Save Changes/ });
     // Hold the reload's line read, so the page still shows the delivery as it was before the save.
     let release!: () => void;
@@ -474,7 +474,7 @@ describe('DeliveryDetail edit: Edit stays locked until the reload after a save l
   it('an Edit still loading when the delivery reloads does not open on the old copy (Sol r11 HIGH 7)', async () => {
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    const edit = await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 });
+    const edit = await screen.findByRole('button', { name: /^Edit$/ });
     // Hold the Edit form's order-line read, so Edit is still loading when the reload starts.
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
@@ -505,7 +505,7 @@ describe('DeliveryDetail: a sales rep on another rep\'s order (Mason, 2026-12-22
     tables.data.orders = [{ id: 'ord-1', order_number: 'ORD-1', quote_id: null, salesman_id: salesman }];
     tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null, status }];
     render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-    await screen.findAllByText('ORD-1', undefined, { timeout: 3000 });
+    await screen.findAllByText('ORD-1');
   }
   const shown = () => [/^Edit$/, /Take Delivery/, /^Cancel$/].map((name) => screen.queryByRole('button', { name }) !== null);
   afterEach(() => { auth.role = 'admin'; auth.profile = { id: 'user-1', role: 'admin' }; });

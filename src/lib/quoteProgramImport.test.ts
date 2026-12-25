@@ -487,7 +487,7 @@ it('walks every quote import and confines Jobs paths to the existing cross-scree
     const isTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path.basename(file));
     return jobsImportPaths(file, isTest ? pagePermissions : undefined);
   })).toEqual([]);
-}, 15_000);
+});
 
 it('finds a banned helper from JobDetail as a positive control (proof 5)', () => {
   const chains = jobsImportPaths(path.join(srcRoot, 'pages', 'JobDetail.tsx'));

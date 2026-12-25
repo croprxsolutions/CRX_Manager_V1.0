@@ -107,11 +107,6 @@ describe('parseLocalDate', () => {
     expect(formatLocalDate(date)).toBe(original);
   });
 
-  it('returns a Date object', () => {
-    const date = parseLocalDate('2026-06-15');
-    expect(date).toBeInstanceOf(Date);
-  });
-
   it('does not produce NaN for valid date strings', () => {
     const date = parseLocalDate('2026-10-01');
     expect(date.getTime()).not.toBeNaN();

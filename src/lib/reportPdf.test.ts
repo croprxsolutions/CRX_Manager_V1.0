@@ -232,13 +232,6 @@ describe('generateReportPdf', () => {
     expect(opts.body).toEqual([]);
   });
 
-  it('uses landscape orientation by default', async () => {
-    await generateReportPdf(makeOptions());
-    // The JsPDFMock constructor is called — orientation is passed but mock ignores it
-    // We verify the doc was returned successfully
-    expect(mockDoc).toBeDefined();
-  });
-
   it('uses portrait orientation when specified', async () => {
     const doc = await generateReportPdf(
       makeOptions({ orientation: 'portrait' })

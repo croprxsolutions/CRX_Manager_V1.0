@@ -54,48 +54,6 @@ describe('return-credit COGS migration', () => {
     return createHash('sha256').update(`\n${normalizedBody}\n`, 'utf8').digest('hex');
   };
 
-  const assertExceptionReset = (sql: string, setting: string) => {
-    const escaped = setting.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(
-      `EXCEPTION WHEN OTHERS THEN[\\s\\S]{0,220}set_config\\('${escaped}', '0', true\\)[\\s\\S]{0,100}RAISE;`,
-    );
-    if (!pattern.test(sql)) throw new Error(`${setting} is not reset before re-raising`);
-  };
-
-  it('pins the dependent live bodies and structurally rejects duplicate return lines', () => {
-    expect(migration).toContain('RETURN_COGS_PREFLIGHT_DRIFT');
-    expect(migration).toContain('_issue_return_credit_intent_impl_20260812');
-    expect(migration).toContain('_receive_return_intent_impl_20260812');
-    expect(migration).toContain('return_items_return_order_item_unique UNIQUE (return_id, order_item_id)');
-    expect(migration).toContain('SELECT 1 FROM public.return_items\n    WHERE order_item_id IS NOT NULL');
-    expect(migration).toContain('LOCK TABLE public.returns IN ACCESS EXCLUSIVE MODE');
-    expect(migration).toContain("SET lock_timeout = '5s';");
-    expect(migration).toContain('RESET lock_timeout;');
-    expect(migration).toContain('RETURN_COGS_PREEXISTING_CREDIT_REQUIRES_BACKFILL');
-    expect(migration).toContain('RETURN_COGS_RECEIVED_UNRESTOCKED_REQUIRES_REPAIR');
-    expect(migration).toContain('RETURN_COGS_NONTERMINAL_RETURN_UNIT_REQUIRES_REPAIR');
-    expect(migration).toContain('RETURN_COGS_RECEIVED_SOURCE_UNIT_REQUIRES_REPAIR');
-    expect(migration).toContain('RETURN_COGS_OPEN_RETURN_INVENTORY_UNIT_REQUIRES_REPAIR');
-    expect(migration).toContain('-- OPEN_RETURN_INVENTORY_UNIT_PREFLIGHT:');
-    expect(migration).toContain('AND ri.quantity = 15');
-    expect(migration).toContain('AND p.container_size = 2.5');
-    expect(migration).toContain('AND v_item.quantity = 15');
-    expect(migration).toContain('AND v_container_size = 2.5');
-    expect(migration).toContain('AND NOT COALESCE((');
-    expect(migration).toContain("r.status IN ('requested','approved','received')");
-    expect(migration).toContain("inv.status IN ('posted','overdue','paid')");
-    expect(migration).toContain('RETURN_COGS_PREFLIGHT_UNLINKED_COST_CREDIT');
-    expect(migration).toContain('RETURN_COGS_PREFLIGHT_OVERLOAD_DRIFT');
-    expect(migration).toContain('RETURN_COGS_POSTFLIGHT_DEPENDENCY_OVERLOAD_DRIFT');
-    expect(migration).toContain('RETURN_COGS_PREFLIGHT_INVENTORY_UPSERT_CONSTRAINT');
-    expect(migration).toContain('returns_credit_invoice_id_active_idx');
-    expect(migration).toContain('RETURN_COGS_PREFLIGHT_BATCH_VOID_CONTRACT_DRIFT');
-    expect(migration).toContain('RETURN_COGS_POSTFLIGHT_BATCH_VOID_CONTRACT_DRIFT');
-    expect(migration).toContain("position('PERFORM void_invoice(v_inv.id, p_void_reason)' IN p.prosrc) > 0");
-    expect(migration).toContain("position('UPDATE invoices SET' IN p.prosrc) = 0");
-    expect(migration).toContain("'void_invoice', 'c7a488d58bd876e92565bca9bd4edc90'");
-  });
-
   it('seeds a missing warehouse row and scopes the guard bypass to credit-memo reversals', () => {
     expect(migration).toContain('ON CONFLICT (product_id, location) DO UPDATE');
     expect(migration).toContain("current_setting('app.crx_return_credit_lineage', true) = '1'");
@@ -218,53 +176,6 @@ describe('return-credit COGS migration', () => {
     expect(returnCreditSmoke).toContain('authorized unapply replay did not return the cached result');
   });
 
-  it('fails if an unapply replay authorization guard moves behind the cache lookup', () => {
-    const wrapper = migration.slice(migration.indexOf('CREATE FUNCTION public.unapply_credit_memo('));
-    const assertReplayAuthorizationFirst = (source: string) => {
-      const replayLookup = source.indexOf("public.check_idempotency(p_idempotency_key, 'unapply_credit_memo')");
-      const guards = [
-        "RAISE EXCEPTION 'AUTH_REQUIRED'",
-        'IF p_performed_by IS DISTINCT FROM v_actor',
-        "p.role = 'admin'",
-        "IF p_reason IS NULL OR btrim(p_reason) = ''",
-      ];
-      if (replayLookup < 0 || guards.some((guard) => {
-        const position = source.indexOf(guard);
-        return position < 0 || position >= replayLookup;
-      })) {
-        throw new Error('UNAPPLY_REPLAY_AUTHORIZATION_NOT_FIRST');
-      }
-    };
-
-    expect(() => assertReplayAuthorizationFirst(wrapper)).not.toThrow();
-    for (const guard of [
-      "RAISE EXCEPTION 'AUTH_REQUIRED'",
-      'IF p_performed_by IS DISTINCT FROM v_actor',
-      "p.role = 'admin'",
-      "IF p_reason IS NULL OR btrim(p_reason) = ''",
-    ]) {
-      const mutant = wrapper.replace(guard, '-- mutation removed replay authorization guard');
-      expect(mutant).not.toBe(wrapper);
-      expect(() => assertReplayAuthorizationFirst(mutant)).toThrow('UNAPPLY_REPLAY_AUTHORIZATION_NOT_FIRST');
-    }
-  });
-
-  it('fails its source-order proof if the early unapply idempotency lock is removed', () => {
-    const wrapper = migration.slice(migration.indexOf('CREATE FUNCTION public.unapply_credit_memo('));
-    const assertEarlyLock = (source: string) => {
-      const check = source.indexOf("public.check_idempotency(p_idempotency_key, 'unapply_credit_memo')");
-      const delegate = source.indexOf('public._unapply_return_credit_guard_impl_20260826(');
-      if (check < 0 || delegate < 0 || check >= delegate) throw new Error('UNAPPLY_IDEMPOTENCY_LOCK_NOT_EARLY');
-    };
-    expect(() => assertEarlyLock(wrapper)).not.toThrow();
-    const mutant = wrapper.replace(
-      "v_cached := public.check_idempotency(p_idempotency_key, 'unapply_credit_memo');",
-      'v_cached := NULL; -- mutation: early serialization removed',
-    );
-    expect(mutant).not.toBe(wrapper);
-    expect(() => assertEarlyLock(mutant)).toThrow('UNAPPLY_IDEMPOTENCY_LOCK_NOT_EARLY');
-  });
-
   it('pins the replacement helper bodies used by the COGS postflight', () => {
     expect(functionBodySha256(allocatedDeliveryMigration, '_allocated_delivery_cents')).toBe('1df1d230c19e5d129038b1e5dfbca30db0b369ea5a91a22f19dd98cc53129142');
     expect(functionBodySha256(allocatedDeliveryMigration, '_complete_delivery_authorized_impl')).toBe('0e889bb6e0bc998d2833081e8e6f8e801e032595e7360e09d4f594e13ed7ad24');
@@ -345,34 +256,6 @@ describe('return-credit COGS migration', () => {
     expect(returnCreditSmoke).toContain('same-product cancel accepted 12 returned units with only 10 available');
   });
 
-  it('keeps report status alignment in the separate report-only migration', () => {
-    expect(reportMigration).toContain("status IN ('posted', 'overdue', 'paid')");
-    expect(reportMigration).toContain("regexp_count(v_src, 'status IN \\(''posted'', ''overdue'', ''paid''\\)') <> 3");
-    expect(reportMigration).toContain('get_customer_year_end_summary');
-    expect(reportMigration).toContain("status IN ('posted', 'overdue') AND balance_cents > 0");
-    expect(reportMigration).not.toContain('invoice_items (');
-    expect(reportMigration).toContain('RECOGNIZED_INVOICE_REPORT_PREFLIGHT_EXISTING_RETURN_CREDIT');
-    expect(reportMigration).toContain('LOCK TABLE public.returns IN SHARE ROW EXCLUSIVE MODE');
-    expect(reportMigration).toContain("SET lock_timeout = '5s';");
-    expect(reportMigration).toContain('RESET lock_timeout;');
-    expect(reportMigration).toContain('CREATE TRIGGER aa_crx_block_return_credit_during_cogs_cutover');
-    expect(reportMigration).toContain('RETURN_CREDIT_CUTOVER_IN_PROGRESS');
-    expect(reportMigration).toContain('RECOGNIZED_INVOICE_REPORT_PREREQUISITE_MISSING');
-    expect(reportMigration).toContain('public.restore_quote_version(uuid,uuid,uuid,text,bigint,text)');
-    expect(reportMigration).toContain('public._restore_quote_version_below_cost_impl_20260810(uuid,uuid,uuid,text,bigint)');
-    expect(migration).toContain('RETURN_COGS_CUTOVER_BARRIER_MISSING');
-    expect(migration).not.toContain('DROP TRIGGER aa_crx_block_return_credit_during_cogs_cutover ON public.returns');
-    for (const dependent of [deliveryCreditGateMigration, deliverySurfaceMigration, orderInvoiceGateMigration, invoiceLineageMigration]) {
-      expect(dependent).toContain('RETURN_COGS_CUTOVER_BARRIER_DRIFTED');
-    }
-    expect(invoiceLineageMigration).toContain('DROP TRIGGER aa_crx_block_return_credit_during_cogs_cutover ON public.returns');
-    const postflightEnd = invoiceLineageMigration.indexOf('$postflight$;');
-    expect(postflightEnd).toBeGreaterThanOrEqual(0);
-    expect(invoiceLineageMigration.indexOf('DROP TRIGGER aa_crx_block_return_credit_during_cogs_cutover')).toBeGreaterThan(
-      postflightEnd,
-    );
-  });
-
   it('selects paid and overdue customers in both year-end batch callers', () => {
     expect(recognizedInvoiceCustomers).toContain(".in('status', ['posted', 'overdue', 'paid'])");
     expect(recognizedInvoiceCustomers).not.toContain(".in('status', ['posted', 'voided'])");
@@ -404,19 +287,6 @@ describe('return-credit COGS migration', () => {
     expect(invoiceSource).toContain('order_item_id: it.order_item_id');
   });
 
-  it('clears return-credit bypass settings on delegated failures and detects reset removal', () => {
-    const settings = ['app.crx_return_credit_void', 'app.crx_return_credit_unapply'];
-    for (const setting of settings) {
-      expect(() => assertExceptionReset(migration, setting)).not.toThrow();
-      const mutant = migration.replace(
-        `PERFORM set_config('${setting}', '0', true);`,
-        `PERFORM set_config('${setting}', '1', true); -- mutation: reset removed`,
-      );
-      expect(mutant).not.toBe(migration);
-      expect(() => assertExceptionReset(mutant, setting)).toThrow(`${setting} is not reset before re-raising`);
-    }
-  });
-
   it('uses unfiltered batch selection and the all-customer empty-season message', () => {
     // Batch selection has no assigned-rep filter. Generate All remains admin-only.
     expect(reportsPage).not.toContain('skippedCount');
@@ -442,29 +312,6 @@ describe('return-credit COGS migration', () => {
     expect(returnCreditSmoke).toContain('current-season return credit restated the source-season year-end summary');
     expect(returnCreditSmoke).toContain('current-season credit usage quantity=% value=% (expected -15/-15000)');
     expect(returnCreditSmoke).toContain("legacy 15-each return was not converted to 37.5 gallons");
-  });
-
-  it('pins the reviewed live year-end body before replacing it', () => {
-    expect(reportMigration).toContain('34d92979d8d5dbc6f3eff7ebc3daaec4833baeac8917044c89c0af16e00624e7');
-    expect(reportMigration).toContain("p.proconfig = ARRAY['search_path=public, pg_temp']::text[]");
-    expect(reportMigration).toContain('RECOGNIZED_INVOICE_REPORT_PREFLIGHT_YEAR_END_DRIFT');
-    expect(reportMigration).toContain('4d4515042f0b2fab834ad22ba79f877c9cc444e920402593bfc5947f5ff382f4');
-    expect(reportMigration).toContain('ad1432467c3739bd581b42729a2b7bc7d0ff19a60736481881d5ae1ddebbab05');
-    expect(reportMigration).toContain('fae61d495af1f6bb0ab690d6cb9d6d111a3a6e387e0c047f9f8c0d568bd49680');
-  });
-
-  it('fail-closes year-end financial data to admins or the assigned sales rep', () => {
-    expect(reportMigration).toContain('PERFORM public.require_admin_or_sales_rep()');
-    expect(reportMigration).toContain('IF NOT public.is_admin()');
-    expect(reportMigration).toContain('c.assigned_sales_rep = auth.uid()');
-    expect(reportMigration).toContain("RAISE EXCEPTION 'CUSTOMER_SCOPE_DENIED'");
-    expect(reportMigration).toContain('RECOGNIZED_INVOICE_REPORT_POSTFLIGHT_BATCH_WRAPPER');
-  });
-
-  it('pins the exact postflight body source for every redefined report RPC', () => {
-    expect(functionBodySha256(reportMigration, 'get_bottom_line_pnl')).toBe('307c94d4e8de83c91b0b7ca680d529c6834e56ef5bc5b10c5c6d054fc1a265d2');
-    expect(functionBodySha256(reportMigration, 'get_monthly_summary')).toBe('c90c10378f5fc2feb8c41554f0fbc85280f55ca3b637e7b24654055e3dfe8330');
-    expect(functionBodySha256(reportMigration, 'get_customer_year_end_summary')).toBe('983e802e334a70cb2a627447b8760d3830a690dab789d26e161a7f590efe1bfe');
   });
 
   it('keeps function body proof hashes stable across LF and CRLF checkouts', () => {

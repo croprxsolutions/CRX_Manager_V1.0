@@ -39,15 +39,6 @@ assert.equal(mainPushSource("git push origin HEAD:main", "feature"), "HEAD");
 // resolved under. The gate never needed that question. It needs one boolean — is
 // this destination the guarded production repository. These cases pin the
 // behaviour AND the reason each former leak stopped mattering.
-{
-  const line = (url, name = "origin") => `${name}\t${url} (push)\n`;
-
-
-
-
-
-
-}
 assert.equal(mainPushSource("git.exe push origin HEAD:main", "feature"), "HEAD");
 assert.equal(mainPushSource('"C:\\Program Files\\Git\\cmd\\git.exe" push origin HEAD:main', "feature"), "HEAD");
 assert.equal(mainPushSource("/usr/bin/git push origin HEAD:main", "feature"), "HEAD");
@@ -710,14 +701,6 @@ assert.deepEqual(executableTransportSettings(""), [], "and an empty config is em
 // feature branch enumerated `feature -> feature` AND `main -> main`, and any
 // explicit refspec failed outright with "--mirror can't be combined with
 // refspecs". So a mirror remote has no narrow push form at all.
-{
-  const list = [
-    "remote.origin.mirror=true",
-    "remote.backup.mirror=false",
-    "remote.origin.url=git@github.com:masonwells1/CRX_Manager_V1.0.git",
-    "user.name=Mason",
-  ].join("\n");
-}
 assert.ok(
   executableTransportSettings("CORE.SSHCOMMAND=ssh").includes("core.sshcommand"),
   "git config keys are case-insensitive, so the check is too",
@@ -1596,11 +1579,6 @@ assert.equal(pushDestinationToken("git push"), null);
       // one that changes the destination must still deny. (git's default mode is
       // `simple`, which refuses a mismatched upstream; `current` pushes to the
       // like-named branch — a genuine difference in where the objects land.)
-      git(["config", "branch.main.merge", "refs/heads/other"], work);
-      try {
-      } finally {
-        git(["config", "--unset", "branch.main.merge"], work);
-      }
     }
     assert.equal(
       runHook(push, { GIT_SSH_COMMAND: "ssh -o ServerAliveInterval=20" }).decision,
@@ -2132,11 +2110,6 @@ assert.equal(pushDestinationToken("git push"), null);
     const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
     assert.ok(elapsedMs < 250, `the union segmenter stays linear on adversarial input (${elapsedMs.toFixed(1)}ms)`);
   }
-}
-
-// ── shell composition compared per command in a chain (Codex sol, 2026-09-14) ─
-{
-  const BT = String.fromCharCode(96);
 }
 
 // ── PowerShell reading of a backslash (Codex sol, 2026-09-14, rounds 2 and 4) ─

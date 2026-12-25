@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// Runs every command in a package.json `&&` chain side by side, so CI and local
-// runs get the same suite without a second list that can drift from it.
-// A chain's list is its `<name>:suites` script when it has one (so `npm run <name>`
-// can call this file), otherwise the `<name>` script itself.
+// Runs every command in package.json's `test:correction-guards` chain side by
+// side, so CI gets the same suite without a second list that can drift from it.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -14,22 +12,12 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 // Half a 4-core runner. Several suites assert their own wall-clock speed to catch
 // catastrophic backtracking; at 4 at once, guards.test.mjs missed its 3s limit in CI.
 const DEFAULT_CONCURRENCY = 2;
-// test:agent-workflows runs one suite at a time in CI (4 cores, not measured side by side there) and
-// this many at once on a developer computer, which other sessions share. Its suites build their own
-// repositories and each gets its own temp folder, so none depends on another or on the written order;
-// the list is ordered longest first only so the slow ones start together.
-const LOCAL_CHAIN_CONCURRENCY = 4;
-
-export function chainScript(scripts, name) {
-  return scripts[`${name}:suites`] ?? scripts[name];
-}
-
-export function chainConcurrency(chain, env = process.env, cores = os.availableParallelism()) {
-  if (chain !== 'test:agent-workflows') return DEFAULT_CONCURRENCY;
-  return env.CI ? 1 : Math.min(LOCAL_CHAIN_CONCURRENCY, cores);
-}
 
 export function guardCommands(script) {
+  // `npm run test:agent-workflows` starts a launcher; the suites it runs are listed beside it in package.json.
+  if (script === 'node scripts/run-agent-workflow-tests.mjs') {
+    script = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).scripts['test:agent-workflows:suites'];
+  }
   const commands = script.split('&&').map((command) => command.trim());
   for (const command of commands) {
     // Refuses anything the split cannot run faithfully, rather than dropping a suite.
@@ -77,11 +65,10 @@ export async function runAll(commands, { cwd = REPO_ROOT, concurrency = DEFAULT_
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const { scripts } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  // Another chain (e.g. test:agent-workflows) runs one suite at a time, in its written order.
   const chain = process.argv[2];
-  const commands = guardCommands(chainScript(scripts, chain || 'test:correction-guards'));
-  const failures = await runAll(commands, { concurrency: chainConcurrency(chain) });
+  const commands = guardCommands(scripts[chain || 'test:correction-guards']);
+  const failures = await runAll(commands, chain ? { concurrency: 1 } : {});
   console.log(`${commands.length - failures.length} of ${commands.length} guard suites passed`);
-  // Named again at the end: side by side, a failure's own output can be far above.
-  for (const command of failures) console.log(`FAILED: ${command}`);
   if (failures.length > 0) process.exitCode = 1;
 }

@@ -721,10 +721,13 @@ function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pric
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
-/** Says so when a new product drops the old one's customer-supplied tick or source, or null. */
+/** Says so when a new product drops the old one's customer-supplied tick or source, or has no usual rate to fill in, or null. */
 function productPickNotice(before: ChemRow, after: ChemRow): string | null {
-  if (!before.product_id || before.product_id === after.product_id || !(before.customer_supplied || before.source_vendor_id)) return null;
-  return `${after.product_name || 'The new product'} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.`;
+  if (!before.product_id || before.product_id === after.product_id) return null;
+  const supplied = before.customer_supplied || before.source_vendor_id
+    ? `${after.product_name || 'The new product'} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.` : '';
+  const noRate = isBlankOrZeroAmount(after.rate_per_acre.trim()) ? `No usual rate to fill in for ${after.product_name || 'the new product'}. Type its rate per acre or its total.` : '';
+  return [supplied, noRate].filter(Boolean).join(' ') || null;
 }
 
 function supplierCostDraft(

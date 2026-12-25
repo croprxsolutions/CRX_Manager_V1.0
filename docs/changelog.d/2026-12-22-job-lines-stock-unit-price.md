@@ -9,6 +9,7 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - When a total does not match its rate on the job's acres, the warning says that. It only claims a wrong unit when the numbers show one.
 - Changing the job's customer moves a price only when the screen filled it from the catalog. A typed, recipe, quoted or saved price stays, and a message names it to be checked.
 - Price and cost cannot be typed until the line has a product.
+- Replacing a product with one that has no usual rate says so and asks for the rate or the total.
 - Retrying Save as Recipe after a lost reply no longer creates a second copy, and its dialog stays put while it saves (#4490, second half of #4486).
 - Picking the line's own product again, or emptying the product box, keeps the line as it is. Only a blank price is filled.
 - With many small tank loads, rounding is spread over the loads, so a normal amount is not refused as too small.

@@ -456,6 +456,22 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Plain Adjuvant is billed as our product: Ounce Herbicide was customer supplied/));
   });
 
+  it('STOCK: replacing a product with one that has no usual rate says to type the rate', async () => {
+    serveTables(TIER_1, OUNCES, [PLAIN], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
+    await pickProduct(/Plain Adjuvant/);
+    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    expect(box('Rate/ac').value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', 'No usual rate to fill in for Plain Adjuvant. Type its rate per acre or its total.');
+    mockToast.mockClear();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
+  });
+
   it('MONEY: no price or cost can be typed until the line has a product, so picking one never replaces it', async () => {
     // 80 qt at 2700 cents a quart, then a product at 2700 cents a gallon: 20 Gal would bill $540, not $2,160.
     authRole.current = 'admin';

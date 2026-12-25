@@ -1,4 +1,4 @@
--- One application on several fields shows on every field that was sprayed, with that field's own acres (#3807).
+-- One application on several fields shows on every one of them, with that field's own acres (#3807).
 -- Contract: docs/plans/2026-12-25-logbook-multi-field-CONTRACT.md. Apply status: docs/reference/migrations.d/.
 --
 -- WHY: application_records.field_id holds only the first field; application_record_fields holds them all. The By Field
@@ -8,8 +8,8 @@
 --   owner, grants and access checks are unchanged):
 --   * get_logbook_by_field, get_field_dashboard: found through the field rows. Two or more field rows: the field's own
 --     acres. One, or none (an older record, found through field_id): the record's total, as before.
---   * A field the job planned acres on, but with 0 acres recorded, was not sprayed and is left out. Any other 0 can mean
---     "not known" (a job or ticket field saved with blank acres is stored as 0), so that field stays, showing 0.
+--   * A field recorded with 0 acres stays listed, showing 0, and is named "(0 acres)" beside the others. The stored 0 can
+--     mean "not sprayed" or "acres left blank", so no field is hidden on a guess.
 --   * get_logbook_by_customer, _by_applicator, _faa: still one row per record with its total acres; every field is named.
 --   Volume, products, weather and notes stay as filed for the whole record.
 -- rls: no table or policy changes. The logbooks still run as the caller; admins and sales reps read every field row.
@@ -84,19 +84,18 @@ BEGIN
   LEFT JOIN public.customers c ON c.id = ar.customer_id
   LEFT JOIN public.profiles p ON p.id = ar.applicator_id
   LEFT JOIN public.fields f ON f.id = ar.field_id
-  -- #3807: every field sprayed on the record; field_id is the answer only for an older record with no field rows.
+  -- #3807: every field on the record; field_id is the answer only for an older record with no field rows.
   LEFT JOIN LATERAL (
     SELECT count(*) AS field_count,
-           string_agg(sf.field_name, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id) AS names,
+           CASE WHEN count(*) = 1 THEN min(sf.field_name)
+                ELSE string_agg(sf.field_name || CASE WHEN arf.acres = 0 THEN ' (0 acres)' ELSE '' END, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id)
+           END AS names,
            CASE WHEN count(*) = 1 THEN min(sf.legal_description)
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
      WHERE arf.application_record_id = ar.id
-       -- Planned on the job but 0 acres recorded: not sprayed.
-       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
-             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
@@ -132,19 +131,18 @@ BEGIN
   LEFT JOIN public.customers c ON c.id = ar.customer_id
   LEFT JOIN public.profiles p ON p.id = ar.applicator_id
   LEFT JOIN public.fields f ON f.id = ar.field_id
-  -- #3807: every field sprayed on the record; field_id is the answer only for an older record with no field rows.
+  -- #3807: every field on the record; field_id is the answer only for an older record with no field rows.
   LEFT JOIN LATERAL (
     SELECT count(*) AS field_count,
-           string_agg(sf.field_name, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id) AS names,
+           CASE WHEN count(*) = 1 THEN min(sf.field_name)
+                ELSE string_agg(sf.field_name || CASE WHEN arf.acres = 0 THEN ' (0 acres)' ELSE '' END, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id)
+           END AS names,
            CASE WHEN count(*) = 1 THEN min(sf.legal_description)
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
      WHERE arf.application_record_id = ar.id
-       -- Planned on the job but 0 acres recorded: not sprayed.
-       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
-             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
@@ -196,10 +194,7 @@ BEGIN
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
-  -- Planned on the job but 0 acres recorded: not sprayed.
-  WHERE NOT (filed.several_fields AND filed.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
-          WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = p_field_id AND jf.acres_to_treat > 0))
-    AND ar.application_date >= p_start_date
+  WHERE ar.application_date >= p_start_date
     AND ar.application_date <= p_end_date
   ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
 END;
@@ -233,10 +228,12 @@ BEGIN
   LEFT JOIN public.customers c ON c.id = ar.customer_id
   LEFT JOIN public.profiles p ON p.id = ar.applicator_id
   LEFT JOIN public.fields f ON f.id = ar.field_id
-  -- #3807: every field sprayed on the record; field_id is the answer only for an older record with no field rows.
+  -- #3807: every field on the record; field_id is the answer only for an older record with no field rows.
   LEFT JOIN LATERAL (
     SELECT count(*) AS field_count,
-           string_agg(sf.field_name, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id) AS names,
+           CASE WHEN count(*) = 1 THEN min(sf.field_name)
+                ELSE string_agg(sf.field_name || CASE WHEN arf.acres = 0 THEN ' (0 acres)' ELSE '' END, ', ' ORDER BY arf.sort_order, sf.field_name, arf.id)
+           END AS names,
            CASE WHEN count(*) = 1 THEN min(sf.legal_description)
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions,
@@ -249,9 +246,6 @@ BEGIN
       FROM public.application_record_fields arf
       JOIN public.fields sf ON sf.id = arf.field_id
      WHERE arf.application_record_id = ar.id
-       -- Planned on the job but 0 acres recorded: not sprayed.
-       AND NOT (arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
-             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = arf.field_id AND jf.acres_to_treat > 0))
   ) sprayed ON true
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
   WHERE ar.application_date >= p_start_date
@@ -341,9 +335,6 @@ BEGIN
       FROM filed
       JOIN application_records ar ON ar.id = filed.application_record_id
      WHERE ar.season = v_season
-       -- Planned on the job but 0 acres recorded: not sprayed.
-       AND NOT (filed.several_fields AND filed.acres = 0 AND EXISTS (SELECT 1 FROM job_fields jf
-             WHERE ar.source_type = 'job' AND jf.job_id = ar.source_id AND jf.field_id = p_field_id AND jf.acres_to_treat > 0))
   )
   SELECT jsonb_build_object(
     'total_applications', count(*)::integer,

@@ -158,7 +158,7 @@ export function prove() {
   assert.deepEqual([byField(SOUTH), byField(WEST)], [[], []], 'before: the other fields show nothing');
   assert.deepEqual(summary(dashboard(WEST)), [0, 0, 0], 'before: the third field looks untreated');
   assert.equal(byCustomer(FARM)[0].field_name, 'North', 'before: only the first field is named');
-  assert.deepEqual(brief(byField(NORTH, ZERO_DAY)), [[firstSkipped, 35]], 'before: a field that was not sprayed shows 35 acres');
+  assert.deepEqual(brief(byField(NORTH, ZERO_DAY)), [[firstSkipped, 35]], 'before: a field recorded with 0 acres shows 35');
   console.log('[before] 3 fields sprayed 40 / 25.5 / 10: North shows 75.5 acres, South and West show nothing (the bug)');
   assert.match(run(SMOKE).stderr, /SMOKE_FAIL: \(a\) By Field, field 1/, 'the smoke chain fails before the migration');
   const [original, contractsBefore, accessBefore, unchangedBefore] = [functions(), contracts(), access(), unchanged()];
@@ -196,7 +196,7 @@ export function prove() {
 
   // The dashboard lists the same records with the same acres, and its season figures add up to them.
   const expected = {
-    [NORTH]: [[blankPlan, 0], [three, 40]],
+    [NORTH]: [[blankPlan, 0], [firstSkipped, 0], [three, 40]],
     [SOUTH]: [[blankPlan, 50], [unknownAcres, 12], [firstSkipped, 20], [three, 25.5]],
     [WEST]: [[unknownAcres, 0], [firstSkipped, 15], [three, 10]],
   };
@@ -206,8 +206,7 @@ export function prove() {
     assert.deepEqual(brief(byField(field, DAY, BLANK_DAY)), list, 'the logbook and the dashboard agree');
     assert.deepEqual(summary(d), [list.length, list.reduce((s, [, a]) => s + a, 0), 2]);
   }
-  assert.deepEqual(byField(NORTH, ZERO_DAY), [], 'the field that was not sprayed no longer shows the job');
-  console.log('[after] dashboards match the logbooks; the unsprayed first field is gone, the blank-acres fields stay, showing 0');
+  console.log('[after] dashboards match the logbooks; a field recorded with 0 acres shows 0, never the whole job');
 
   // The other logbooks: one row, the whole total, every sprayed field named.
   for (const list of [byCustomer(FARM), byApplicator(USERS.applicator), faa(), byCustomer(FARM, DAY, DAY, USERS.rep)]) {
@@ -219,9 +218,9 @@ export function prove() {
   seed(`UPDATE public.fields SET county = 'Paulding', state = 'OH' WHERE id = '${WEST}';`);
   assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding OH, Wells IN', 'IN, OH'], 'two states: each county carries its own');
   seed(`UPDATE public.fields SET county = 'Adams', state = 'IN' WHERE id = '${WEST}';`);
-  assert.equal(byCustomer(FARM, ZERO_DAY)[0].field_name, 'South, West');
-  assert.equal(byCustomer(FARM, UNKNOWN_DAY)[0].field_name, 'South, West');
-  assert.equal(byCustomer(FARM, BLANK_DAY)[0].field_name, 'North, South');
+  assert.equal(byCustomer(FARM, ZERO_DAY)[0].field_name, 'North (0 acres), South, West');
+  assert.equal(byCustomer(FARM, UNKNOWN_DAY)[0].field_name, 'South, West (0 acres)');
+  assert.equal(byCustomer(FARM, BLANK_DAY)[0].field_name, 'North (0 acres), South');
   assert.equal(byCustomer(FARM, DAY, BLANK_DAY).length, 4, 'one row per record');
   console.log('[after] customer, applicator and FAA logbooks: one row, 75.5 acres, "North, South, West"');
 

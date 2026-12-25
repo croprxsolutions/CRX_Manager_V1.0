@@ -4,7 +4,7 @@ Read at `origin/Dev` `6841202170`. Business rule (Mason's request, 2026-12-25): 
 
 ## Outcome
 
-When one job or blend ticket covers several fields, its filing is still one record. The By Field logbook and the Field Dashboard show that record under every field that was sprayed, each with its own acres. The By Customer, By Applicator and FAA logbooks still list it once with its total acres and now name every field. Read-only: no stored value, permission, table, function name, input or returned column changes.
+When one job or blend ticket covers several fields, its filing is still one record. The By Field logbook and the Field Dashboard show that record under each of its fields, with that field's own acres. The By Customer, By Applicator and FAA logbooks still list it once with its total acres and now name every field. Read-only: no stored value, permission, table, function name, input or returned column changes.
 
 Files: one migration that re-creates five existing functions, its reverse, its proof, and a column heading in `src/components/reports/LogbookReport.tsx`.
 
@@ -13,7 +13,7 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 - `application_records.field_id` holds only the first field (marked deprecated in 20260430150000). `application_record_fields` holds each field's acres, one row per field (unique on record and field), acres never null or negative.
 - Newest bodies of all five functions: `20270502010000`. No later migration on `Dev`, on `staging` or in an open pull request replaces them.
 - Writers: job completion writes one row per job field; a blend ticket writes one row per ticket field; field-app closing writes one record per pass and field, with exactly one row. A correction updates the same row.
-- Job completion stores 0 acres for a field entered as not sprayed. It also stores 0 when nobody gave any acres: the job page saves a blank field acreage as 0, and its Complete button sends no sprayed acres. A blend ticket field with no acres can be 0 too. `sprayed_revision` does not tell these apart; the job field's planned acres do, because completion falls back to the plan when nothing is entered.
+- Job completion stores 0 acres for a field entered as not sprayed. It also stores 0 when nobody gave any acres: the job page saves a blank field acreage as 0, and its Complete button sends no sprayed acres. A blend ticket field with no acres can be 0 too. Nothing on the record tells these apart, and the job's plan can be edited after completion.
 - A one-field blend ticket can hold a ticket total that differs from its field row, which falls back to the whole field's size.
 - The four logbooks run as the caller; row security lets admins and sales reps read every field row. `_require_page_access('reports')` and `require_admin_or_sales_rep()` are the gates and stay as they are.
 - `application_records` and `application_record_fields` have no direct writes from signed-in users.
@@ -23,7 +23,7 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 ## Rules
 
 1. **Which fields.** A record with field rows appears under each field in those rows, once per field. A record with no field rows appears under `field_id`, as today.
-2. **Not sprayed.** On a job record of two or more fields, a field with 0 acres recorded whose job planned more than 0 acres on it was not sprayed: it does not show the record and is not named in the other logbooks. Any other 0-acre field stays, showing 0, because the 0 can mean "not known" and a missing treatment is the worse mistake.
+2. **0 acres.** A field recorded with 0 acres stays on the record: its logbook and dashboard show the record with 0 acres, and the other logbooks name it "(0 acres)" beside the other fields. The 0 can mean "not sprayed" or "left blank", and the app does not guess: a hidden treatment is the worse mistake, and 0 is what was filed.
 3. **Acres.** The number of field rows stored with the record decides. Two or more: a field shows its own row's acres, as filed, even when they do not add up to the record's total. One, or none: it shows the record's total, as today (the row's acres only when the total is blank).
 4. **Dashboard season figures.** Applications, acres and distinct products count exactly the records listed, with the acres listed.
 5. **Volume and product amounts** stay as filed, for the whole record. The record keeps no volume per field, and working one out would print a figure nobody recorded. So nobody reads them against one field's acres, the By Field tab heads Volume "(whole record)", and its CSV and PDF, which also print product amounts, head both columns that way. The Field Dashboard shows neither figure.
@@ -39,7 +39,7 @@ Database and heading ship together; signatures and columns do not change, so an 
 Run by `scripts/smoke/prove-logbook-multi-field-real-schema.mjs` on a disposable database built from the production baseline and every earlier migration, calling as the real roles.
 
 - When a job on three fields is completed with 40, 25.5 and 10 acres, then before the change only the first field shows it, with 75.5 acres; after it, each field shows it once with 40, 25.5 and 10, in the logbook and on the dashboard with matching season figures.
-- When one field of a job was planned but entered as 0 acres, then that field shows nothing and is not named; when it was the job's first field, the fields that were sprayed still show it.
+- When the first field of a job was entered as 0 acres, then it shows the record with 0 acres, not the whole job's, the other fields show their own, and the other logbooks name it "(0 acres)".
 - When a job field was saved with blank acres and the job was completed from the job page, or a blend ticket field holds 0 acres, then the field still shows it, with 0 acres.
 - When a record has one field row, or none, then every one of the five answers is identical before and after.
 - When the other three logbooks list the three-field record, then it is one row, 75.5 acres, with all three names.
@@ -57,11 +57,11 @@ None block this change. One question for Mason afterwards: should the By Field l
 
 Astra (`gpt-6.3-astra`, high), 2026-12-25, on this contract before any code: 65 items (17 defects, 17 decisions, 28 missing evidence, 3 suggestions by its own labels, approximate). Settled as follows.
 
-- **Corrected above:** which rule wins for a one-field record holding 0 acres; how many fields a record has is counted before unsprayed fields are left out; the dashboard does not follow the Reports switch; counties in two states; ties in field order; exact-version checks on the migration and its reverse; correction and reversal proof cases.
-- **Field rows that do not add up to the record's total** (a blend ticket with no field acres stores each field's full size): the row is what was filed as that field's acres, which is the rule asked for. The filing itself is unchanged and tracked separately.
+- **Corrected above:** which rule wins for a one-field record holding 0 acres; the dashboard does not follow the Reports switch; counties in two states; ties in field order; exact-version checks on the migration and its reverse; correction and reversal proof cases.
+- **Field rows that do not add up to the record's total** (a blend ticket with no field acres stores each field's full size): the row is what was filed as that field's acres, which is the rule asked for. The filing itself is unchanged and tracked in `docs/manual/known-issues.d/2026-12-25-ticket-record-full-field-acres.md`.
 - **Ground work, tickets with no applicator, name-based product counts, historical field names, date order, sizes and rounding on screen:** existing filters and behavior, unchanged.
 - **Access:** `20270420150100` and `20270429140000` removed every direct write to both record tables; the owner-run dashboard already returns the full filing to the same office roles.
 - **Late replies and exports:** `LogbookReport.tsx` drops an older reply and reads again before each export; `LogbookReport.test.tsx` covers it.
 - **Smaller design (two functions only):** declined, because naming every field in the other logbooks was asked for and fits the existing columns.
 - No second challenge: the corrections narrow or clarify the rules above.
-- **After the build**, the two database reviewers found that rule 2, as first written on `sprayed_revision`, would have hidden a field sprayed with blank planned acres. Rule 2 and its proof cases were corrected as shown.
+- **After the build**, the two database reviewers found that rule 2, as first written on `sprayed_revision`, would have hidden a field sprayed with blank planned acres. A second version that read the job's planned acres could be changed by a later edit of the job. Rule 2 now hides nothing.

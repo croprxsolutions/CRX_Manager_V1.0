@@ -505,7 +505,9 @@ jobs:
         # One shard holds a third of the tests, so its coverage cannot meet the
         # ratchet: these zeros apply here only, and unit-tests enforces the real
         # thresholds from vite.config.ts on the merged total.
-        run: npx vitest run --coverage --shard=${{ env.VITEST_SHARD }}/3 --reporter=default --reporter=blob --coverage.reporter=text-summary --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --coverage.thresholds.functions=0 --coverage.thresholds.statements=0
+        # vitest.shard.config.ts is that config plus a split by measured run time
+        # (weights in scripts/ci/), so the three shards finish close together.
+        run: npx vitest run --config vitest.shard.config.ts --coverage --shard=${{ env.VITEST_SHARD }}/3 --reporter=default --reporter=blob --coverage.reporter=text-summary --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --coverage.thresholds.functions=0 --coverage.thresholds.statements=0
 
       - name: Upload shard results
         uses: actions/upload-artifact@v4

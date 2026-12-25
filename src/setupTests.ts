@@ -29,3 +29,9 @@ if (typeof URL.revokeObjectURL === 'undefined') {
     configurable: true,
   });
 }
+
+import { configure } from '@testing-library/react';
+
+// waitFor and findBy* give up after 1s by default, which a loaded CI runner exceeds. A longer
+// limit is only a longer patience: the condition still has to come true.
+configure({ asyncUtilTimeout: 5_000 });

@@ -20,6 +20,23 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
       if (typeof sysMsg === "string" && sysMsg) warn(`${sysMsg}\n`);
       return "";
     }
+    // Codex supports only "allow" and "deny" before a tool runs: any other verdict
+    // fails the hook run and the tool call continues (learn.chatgpt.com/docs/hooks,
+    // read 2026-12-25). So "ask", or a verdict this adapter does not know, is a
+    // refusal here, and it names who can take the step.
+    const verdict = hookOutput?.permissionDecision ?? (parsed?.decision === "ask" ? "ask" : undefined);
+    if (verdict !== undefined && verdict !== "allow" && verdict !== "deny") {
+      const why = String(hookOutput?.permissionDecisionReason ?? parsed?.reason ?? "This step needs a person's approval.").trim();
+      return JSON.stringify({
+        ...(typeof parsed.systemMessage === "string" ? { systemMessage: parsed.systemMessage } : {}),
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: `${why} Codex cannot ask for that approval, so it is refused here. ` +
+            "Mason does this step himself, or gives his explicit yes in a Claude session, which can then run it.",
+        },
+      });
+    }
     // A warning with no decision at all (review-proof-guard's loud fail-open
     // on unreadable input) goes to the same warn channel, and nothing is
     // forwarded as a decision.

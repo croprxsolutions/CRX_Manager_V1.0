@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isHoldPhrase, isResumePhrase, isBuildActionUnderHold, holdDecision, holdStatePath } from "./hold-latch-lib.mjs";
-import { classifySql } from "./live-testdata-lib.mjs";
+import { classifySql, liveTableName } from "./live-testdata-lib.mjs";
 import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
 import { DENY_TOOLNAME_RE } from "./autopilot-lib.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -330,6 +330,72 @@ for (const sql of [
   // A non-ASCII dollar tag is still a DO body (PostgreSQL allows it).
   "DO $xé$ DECLARE v_note text := '[E2E]'; BEGIN DELETE FROM customers WHERE id = 7 AND v_note = '[E2E]'; END $xé$;",
 ]) ok(classifySql(sql).block, `DO-body update/delete refused: ${sql.slice(0, 70).replace(/\n/g, " ")}`);
+// More statement shapes and every live table (2026-12-25).
+for (const [sql, kind] of [
+  ["/* tidy up */ TRUNCATE public.orders;", "truncate"],
+  ["SELECT 1; /* step 2 */ TRUNCATE public.orders;", "truncate"],
+  ["/* add a note */ ALTER TABLE invoices ADD COLUMN x text;", "raw-ddl"],
+  ["SELECT 1; /* step 2 */ DROP TABLE public.orders;", "raw-ddl"],
+  ["/* a */ CREATE TABLE public.t (id int);", "raw-ddl"],
+  ["/* a */ GRANT SELECT ON public.orders TO anon;", "raw-ddl"],
+  ["/* a */ REVOKE SELECT ON public.orders FROM anon;", "raw-ddl"],
+  ["UPDATE /* a */ financial_audit_log SET description = 'x' WHERE id = 1", "audit-log-write"],
+  ["DO $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
+  ["DO $$ BEGIN /* a */ ALTER TABLE invoices ADD COLUMN x text; END $$;", "raw-ddl"],
+  ["DO $$ BEGIN IF true THEN CREATE TABLE public.t (id int); END IF; END $$;", "raw-ddl"],
+  ["DO $$ BEGIN IF true THEN PERFORM 1; ELSE GRANT SELECT ON public.orders TO anon; END IF; END $$;", "raw-ddl"],
+  ["DO $$ BEGIN REVOKE SELECT ON public.orders FROM anon; END $$;", "raw-ddl"],
+  ["DO /* a */ LANGUAGE plpgsql $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
+  ["DO LANGUAGE 'plpgsql' $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
+  ["DO 'BEGIN PERFORM 1; END'", "do-string-body"],
+  ["SELECT 1 AS \"$$\"; DROP TABLE public.orders; SELECT 2 AS \"$$\"", "raw-ddl"],
+  ["UPDATE profiles SET role = 'admin' WHERE id = 1", "real-update"],
+  ["UPDATE \"public\".\"app_settings\" SET value = 'x' WHERE key = 'y'", "real-update"],
+  ["UPDATE\"invoice_shares\"SET percent = 1 WHERE id = 1", "real-update"],
+  ["INSERT INTO finance_charges (id) VALUES (1)", "real-insert"],
+  ["INSERT INTO cost_history (id) VALUES (1)", "real-insert"],
+  ["DELETE FROM purchase_order_items WHERE id = 1", "real-delete"],
+  ["DELETE FROM ONLY (receiving_records) WHERE id = 1", "real-delete"],
+  ["DELETE FROM postgres.public.customers WHERE id = 1", "real-delete"],
+  ["DELETE FROM auth.users WHERE id = 1", "real-delete"],
+  ["MERGE INTO vendors v USING (VALUES (1)) s(id) ON v.id = s.id WHEN MATCHED THEN DELETE", "real-merge"],
+  ["WITH d AS (DELETE FROM vendors WHERE id = 1 RETURNING 1) SELECT count(*) FROM d", "real-delete"],
+  ["DO $$ BEGIN UPDATE vendors SET name = 'x' WHERE id = 1; END $$", "real-update"],
+]) eq(classifySql(sql).kind, kind, `refused as ${kind}: ${sql.slice(0, 70)}`);
+// REAL-DATA-OK covers the same ordinary writes on every table, and never a delete or a void.
+ok(!classifySql("UPDATE vendors SET phone = '1' WHERE id = 1", { realDataOk: true }).block, "REAL-DATA-OK covers an ordinary update of any live table");
+ok(!classifySql("INSERT INTO finance_charges (id) VALUES (1)", { realDataOk: true }).block, "REAL-DATA-OK covers an ordinary insert into any live table");
+eq(classifySql("DELETE FROM vendors WHERE id = 1", { realDataOk: true }).kind, "real-delete", "REAL-DATA-OK never covers a delete");
+eq(classifySql("UPDATE finance_charges SET status = 'voided' WHERE id = 1", { realDataOk: true }).kind, "financial-cancel", "REAL-DATA-OK never covers a void");
+// The allowed cases stay allowed on the added tables and shapes.
+for (const sql of [
+  "INSERT INTO vendors (name) VALUES ('[E2E] Vendor')",
+  "UPDATE vendors SET phone = '1' WHERE name LIKE '[E2E]%'",
+  "DELETE FROM public.vendors WHERE name LIKE '[E2E]%'",
+  "INSERT INTO vendors (name) VALUES ('[E2E] V') ON CONFLICT DO NOTHING",
+  "CREATE TEMP TABLE scratch (id int); INSERT INTO scratch VALUES (1); UPDATE scratch SET id = 2; DELETE FROM scratch;",
+  "CREATE TEMP TABLE scratch (id int); INSERT INTO pg_temp.scratch VALUES (1);",
+  "DO $$ BEGIN CREATE TEMP TABLE scratch AS SELECT 1 AS id; INSERT INTO scratch VALUES (2); END $$;",
+  "BEGIN; /* a */ DELETE FROM vendors WHERE id = 1; ALTER TABLE vendors ADD COLUMN x int; ROLLBACK;",
+  "DO $$ BEGIN DROP TABLE public.vendors; RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'; END $$;",
+  "SELECT * FROM vendors ORDER BY name FOR UPDATE",
+  "SELECT v.id FROM vendors v FOR UPDATE OF v SKIP LOCKED",
+  "/* which RPCs drop or alter a table? */ SELECT count(*) FROM vendors",
+  "SELECT 1 -- then drop table x\n",
+  "SELECT proname FROM pg_proc WHERE prosrc ILIKE '%begin drop table%' OR prosrc ILIKE '%update vendors%'",
+  "SELECT CASE WHEN true THEN created_at ELSE updated_at END FROM vendors",
+  "DO $$ BEGIN RAISE NOTICE 'then drop table x'; END $$",
+]) ok(!classifySql(sql).block, `still allowed: ${sql.slice(0, 70)}`);
+{
+  const { columns } = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "schema-registry.json"), "utf8"));
+  const missed = Object.keys(columns).filter((name) => !classifySql(`DELETE FROM public.${name} WHERE id = 1`).block);
+  assert.deepEqual(missed, [], "a delete from every table in the schema registry is refused"); pass++;
+}
+// With no readable registry every table counts as real, a temp one aside.
+eq(liveTableName("some_log_table", null), "some_log_table", "no registry: an unknown table counts as real");
+eq(liveTableName("pg_temp.scratch", null), null, "no registry: a pg_temp table is still scratch space");
+eq(liveTableName("SET", null), null, "no registry: DO UPDATE SET names no table");
+eq(liveTableName("some_log_table"), null, "with the registry an unknown name is not a live table");
 // The dollar-quote scanner matches PostgreSQL's: a non-ASCII or long tag opens a
 // string (so the `--` inside it is data, not a comment hiding the DELETE after it),
 // and `a$x$` is one identifier, not a quote opening that swallows what follows.

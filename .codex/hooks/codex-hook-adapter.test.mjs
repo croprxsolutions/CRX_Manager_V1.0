@@ -87,4 +87,39 @@ assert.throws(() => resolveSharedHook(root, "../outside.mjs"), /must be a file u
   assert.match(String(decision.hookSpecificOutput?.permissionDecisionReason || ""), /through a path field/);
 }
 
+// Codex acts only on "allow" and "deny", so a hook that asks for a person's
+// approval is forwarded as a refusal that names who can take the step (2026-12-25).
+{
+  const ask = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Needs Mason's OK." } };
+  const refused = JSON.parse(normalizeHookOutput(JSON.stringify(ask)));
+  assert.equal(refused.hookSpecificOutput.hookEventName, "PreToolUse");
+  assert.equal(refused.hookSpecificOutput.permissionDecision, "deny", "an ask is a refusal");
+  assert.match(refused.hookSpecificOutput.permissionDecisionReason, /^Needs Mason's OK\. .*Mason does this step himself.*Claude session/);
+
+  for (const payload of [
+    { hookSpecificOutput: { permissionDecision: "ask" } },
+    { hookSpecificOutput: { permissionDecision: "defer" } },
+    { hookSpecificOutput: { permissionDecision: "ask", updatedInput: { command: "x" } } },
+    { decision: "ask", reason: "Needs approval." },
+  ]) {
+    const out = JSON.parse(normalizeHookOutput(JSON.stringify(payload)));
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny", `refused: ${JSON.stringify(payload)}`);
+    assert.equal(out.hookSpecificOutput.updatedInput, undefined, "a refusal carries no rewritten input");
+  }
+  const block = JSON.stringify({ decision: "block", reason: "x" });
+  assert.equal(normalizeHookOutput(block), block, "Codex's other refusal shape is passed through");
+
+  // End to end, through the real shell guard: the command text is only read.
+  const adapterPath = path.join(process.cwd(), ".codex", "hooks", "codex-hook-adapter.mjs");
+  const run = (command) => spawnSync(process.execPath, [adapterPath, ".claude/hooks/bash-safety.mjs"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }),
+  });
+  const result = run("vercel promote dpl_example");
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, "deny", "the shell guard's ask reaches Codex as a refusal");
+  assert.equal(run("npm run lint").stdout, "", "an ordinary command stays silent");
+}
+
 console.log("OK - Codex hook adapter checks passed.");

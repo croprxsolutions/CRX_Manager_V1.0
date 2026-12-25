@@ -1674,8 +1674,13 @@ export function evaluateProductionAction({
     reviewNoticeRequests.push({ segment, repoDir: pushRepoDir, command });
   }
 
+  // `promote` and `rollback` change what production serves without a --prod flag
+  // (2026-12-25). Only flags and their values may sit before the subcommand, so a
+  // sentence that mentions both words is not one. Line continuations join first.
   const productionDeploy =
     /\bvercel\b[^\r\n]*(?:--prod|--production)(?:\s|$)/i.test(command) ||
+    /\b(?:vercel|vc)(?:\.(?:cmd|exe|ps1))?(?:@[\w.^~-]+)?["']?(?:\s+-[^\s;&|]+(?:\s+(?!["']?(?:promote|rollback)\b)[^\s;&|-][^\s;&|]*)?)*\s+["']?(?:promote|rollback)(?![\w-])/i
+      .test(command.replace(/[\\^`]\r?\n/g, " ")) ||
     /\bsupabase\s+functions\s+deploy\b/i.test(command) ||
     /\bsupabase\s+(?:db\s+push|migration\s+up)\b/i.test(command) ||
     /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?deploy\b/i.test(command);

@@ -122,7 +122,7 @@ import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
 import { drawQuantity, lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
-import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { effectiveLineLevel, quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
 import QuoteSplitNote, { type SplitNote } from '../components/quotes/QuoteSplitNote';
 import { customerSplit, sameSplit } from '../lib/commissionSplitSource';
@@ -150,7 +150,10 @@ import type {
   QuoteStatus,
   BookingSettlement,
   JobStatus,
+  QuoteLineLevel,
 } from '../types';
+import { LineLevelChips } from '../components/quotes/LineLevelChips';
+import { lineLevelErrorMessage, lineLevelRequest, lineLevelWarningText, type LinePick, type LineLevelWarning } from '../lib/quoteLineLevels';
 import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
 import {
@@ -209,6 +212,19 @@ const loadedLevel = (s: { confidence?: BookingConfidence | null; confidence_set_
   confidence_loaded: s.confidence ?? null,
   confidence_set_at_switch_on: s.confidence_set_at_switch_on === true,
 });
+
+// Sections with their saved lines' own levels (T1.1), for the Booked / Maybe / Presented label.
+// A line saved since the load has no LocalItem.id yet: savedId resolves it from the save's id map (Sol r3 MED 11).
+const withLineLevels = (sections: LocalSection[], levels: Record<string, QuoteLineLevel | null>,
+  savedId: (item: LocalItem) => string | null | undefined = (item) => item.id) =>
+  sections.map((s) => ({ confidence: s.confidence, quote_items: s.items.map((i) => { const itemId = savedId(i); return { confidence: itemId ? levels[itemId] ?? null : null }; }) }));
+
+// Each section's saved rows by section key (T1.1): what the booking holds until the next save, whatever is edited since.
+const savedRowsBySection = (sections: LocalSection[], saved: ReadonlyMap<string, { id: string; productId: string }>) =>
+  new Map(sections.map((sec) => [sec._key, sec.items.flatMap((item) => {
+    const row = saved.get(item._key);
+    return row && row.productId === item.product_id ? [{ id: row.id, productId: row.productId }] : [];
+  })]));
 
 type CalcMode = 'rate_acres' | 'units_direct';
 
@@ -646,6 +662,17 @@ export default function QuoteBuilderPage() {
  * A quote's sections and lines, all of them: read past the server's 1,000-row cap, because a save replaces every
  * stored line and would delete the ones a capped read left out (Sol HIGH, #4115).
  */
+/** Each line's stored level (T1.1), paged past the 1,000-row cap; null when the read failed. */
+async function readQuoteLineLevels(quoteId: string): Promise<Record<string, QuoteLineLevel | null> | null> {
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase.from('quote_items')
+    .select('id, confidence', { count: 'exact' }).eq('quote_id', quoteId).order('sort_order').order('id').range(from, to)));
+  if (error || !data) {
+    Sentry.captureException(new Error(error?.message ?? 'no line levels'), { tags: { source: 'query', action: 'reload_line_levels' } });
+    return null;
+  }
+  return Object.fromEntries(data.map((row) => [row.id, (row.confidence ?? null) as QuoteLineLevel | null]));
+}
+
 function readQuoteSectionsAndLines(quoteId: string) {
   return Promise.all([
     // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
@@ -847,6 +874,8 @@ function QuoteBuilder() {
   const customerIdRef = useLatestRef(customerId);
   // Whether a customer was picked since the open quote loaded (picking one and back still counts).
   const customerPickedSinceLoadRef = useRef(false);
+  // The customer this quote was last loaded or saved with: what a pick is a change from (Sol r6 HIGH 2).
+  const savedCustomerRef = useRef<{ quoteId: string; customerId: string | null } | null>(null);
   const [{ tier, appliedTierCustomerId }, setPricingTier] = useState<{ tier: number; appliedTierCustomerId: string | null }>({
     tier: 1, appliedTierCustomerId: null,
   });
@@ -1131,6 +1160,18 @@ function QuoteBuilder() {
   // status; releases any un-applied leftover; never double-bills. (owner 2026-07-03)
   const [confirmCloseAppliedOpen, setConfirmCloseAppliedOpen] = useState(false);
   const [closingApplied, setClosingApplied] = useState(false);
+  // Each saved line's own level (quote_items.confidence, T1.1) by line id; kept apart from the form, so a
+  // change saves at once and never marks the quote unsaved. The section key whose lines are saving.
+  const [lineLevels, setLineLevels] = useState<Record<string, QuoteLineLevel | null>>({});
+  const [lineLevelBusy, setLineLevelBusy] = useState<string | null>(null);
+  // The levels read after a save failed: the chips may show old levels, so they lock until a reload (Sol r4 MED 9).
+  // Stale while the screen still shows that same set of levels; any load or fresh read replaces it.
+  const [staleLineLevels, setStaleLineLevels] = useState<Record<string, QuoteLineLevel | null> | null>(null);
+  const lineLevelsStale = staleLineLevels !== null && staleLineLevels === lineLevels;
+  const lineLevelRequestRef = useRef(0);
+  // A level change still in flight belongs to the booking it started on: another one never waits for it (Sol r3 MED 10).
+  useEffect(() => setLineLevelBusy(null), [id]);
+  const lineLevelIdem = useIdempotencyKey('set_quote_line_levels', profile?.id || '');
   // Close a booking the customer ABANDONED (walked away / took only part): the
   // un-fulfilled remainder is released back to free inventory. Distinct terminal
   // status 'closed_short'; never bills. The escape hatch for a partially-drawn
@@ -1231,6 +1272,16 @@ function QuoteBuilder() {
   // The render-side copy of savedLineIdsRef, set with it on load and on each save. A line added and
   // saved since the page loaded has no local id, so the price lock names it from here.
   const [savedLineIdByKey, setSavedLineIdByKey] = useState<ReadonlyMap<string, { id: string; productId: string; price: number }>>(new Map());
+  // Each section's saved rows, set with it on load and on each save.
+  const [savedSectionRows, setSavedSectionRows] = useState<ReadonlyMap<string, { id: string; productId: string }[]>>(new Map());
+  // What a loaded quote holds as saved: each line's row, each section's rows and the customer.
+  const installLoadedRows = useCallback((q: { id: string; customer_id: string | null }, loaded: LocalSection[]) => {
+    savedLineIdsRef.current = new Map(loaded.flatMap((s) => s.items).filter((item) => item.id)
+      .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]));
+    setSavedLineIdByKey(new Map(savedLineIdsRef.current));
+    setSavedSectionRows(savedRowsBySection(loaded, savedLineIdsRef.current));
+    savedCustomerRef.current = { quoteId: q.id, customerId: q.customer_id };
+  }, []);
   // Item 11: a rep's cost-rise flags per saved line id (no cost numbers).
   const [costAlerts, setCostAlerts] = useState<ReadonlyMap<string, CostAlert>>(new Map());
   const priceLockLineOf = useCallback((item: LocalItem): PriceLockLine => {
@@ -1242,6 +1293,20 @@ function QuoteBuilder() {
       saved_price_per_unit: saved && saved.productId === item.product_id ? saved.price : undefined,
     };
   }, [savedLineIdByKey]);
+  // T1.1: the saved line a level change names: the one saved under this row with the product it shows now
+  // (a replaced product, or a line not saved yet, has none; a line saved since load has one with no local id).
+  const lineSavedId = useCallback((item: LocalItem): string | undefined => {
+    const saved = savedLineIdByKey.get(item._key);
+    return saved && saved.productId === item.product_id ? saved.id : undefined;
+  }, [savedLineIdByKey]);
+  // A line's effective level (T1.1): its own saved level, else the section level given (as saved, or as on screen).
+  const lineLevelUnder = (item: LocalItem, sectionLevel: BookingConfidence | null | undefined) =>
+    effectiveLineLevel({ confidence: lineLevels[lineSavedId(item) ?? ''] ?? null }, { confidence: sectionLevel });
+  // The products a section's saved Firm lines hold stock for: only Firm lines hold. Read from the saved rows, so a
+  // line removed or switched to another product on screen still counts until Save lets its stock go.
+  const firmProductIds = (sec: LocalSection) => Array.from(new Set((savedSectionRows.get(sec._key) ?? [])
+    .filter((row) => effectiveLineLevel({ confidence: lineLevels[row.id] ?? null }, { confidence: sec.confidence_loaded }) === 'firm')
+    .map((row) => row.productId)));
   // The database's re-send rule as the page can see it (src/lib/quotePriceLock.ts).
   const unsentChange = useMemo(() => unsentQuoteChange({
     lastSent: lastSentVersion,
@@ -2042,14 +2107,11 @@ function QuoteBuilder() {
     setSplitNote(null);
     autoSplitRef.current = q.commission_split ?? { splits: [] };
     setQuoteCreatedAt(q.created_at || null);
-    savedLineIdsRef.current = new Map(
-      localSections.flatMap((s) => s.items)
-        .filter((item) => item.id)
-        .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]),
-    );
-    setSavedLineIdByKey(new Map(savedLineIdsRef.current));
+    installLoadedRows(q, localSections);
     setLoadedSections(localSections);
-    setSentStatus(quoteDisplayStatus('sent', localSections));
+    const loadedLineLevels = Object.fromEntries(dbItems.map((item) => [item.id, item.confidence ?? null]));
+    setLineLevels(loadedLineLevels);
+    setSentStatus(quoteDisplayStatus('sent', withLineLevels(localSections, loadedLineLevels)));
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -2105,7 +2167,7 @@ function QuoteBuilder() {
     const loadGeneration = ++initialLoadGenerationRef.current;
     setInstalledLoadGeneration(loadGeneration);
     return true;
-  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections]);
+  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections, installLoadedRows]);
 
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
@@ -2295,6 +2357,19 @@ function QuoteBuilder() {
       : item)),
   });
 
+  // A save for another customer leaves no line its own level (the database clears them; Taha, 24 Dec, Sol r7 HIGH 3),
+  // and a Firm section then holds stock for the new grower (Sol r6 HIGH 2). The change is judged against the customer
+  // the quote was saved with, so emptying the box first is still a change. Shown when a line is Firm now (its own
+  // saved level, else the section's on screen) or has its own saved level, which the save will drop.
+  const warnFirmForNewCustomer = (cust: QuoteCustomer) => {
+    const saved = savedCustomerRef.current;
+    if (!quoteId || saved?.quoteId !== quoteId || !saved.customerId || saved.customerId === cust.id) return;
+    if (!sections.some((sec) => sec.items.some((item) => !!item.product_id
+      && (lineLevelUnder(item, sec.confidence) === 'firm' || (lineLevels[lineSavedId(item) ?? ''] ?? null) !== null)))) return;
+    // A draft holds nothing until it is sent.
+    toast('warning', `The customer changed. Lines with their own level go back to their section's level when you save. Firm sections will hold stock for ${cust.farm_name} ${currentStatus === 'draft' ? 'once this booking is sent' : 'when you save'}. Check each line's level.`);
+  };
+
   const handleCustomerChange = (cust: QuoteCustomer | null): boolean => {
     if (!cust) {
       // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
@@ -2338,6 +2413,7 @@ function QuoteBuilder() {
     } else if (customerChanged && sections.some((sec) => sec.items.some((item) => (item.acres ?? 0) > 0))) {
       toast('warning', 'The customer changed. Check the acres highlighted in yellow.');
     }
+    warnFirmForNewCustomer(cust);
     return true;
   };
 
@@ -3630,11 +3706,14 @@ function QuoteBuilder() {
       // the sentence true, and it is why the reset now sits below it rather than
       // above the assert as it did on main.
       if (editingSessionChanged()) return null;
+      savedCustomerRef.current = { quoteId: savedQuoteId, customerId };
       // save_quote rewrites every line; install the id each one now has so the
       // next save can name it. A line switched to another product while this save
       // was in flight gets none, so it is still sent unnamed. A reply without the
       // map (a receipt cached before it existed) keeps the ids already held, which
       // still name this quote's lines.
+      // The levels the badge reads after this save: the server's, once read below (Sol r3 MED 11).
+      let savedLevels = lineLevels;
       if (result.item_ids && typeof result.item_ids === 'object' && !Array.isArray(result.item_ids)) {
         // Each saved row's stored price (item_prices, 20261027040000) becomes the price a sent
         // quote keeps. A reply without it (a receipt cached before it existed) keeps the price
@@ -3658,6 +3737,7 @@ function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
+        setSavedSectionRows(savedRowsBySection(sections, savedLineIds));
         // A saved fill counts as the rep's acres: the section box no longer refills it.
         setSectionAcresFilled((prev) => new Map([...prev].filter(([key, acres]) =>
           !sentLineProducts.has(key) || acresFilledAtSend.get(key) !== acres)));
@@ -3666,6 +3746,19 @@ function QuoteBuilder() {
         // The save recorded any changed price; read the record the database will check.
         await refreshPriceChanges(result.quote_id);
         if (editingSessionChanged()) return null;
+        // T1.1 (Taha, 23 Dec): show the level each line has after the save. A same-product line saved under a removed
+        // line's id keeps that line's level on the server, so the screen shows it instead of the section's.
+        // Paged past the 1,000-row cap like the loader, so no saved level falls back to its section's (Sol r3 MED 12).
+        const readLevels = await readQuoteLineLevels(result.quote_id);
+        if (editingSessionChanged()) return null;
+        if (!readLevels) {
+          // The save is in; only the read of its levels failed, so the chips may be out of date until a reload.
+          setStaleLineLevels(lineLevels);
+          toast('warning', 'Saved. Reload the quote to see each line\'s Firm / Maybe level.');
+        } else {
+          savedLevels = readLevels;
+          setLineLevels(savedLevels);
+        }
       }
       // save_quote answers each section's id (section_ids, 20270125110000); the next save names them
       // so the section, and any job scheduled from it, is kept. A reply without the map (a receipt
@@ -3673,7 +3766,8 @@ function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
-      setSentStatus(quoteDisplayStatus('sent', sections));
+      setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, savedLevels,
+        (item) => savedLineIdsRef.current.get(item._key)?.id ?? item.id)));
       // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
       const saved = (sec: LocalSection): LocalSection => ({
         ...sec,
@@ -3971,8 +4065,9 @@ function QuoteBuilder() {
     if (error) {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_FULLY_DRAWN)) {
         toast('error', 'This booking is fully drawn. All quantities are already drawn on orders or jobs. Nothing left to roll over.');
-      } else if (hasRpcCode(error, RpcErrorCodes.ROLLOVER_ALREADY_ROLLED)) {
-        // The server names the booking it was already rolled over to; cleaned like the Send path (Sol B7 r2 LOW 21).
+      } else if (hasRpcCode(error, RpcErrorCodes.ROLLOVER_ALREADY_ROLLED) || hasRpcCode(error, RpcErrorCodes.ROLLOVER_LINES_OFF_SECTION)) {
+        // The server names the booking it was already rolled over to, or the line set apart from its section;
+        // cleaned like the Send path (Sol B7 r2 LOW 21).
         toast('error', sanitizeError(error));
       } else {
         toast('error', allTurnedOff(error) ?? 'Failed to roll over quote');
@@ -4070,11 +4165,15 @@ function QuoteBuilder() {
 
   // Rule 8 (Mason, 2026-11-20): on Send or Revise, a section left Just quoting gets a reminder that
   // it won't reserve or buy stock. It never blocks: Continue runs the action.
+  // T1.1: a section is just quoting when none of its lines is Firm or Maybe, by the line's own level or the section's.
   // The reminder belongs to the booking it opened on: another booking closes it, and Continue checks it.
   const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void; quoteId: string } | null>(null);
   const withLevelReminder = (verb: string, run: () => void) => {
     const names = sections
-      .filter((sec) => !sec.confidence && sec.items.some((item) => item.product_id))
+      .filter((sec) => {
+        const lines = sec.items.filter((item) => item.product_id);
+        return lines.length > 0 && lines.every((item) => !lineLevelUnder(item, sec.confidence));
+      })
       .map((sec) => sec.section_name || 'Untitled section');
     if (names.length === 0) run();
     else setLevelReminder({ verb, names, run, quoteId: `${id ?? ''}|${quoteId ?? ''}` });
@@ -4083,6 +4182,8 @@ function QuoteBuilder() {
 
   const handleReviseQuote = async () => {
     if (!quoteId) return;
+    // A level change in flight owns the quote's version: Revise would fail stale behind it (Sol r4 MED 7).
+    if (levelChangeInFlight()) return;
     setRevising(true);
     const savedId = await saveQuote('revised');
     if (savedId) {
@@ -4163,8 +4264,82 @@ function QuoteBuilder() {
   // idempotent close_quote_as_applied RPC, which releases any un-applied leftover
   // back to free inventory and reports how much. Never double-bills — the
   // customer was already billed through each job's application invoice. (owner 2026-07-03)
+  // T1.1: set saved lines' Firm / Maybe / Just quoting at once, without a re-send (set_quote_line_levels).
+  // Holds re-sync on the server; a short product saves anyway and names the growers whose holds use it.
+  // After set_quote_line_levels succeeds. A late answer for a quote no longer on screen, or reopened since, must not
+  // touch its levels or badge.
+  const afterLineLevelChange = async (quote: string, sameLoad: () => boolean, levels: { item_id: string; level: QuoteLineLevel | null }[],
+    previousRowVersion: number, result: { row_version: unknown; warnings?: LineLevelWarning[] }) => {
+    if (!sameLoad()) return;
+    // The server's levels, not the ones asked for: it keeps a drawn line's own level (Sol r5 MED 10).
+    const readLevels = await readQuoteLineLevels(quote);
+    if (!sameLoad()) return;
+    const next = readLevels ?? { ...lineLevels, ...Object.fromEntries(levels.map((entry) => [entry.item_id, entry.level])) };
+    setLineLevels(next);
+    if (!readLevels) setStaleLineLevels(next);
+    setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next, lineSavedId)));
+    await refreshQuoteRowVersionAfterMutation(quote, previousRowVersion, readRowVersion(result.row_version), 'given new line levels');
+    if (!sameLoad()) return;
+    void loadActivePlannedHolds(quote);
+    const warning = lineLevelWarningText(result.warnings ?? []);
+    if (warning) toast('warning', warning);
+  };
+
+  const changeLineLevels = async (sec: LocalSection, items: LocalItem[], pick: LinePick) => {
+    if (!id || lineLevelBusy || formLocked || autoSaving || revising) return;
+    const loadAtStart = quoteLoadSerialRef.current;
+    const sameLoad = () => routeQuoteIdRef.current === id && quoteLoadSerialRef.current === loadAtStart;
+    const levels = lineLevelRequest(items.map((item) => ({ id: lineSavedId(item) })), sec.confidence_loaded, pick)
+      .filter((entry) => (lineLevels[entry.item_id] ?? null) !== entry.level);
+    if (levels.length === 0) return;
+    if (levels.length > 500) {
+      toast('warning', 'More than 500 lines to change. Set some lines with their own chips first, then use Set all.');
+      return;
+    }
+    const previousRowVersion = quoteRowVersionRef.current;
+    if (previousRowVersion === null || quoteVersionRecoveryRequiredRef.current) {
+      toast('warning', 'Reload this quote before changing a line\'s level.');
+      return;
+    }
+    // Held per request: a retry of the same change after a lost answer replays it instead of failing as stale.
+    const keyScope = `${id}:${previousRowVersion}:${JSON.stringify(levels)}`;
+    // Each request clears only its own flag, even after a reload of this quote took over (Sol r4 MED 8).
+    lineLevelRequestRef.current += 1;
+    const busyToken = `${loadAtStart}:${sec._key}:${lineLevelRequestRef.current}`;
+    setLineLevelBusy(busyToken);
+    try {
+      const { data, error } = await supabase.rpc('set_quote_line_levels', {
+        p_quote_id: id,
+        p_levels: levels,
+        p_performed_by: profile!.id,
+        p_idempotency_key: lineLevelIdem.getKeyFor(keyScope),
+        p_expected_row_version: previousRowVersion,
+      });
+      if (error) {
+        const bindingRejection = getIdempotencyBindingRejection(error);
+        if (bindingRejection === 'intent' || bindingRejection === 'actor') lineLevelIdem.resetKeyFor(keyScope);
+        throw error;
+      }
+      const result = assertRpcResult<{ row_version: unknown; changed: number; warnings?: LineLevelWarning[] }>(data, 'set_quote_line_levels');
+      lineLevelIdem.resetKeyFor(keyScope);
+      await afterLineLevelChange(id, sameLoad, levels, previousRowVersion, result);
+    } catch (err) {
+      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'set_quote_line_levels' } });
+      if (sameLoad()) toast('error', lineLevelErrorMessage(err));
+    } finally {
+      setLineLevelBusy((current) => (current === busyToken ? null : current));
+    }
+  };
+
+  // A level change in flight owns the quote's version: a lifecycle action would fail stale behind it (Sol r4/r5).
+  const levelChangeInFlight = () => {
+    if (lineLevelBusy === null) return false;
+    toast('info', 'Wait for the Firm / Maybe change to finish.');
+    return true;
+  };
+
   const handleCloseAsApplied = async () => {
-    if (!id) return;
+    if (!id || levelChangeInFlight()) return;
     setClosingApplied(true);
     try {
       const previousRowVersion = quoteRowVersionRef.current;
@@ -4216,7 +4391,7 @@ function QuoteBuilder() {
   // portion was already billed via its order; the remainder was never billed.
   // Refuses if scheduled/in-progress jobs still exist (BOOKING_HAS_ACTIVE_JOBS). (#1)
   const handleCloseAsShort = async () => {
-    if (!id) return;
+    if (!id || levelChangeInFlight()) return;
     setClosingShort(true);
     try {
       const previousRowVersion = quoteRowVersionRef.current;
@@ -4882,6 +5057,7 @@ function QuoteBuilder() {
   // Partial booking draw-down: open the modal with the per-product balance
   const openDrawDownModal = async () => {
     if (!id) return false;
+    if (levelChangeInFlight()) return false;
     // Draw-down bills at this quote's locked prices, so a current-price stale guard
     // would be misleading and block the first click without protecting the customer.
     if (isDirty) {
@@ -5251,6 +5427,7 @@ function QuoteBuilder() {
   };
 
   const handleConvertToOrder = async () => {
+    if (levelChangeInFlight()) return;
     if (quoteVersionRecoveryRequiredRef.current) {
       staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
       setStaleSaveOpen(true);
@@ -5531,6 +5708,7 @@ function QuoteBuilder() {
   // first step succeeds but conversion fails, the quote stays sent, so staff can
   // retry with the normal Convert button.
   const handleBookAsOrder = async () => {
+    if (levelChangeInFlight()) return;
     const bookingFor = quoteId;
     const bookingLoad = quoteLoadSerialRef.current;
     const bookingStillShown = () => routeQuoteIdRef.current === bookingFor && quoteLoadSerialRef.current === bookingLoad;
@@ -5596,13 +5774,15 @@ function QuoteBuilder() {
   // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
   // A send in flight runs its own save on this quote: a second save then would race it on the same key and version (Sol).
   const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving
-    || markingPresented || emailingGrower || bookingAsOrder;
+    || markingPresented || emailingGrower || bookingAsOrder || lineLevelBusy !== null;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
 
   // An edit made during a save, mark-presented, order action or template draft would miss what was written.
-  const formLocked = saving || converting || drawing || markingPresented || emailingGrower || bookingAsOrder || creatingFromTemplate;
+  // A line-level change in flight too: a save or auto-save then would race it on the same row version (Sol r1 MED 16).
+  const formLocked = saving || converting || drawing || markingPresented || emailingGrower || bookingAsOrder || creatingFromTemplate
+    || lineLevelBusy !== null;
   const readOnly = isEditing && !canEdit;
   const editLocked = formLocked || readOnly;
   // Scroll to a save problem and put the cursor in its box, once the form is unlocked again.
@@ -5626,6 +5806,43 @@ function QuoteBuilder() {
   const otherRepsQuote = isEditing && !isAdmin
     && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
   const planningLocked = editLocked || otherRepsQuote;
+  // T1.1: a line's own level changes on a saved draft, sent or revised booking without a re-send.
+  const showLineLevels = !customerView && !!id && isEditing && ['draft', 'sent', 'revised'].includes(currentStatus);
+  // Why no line of this quote can change level right now, if any.
+  const quoteLineLevelLock = (): string | undefined => {
+    // The server allows the booking's saved rep (salesman_id), or its creator while no rep is saved.
+    const lineLevelOwner = isAdmin || isBookingRep || (profile?.role === 'sales_rep' && loadedQuoteOwner?.quoteId === id
+      && !loadedQuoteOwner?.salesmanId && loadedQuoteOwner?.createdBy === profile?.id);
+    if (!lineLevelOwner) return 'Another rep\'s booking: an admin or its rep changes levels.';
+    if (lineLevelsStale) return 'Reload the quote to change levels.';
+    // The level acts on the saved line: a quantity or date edited since would be held without its warning (Sol r3 MED 13).
+    if (isDirty) return 'Save your changes first.';
+    // Scheduling a job moves the quote's version: a level set meanwhile would be refused as stale (Sol r7 MED 10).
+    if (schedulingJobSectionKey) return 'Wait for the job to be scheduled.';
+    return undefined;
+  };
+  const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
+    const quoteLock = quoteLineLevelLock();
+    if (quoteLock) return quoteLock;
+    if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
+    if (item && !lineSavedId(item)) return 'Save this line first.';
+    // Set all would skip a new line, which then takes the section's level on save.
+    if (!item && sec.items.some((it) => it.product_id && !lineSavedId(it))) return 'Save the new lines first.';
+    return undefined;
+  };
+  const lineLevelChips = (sec: LocalSection, item: LocalItem, n: number, prod: { product_name: string } | null | undefined) => {
+    if (!showLineLevels || !item.product_id) return null;
+    const productName = prod?.product_name;
+    const reason = lineLevelLockReason(sec, item);
+    return (
+      <LineLevelChips name={`line-level-${item._key}`}
+        label={`Level for line ${n}${productName ? `, ${productName}` : ''}`}
+        value={lineLevelUnder(item, sec.confidence_loaded)}
+        disabled={!!reason || formLocked || autoSaving || revising}
+        disabledReason={reason}
+        onPick={(pick) => void changeLineLevels(sec, [item], pick)} />
+    );
+  };
 
   const programQuoteId = id ?? editorInstanceId;
   const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
@@ -6893,7 +7110,8 @@ function QuoteBuilder() {
             />
           );
           const perAcre = linePerAcre(item);
-          return { prod, product, rate, acres, quantity, price, perAcre, cost, menu };
+          const level = lineLevelChips(sec, item, n, prod);
+          return { prod, product, rate, acres, quantity, price, perAcre, cost, menu, level };
         };
 
         return (
@@ -7123,7 +7341,7 @@ function QuoteBuilder() {
                           );
                         })}
                       </div>
-                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}</p>
+                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}{sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence) !== (sec.confidence ?? null)) ? ' Lines set to another level follow their own.' : ''}</p>
                       {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (sec.confidence ?? null) === (sec.confidence_loaded ?? null) && (
                         <div className="flex flex-wrap items-center gap-x-1 text-xs text-blue-800">
                           <span id={tagId}>Set at switch-on.</span>
@@ -7137,11 +7355,23 @@ function QuoteBuilder() {
                     </div>
                   );
                 })()}
+                {showLineLevels && sec.items.some((item) => item.product_id && lineSavedId(item)) && (
+                  <div className="w-full sm:w-44" data-testid={`set-all-line-levels-${sec._key}`}>
+                    <Dropdown
+                      label="Set all lines to"
+                      value={null}
+                      placeholder="Choose…"
+                      onChange={(v) => void changeLineLevels(sec, sec.items.filter((item) => item.product_id), v === 'none' ? null : v as BookingConfidence)}
+                      options={[{ value: 'firm', label: 'Firm' }, { value: 'maybe', label: 'Maybe' }, { value: 'none', label: 'Just quoting' }]}
+                      disabled={!!lineLevelLockReason(sec, null) || formLocked || autoSaving || revising}
+                    />
+                  </div>
+                )}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
-                {/* Only Firm sections hold stock, so only they show the booking's holds. */}
-                {!customerView && quoteId && sec.confidence_loaded === 'firm' && activePlannedHolds.length > 0 && (
+                {/* Only Firm lines hold stock, so only a section's saved Firm lines show the booking's holds. */}
+                {!customerView && quoteId && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
-                    {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
+                    {firmProductIds(sec).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;
                       const heldQuantity = holds.reduce((sum, hold) => sum + hold.quantity, 0);
@@ -7151,9 +7381,11 @@ function QuoteBuilder() {
                       }, null);
                       const unit = products.find((product) => product.id === productId)?.inventory_unit;
                       const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) <= localToday();
+                      // The total is the booking's: say so when another pass's Firm line shares it (Sol r6 HIGH 3).
+                      const allPasses = sections.filter((other) => firmProductIds(other).includes(productId)).length > 1;
                       return (
                         <span key={productId}>
-                          Held for this booking: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
+                          Held for this booking{allPasses ? ', all passes' : ''}: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
                             <>expires <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
                           ) : 'no expiry (no needed-by date)'}
                         </span>
@@ -7195,7 +7427,7 @@ function QuoteBuilder() {
                       >
                         <div className="flex items-start gap-2">
                           <span aria-hidden="true" className="mt-2.5 md:mt-0 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cream-dark text-xs font-semibold text-secondary tabular-nums">{idx + 1}</span>
-                          <div className="flex-1 min-w-0">{line.product}</div>
+                          <div className="flex-1 min-w-0">{line.product}{line.level}</div>
                           {line.menu}
                         </div>
                         <div className="grid grid-cols-2 md:@min-[36rem]:grid-cols-4 gap-x-2.5 gap-y-3">
@@ -7251,7 +7483,7 @@ function QuoteBuilder() {
                         return (
                           <tr key={item._key} id={`quote-line-${item._key}`} tabIndex={-1} className="border-t border-cream-dark align-top">
                             <td className="py-3 pl-3 pr-1 pt-5 text-xs text-secondary tabular-nums md:pl-4">{idx + 1}</td>
-                            <td className="py-3 px-1.5 break-words">{line.product}</td>
+                            <td className="py-3 px-1.5 break-words">{line.product}{line.level}</td>
                             <td className="py-3 px-1.5">{line.rate}</td>
                             <td className="py-3 px-1.5">{line.acres}</td>
                             <td className="py-3 px-1.5">{line.quantity}</td>
@@ -7872,7 +8104,8 @@ function QuoteBuilder() {
               icon={<Send className="w-4 h-4" />}
               onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
-              disabled={emailBlockedReason !== null || markingPresented}
+              // A level change in flight owns the quote's version: a send behind it would fail stale (Sol r6 MED 12).
+              disabled={emailBlockedReason !== null || markingPresented || lineLevelBusy !== null}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
               className="h-11 w-full"
             >
@@ -7891,7 +8124,7 @@ function QuoteBuilder() {
                 })}
                 loading={markingPresented}
                 // One send at a time: an email in flight owns the quote's version (Sol r3 MED 5).
-                disabled={emailingGrower || (status !== 'draft' && status !== 'revised')}
+                disabled={emailingGrower || lineLevelBusy !== null || (status !== 'draft' && status !== 'revised')}
                 className="min-h-11 flex-1 whitespace-nowrap md:min-h-10"
               >
                 {markingPresented ? 'Marking…' : 'Mark as presented'}
@@ -8113,6 +8346,8 @@ function QuoteBuilder() {
       {(() => {
         const target = removeSectionTarget ? sections.find((sec) => sec._key === removeSectionTarget) : undefined;
         if (!target) return null;
+        // Only a Firm line is on the booking and holds stock, whatever its section's own level (Sol r6 MED 7).
+        const firmProducts = customerView ? [] : firmProductIds(target);
         return (
           <ConfirmModal
             open
@@ -8128,10 +8363,9 @@ function QuoteBuilder() {
               name: target.section_name,
               lineCount: passLineCount(target.items),
               sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
-              booked: !customerView && target.confidence_loaded === 'firm',
+              booked: firmProducts.length > 0,
               // Held now: the same per-product match the section's "Held for this booking" line uses.
-              held: !customerView && target.confidence_loaded === 'firm'
-                && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
+              held: firmProducts.some((productId) => activePlannedHolds.some((hold) => hold.product_id === productId)),
             })}
             confirmLabel="Remove section"
             cancelLabel="Keep section"

@@ -128,6 +128,8 @@ export const RpcErrorCodes = {
   BOOKING_DRAW_ORDER_LOCKED: 'BOOKING_DRAW_ORDER_LOCKED',
   // 20270420160000: a booking that already has a rolled-over booking (not deleted)
   ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+  // 20270502100000 (T1.1): a line set apart from its section's level stops a rollover.
+  ROLLOVER_LINES_OFF_SECTION: 'ROLLOVER_LINES_OFF_SECTION',
   // 20270420170000 (B7): the rollover close finds open work on the old booking.
   ROLLOVER_SOURCE_HAS_OPEN_WORK: 'ROLLOVER_SOURCE_HAS_OPEN_WORK',
   // 20270424000000: a template or rollover with nothing left but turned-off (off-season) products.

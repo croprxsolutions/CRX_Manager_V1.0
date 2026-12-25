@@ -189,7 +189,7 @@ vi.mock('../lib/db', async () => {
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
       JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
-      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+      QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED', ROLLOVER_LINES_OFF_SECTION: 'ROLLOVER_LINES_OFF_SECTION',
       BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN', QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
       ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
       QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY', ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
@@ -2944,6 +2944,34 @@ describe('QuoteBuilder', () => {
     expect(sentLines(1).map((line) => line.id)).toEqual(['saved-1-0', 'saved-1-1']);
   });
 
+  // T1.1 (Taha, 23 Dec): a same-product line saved under a removed line's id keeps that line's level on the server,
+  // so after a save the chips show what the server holds, not the section's level.
+  it('shows each line\'s level as the save left it on the server', async () => {
+    const { quote, product, section, item } = makeQuoteFixture('draft', 7);
+    let saved = false;
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote : table === 'quote_sections' ? [section]
+      : table === 'quote_items' ? [{ ...item, confidence: saved ? 'firm' : null }]
+        : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
+    mockRpc.mockImplementation((name: string, args: { p_sections?: Array<{ items: Array<{ client_key: string }> }> }) => {
+      if (name !== 'save_quote') return Promise.resolve({ data: null, error: null });
+      saved = true;
+      const itemIds = Object.fromEntries((args.p_sections ?? []).flatMap((sec) => sec.items).map((line) => [line.client_key, item.id]));
+      return Promise.resolve({ data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: itemIds }, error: null });
+    });
+
+    renderQuoteBuilder(quote.id);
+    const chips = await screen.findByRole('group', { name: /Level for line 1/ });
+    expect(within(chips).getByRole('button', { name: 'Firm' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.change(await screen.findByDisplayValue('Version test header'), { target: { value: 'An edit' } });
+    // Sol r3 MED 13: a level acts on the saved line, so the chips wait while there are unsaved edits.
+    await waitFor(() => expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }))
+      .toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }))
+      .toHaveAttribute('aria-pressed', 'true'));
+    expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' })).not.toHaveAttribute('aria-disabled');
+  });
+
   // save_quote kept a section (and the spray job scheduled from it) only when the save names it (20270125110000).
   it('names each saved section on every save and installs the ids the save returns', async () => {
     const { quote, product, section, item } = makeQuoteFixture('draft', 7);
@@ -3833,6 +3861,285 @@ describe('QuoteBuilder', () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  // T1.1 (Sol r6): the screen follows each line's own level (quote_items.confidence), not only its section's.
+  describe('a line\'s own level around the page (T1.1)', () => {
+    type Fixture = ReturnType<typeof makeQuoteFixture>;
+    const SOUTH_FARM = { ...QUOTE_FIXTURE_CUSTOMER, id: 'customer-2', farm_name: 'South Farm' };
+    const openLevels = (status: 'draft' | 'sent' | 'revised', build: (f: Fixture) => { sections: Array<Record<string, unknown>>;
+      items: Array<Record<string, unknown>>; holds?: Array<Record<string, unknown>>; quote?: Record<string, unknown>; levelRpc?: () => Promise<unknown> }) => {
+      const fixture = makeQuoteFixture(status === 'draft' ? 'draft' : 'sent', 7);
+      const data = build(fixture);
+      const quote = { ...fixture.quote, status, ...data.quote };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? data.sections : table === 'quote_items' ? data.items
+          : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER, SOUTH_FARM] : table === 'products' ? [fixture.product]
+            : table === 'inventory_holds' ? (data.holds ?? []) : [], error: null }));
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'set_quote_line_levels' && data.levelRpc ? data.levelRpc() : Promise.resolve(
+        name === 'save_quote' ? { data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: lineIds(args, fixture.item.id), section_ids: {} }, error: null }
+          : name === 'set_quote_line_levels' ? { data: { row_version: 8, changed: 1, warnings: [] }, error: null }
+            : name === 'get_quote_versions' ? { data: [], error: null }
+              : name === 'get_booking_settlement' ? { data: null, error: null }
+                : { data: { version_number: 1, row_version: 9 }, error: null })));
+      renderQuoteBuilder(quote.id);
+      return fixture;
+    };
+    const twoPasses = (f: Fixture, juneLine: string | null) => ({
+      sections: [{ ...f.section, section_name: 'April', confidence: 'firm' }, { ...f.section, id: 'section-2', section_name: 'June', sort_order: 1 }],
+      items: [f.item, { ...f.item, id: 'item-2', section_id: 'section-2', confidence: juneLine }],
+      holds: [{ product_id: f.product.id, quantity: 6, expires_at: null }, { product_id: f.product.id, quantity: 10, expires_at: null }],
+    });
+
+    // HIGH 3: holds are stored per booking and product, so a product Firm in two passes shows one total in both.
+    it('says the held total covers all passes when the product is Firm in more than one', async () => {
+      openLevels('sent', (f) => twoPasses(f, 'firm'));
+      expect(await screen.findAllByText(/Held for this booking, all passes: 16 gal/)).toHaveLength(2);
+      expect(screen.queryByText(/Held for this booking: /)).not.toBeInTheDocument();
+    });
+
+    it('keeps the plain held line when the product is Firm in one pass only', async () => {
+      openLevels('sent', (f) => twoPasses(f, null));
+      expect(await screen.findByText(/Held for this booking: 16 gal/)).toBeInTheDocument();
+      expect(screen.queryByText(/all passes/)).not.toBeInTheDocument();
+    });
+
+    // A save for another customer drops each line's own level; a Firm section then holds stock for the new grower.
+    const firmWarning = (when: string) => `The customer changed. Lines with their own level go back to their section's level when you save. Firm sections will hold stock for South Farm ${when}. Check each line's level.`;
+    const FIRM_FOR_NEW_CUSTOMER = firmWarning('when you save');
+    const ANY_FIRM_WARNING = expect.stringMatching(/Lines with their own level go back/);
+    const pickCustomer = async (search: string, name: RegExp, shown: string) => {
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: search } });
+      fireEvent.click(await screen.findByRole('option', { name }));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Customer' })).toHaveValue(shown));
+    };
+    const pickSouthFarm = async () => {
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      await pickCustomer('South', /South Farm/, 'South Farm');
+    };
+    const openFirmLine = (status: 'draft' | 'revised') => openLevels(status, (f) => ({ sections: [f.section], items: [{ ...f.item, confidence: 'firm' }] }));
+    const clearCustomer = async () => {
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('button', { name: /^Clear customer/ }));
+    };
+
+    it('warns that line levels go back to their sections and Firm holds stock for the new customer, beside the acres warning', async () => {
+      openLevels('revised', (f) => ({ sections: [f.section], items: [{ ...f.item, confidence: 'firm', acres: 80 }] }));
+      await pickSouthFarm();
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+      expect(mockToast).toHaveBeenCalledWith('warning', 'The customer changed. Check the acres highlighted in yellow.');
+    });
+
+    it('does not warn on a customer change when no line is Firm or has its own level', async () => {
+      openLevels('revised', (f) => ({ sections: [f.section], items: [f.item] }));
+      await pickSouthFarm();
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    // The save drops a line's own level, so a line lowered inside a Firm section would be Firm for the new grower.
+    it('warns when a line has its own level that is not Firm', async () => {
+      openLevels('revised', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: 'maybe' }] }));
+      await pickSouthFarm();
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+    });
+
+    // The change is judged against the customer the quote was saved with: emptying the box first is still a change.
+    it('still warns when the Customer box was emptied before the new customer was picked', async () => {
+      openFirmLine('revised');
+      await clearCustomer();
+      await pickCustomer('South', /South Farm/, 'South Farm');
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+    });
+
+    it('does not warn when the saved customer is picked back after the box was emptied', async () => {
+      openFirmLine('revised');
+      await clearCustomer();
+      await pickCustomer('Farm', /^Farm/, 'Farm');
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    it('says a draft\'s Firm sections hold stock once the booking is sent, not on save', async () => {
+      openFirmLine('draft');
+      await pickSouthFarm();
+      expect(mockToast).toHaveBeenCalledWith('warning', firmWarning('once this booking is sent'));
+    });
+
+    // Save writes the section level on screen, so that level decides, with each line's own saved level.
+    it.each([
+      { saved: 'maybe', picked: 'Firm', warned: true },
+      { saved: 'firm', picked: 'Maybe', warned: false },
+    ])('goes by the section level on screen: saved $saved, now $picked', async ({ saved, picked, warned }) => {
+      openLevels('revised', (f) => ({ sections: [{ ...f.section, confidence: saved }], items: [f.item] }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('radio', { name: picked }));
+      await pickSouthFarm();
+      if (warned) expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+      else expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    it('never warns on a new quote that is not saved yet', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER, SOUTH_FARM]
+        : table === 'products' ? [fixture.product] : [], error: null }));
+      renderQuoteBuilder();
+      await pickCustomer('Farm', /^Farm/, 'Farm');
+      fireEvent.click(screen.getByRole('radio', { name: 'Firm' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Select product' }));
+      fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /^Product/ }));
+      await screen.findByRole('spinbutton', { name: 'Quantity' });
+      await pickCustomer('South', /South Farm/, 'South Farm');
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    // MED 4: a sent quote's form is locked, but its lines' levels still change at once.
+    it('opens Set all lines to on a sent quote and applies the pick', async () => {
+      const fixture = openLevels('sent', (f) => ({ sections: [f.section], items: [f.item] }));
+      const setAll = await screen.findByRole('button', { name: /Set all lines to/ });
+      expect(setAll).toBeEnabled();
+      fireEvent.click(setAll);
+      fireEvent.click(await screen.findByRole('option', { name: 'Firm' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_quote_line_levels', expect.objectContaining({
+        p_quote_id: fixture.quote.id, p_levels: [{ item_id: fixture.item.id, level: 'firm' }] })));
+    });
+
+    it('keeps Set all lines to off while the levels are locked', async () => {
+      authState.role = 'sales_rep';
+      openLevels('sent', (f) => ({ sections: [f.section], items: [f.item], quote: { created_by: 'other-user', salesman_id: 'other-user' } }));
+      expect(await screen.findByRole('button', { name: /Set all lines to/ })).toBeDisabled();
+    });
+
+    // Sol r7 MED 10: scheduling a job moves the quote's version, so a level set meanwhile would be refused as stale.
+    it('locks the line chips and Set all lines to while a job is being scheduled', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quote = { ...fixture.quote, is_planned: true };
+      const section = { ...fixture.section, field_id: 'field-1' };
+      const item = { ...fixture.item, calc_mode: 'units_direct', total_units_needed: 40, actual_rate: 0.4, rate_unit: 'gal', acres: 100 };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item]
+          : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1]
+            : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
+      // The schedule request never answers, so the job stays "being scheduled".
+      mockRpc.mockImplementation((name: string) => (name === 'create_job_from_quote_section' ? new Promise(() => {})
+        : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByRole('button', { name: /Set all lines to/ })).toBeEnabled();
+      fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section')).toBe(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: /Set all lines to/ })).toBeDisabled());
+      const chips = screen.getByRole('group', { name: /Level for line 1/ });
+      expect(within(chips).getByRole('button', { name: 'Firm' })).toHaveAttribute('aria-disabled', 'true');
+      expect(chips).toHaveAccessibleDescription('Wait for the job to be scheduled.');
+    });
+
+    // Sol r7 MED 13: past 500 lines the message says how to go on.
+    it('says how to go on when Set all lines to would change more than 500 lines', async () => {
+      openLevels('sent', (f) => ({ sections: [f.section], items: Array.from({ length: 501 }, (_, i) => ({ ...f.item, id: `item-${i}`, sort_order: i })) }));
+      fireEvent.click(await screen.findByRole('button', { name: /Set all lines to/ }, { timeout: 120_000 }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Firm' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+        'More than 500 lines to change. Set some lines with their own chips first, then use Set all.'));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'set_quote_line_levels')).toBe(false);
+    }, 240_000);
+
+    // Sol r7 LOW 14: the section's help says when its lines differ from it.
+    it.each([
+      { line: 'none', help: 'Buys and holds stock for this grower. Lines set to another level follow their own.' },
+      { line: null, help: 'Buys and holds stock for this grower.' },
+    ])('section help under a Firm section whose line is $line: $help', async ({ line, help }) => {
+      openLevels('sent', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: line }] }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      expect(screen.getByText(help)).toBeInTheDocument();
+    });
+
+    // MED 6: the Send and Revise reminder counts a line's own level.
+    const markPresented = async () => {
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+    };
+
+    it('does not call a blank section just a quote when its line is Firm', async () => {
+      const fixture = openLevels('draft', (f) => ({ sections: [{ ...f.section, confidence: null }], items: [{ ...f.item, confidence: 'firm' }] }));
+      await markPresented();
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id })));
+      expect(screen.queryByText(/just a quote and won't reserve or buy stock/)).not.toBeInTheDocument();
+    });
+
+    it('reminds for a Firm section whose lines are all Just quoting', async () => {
+      openLevels('draft', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: 'none' }] }));
+      await markPresented();
+      expect(await screen.findByText(/This section is just a quote and won't reserve or buy stock: Products/)).toBeInTheDocument();
+      expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+    });
+
+    // MED 7: the release warning follows the lines that hold stock, not the section's own level.
+    it('says removing a section lets go of held stock only when one of its lines is Firm', async () => {
+      openLevels('revised', (f) => ({
+        sections: [{ ...f.section, section_name: 'April' }, { ...f.section, id: 'section-2', section_name: 'June', sort_order: 1, confidence: 'firm' }],
+        items: [{ ...f.item, confidence: 'firm' }, { ...f.item, id: 'item-2', section_id: 'section-2', confidence: 'none' }],
+        holds: [{ product_id: f.product.id, quantity: 10, expires_at: null }],
+      }));
+      await screen.findByText(/Held for this booking: 10 gal/);
+      // April is a Maybe section whose line is Firm.
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for section April' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove section…' }));
+      let dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/This quote is booked\. Saving takes these lines off the grower's booking and lets go of the stock held for it\./)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      // June is a Firm section whose only line is Just quoting: the product's hold belongs to April.
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for section June' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove section…' }));
+      dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/Saving removes this section from the quote\./)).toBeInTheDocument();
+      expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
+    });
+
+    // The stock a section holds is what was saved: a Firm line removed on screen is still held until Save.
+    it('still says removing the section lets go of held stock after its saved Firm line was removed on screen', async () => {
+      openLevels('revised', (f) => ({
+        sections: [{ ...f.section, section_name: 'April' }, { ...f.section, id: 'section-2', section_name: 'June', sort_order: 1 }],
+        items: [{ ...f.item, confidence: 'firm' }, { ...f.item, id: 'item-2', section_id: 'section-2' }],
+        holds: [{ product_id: f.product.id, quantity: 10, expires_at: null }],
+      }));
+      await screen.findByText(/Held for this booking: 10 gal/);
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in April' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Remove line/ }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this line?' })).getByRole('button', { name: 'Remove line' }));
+      await waitFor(() => expect(screen.getAllByRole('group', { name: /Level for line/ })).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for section April' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove section…' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/This quote is booked\. Saving takes this section off the grower's booking and lets go of the stock held for it\./)).toBeInTheDocument();
+    });
+
+    // MED 12: a level change in flight owns the quote's version; a send behind it would fail stale.
+    it('holds Mark as presented and Email to grower while a line\'s level change is pending', async () => {
+      let finish!: (v: unknown) => void;
+      openLevels('draft', (f) => ({ sections: [f.section], items: [f.item], levelRpc: () => new Promise((resolve) => { finish = resolve; }) }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      const openPreview = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Preview & send' }));
+        return screen.findByRole('dialog', { name: 'Preview and send' });
+      };
+      const sendButtons = (dialog: HTMLElement) => ['Mark as presented', 'Email to grower'].map((name) => within(dialog).getByRole('button', { name }));
+      // With no level change pending, both are on.
+      let dialog = await openPreview();
+      await waitFor(() => sendButtons(dialog).forEach((button) => expect(button).toBeEnabled()));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+
+      fireEvent.click(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_quote_line_levels', expect.anything()));
+      dialog = await openPreview();
+      sendButtons(dialog).forEach((button) => expect(button).toBeDisabled());
+      // Email names no other reason to be off ("Updating the preview…", no email on file): the pending change is why.
+      expect(dialog.querySelector('#quote-email-blocked-reason')).toBeNull();
+
+      await act(async () => { finish({ data: { row_version: 8, changed: 1, warnings: [] }, error: null }); });
+      await waitFor(() => sendButtons(dialog).forEach((button) => expect(button).toBeEnabled()));
+    });
   });
 
   // Item 9 (Mason 2026-10-26/27): a booking runs to season end (Sept 30) unless the rep picks a

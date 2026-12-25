@@ -34,6 +34,9 @@ const COST_TABLES = Object.keys(COST_COLUMNS) as CostTable[];
 // The production registry only lists applied columns. Remove this overlay after #3330 is applied
 // and the registry is regenerated. Keep the live column list authoritative for all other columns.
 const PENDING_JOB_COST_COLUMNS = ['catalog_cost_stock_cents', 'catalog_cost_factor'] as const;
+// Same overlay for quote_items.confidence (T1.1, 20270502100000_quote_line_level): remove it once that is applied
+// and the registry is regenerated.
+const PENDING_LINE_LEVEL_COLUMNS = ['confidence'] as const;
 
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -185,6 +188,8 @@ describe('column lists match the schema registry', () => {
   const noCostPending = !registry._meta.applied_migration_names
     .some((name) => name.replace(/\.sql$/, '').endsWith('_no_cost_item_products'));
   const PENDING_NO_COST_COLUMNS = ['no_cost_eligible', 'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'];
+  const lineLevelPending = !registry._meta.applied_migration_names
+    .some((name) => name.replace(/\.sql$/, '').endsWith('_quote_line_level'));
 
   for (const table of COST_TABLES) {
     it(`${table}: SAFE_COLUMNS + COST_COLUMNS is exactly the table`, () => {
@@ -194,6 +199,8 @@ describe('column lists match the schema registry', () => {
         ? [...new Set([...registered, ...PENDING_JOB_COST_COLUMNS])]
         : table === 'products' && noCostPending
           ? [...new Set([...registered, ...PENDING_NO_COST_COLUMNS])]
+          : table === 'quote_items' && lineLevelPending
+            ? [...new Set([...registered, ...PENDING_LINE_LEVEL_COLUMNS])]
           : registered;
       const cost: string[] = [...COST_COLUMNS[table]];
       for (const column of cost) expect(live).toContain(column);

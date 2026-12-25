@@ -1,0 +1,85 @@
+# Temporary: runs the whole suite ten times on clean runners to find flaky tests.
+# Lives only on the throwaway branch chore/test-suite-repeat-runs and is never merged.
+name: Test suite repeat runs (temporary)
+
+on:
+  push:
+    branches: [chore/test-suite-repeat-runs]
+
+permissions:
+  contents: read
+
+env:
+  SUITE_REF: f34cf913a2a9299f74d79a8cbf287afdfb6fe540
+  SUITE_LABEL: before
+
+jobs:
+  unit:
+    name: Unit suite run ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUITE_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - run: npm ci
+      - name: Run the suite
+        shell: bash
+        run: |
+          start=$(date +%s)
+          code=0
+          GITHUB_BASE_REF=staging npx vitest run --coverage --coverage.reporter=text-summary --reporter=json --outputFile=run.json > run.log 2>&1 || code=$?
+          echo "exit $code wall $(( $(date +%s) - start ))s" | tee run.txt
+          tail -12 run.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unit-${{ env.SUITE_LABEL }}-${{ matrix.run }}
+          path: |
+            run.json
+            run.txt
+          retention-days: 7
+
+  guards:
+    name: Guard suites run ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUITE_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - run: npm ci
+      - name: Run the guard, packet and agent-workflow suites
+        shell: bash
+        run: |
+          for suite in "node scripts/run-correction-guards.mjs" "npm run test:supplier-pricing-phase3c-packet" "node scripts/run-correction-guards.mjs test:agent-workflows"; do
+            start=$(date +%s)
+            code=0
+            $suite > suite.log 2>&1 || code=$?
+            echo "exit $code wall $(( $(date +%s) - start ))s $suite" | tee -a run.txt
+            if [ "$code" -ne 0 ]; then grep -A 25 -E '^FAIL|AssertionError' suite.log | tee -a run.txt; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guards-${{ env.SUITE_LABEL }}-${{ matrix.run }}
+          path: run.txt
+          retention-days: 7

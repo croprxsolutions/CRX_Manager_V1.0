@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { DetailedStatementActivity, DetailedStatementData, DetailedStatementItem, DetailedStatementTransaction, DetailedStatementShare } from '../types';
 import { DEFAULT_COMPANY_INFO } from './companyInfo';

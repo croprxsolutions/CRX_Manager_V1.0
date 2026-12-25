@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * Cost and margin are ADMIN-ONLY (Mason, 2026-10-15; Goal 1 part 3). Step 3 revokes the cost
  * columns from the API roles, admins included, so these guards fail the build when:

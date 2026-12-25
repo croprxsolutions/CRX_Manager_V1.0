@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { BLANK_RATE_ROWS, generateRateReviewWorkbook, labelCheckText, parseRateReviewWorkbook } from './rateReviewWorkbook';
 import { loadExcelJs } from './productPricingWorkbook';

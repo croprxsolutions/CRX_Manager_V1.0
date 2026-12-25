@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   countLeftAtSitePhotos, countOrdinaryPhotos, countPaperTicketPhotos, hasLeftAtSitePhoto, hasPaperTicketPhoto,

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { repChangeToast, repNoteText, setOrderRep, useActiveSalesReps, useOrderSalesRep, type SalesRepOption } from './orderSalesRep';

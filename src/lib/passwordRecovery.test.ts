@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ callback: null as ((event: string, session: { user: { id: string }; access_token: string } | null) => void) | null, getSession: vi.fn() }));

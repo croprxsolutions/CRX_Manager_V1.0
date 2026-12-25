@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * orderSummaryPdf.test.ts — Tests for order summary PDF generation
  * Follows the same jsPDF/autoTable mock pattern as deliveryPdf.test.ts

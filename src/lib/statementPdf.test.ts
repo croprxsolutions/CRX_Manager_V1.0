@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * statementPdf.test.ts — Tests for customer statement PDF generation
  * Uses the same jsPDF/autoTable mock pattern as pdfGeneration.test.ts

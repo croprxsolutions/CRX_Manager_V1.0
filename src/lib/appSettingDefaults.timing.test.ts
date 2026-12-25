@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_TIMING_WINDOWS, parseTimingWindows, timingWindowStart } from './appSettingDefaults';
 

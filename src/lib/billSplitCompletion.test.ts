@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { billSplitFailedMessage, createdInvoicesMessage } from './billSplitCompletion';
 import { BILL_SPLIT_FAILED_MESSAGE } from './deliverySplitBilling';

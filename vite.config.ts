@@ -6,11 +6,6 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
 
-// .ts tests that need a simulated browser but take no per-file comment.
-const domTsTests = [
-  'src/components/field-app/mixerLoadDraft.test.ts',
-  'src/lib/chemicalSummaryReportData.test.ts',
-];
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
@@ -169,26 +164,7 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
   },
   test: {
     globals: true,
-    // Building a simulated browser costs more than most plain logic tests take to run, so only
-    // component tests (.tsx) get one by default. A .ts test that needs the DOM, or that covers
-    // code branching on `typeof window`, starts with `// @vitest-environment jsdom`.
-    projects: [
-      {
-        test: {
-          name: 'node',
-          environment: 'node',
-          include: ['src/**/*.test.ts', 'proofs/maps-step0/staging-probe.test.mjs'],
-          exclude: domTsTests,
-        },
-      },
-      {
-        test: {
-          name: 'dom',
-          environment: 'jsdom',
-          include: ['src/**/*.test.tsx', ...domTsTests],
-        },
-      },
-    ],
+    environment: 'jsdom',
     // A busy CI runner can take several seconds over a full-page render. The 5s default made
     // healthy tests fail there; a real hang still fails, just later.
     testTimeout: 20_000,
@@ -197,6 +173,7 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     // decompression tests; the same suite is stable with bounded concurrency.
     // GitHub CI owns its own isolated runner, so retain Vitest's CI default there.
     maxWorkers: process.env.CI ? undefined : 2,
+    include: ['src/**/*.test.{ts,tsx}', 'proofs/maps-step0/staging-probe.test.mjs'],
     setupFiles: ['src/setupTests.ts'],
     env: liveSchemaTests
       ? {

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { AuthRetryableFetchError } from '@supabase/supabase-js';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { checkPendingMarker, createFieldMarker, deleteFieldMarker, editFieldMarker, MarkerSignalError, type MarkerPlacement } from './fieldMarkerData';

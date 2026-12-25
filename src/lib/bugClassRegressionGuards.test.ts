@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * Bug-class regression manifest — 2026-07-10 → 2026-07-20 window.
  *

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { computeLoaderWorksheet, type LoaderProductInput } from './loaderWorksheet';
 import { loaderGroupWeightText, loaderLoadWeights, loaderWeightCaption, sourceAmount, type LoaderProductWeights, type LoaderSourceLine } from './loaderWeights';

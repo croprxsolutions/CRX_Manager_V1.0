@@ -52,7 +52,7 @@ describe('draftFromRecipe', () => {
   it('leaves a planned warehouse that is no longer active blank for the mixer to pick', () => {
     const [row] = draftFromRecipe([line({ warehouse: 'Closed Barn' })], 10, warehouses);
     expect(row.warehouse_id).toBe('');
-    expect(draftProblems([{ ...row, amount: '5' }], false)).toEqual(['Herbicide: pick the warehouse it came from.']);
+    expect(draftProblems([{ ...row, amount: '5' }], warehouses)).toEqual(['Herbicide: pick the warehouse it came from.']);
   });
 });
 
@@ -78,6 +78,24 @@ describe('draftFromInputs', () => {
       input({ product_id: 'p-zero', amount: 0 })], warehouses, { jobId: 'job-1', acres: 20, offPlan: true });
     expect(rows.map((r) => r.product_id)).toEqual(['p-1', 'p-x']);
     expect(rows[0]).toMatchObject({ amount: '', unit: 'pt', job_chemical_id: 'line-1', plan_hint: 'Plan: 1 pt/ac × 20 ac = 20 pt' });
+  });
+
+  it('next tank: a product on two rows in different units starts without a unit, planned or not (Sol r4 MED 9)', () => {
+    const next = { jobId: 'job-1', acres: 20, offPlan: true };
+    const free = { product_id: 'p-x', product_name: 'Dye', rate_per_acre: null, rate_unit: null, originating_job_id: null, originating_job_chemical_id: null };
+    const units = (...inputs: MixInput[]) => draftFromInputs(inputs, warehouses, next).map((r) => r.unit);
+    expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz' }))).toEqual(['']);
+    expect(units(input({ ...free, unit: 'fl oz' }), input({ ...free, unit: 'gal' }))).toEqual(['']);
+    expect(units(input({ unit: 'gal' }), input({ unit: 'pt' }))).toEqual(['']);
+    // The same unit, or the other row taken out of the mix, or from another warehouse: nothing to choose between.
+    expect(units(input({ ...free, unit: 'Gal' }), input({ ...free, unit: 'gal ' }))).toEqual(['Gal']);
+    expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz', amount: 0 }))).toEqual(['gal']);
+    expect(units(input({ ...free, unit: 'gal' }), input({ ...free, unit: 'fl oz', warehouse: 'East Shed' }))).toEqual(['gal', 'fl oz']);
+  });
+
+  it('next tank: a warehouse that has closed since is picked again before the save, not refused by it', () => {
+    const [row] = draftFromInputs([input({ warehouse: 'Closed Barn', warehouse_id: 'w-barn' })], warehouses, { jobId: 'job-1', acres: 20, offPlan: true });
+    expect(draftProblems([{ ...row, amount: '5' }], warehouses)).toEqual(['Herbicide: pick the warehouse it came from.']);
   });
 
   it('copies a load as it is for a correction, a substitute keeping its line as substitute_for', () => {
@@ -106,15 +124,17 @@ describe('draftFromInputs', () => {
 });
 
 describe('checks before sending', () => {
-  it('needs a positive amount to confirm but allows 0 in a correction', () => {
+  it('needs a positive amount, but a saved row of a correction may go to 0', () => {
     const [row] = draftFromRecipe([line()], 10, warehouses);
-    expect(draftProblems([{ ...row, amount: '0' }], false)).toEqual(['Herbicide: enter the amount put in the tank (more than 0).']);
-    expect(draftProblems([{ ...row, amount: '0' }], true)).toEqual([]);
+    expect(draftProblems([{ ...row, amount: '0' }], warehouses)).toEqual(['Herbicide: enter the amount put in the tank (more than 0).']);
+    const [saved] = draftFromInputs([{ input_id: 'in-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 3, unit: 'gal', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1', originating_job_chemical_id: 'line-1' }], warehouses);
+    expect(draftProblems([{ ...saved, amount: '0' }], warehouses)).toEqual([]);
   });
 
   it('refuses a per-acre unit for a tank amount', () => {
     const [row] = draftFromRecipe([line()], 10, warehouses);
-    expect(draftProblems([{ ...row, amount: '5', unit: 'gal/ac' }], false)).toEqual(['Herbicide: enter the tank total unit, not a per-acre rate.']);
+    expect(draftProblems([{ ...row, amount: '5', unit: 'gal/ac' }], warehouses)).toEqual(['Herbicide: enter the tank total unit, not a per-acre rate.']);
   });
 
   it('leftover: ran dry and none send 0; carried and to tote need gallons', () => {

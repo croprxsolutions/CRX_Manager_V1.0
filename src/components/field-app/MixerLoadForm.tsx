@@ -35,7 +35,8 @@ interface MixerLoadFormProps {
 export default function MixerLoadForm(props: MixerLoadFormProps) {
   const { jobs, rigs, mixerNames, saving } = props;
   const [rows, setRows] = useState<DraftInput[]>(props.initialRows);
-  const [rigId, setRigId] = useState<string>(jobs.find((j) => j.rig_id)?.rig_id ?? '');
+  // A job's rig that is no longer in use is left to pick, so the box never shows nothing while a rig is sent.
+  const [rigId, setRigId] = useState<string>(jobs.map((j) => j.rig_id).find((id) => rigs.some((rig) => rig.id === id)) ?? '');
   const [mixer, setMixer] = useState<string>(mixerNames.length === 1 ? mixerNames[0] : '');
   const [finished, setFinished] = useState('');
   const [water, setWater] = useState('');
@@ -67,7 +68,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     ...(rigId ? [] : ['Pick the rig this tank is on.']),
     ...(mixer ? [] : ['Pick who mixed it.']),
     ...gallonProblems(finished, water),
-    ...draftProblems(rows, false),
+    ...draftProblems(rows, props.warehouses),
     ...(leftover ? [leftoverProblem(leftover, leftoverText)].filter((p): p is string => p != null) : []),
   ];
 

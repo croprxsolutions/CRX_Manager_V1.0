@@ -267,7 +267,25 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await shot(page, info, '09-closed-job-correction');
   await saveCorrection(page);
   await saved(page);
-  expect(contents(loadB)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 6.000 gal = 6.000 unplanned; Herbicide 0.000 gal = 0.000');
+  const whole = contents(loadB);
+  expect(whole).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 6.000 gal = 6.000 unplanned; Herbicide 0.000 gal = 0.000');
+  expect(onHand('adjuvant')).toBe('100.000');
+
+  // 6b. Foam stood in for the grower's adjuvant, then it turns out it was the adjuvant after all: the row gets its planned line
+  //     and source back, also on this closed job, and the foam comes back into stock.
+  const foam = Number(onHand('foam'));
+  await correct(page, loadB, 'Foam was used instead');
+  await pickProduct(page, row(page, 'Adjuvant'), 'Foam');
+  await saveCorrection(page);
+  await saved(page);
+  expect(Number(onHand('foam'))).toBe(foam - 4);
+  await correct(page, loadB, 'It was the adjuvant');
+  await pickProduct(page, row(page, 'Foam'), 'Adjuvant');
+  await expect(row(page, 'Adjuvant').getByText(/Source: \(customer\)/)).toBeVisible();
+  await saveCorrection(page);
+  await saved(page);
+  expect(contents(loadB)).toBe(whole);
+  expect(Number(onHand('foam'))).toBe(foam);
   expect(onHand('adjuvant')).toBe('100.000');
 
   // 7. A tank for two jobs has the first job's booster from Vendor A. The second job's was left off: its button keeps
@@ -293,6 +311,26 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await saveCorrection(page);
   await saved(page);
   expect(filed(loadC)).toEqual(both(9));
+
+  // 7b. A row left for one already there keeps what was typed. Once put on, its box still names the product after a planned row
+  //     of that product is taken off, and it is saved as shown.
+  await correct(page, loadC, 'Vendor A was a mistake');
+  await page.getByRole('button', { name: NOT_PLANNED }).click();
+  await blank.getByLabel('Tank amount').fill('3');
+  await blank.getByLabel('Unit').fill('gal');
+  await pickProduct(page, blank, 'Booster');
+  await question(page).getByRole('button', { name: /^Go to row 1/ }).click();
+  await expect(blank).toHaveCount(0);
+  await shot(page, info, '10b-typed-row-kept');
+  await page.getByRole('group', { name: 'Removed just now: tap to put it back' }).getByRole('button', { name: /3 gal/ }).click();
+  await question(page).getByRole('button', { name: 'Add more' }).click();
+  await row(page, 'Booster').filter({ hasText: `ADD-${tag}-1` }).getByRole('button', { name: `Remove Booster ${tag}` }).click();
+  await expect(row(page, 'Booster')).toHaveCount(2);
+  await expect(row(page, 'Booster').last().getByRole('combobox', { name: 'Product' })).toHaveValue(`Booster ${tag}`);
+  await shot(page, info, '10c-row-still-names-its-product');
+  await saveCorrection(page);
+  await saved(page);
+  expect(filed(loadC).sort()).toEqual(['Booster | 3.000 | crx | no job | no rate | Main Warehouse', both(9)[1]]);
 
   // 8. The grower's jug was logged as 7 gal of CRX stock. Its planned button asks first, so 7 more is not added on top by
   //    mistake: the wrong row goes to 0, the planned line is added, and the CRX stock comes back.

@@ -128,6 +128,34 @@ describe('MixerTablet start of a tank', () => {
     expect(api.confirmLoad.mock.calls.map(([, key]) => key)).toEqual([`mixer-tank:${id}`, `mixer-tank:${id}`]);
   });
 
+  /** A refusal as the database sends it: with its code. */
+  const refused = (message: string) => Object.assign(new Error(message), { code: 'P0001' });
+  it('a confirmation refused after a lost reply shows the tank that did save, never "nothing was saved"', async () => {
+    toast.mockClear();
+    const button = await openTank();
+    const id = localStorage.getItem(storageKey);
+    api.confirmLoad.mockReset();
+    api.confirmLoad.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(refused('FIELD_LOAD_JOB_NOT_OPEN_BATCH: every job must be open'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been confirmed/)));
+    api.loadFieldLoad.mockResolvedValue({ load_id: id, jobs: [{ job_number: 'J-1' }], finished_gallons: 60, revisions: [] });
+    fireEvent.click(button);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('J-1');
+    expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/Nothing was saved/));
+  });
+
+  it('a confirmation refused after a lost reply says it is not known when the tank cannot be read', async () => {
+    toast.mockClear();
+    const button = await openTank();
+    api.confirmLoad.mockReset();
+    api.confirmLoad.mockRejectedValueOnce({ message: 'Gateway Timeout' }).mockRejectedValueOnce(refused('FIELD_LOAD_RIG_INVALID: select an active rig'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been confirmed/)));
+    api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Pick an active rig. It is not known whether an earlier try was saved. Check the saved loads before trying again.'));
+  });
+
   it('stops confirmation if storage becomes unwritable while the form is open', async () => {
     const button = await openTank();
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
@@ -288,7 +316,7 @@ describe('MixerTablet start of a tank', () => {
 describe('MixerTablet correction save', () => {
   const loadId = '33333333-3333-4333-8333-333333333333';
   const input = {
-    product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
+    input_id: 'in-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
     customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'j-1', originating_job_chemical_id: 'line-j-1',
   };
   const saved = (revision: string, inputs: object[]) => ({
@@ -297,6 +325,9 @@ describe('MixerTablet correction save', () => {
     review_flags: [], carried_in_mix: [], jobs: [{ job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: ['North'] }],
     revisions: [{ revision_id: revision, revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs }],
   });
+  /** The tank after a correction of r-1 by this login or another. */
+  const correctedBy = (who: string, reason: string, inputs: object[]) => ({ ...saved('r-2', inputs),
+    revisions: [...saved('r-1', [input]).revisions, { revision_id: 'r-2', revision_number: 2, corrects_revision_id: 'r-1', performed_by: who, kind: 'correct', reason, created_at: '', inputs }] });
 
   /** A refusal as the database sends it: with its code. */
   const refusal = (message: string) => Object.assign(new Error(message), { code: 'P0001' });
@@ -323,7 +354,7 @@ describe('MixerTablet correction save', () => {
     expect(screen.getAllByLabelText('Tank amount')[1]).toHaveValue('4');
     expect(screen.getByLabelText('Reason for the correction')).toHaveValue('Left one off');
 
-    const after = saved('r-2', [input, { ...input, product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' }]);
+    const after = saved('r-2', [input, { ...input, input_id: 'in-2', product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' }]);
     api.correctLoad.mockResolvedValue(after);
     api.loadFieldLoad.mockResolvedValue(after);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save correction' })).toBeEnabled());
@@ -331,10 +362,11 @@ describe('MixerTablet correction save', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Load corrected. Stock was adjusted to match.'));
     expect(api.correctLoad).toHaveBeenCalledTimes(2);
     expect(api.correctLoad.mock.calls[1]).toEqual(api.correctLoad.mock.calls[0]);
+    expect(api.correctLoad.mock.calls[0][3].map((i: { saved_input_id: unknown }) => i.saved_input_id)).toEqual(['in-1', null]);
     expect(await screen.findByText(/^4 gal · Main Warehouse/)).toBeVisible();
   });
 
-  const adjuvant = { ...input, product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' };
+  const adjuvant = { ...input, input_id: 'in-2', product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' };
   /** Corrects 10 to `amount`; the reply is lost, or is the error given. */
   async function loseReply(amount: string, error: Error = new TypeError('Failed to fetch'), said = UNCERTAIN) {
     toast.mockClear();
@@ -404,8 +436,80 @@ describe('MixerTablet correction save', () => {
     await loseReply('9');
     api.correctLoad.mockRejectedValueOnce(refusal('INSUFFICIENT_ROLE'));
     fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Your login cannot mix loads. Ask the office. Your earlier try may have been saved. Tap Cancel correction to check the tank.'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Your login cannot mix loads. Ask the office. Your earlier try is not on this tank yet, but it may still go through. Tap Cancel correction to check the tank.'));
     expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/Nothing was saved/));
+  });
+
+  // Sol r4 MED 8: a retry long after a lost reply finds the tank changed. The tank itself says by what.
+  const STALE = refusal('This load has changed since you opened it. Refresh and try again.');
+  const nine = { ...input, input_id: 'in-9', amount: 9 };
+  async function retryStale(now: object | Error) {
+    await loseReply('9');
+    api.correctLoad.mockRejectedValueOnce(STALE);
+    if (now instanceof Error) api.loadFieldLoad.mockRejectedValue(now); else api.loadFieldLoad.mockResolvedValue(now);
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(api.correctLoad).toHaveBeenCalledTimes(2));
+  }
+
+  it('a stale retry after a lost reply says the earlier correction was saved, and shows it', async () => {
+    await retryStale(correctedBy('u1', 'Really 9', [nine]));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', 'Your earlier correction of this tank was saved, so this try was not needed. The tank is shown as it is now.'));
+    expect(await screen.findByText(/^9 gal · Main Warehouse/)).toBeVisible();
+    expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/nothing was saved/i));
+  });
+
+  it("a stale retry says yours was not saved only when someone else's correction came first, and keeps what was typed", async () => {
+    await retryStale(correctedBy('u2', 'Really 9', [nine]));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Another correction of this tank was saved first, so yours was not. Tap Cancel correction to see the tank as it is now.'));
+    expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('9');
+  });
+
+  it('a stale retry that cannot be settled says so, and shows the tank as it is now', async () => {
+    await retryStale(correctedBy('u1', 'Really 12', [{ ...nine, amount: 12 }]));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^It is not known whether your earlier correction was saved/)));
+    expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
+  });
+
+  it('a stale retry never says nothing was saved when the tank cannot be read', async () => {
+    await retryStale(new TypeError('Failed to fetch'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/It is not known whether your earlier try was saved\. Tap Cancel correction to check the tank\.$/)));
+    expect(toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/nothing was saved/i));
+    expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('9');
+  });
+
+  // Sol r4 MED 7: an answer kept from before the update has no row ids.
+  async function openWithoutIds(then: object) {
+    toast.mockClear();
+    api.correctLoad.mockReset();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    api.loadFieldLoad.mockResolvedValueOnce(saved('r-1', [{ ...input, input_id: undefined }])).mockResolvedValue(then);
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+  }
+
+  it('reads the tank again before a correction when a row has no id, and then names every row', async () => {
+    api.loadFieldLoad.mockReset();
+    await openWithoutIds(saved('r-1', [input]));
+    api.correctLoad.mockResolvedValue(saved('r-2', [nine]));
+    await submit('9');
+    await waitFor(() => expect(api.correctLoad).toHaveBeenCalledOnce());
+    expect(api.correctLoad.mock.calls[0][3]).toEqual([expect.objectContaining({ amount: 9, saved_input_id: 'in-1' })]);
+  });
+
+  it('opens no correction when the rows still have no ids, and says to reload', async () => {
+    api.loadFieldLoad.mockReset();
+    await openWithoutIds(saved('r-1', [{ ...input, input_id: undefined }]));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This tank cannot be corrected with this version of the app. Reload the app, then open the tank again.'));
+    expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
+  });
+
+  it('shows the tank first when it turns out to have changed meanwhile', async () => {
+    api.loadFieldLoad.mockReset();
+    await openWithoutIds(saved('r-2', [nine]));
+    expect(await screen.findByText(/^9 gal · Main Warehouse/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
+    expect(toast).toHaveBeenCalledWith('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.');
   });
 
   it('cancelling after the tank had changed shows it as it is now', async () => {

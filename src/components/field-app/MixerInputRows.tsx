@@ -4,7 +4,7 @@ import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import SearchableSelect from '../ui/SearchableSelect';
 import MixerField from './MixerField';
-import { amountBoxId, changeProduct, placeLabel, productLabel, unplannedInput, type DraftInput } from './mixerLoadDraft';
+import { amountBoxId, changeProduct, placeLabel, productChoices, productLabel, unplannedInput, warehouseChoices, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerInputRowsProps {
@@ -18,25 +18,18 @@ interface MixerInputRowsProps {
   disabled?: boolean;
   /** Off in a correction, which has its own buttons for a product that was left off. */
   allowAdd?: boolean;
-  /** What a row added as "not planned" may pick. */
-  unplannedProducts?: Choice[];
-  /** Puts a row with a newly picked product on the tank. False when the mixer is asked first, so the row is as it was. */
-  onPick?: (row: DraftInput) => boolean;
+  /** The products a row may change to, when that is not all of them. */
+  pickable?: Choice[];
+  /** Puts another product on a row. False when the mixer is asked first, so the row is as it was. */
+  onPick?: (row: DraftInput, product: Choice) => boolean;
+  /** On while a row must keep its product; its amount, unit and warehouse can still change. */
+  productsLocked?: boolean;
 }
 
 /** The tank contents: one row per product, with amount, unit and the warehouse it came from. */
-export default function MixerInputRows({ rows, onChange, products, unlisted = [], warehouses, jobLabel, disabled, allowAdd = true, unplannedProducts = [], onPick }: MixerInputRowsProps) {
+export default function MixerInputRows({ rows, onChange, products, unlisted = [], warehouses, jobLabel, disabled, allowAdd = true, pickable = products, onPick, productsLocked }: MixerInputRowsProps) {
   const label = (product: Choice) => productLabel(product.id, product.name, products);
-  const choicesFor = (row: DraftInput) => {
-    const own = [row.product_id, row.planned_product_id, row.saved?.product_id];
-    return [...unlisted.filter((p) => own.includes(p.id)), ...(row.added === 'unplanned' ? unplannedProducts : products)];
-  };
-  const warehousesFor = (row: DraftInput) => {
-    const options = warehouses.map((w) => ({ value: w.id, label: w.name }));
-    const { saved } = row;
-    const closed = saved && !warehouses.some((w) => w.id === saved.warehouse_id) && placeLabel({ ...row, warehouse_id: saved.warehouse_id }, warehouses);
-    return closed ? [{ value: saved.warehouse_id, label: closed }, ...options] : options;
-  };
+  const choicesFor = (row: DraftInput) => productChoices(row, pickable, [...products, ...unlisted]);
   // A pick the mixer is asked about is not on the row yet, so its box starts over with what the row has.
   const [asked, setAsked] = useState(0);
   const update = (key: string, patch: (row: DraftInput) => DraftInput) =>
@@ -60,9 +53,6 @@ export default function MixerInputRows({ rows, onChange, products, unlisted = []
                   </span>
                 )}
               </div>
-              {row.added === 'unplanned' && (
-                <p className="text-sm text-gray-600">A planned product is not in this list: tap its button below. If a substitute was logged for it, change that row instead.</p>
-              )}
               {/* Upright tablet: product on its own line so long names show; landscape: one line per product. 44px taps at every width. */}
               <div className="grid gap-3 [&_:is(button,input)]:min-h-11 md:grid-cols-[7rem_6rem_minmax(0,1fr)_auto] md:items-end lg:grid-cols-[minmax(0,3fr)_7rem_6rem_minmax(0,2fr)_auto]">
                 {row.added === 'planned' ? (
@@ -90,10 +80,12 @@ export default function MixerInputRows({ rows, onChange, products, unlisted = []
                     onChange={(id) => {
                       const product = choicesFor(row).find((p) => p.id === id);
                       // A cleared product is really cleared, so it can never be sent and take stock (Sol r4 HIGH 2).
-                      if (!product || !onPick || product.id === row.product_id) update(row.key, (r) => (product ? changeProduct(r, product) : { ...r, product_id: '', product_name: '' }));
-                      else if (!onPick(changeProduct(row, product))) setAsked((n) => n + 1);
+                      if (!product) update(row.key, (r) => ({ ...r, product_id: '', product_name: '' }));
+                      else if (product.id === row.product_id) return;
+                      else if (!onPick) update(row.key, (r) => changeProduct(r, product));
+                      else if (!onPick(row, product)) setAsked((n) => n + 1);
                     }}
-                    disabled={disabled}
+                    disabled={disabled || productsLocked}
                   />
                 </div>}
                 <MixerField id={amountBoxId(row.key)} label="Tank amount" numeric value={row.amount} disabled={disabled}
@@ -102,9 +94,9 @@ export default function MixerInputRows({ rows, onChange, products, unlisted = []
                   onChange={(unit) => update(row.key, (r) => ({ ...r, unit }))} />
                 <Dropdown
                   label="Warehouse"
-                  value={row.warehouse_id || null}
+                  value={placeLabel(row, warehouses) && row.warehouse_id}
                   onChange={(id) => update(row.key, (r) => ({ ...r, warehouse_id: id }))}
-                  options={warehousesFor(row)}
+                  options={warehouseChoices(row, warehouses).map((w) => ({ value: w.id, label: w.name }))}
                   placeholder="Pick a warehouse"
                   disabled={disabled}
                   noHelperRow

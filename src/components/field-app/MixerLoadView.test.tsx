@@ -10,6 +10,7 @@ import MixerLoadView from './MixerLoadView';
 import { LEFTOVER_LABELS } from './mixerLoadDraft';
 
 const input: MixInput = {
+  input_id: 'in-1',
   product_id: 'p-2', product_name: 'Swapped', rate_per_acre: 1, rate_unit: 'pt/ac', amount: 3, unit: 'pt', source_label: null,
   customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1', originating_job_chemical_id: 'line-1', substitute_for: 'line-1',
 };
@@ -26,29 +27,32 @@ const planLine: RecipeLine = {
 };
 
 function open(shown = load) {
-  render(<MixerLoadView load={shown} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} leftoverMayBeOld={false} backLabel="Back to jobs" onBack={() => {}} onCorrect={() => {}} onCancelCorrection={(close) => close()} onLeftover={() => {}} />);
+  render(<MixerLoadView load={shown} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} leftoverMayBeOld={false} backLabel="Back to jobs" onBack={() => {}} onStartCorrection={(start) => start()} onCorrect={() => {}} onCancelCorrection={(close) => close()} onLeftover={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: /correct load/i }));
 }
 
 describe('MixerLoadView correction plan read', () => {
   beforeEach(() => { loadRecipe.mockReset(); });
 
-  it('keeps Save correction off when the plan read fails with a substitute row, until a retry works (mr-c)', async () => {
+  it('keeps the product of a substitute row as it is when the plan read fails, until a retry works; its amount can change (mr-c, Sol r4 MED 2)', async () => {
     loadRecipe.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue([planLine]);
     open();
-    await screen.findByText(/job plan could not be read/i);
-    expect(screen.getByRole('button', { name: /save correction/i })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
-    await waitFor(() => expect(screen.queryByText(/job plan could not be read/i)).toBeNull());
+    await screen.findByText(/plan could not be read/i);
+    expect(screen.getByRole('combobox', { name: 'Product' })).toBeDisabled();
+    expect(screen.getByLabelText('Tank amount')).toBeEnabled();
     expect(screen.getByRole('button', { name: /save correction/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Product' })).toBeEnabled());
+    expect(screen.queryByText(/plan could not be read/i)).toBeNull();
   });
 
-  it('lets a substitute on a closed job change its amount, but not its product (Sol)', async () => {
+  it('lets a substitute on a closed job whose plan cannot be read change its amount, but not its product (Sol)', async () => {
     loadRecipe.mockRejectedValue(new Error('JOB_NOT_MIXABLE: this job is closed'));
     open();
     const save = screen.getByRole('button', { name: /save correction/i });
     await waitFor(() => expect(save).toBeEnabled());
-    expect(screen.queryByText(/job plan could not be read/i)).toBeNull();
+    await screen.findByText(/plan could not be read/i);
+    expect(screen.getByRole('combobox', { name: 'Product' })).toBeDisabled();
     fireEvent.change(screen.getByDisplayValue('3'), { target: { value: '4' } });
     expect(save).toBeEnabled();
   });
@@ -74,8 +78,8 @@ describe('MixerLoadView correction plan read', () => {
     expect(resolvers).toHaveLength(2);
     await act(async () => { resolvers[0]([planLine]); });
     // Only the second opening's own read may unlock the rows.
-    expect(screen.getByRole('button', { name: /save correction/i })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Product' })).toBeDisabled();
     await act(async () => { resolvers[1]([planLine]); });
-    expect(screen.getByRole('button', { name: /save correction/i })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Product' })).toBeEnabled();
   });
 });

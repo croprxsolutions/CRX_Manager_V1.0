@@ -26,8 +26,14 @@ export interface DraftInput {
   /** Put on in a correction: from its planned line's button, which fixes its product, or as one nobody planned. */
   added?: 'planned' | 'unplanned';
   /** In a correction, the saved row this one started as, so the database keeps its line, supplier and warehouse. */
-  saved?: { input_id?: string; product_id: string; substitute_for: string | null; warehouse_id: string; warehouse: string | null };
+  saved?: SavedRow;
+  /** In a correction, the warehouse this row had while it held its saved product, for when that product comes back. */
+  saved_product_warehouse_id?: string;
 }
+
+/** What says whose a row's product is: its job, line, supplier and rate. */
+type Source = Pick<DraftInput, 'product_id' | 'product_name' | 'job_id' | 'job_chemical_id' | 'substitute_for' | 'rate_per_acre' | 'rate_unit' | 'source_label'>;
+type SavedRow = Source & { input_id?: string; warehouse_id: string; warehouse: string | null };
 
 let nextKey = 0;
 const newKey = () => `input-${nextKey++}`;
@@ -90,36 +96,39 @@ export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: 
  * Rows from saved load inputs, keeping each row's job line. For a correction (no `next`) the amounts are the saved
  * ones. For the next tank (`next`) the amounts start blank with the plan as a hint; inputs of other jobs are left out,
  * a product added off the plan stays in, and one corrected to 0 (taken out of the mix) stays out (Sol r3 HIGH 2).
+ * "Add more" can leave one product on two rows that read the same: the next tank lists it once, and without a unit when
+ * the two were in different units, since neither is the one to repeat.
  */
 export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?: { jobId: string; acres: number; offPlan: boolean }): DraftInput[] {
-  return inputs
-    .filter((input) => !next || ((input.originating_job_id == null ? next.offPlan : input.originating_job_id === next.jobId) && input.amount > 0))
-    // "Add more" can leave one product on two rows that read the same; the next tank lists it once.
-    .filter((input, at, all) => !next || all.findIndex((other) => sameSource(other, input)) === at)
+  const listed = inputs.filter((input) => !next || ((input.originating_job_id == null ? next.offPlan : input.originating_job_id === next.jobId) && input.amount > 0));
+  const oneUnit = (input: MixInput) => listed.every((other) => !sameSource(other, input) || other.unit.trim().toLowerCase() === input.unit.trim().toLowerCase());
+  return listed
+    .filter((input, at) => !next || listed.findIndex((other) => sameSource(other, input)) === at)
     .map((input) => {
       const planUnit = input.rate_per_acre != null && input.rate_unit != null;
+      const source: Source = {
+        product_id: input.product_id,
+        product_name: input.product_name,
+        job_id: input.originating_job_id ?? null,
+        job_chemical_id: input.substitute_for ? null : input.originating_job_chemical_id ?? null,
+        substitute_for: input.substitute_for ?? null,
+        rate_per_acre: input.rate_per_acre,
+        rate_unit: input.rate_unit,
+        source_label: input.customer_supplied ? '(customer)' : input.source_label,
+      };
+      const warehouse_id = input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses);
       return {
+      ...source,
       key: newKey(),
-      product_id: input.product_id,
-      product_name: input.product_name,
       amount: next ? '' : String(input.amount),
-      unit: next && planUnit ? tankUnit(input.rate_unit) : input.unit,
-      job_id: input.originating_job_id ?? null,
-      job_chemical_id: input.substitute_for ? null : input.originating_job_chemical_id ?? null,
-      substitute_for: input.substitute_for ?? null,
-      rate_per_acre: input.rate_per_acre,
-      rate_unit: input.rate_unit,
-      warehouse_id: input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses),
-      source_label: input.customer_supplied ? '(customer)' : input.source_label,
+      unit: !next ? input.unit : !oneUnit(input) ? '' : planUnit ? tankUnit(input.rate_unit) : input.unit,
+      warehouse_id,
       // A substitute's planned product is not in the saved input; undoing it means removing the row.
       planned_product_id: input.substitute_for ? null : input.product_id,
-      planned_source_label: input.substitute_for ? null : (input.customer_supplied ? '(customer)' : input.source_label),
-      planned_warehouse_id: input.substitute_for ? null : (input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses)),
+      planned_source_label: input.substitute_for ? null : source.source_label,
+      planned_warehouse_id: input.substitute_for ? null : warehouse_id,
       plan_hint: next ? planHint(input.rate_per_acre, input.rate_unit, next.acres) : null,
-      ...(next ? {} : { saved: {
-        input_id: input.input_id, product_id: input.product_id, substitute_for: input.substitute_for ?? null,
-        warehouse_id: input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses), warehouse: input.warehouse,
-      } }),
+      ...(next ? {} : { saved: { ...source, input_id: input.input_id, warehouse_id, warehouse: input.warehouse } }),
       };
     });
 }
@@ -246,6 +255,41 @@ export function changeProduct(row: DraftInput, product: Choice): DraftInput {
   return { ...row, product_id: product.id, product_name: product.name, job_chemical_id: null, substitute_for: line, source_label: null };
 }
 
+/** Whether a row still is the saved row it started as: same product, same line. Once it holds another it is a new row in every way. */
+const continuesSaved = ({ saved, ...row }: DraftInput): boolean => saved != null
+  && saved.product_id === row.product_id && saved.job_chemical_id === row.job_chemical_id && saved.substitute_for === row.substitute_for;
+
+/** The planned line a row stands for, as itself or through a substitute; none when the office has saved the job again since. */
+const plannedLineOf = (row: DraftInput, planned: DraftInput[]) => planned.find((line) => line.job_chemical_id === (row.job_chemical_id ?? row.substitute_for));
+
+/**
+ * Another product on a row of a correction. The product it was saved with makes it that saved row again. On a row with a planned
+ * line, the line's own product brings the line back with its source and warehouse, and any other is a substitute for it. On a
+ * row without one it is CRX stock nobody planned. The list leaves out a planned product whose own line no row uses.
+ */
+export function correctProduct(row: DraftInput, product: Choice, planned: DraftInput[]): DraftInput {
+  const { saved } = row;
+  const kept = row.saved_product_warehouse_id ?? row.warehouse_id;
+  if (saved && product.id === saved.product_id) {
+    const { input_id: _id, warehouse: _name, warehouse_id: _place, ...source } = saved;
+    return { ...row, ...source, warehouse_id: kept, saved_product_warehouse_id: undefined };
+  }
+  const line = plannedLineOf(row, planned);
+  const changed = { ...row, product_id: product.id, product_name: product.name, saved_product_warehouse_id: saved && kept };
+  const none = { job_chemical_id: null, substitute_for: null, source_label: null };
+  if (!line) return { ...changed, ...none, job_id: null, rate_per_acre: null, rate_unit: null };
+  const { job_id, job_chemical_id, rate_per_acre, rate_unit, source_label, warehouse_id } = line;
+  if (product.id === line.product_id) return { ...changed, job_id, job_chemical_id, substitute_for: null, rate_per_acre, rate_unit, source_label, warehouse_id };
+  return { ...changed, ...none, job_id, substitute_for: job_chemical_id, rate_per_acre, rate_unit };
+}
+
+/** What a row's product box offers: the list, and always the product the row holds, was saved with or was planned for. */
+export function productChoices(row: DraftInput, list: Choice[], everything: Choice[]): Choice[] {
+  const own = [row.product_id, row.planned_product_id, row.saved?.product_id].filter((id): id is string => !!id && !list.some((product) => product.id === id));
+  return [...[...new Set(own)].flatMap((id) => everything.find((product) => product.id === id)
+    ?? (id === row.product_id ? { id, name: row.product_name } : [])), ...list];
+}
+
 /** These rows' products that the list no longer has (discontinued), so each row can still name its own. */
 export function unlistedProducts(products: Choice[], rows: DraftInput[]): Choice[] {
   const listed = new Set(products.map((product) => product.id));
@@ -256,12 +300,16 @@ export function unlistedProducts(products: Choice[], rows: DraftInput[]): Choice
 /** A product by name. One the list no longer has says so: an active product may have the same name. */
 export const productLabel = (id: string, name: string, products: Choice[]) => (products.some((product) => product.id === id) ? name : `${name} (not in the product list)`);
 
-/** The warehouse a row draws from. A saved row may still be in one that has closed since. */
-export function placeLabel(row: DraftInput, warehouses: Choice[]): string | null {
-  const open = warehouses.find((w) => w.id === row.warehouse_id);
-  if (open) return open.name;
-  return row.saved?.warehouse && row.saved.warehouse_id === row.warehouse_id ? `${row.saved.warehouse} (closed)` : null;
+/** What a row's warehouse box offers: the open ones, and for a row that still is its saved row the one it was saved in, closed since. */
+export function warehouseChoices(row: DraftInput, warehouses: Choice[]): Choice[] {
+  const { saved } = row;
+  return saved?.warehouse && continuesSaved(row) && !warehouses.some((w) => w.id === saved.warehouse_id)
+    ? [{ id: saved.warehouse_id, name: `${saved.warehouse} (closed)` }, ...warehouses] : warehouses;
 }
+
+/** The warehouse a row draws from, as its box shows it; null when the box shows none. */
+export const placeLabel = (row: DraftInput, warehouses: Choice[]): string | null =>
+  warehouseChoices(row, warehouses).find((w) => w.id === row.warehouse_id)?.name ?? null;
 
 /** The other rows that already have this row's product, by its id. One set to 0 was never in the tank. */
 export const sameProductRows = (row: DraftInput, rows: DraftInput[]) => rows.filter((other) => other.key !== row.key && row.product_id !== ''
@@ -274,21 +322,25 @@ export const amountBoxId = (key: string) => `mixer-amount-${key}`;
 export const openLines = (planned: DraftInput[], rows: DraftInput[]) =>
   planned.filter((line) => !rows.some((row) => (row.job_chemical_id ?? row.substitute_for) === line.job_chemical_id));
 
-/** Problems a person can fix before sending; the database checks everything again. Empty when ready. */
-export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] {
+/**
+ * Problems a person can fix before sending; the database checks everything again. Empty when ready. A product or warehouse
+ * counts only when its box shows it, so nothing is sent that the mixer cannot see. Only a saved row may go to 0.
+ */
+export function draftProblems(rows: DraftInput[], warehouses: Choice[]): string[] {
   const problems: string[] = [];
   if (rows.length === 0) problems.push('Add at least one product.');
+  if (rows.some((row) => row.saved && !row.saved.input_id)) problems.push('This tank was opened before the app was updated. Cancel, reload the app, then open the tank again.');
   rows.forEach((row, index) => {
     const label = row.product_name || `Row ${index + 1}`;
     const amount = Number(row.amount);
-    const zeroOk = allowZero && !row.added;
-    if (!row.product_id) problems.push(`${label}: pick a product.`);
+    const zeroOk = continuesSaved(row);
+    if (!row.product_id || !row.product_name.trim()) problems.push(`${label}: pick a product.`);
     if (row.amount.trim() === '' || !Number.isFinite(amount) || amount < 0 || (!zeroOk && amount === 0)) {
       problems.push(`${label}: enter the amount put in the tank${zeroOk ? '' : ' (more than 0)'}.`);
     }
     if (!row.unit.trim()) problems.push(`${label}: enter the unit (for example gal or fl oz).`);
     else if (/\/|\bper\b|gpa$/i.test(row.unit.trim())) problems.push(`${label}: enter the tank total unit, not a per-acre rate.`);
-    if (!row.warehouse_id) problems.push(`${label}: pick the warehouse it came from.`);
+    if (!placeLabel(row, warehouses)) problems.push(`${label}: pick the warehouse it came from.`);
   });
   return problems;
 }
@@ -305,10 +357,7 @@ export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
     if (row.substitute_for) input.substitute_for = row.substitute_for;
     if (row.rate_per_acre != null) input.rate_per_acre = row.rate_per_acre;
     if (row.rate_unit) input.rate_unit = row.rate_unit;
-    const { saved } = row;
-    if (saved?.input_id || row.added) {
-      input.saved_input_id = saved?.input_id && saved.product_id === row.product_id && saved.substitute_for === row.substitute_for ? saved.input_id : null;
-    }
+    if (row.saved || row.added) input.saved_input_id = continuesSaved(row) ? row.saved?.input_id : null;
     return input;
   });
   const text = new Map(inputs.map((input) => [input, JSON.stringify(input)]));

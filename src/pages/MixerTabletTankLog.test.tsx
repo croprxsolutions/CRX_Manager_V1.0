@@ -94,16 +94,38 @@ describe('MixerTablet tank log', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'The leftover may not have been saved. Tap Save leftover again; it will not be counted twice.'));
     fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
     expect(rpc).toHaveBeenCalledTimes(2);
     expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
   });
 
+  it('a leftover refused after a lost reply never says nothing was saved', async () => {
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'Gateway Timeout' } }).mockResolvedValue({ data: null, error: { code: 'P0001', message: 'INSUFFICIENT_ROLE' } });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been saved/)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'Your login cannot mix loads. Ask the office. It is not known whether your earlier try was saved, so ask the office to check this tank.'));
+  });
+
+  it('says the leftover is recorded when an earlier try with other gallons was the one saved', async () => {
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' } });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', 'The leftover for this mix was already recorded, so nothing was changed.'));
+  });
+
   it('stops asking when the leftover turns out to be recorded for this mix already', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
-    rpc.mockResolvedValue({ data: null, error: { message: 'This load has changed since you opened it' } });
+    rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'This load has changed since you opened it' } });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
@@ -114,7 +136,7 @@ describe('MixerTablet tank log', () => {
 
   it('still refuses a leftover when the mix itself changed', async () => {
     api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3' });
-    rpc.mockResolvedValue({ data: null, error: { message: 'This load has changed since you opened it' } });
+    rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'This load has changed since you opened it' } });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));

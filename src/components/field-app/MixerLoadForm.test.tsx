@@ -61,6 +61,14 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     });
   });
 
+  it("a job's rig that is no longer in use is picked again, never sent while its box shows nothing", () => {
+    open([line()], [{ ...job(1), rig_id: 'r-old', rig_name: 'Old rig' }]);
+    fill('4');
+    confirm();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick the rig this tank is on.');
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('planned for two jobs, each has its own button', () => {
     open([line(), line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }), { ...jug, id: 'b2', job_id: 'job-2' }], [job(1), job(2)]);
     screen.getAllByRole('button', { name: 'Remove Adjuvant' }).forEach(() => fireEvent.click(screen.getAllByRole('button', { name: 'Remove Adjuvant' })[0]));

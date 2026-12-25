@@ -432,7 +432,7 @@ describe('SupplierPricing page', () => {
     const warning = (perGal: string, direction: string) => `Check this price: ${perGal} per gal is ${direction} the current`
       + ' approved $9.00 per gal (effective 2026-07-01). This warning does not block approval.';
     // The first wait covers the click, the review load and the render.
-    expect(await screen.findByText(warning('$12.61', 'more than 40% above'), undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText(warning('$12.61', 'more than 40% above'))).toBeInTheDocument();
     expect(screen.getByText(warning('$5.39', 'more than 40% below'))).toBeInTheDocument();
     expect(screen.getByText(warning('$900.00', 'more than 40% above'))).toBeInTheDocument();
     expect(screen.getAllByText(/^Check this price/)).toHaveLength(3);

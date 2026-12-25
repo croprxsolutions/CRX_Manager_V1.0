@@ -214,9 +214,11 @@ export function prove() {
     assert.equal(list[0].field_name, 'North, South, West');
     assert.equal(list[0].field_legal_description, 'North: NE 1/4 Sec 4; West: SW 1/4 Sec 9');
   }
-  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams, Wells', 'IN']);
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Wells IN', 'IN'], 'several counties: each carries its state');
   seed(`UPDATE public.fields SET county = 'Paulding', state = 'OH' WHERE id = '${WEST}';`);
   assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding OH, Wells IN', 'IN, OH'], 'two states: each county carries its own');
+  seed(`UPDATE public.fields SET state = ' ' WHERE id = '${WEST}';`);
+  assert.deepEqual([faa()[0].field_county, faa()[0].field_state], ['Adams IN, Paulding, Wells IN', 'IN'], 'a field with no state is not given another field\'s');
   seed(`UPDATE public.fields SET county = 'Adams', state = 'IN' WHERE id = '${WEST}';`);
   assert.equal(byCustomer(FARM, ZERO_DAY)[0].field_name, 'North (0 acres), South, West');
   assert.equal(byCustomer(FARM, UNKNOWN_DAY)[0].field_name, 'South, West (0 acres)');

@@ -237,8 +237,9 @@ BEGIN
            CASE WHEN count(*) = 1 THEN min(sf.legal_description)
                 ELSE string_agg(sf.field_name || ': ' || NULLIF(btrim(sf.legal_description), ''), '; ' ORDER BY arf.sort_order, sf.field_name, arf.id)
            END AS legal_descriptions,
-           -- Fields in more than one state: each county carries its own state.
-           CASE WHEN count(DISTINCT NULLIF(btrim(sf.state), '')) > 1
+           -- Fields in more than one county or state: each county carries its own state, or none when the field has none.
+           CASE WHEN count(DISTINCT NULLIF(btrim(sf.county), '') || '|' || COALESCE(btrim(sf.state), '')) > 1
+                  OR count(DISTINCT NULLIF(btrim(sf.state), '')) > 1
                 THEN string_agg(DISTINCT NULLIF(btrim(sf.county), '') || COALESCE(' ' || NULLIF(btrim(sf.state), ''), ''), ', ')
                 ELSE string_agg(DISTINCT NULLIF(btrim(sf.county), ''), ', ')
            END AS counties,

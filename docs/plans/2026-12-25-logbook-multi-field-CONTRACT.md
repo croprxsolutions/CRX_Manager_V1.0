@@ -27,7 +27,7 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 3. **Acres.** The number of field rows stored with the record decides. Two or more: a field shows its own row's acres, as filed, even when they do not add up to the record's total. One, or none: it shows the record's total, as today (the row's acres only when the total is blank).
 4. **Dashboard season figures.** Applications, acres and distinct products count exactly the records listed, with the acres listed.
 5. **Volume and product amounts** stay as filed, for the whole record. The record keeps no volume per field, and working one out would print a figure nobody recorded. So nobody reads them against one field's acres, the By Field tab heads Volume "(whole record)", and its CSV and PDF, which also print product amounts, head both columns that way. The Field Dashboard shows neither figure.
-6. **Other logbooks.** One row per record, total acres unchanged. Field names in the job's field order, separated by commas; two fields with one name are both listed. Legal descriptions as "field: description", leaving out fields with none. The FAA county and state list each value once; when the fields are in more than one state, each county carries its state. A one-field record reads as today. A record with no field at all still lists, with a blank field.
+6. **Other logbooks.** One row per record, total acres unchanged. Field names in the job's field order, separated by commas; two fields with one name are both listed. Legal descriptions as "field: description", leaving out fields with none. The FAA county and state list each value once; when the fields are in more than one county or state, each county carries its own field's state, and a field with no state leaves its county bare. The county list covers every field on the record, 0-acre fields too; the names beside it say which had 0 acres. A one-field record reads as today. A record with no field at all still lists, with a blank field.
 7. **Marks.** `being_corrected`, reversed records (the reversal deletes them) and invoice numbers behave as today.
 
 ## Delivery
@@ -51,7 +51,14 @@ Run by `scripts/smoke/prove-logbook-multi-field-real-schema.mjs` on a disposable
 
 ## Open business decisions
 
-None block this change. One question for Mason afterwards: should the By Field logbook also work out each field's share of the gallons and product amounts? Recommended for now: no, show what was filed.
+None block this change. Two questions for Mason afterwards:
+
+1. Should the By Field logbook also work out each field's share of the gallons and product amounts? Recommended for now: no, show what was filed.
+2. When a blend ticket on several fields has no acres per field, its record files each field's whole size, and these reports now show that. Should the ticket ask for acres per field first? Recommended: yes, as its own change (`docs/manual/known-issues.d/2026-12-25-ticket-record-full-field-acres.md`).
+
+## Settled for Luna
+
+- A multi-field blend ticket with no field acres shows each field's full size, which can add up to more than the ticket's total: rule 3 shows the acres filed for the field. The wrong figure is written by the older ticket filing, not by these reads, and hiding or re-splitting it here would print an acreage nobody filed. Logged with a question for Mason.
 
 ## Challenge
 

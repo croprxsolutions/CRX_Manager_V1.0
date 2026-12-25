@@ -11,7 +11,7 @@ SELECT * FROM (VALUES
   ('public.get_logbook_by_applicator(uuid,date,date)', 'cf9f0bcb67cedd8e7b8bf7392d996919', '13e0e462dd85d507b5c6de2cdca927dd'),
   ('public.get_logbook_by_customer(uuid,date,date)', '7d578b364515c0a0b935de363e96ee99', '92a1adad6538d6009d72e08a23e5ac3c'),
   ('public.get_logbook_by_field(uuid,date,date)', '12adf89f01661fbca49198f277565398', '1bcb25f9dd1594ef47f3ea708a900613'),
-  ('public.get_logbook_faa(date,date)', 'a4578d3579c4a40c683965a43b484ecc', '4b9212597603be34e3d5d3951d62a19f'),
+  ('public.get_logbook_faa(date,date)', '4184fa5f960760bcdeca301ca1cc907e', '4b9212597603be34e3d5d3951d62a19f'),
   ('public.get_field_dashboard(uuid,integer)', 'c87dae8ae0dfc83cb224a24fbee727ac', 'c032b6392f2a90d64ac97cd06b4ba8fa')
 ) AS x(sig, current_md5, restored_md5);
 

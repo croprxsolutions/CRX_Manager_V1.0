@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 // Field-app parity #16: data-layer tests with a MOCKED supabase client.
 //
 // The local stack has no Storage API container, so the real file-BYTES round-trip

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

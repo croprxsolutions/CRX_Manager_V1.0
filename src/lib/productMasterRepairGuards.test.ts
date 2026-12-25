@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * Product Master repair regression guards (KI-156, KI-158 to KI-162; To-Do 0.17 step 6, KI-164).
  *

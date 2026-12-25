@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * Regression tests for the C6 local ESLint rules
  * (docs/audits/2026-06-10-error-prevention-review.md §4 C6):

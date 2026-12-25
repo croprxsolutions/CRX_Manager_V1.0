@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { firstOpenDay, planRefundDraw, refundErrors, returnedDateError, drawText } from './m9Reversals';
 

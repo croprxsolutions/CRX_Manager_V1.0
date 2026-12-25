@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * useGuardrails.creditLimit.test.ts — the credit-limit check compares the customer's whole open
  * exposure with their limit and never passes on a read it could not make.

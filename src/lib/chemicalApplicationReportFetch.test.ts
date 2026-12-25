@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * chemicalApplicationReportFetch.test.ts — the Jobs-list row-action data path for
  * the Chemical Application Report (#11), closing the prior test gap.

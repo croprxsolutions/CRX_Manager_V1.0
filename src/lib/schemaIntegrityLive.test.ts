@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * Schema Integrity Live DB Tests
  *

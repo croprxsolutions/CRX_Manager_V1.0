@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * customerStatement.paging.test.ts — Goal 4 part 2b (M57): fetchCustomerStatement reads every
  * row of a statement, and refuses a read whose running balance does not add up.

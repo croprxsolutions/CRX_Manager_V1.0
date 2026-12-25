@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * The invoice PDF with the real jsPDF and jspdf-autotable (no mocks): where things land when a table runs over a page.
  */

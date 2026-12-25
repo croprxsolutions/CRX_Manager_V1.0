@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * quotePdf.test.ts — Tests for quote PDF generation
  * Uses the same jsPDF/autoTable mock pattern as pdfGeneration.test.ts

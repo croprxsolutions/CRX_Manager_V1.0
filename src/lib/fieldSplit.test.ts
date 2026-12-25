@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSplitSaveKey, evenMicroShares, savedStateMoved, payerNoteChanges, microToPctText, staleNoteIds, pctTextToMicro, splitProblem, splitSaveErrorMessage, splitSaveKey,

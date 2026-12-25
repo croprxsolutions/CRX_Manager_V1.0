@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockRpc = vi.fn().mockResolvedValue({ data: { status: 'adjusted', new_quantity: 10 }, error: null });

@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * invoicePdf.test.ts — Tests for invoice PDF generation (3 layouts)
  * Uses the same jsPDF/autoTable mock pattern as statementPdf.test.ts

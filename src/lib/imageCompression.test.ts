@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * imageCompression.test.ts — Tests for client-side image compression utility
  *

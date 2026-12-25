@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { getStatementAccountPosition as gate, reminderCoveredByCredit, statementAging4 } from './statementBalance';
 import type { DetailedStatementData } from '../types';

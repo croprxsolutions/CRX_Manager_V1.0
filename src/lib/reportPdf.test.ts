@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * reportPdf.test.ts — Tests for generic report PDF generation
  * Uses the same jsPDF/autoTable mock pattern as quotePdf.test.ts

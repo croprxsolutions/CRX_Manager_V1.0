@@ -43,10 +43,10 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: (a) By Field, field %: %', v_n, COALESCE(v_got, 'nothing');
     END IF;
     v_dash := public.get_field_dashboard(v_fields[v_n], 2099);
-    IF jsonb_array_length(v_dash->'application_records') <> 1
-       OR (v_dash->'application_records'->0->>'total_acres')::numeric <> v_acres[v_n]
-       OR (v_dash->'season_summary'->>'total_applications')::integer <> 1
-       OR (v_dash->'season_summary'->>'total_acres_treated')::numeric <> v_acres[v_n] THEN
+    IF jsonb_array_length(v_dash->'application_records') IS DISTINCT FROM 1
+       OR (v_dash->'application_records'->0->>'total_acres')::numeric IS DISTINCT FROM v_acres[v_n]
+       OR (v_dash->'season_summary'->>'total_applications')::integer IS DISTINCT FROM 1
+       OR (v_dash->'season_summary'->>'total_acres_treated')::numeric IS DISTINCT FROM v_acres[v_n] THEN
       RAISE EXCEPTION 'SMOKE_FAIL: (a) Field Dashboard, field %: %', v_n, v_dash->'season_summary';
     END IF;
   END LOOP;

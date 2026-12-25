@@ -460,7 +460,7 @@ jobs:
           VITE_MAPBOX_TOKEN: ${{ secrets.VITE_MAPBOX_TOKEN }}
         run: npm run build
 
-  # 2026-11-01: one Vitest job set the whole CI run's length (7.6 of 9 min). Three
+  # 2026-11-01: one Vitest job set the whole CI run's length (7.6 of 9 min). Four
   # shards run the same files side by side; unit-tests below merges them. These are
   # plain jobs, not a matrix: a matrix job cancelled before it expands reports a
   # check under its raw unexpanded name, which no later run replaces, so

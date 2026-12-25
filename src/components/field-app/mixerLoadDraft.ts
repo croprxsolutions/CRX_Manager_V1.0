@@ -21,6 +21,8 @@ export interface DraftInput {
   planned_source_label: string | null;
   /** The planned line's own warehouse, put back with its product when a substitute is undone (mr-e). */
   planned_warehouse_id: string | null;
+  /** On a substitute: the planned product it stands for, by name, once the plan has been read. */
+  planned_product_name?: string;
   /** The plan, shown beside the amount box: "Plan: 0.25 gal/ac × 40 ac = 10 gal". The box itself starts blank. */
   plan_hint: string | null;
   /** Put on in a correction: from its planned line's button, which fixes its product, or as one nobody planned. */
@@ -217,7 +219,7 @@ function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: st
 export function withPlannedProduct(row: DraftInput, lines: RecipeLine[], warehouses: Choice[]): DraftInput {
   const line = row.substitute_for ? lines.find((l) => l.id === row.substitute_for) : undefined;
   return line ? {
-    ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label,
+    ...row, planned_product_id: line.product_id, planned_product_name: line.product_name, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label,
     planned_warehouse_id: warehouseIdFor(line.warehouse, warehouses),
   } : row;
 }
@@ -299,7 +301,13 @@ export function unlistedProducts(products: Choice[], rows: DraftInput[]): Choice
 }
 
 /** A product by name. One the list no longer has says so: an active product may have the same name. */
-export const productLabel = (id: string, name: string, products: Choice[]) => (products.some((product) => product.id === id) ? name : `${name} (not in the product list)`);
+export const productLabel = (id: string, name: string, products: Choice[]) => {
+  if (!id) return 'No product picked';
+  return products.some((product) => product.id === id) ? name : `${name} (not in the product list)`;
+};
+
+/** What a substitute stands for; null for any other row. */
+export const substituteLabel = (row: DraftInput) => (row.substitute_for ? `Substitute for ${row.planned_product_name ?? 'a planned product'}` : null);
 
 /** What a row's warehouse box offers: the open ones, and for a row that still is its saved row the one it was saved in, closed since. */
 export function warehouseChoices(row: DraftInput, warehouses: Choice[]): Choice[] {
@@ -315,14 +323,14 @@ export const placeLabel = (row: DraftInput, warehouses: Choice[]): string | null
 /** A row's amount for reading. */
 export const amountOf = (row: DraftInput) => (row.amount.trim() ? `${row.amount.trim()} ${row.unit}`.trim() : 'no amount entered yet');
 
-/** The rate a row was planned at, when another row is the same product for the same job from the same source. */
+/** The rate a row was planned at, when another row is the same product for the same job. */
 export const rateApart = (row: DraftInput, rows: DraftInput[]): string | null => (row.rate_per_acre != null && row.product_id !== ''
-  && rows.some((other) => other.key !== row.key && other.product_id === row.product_id && other.job_id === row.job_id && other.source_label === row.source_label)
+  && rows.some((other) => other.key !== row.key && other.product_id === row.product_id && other.job_id === row.job_id)
   ? `${row.rate_per_acre} ${row.rate_unit ?? ''}`.trim() : null);
 
 /** One row of these for reading: how much, for which job, whose and from where. */
 export const rowDetails = (row: DraftInput, rows: DraftInput[], warehouses: Choice[], jobLabel: (jobId: string | null) => string) => [
-  amountOf(row), row.job_id ? jobLabel(row.job_id) : 'Not on the plan', row.substitute_for && 'Substitute',
+  amountOf(row), row.job_id ? jobLabel(row.job_id) : 'Not on the plan', substituteLabel(row),
   row.source_label ? `Source: ${row.source_label}` : 'CRX stock', placeLabel(row, warehouses), rateApart(row, rows),
 ].filter(Boolean).join(' · ');
 
@@ -383,33 +391,8 @@ export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
   return inputs.sort((a, b) => ((text.get(a) ?? '') < (text.get(b) ?? '') ? -1 : 1));
 }
 
-/**
- * Whether a revision holds exactly what a correction asked for: product, amount, unit, warehouse, and whose it is. A row that
- * named a saved one has that one's job, line, substitute, supplier and rate; a row put on now has what was sent for it, and
- * without a planned line of its own it is CRX stock. The supplier of a planned line put on now is not in the request, so that
- * is never called the same.
- */
-export function savedAsAsked(asked: LoadInputRequest[], before: MixInput[], after: MixInput[]): boolean {
-  const expected = asked.map((input) => {
-    const now = { product_id: input.product_id, amount: input.amount, unit: input.unit, warehouse_id: input.warehouse_id };
-    if (input.saved_input_id) {
-      const kept = before.find((row) => row.input_id === input.saved_input_id);
-      return kept ? rowText({ ...kept, ...now }) : null;
-    }
-    return input.job_chemical_id ? null : rowText({
-      ...now, originating_job_id: input.job_id, originating_job_chemical_id: input.substitute_for, substitute_for: input.substitute_for,
-      rate_per_acre: input.rate_per_acre, rate_unit: input.rate_unit, customer_supplied: false,
-    });
-  });
-  return !expected.includes(null) && expected.sort().join('\n') === after.map(rowText).sort().join('\n');
-}
-
-type Told<T> = { [K in keyof T]?: T[K] | null };
-/** All a saved row says that stock or billing counts, as one text to compare. A supplier and a warehouse are their ids. */
-const rowText = (row: Told<MixInput>) => JSON.stringify([
-  row.product_id, Number(row.amount), row.unit, row.warehouse_id, row.originating_job_id, row.originating_job_chemical_id, row.substitute_for,
-  row.rate_per_acre == null ? null : Number(row.rate_per_acre), row.rate_unit, row.customer_supplied, row.source_vendor_id,
-].map((value) => value ?? null));
+/** A correction as the mixer typed it, in words: shown beside a tank it may not be on. */
+export interface TypedCorrection { reason: string; rows: string[] }
 
 export interface LeftoverChoice { disposition: LeftoverDisposition; gallons: number }
 

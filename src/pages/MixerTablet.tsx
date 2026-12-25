@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
@@ -13,7 +13,7 @@ import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
 import SavedTanksModal, { type SavedTank } from '../components/field-app/SavedTanksModal';
-import { currentInputs, needsPlan, planFingerprint, proposeRows, savedAsAsked, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput, type TypedCorrection } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import type { PendingTank } from '../types';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
@@ -28,7 +28,8 @@ import {
 type View =
   | { kind: 'list' }
   | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[] | null; note: string | null }
-  | { kind: 'load'; load: FieldLoad };
+  /** `turn` goes up when an open correction must close, though the tank reads the same. */
+  | { kind: 'load'; load: FieldLoad; turn?: number };
 
 /**
  * Mixer tablet (field app slice 2): pick open jobs, confirm what went into the tank (stock leaves once, here),
@@ -46,33 +47,17 @@ const messageOf = (error: unknown) => String((error as { message?: unknown } | n
 const CHANGED = /^This load has changed/;
 const MISMATCH = /^(IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH|FIELD_LOAD_ID_REQUEST_MISMATCH)/;
 
-/** What was sent, and the same rows in words. */
-interface Correction { reason: string; inputs: LoadInputRequest[]; typed: string[] }
+/** Only an answer with a database code is a refusal; a gateway in between may send the same words. */
+const refusedByDatabase = (error: unknown) => isDefinitiveRpcRejection(error)
+  || (MISMATCH.test(messageOf(error)) && isDefinitiveRpcRejection({ code: (error as { code?: unknown }).code }));
 
 /** A correction belongs to one tank as it was read. */
 const scopeOf = (load: FieldLoad) => `${load.load_id}:${load.current_revision_id}`;
 
-/**
- * What came after a revision of a tank: one of these corrections, or another one. A revision is corrected once at most, so when
- * someone else's came first none of these can be saved any more. One by this login that differs in any row, whose product it is
- * included, is not taken for either.
- */
-function whatFollowed(now: FieldLoad, revisionId: string, corrections: Correction[], actor: string): 'ours' | 'another' | 'unknown' {
-  const next = now.revisions.find((revision) => revision.corrects_revision_id === revisionId);
-  if (!next?.performed_by) return 'unknown';
-  if (next.performed_by !== actor) return 'another';
-  const before = now.revisions.find((revision) => revision.revision_id === revisionId)?.inputs ?? [];
-  const same = ({ reason, inputs }: Correction) => next.reason?.trim() === reason.trim() && savedAsAsked(inputs, before, next.inputs);
-  return corrections.some(same) ? 'ours' : 'unknown';
-}
-
-const SAVED_BEFORE = 'Your earlier correction of this tank was saved, so this one was not.';
-const CHANGED_SINCE = 'This load has changed since you opened it, so nothing was saved.';
-/** What to say when a correction was refused and the tank, read again, has changed. */
-const SETTLED = {
-  ours: SAVED_BEFORE,
-  another: 'Another correction of this tank was saved first, so yours was not.',
-  unknown: 'It is not known whether your earlier correction was saved.',
+/** The tank as read again, or the list when it could not be; used only while that tank is still the one on screen. */
+const readAgain = (loadId: string, load: FieldLoad | null, close = false) => (view: View): View => {
+  if (view.kind !== 'load' || view.load.load_id !== loadId) return view;
+  return load ? { kind: 'load', load, turn: (view.turn ?? 0) + (close ? 1 : 0) } : { kind: 'list' };
 };
 
 /** Only a real id from the link may be looked up or become part of the way back. */
@@ -83,7 +68,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
   const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
-  const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, refusedOn, forgetNotSaved } = useTankChanges(profileId, { setView, setSaving, refresh });
+  const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped } = useTankChanges(profileId, { setView, setSaving, refresh });
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
@@ -102,7 +87,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     try {
       const load = await loadFieldLoad(loadId);
       setJobLoads(null);
-      setView({ kind: 'load', load });
+      setView((now) => (now === view ? { kind: 'load', load } : now));
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
       // The office came here for this one tank: without it, go back to the job.
@@ -119,7 +104,6 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   });
 
   function back(loadId: string) {
-    forgetNotSaved();
     leaveLoad(loadId);
     if (linkedJob && loadId === linkedLoad) navigate(`/jobs/${linkedJob}`);
   }
@@ -168,7 +152,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       )}
       {choices && view.kind === 'load' && (
         <MixerLoadView
-          key={`${view.load.load_id}:${view.load.current_revision_id}:${view.load.leftover_disposition ?? ''}`}
+          key={`${view.load.load_id}:${view.load.current_revision_id}:${view.load.leftover_disposition ?? ''}:${view.turn ?? 0}`}
           load={view.load}
           products={choices.products}
           warehouses={choices.warehouses}
@@ -177,9 +161,10 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
           onBack={() => back(view.load.load_id)}
           onStartCorrection={(open) => void startCorrection(view.load, open)}
-          onCorrect={(reason, inputs, typed) => void correct(view.load, { reason, inputs, typed })}
-          {...refusedOn(view.load)}
-          onCancelCorrection={(close) => void cancelCorrection(view.load, close)}
+          onCorrect={(mine, inputs) => void correct(view.load, mine, inputs)}
+          onCancelCorrection={(mine) => void cancelCorrection(view.load, mine)}
+          typed={typed[view.load.load_id]}
+          onDismissTyped={() => dismissTyped(view.load.load_id)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
       )}
@@ -248,17 +233,17 @@ function isLoad(value: unknown): value is FieldLoad {
 
 /** The two changes a mixer may make to a saved tank: a correction and its leftover. */
 function useTankChanges(profileId: string | undefined, { setView, setSaving, refresh }: {
-  setView: (view: View) => void; setSaving: (saving: boolean) => void; refresh: ReturnType<typeof useMixerJobs>['refresh'];
+  setView: Dispatch<SetStateAction<View>>; setSaving: (saving: boolean) => void; refresh: ReturnType<typeof useMixerJobs>['refresh'];
 }) {
   const { toast } = useToast();
   const actor = profileId ?? 'signed-out';
   const correctKeys = useIdempotencyKey('correct_field_load', actor);
-  // Tanks that may not be as shown here: a correction got no answer. Kept to tell later whether one of them was saved.
-  const uncertain = useRef(new Map<string, Correction[]>());
-  // A refused correction, shown beside the tank as it is now until one is saved or the mixer leaves the tank.
-  const [notSaved, setNotSaved] = useState<(Correction & { loadId: string }) | null>(null);
-  // One refused because the tank had changed, while the tank could not be read: its form can only be left, which reads it again.
-  const [outOfDate, setOutOfDate] = useState<(Correction & { scope: string }) | null>(null);
+  // Tanks that may not be as shown here: 'maybe' after a correction got no answer, 'old' once the database has said so. Neither is
+  // corrected before it is read again, and an old one not before a newer one is on screen.
+  const doubts = useRef(new Map<string, 'maybe' | 'old'>());
+  // What was typed for a tank in doubt, by tank: shown beside it until a correction of it is saved or the mixer puts it away.
+  const [typed, setTyped] = useState<Record<string, TypedCorrection[]>>({});
+  const dismissTyped = (loadId: string) => setTyped(({ [loadId]: _gone, ...others }) => others);
   const leftoverUnanswered = useRef(new Set<string>());
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
   // The revision whose leftover was saved here, so the tablet does not ask for it again.
@@ -266,18 +251,15 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {
     toast('success', message);
-    try {
-      setView({ kind: 'load', load: await loadFieldLoad(loadId) });
-    } catch {
-      if (fallback) setView({ kind: 'load', load: fallback }); else setView({ kind: 'list' });
-    }
+    setView(readAgain(loadId, await loadFieldLoad(loadId).catch(() => fallback)));
     void refresh();
   }
 
-  /** A correction names the saved rows by their ids. A tank shown without them (an old answer) is read again first. */
+  /** A correction names the saved rows by their ids. A tank shown without them (an old answer), or in doubt, is read again first. */
   async function startCorrection(load: FieldLoad, open: () => void) {
     const complete = (tank: FieldLoad) => currentInputs(tank).every((input) => input.input_id);
-    if (complete(load)) {
+    const doubt = doubts.current.get(scopeOf(load));
+    if (!doubt && complete(load)) {
       open();
       return;
     }
@@ -288,8 +270,10 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
         toast('error', 'This tank cannot be corrected with this version of the app. Reload the app, then open the tank again.');
         return;
       }
-      setView({ kind: 'load', load: now });
-      if (now.current_revision_id === load.current_revision_id && now.leftover_disposition === load.leftover_disposition) open();
+      setView(readAgain(load.load_id, now));
+      const same = scopeOf(now) === scopeOf(load);
+      if (same && doubt === 'old') toast('error', 'This tank has changed, but the change could not be read yet. Try again.');
+      else if (same && now.leftover_disposition === load.leftover_disposition) open();
       else toast('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.');
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not read this tank again, so it is not open for a correction yet. Try again.', false));
@@ -300,94 +284,58 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
 
   // Who may correct is the database's rule from the approved contract (CONTRACT-batch-stock.md, Who may act): admin,
   // sales reps with Jobs and applicators while no work entry links the load, then admin only. The screen adds no rule.
-  async function correct(load: FieldLoad, asked: Correction) {
+  async function correct(load: FieldLoad, mine: TypedCorrection, inputs: LoadInputRequest[]) {
     const scope = scopeOf(load);
     setSaving(true);
     try {
-      const result = await correctLoad(load.load_id, load.current_revision_id, asked.reason, asked.inputs, correctKeys.getKeyFor(scope));
+      const result = await correctLoad(load.load_id, load.current_revision_id, mine.reason, inputs, correctKeys.getKeyFor(scope));
       correctKeys.resetKeyFor(scope);
       // A repeated save is answered with the tank as it was then; someone may have corrected it since, so never show that.
-      const current = isLoad(result) && !uncertain.current.has(scope) ? result : null;
-      uncertain.current.delete(scope);
-      setNotSaved(null);
+      const current = isLoad(result) && !doubts.current.has(scope) ? result : null;
+      doubts.current.delete(scope);
+      dismissTyped(load.load_id);
       await afterLoadChange(load.load_id, current, 'Load corrected. Stock was adjusted to match.');
     } catch (error) {
-      // No answer, or one from a gateway in between: only the database can say it was refused.
-      if (isDefinitiveRpcRejection(error) || MISMATCH.test(messageOf(error))) await refused(load, asked, error);
-      else {
-        uncertain.current.set(scope, [...(uncertain.current.get(scope) ?? []), asked]);
+      const old = MISMATCH.test(messageOf(error)) || CHANGED.test(messageOf(error));
+      if (!refusedByDatabase(error)) {
+        doubts.current.set(scope, doubts.current.get(scope) ?? 'maybe');
         toast('error', 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.');
-      }
+      } else if (old) {
+        doubts.current.set(scope, 'old');
+        await checkTank(load, mine, 'This tank has changed since you opened it.');
+      } else if (doubts.current.has(scope)) await checkTank(load, mine, mixerErrorMessage(error, 'This try was refused.', false));
+      else toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
     } finally {
       setSaving(false);
     }
   }
 
   /**
-   * The database refused a correction. When it says the tank has changed, or an earlier try got no answer, the tank itself is read
-   * to say what was saved. A tank that changed is shown as it is now with the refused correction beside it: nothing can be saved
-   * from the old one any more.
+   * A correction that may or may not be on the tank: the form closes, the tank is read again, and what was typed is shown beside
+   * it. The mixer compares the two; the tablet never says what became of an earlier try. The retry key of this revision stays, so
+   * a late save and a new one cannot both count.
    */
-  async function refused(load: FieldLoad, asked: Correction, error: unknown) {
-    const unanswered = uncertain.current.get(scopeOf(load)) ?? [];
-    // The key is only refused once an earlier request with it has saved.
-    const mismatch = MISMATCH.test(messageOf(error));
-    const old = mismatch || CHANGED.test(messageOf(error));
-    if (!old && unanswered.length === 0) {
-      toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
-      return;
-    }
-    const refusal = mixerErrorMessage(error, 'This try was refused.', false);
+  async function checkTank(load: FieldLoad, mine: TypedCorrection, says: string) {
+    setTyped(({ [load.load_id]: before = [], ...others }) => ({
+      ...others, [load.load_id]: [...before.filter((other) => JSON.stringify(other) !== JSON.stringify(mine)), mine],
+    }));
     const now = await loadFieldLoad(load.load_id).catch(() => null);
-    if (now && now.current_revision_id !== load.current_revision_id) {
-      const followed = mismatch ? 'ours' : whatFollowed(now, load.current_revision_id, unanswered, actor);
-      showAsItIs(now, load, asked, unanswered.length > 0 || mismatch ? SETTLED[followed] : CHANGED_SINCE);
-      return;
-    }
-    if (old) setOutOfDate({ ...asked, scope: scopeOf(load) });
-    if (mismatch || (old && unanswered.length === 0)) toast('error', `${mismatch ? SAVED_BEFORE : CHANGED_SINCE} Tap Cancel correction to see the tank as it is now.`);
-    else if (now) toast('error', `${refusal} Your earlier try is not on this tank yet, but it may still go through. Tap Cancel correction to check the tank.`);
-    else toast('error', `${refusal} It is not known whether your earlier try was saved. Tap Cancel correction to check the tank.`);
-  }
-
-  function showAsItIs(now: FieldLoad, was: FieldLoad, asked: Correction, happened: string) {
-    const onIt = whatFollowed(now, was.current_revision_id, [asked], actor) === 'ours';
-    setView({ kind: 'load', load: now });
-    setNotSaved(onIt ? null : { ...asked, loadId: now.load_id });
+    setView(readAgain(load.load_id, now ?? load, true));
+    const unread = !now || (scopeOf(now) === scopeOf(load) && doubts.current.get(scopeOf(load)) === 'old');
+    toast('error', unread ? `${says} It could not be read again just now, so it is shown as it was. Correct load reads it first.` : `${says} Check it against what you typed.`);
     void refresh();
-    if (onIt) toast('info', 'Your earlier correction of this tank was saved, so this try was not needed. The tank is shown as it is now.');
-    else toast('error', `${happened} The tank is shown as it is now, with what you typed beside it. Check it before correcting it again.`);
   }
 
-  /**
-   * Leaving the form after a save without a clear answer reads the tank again: a correction that did save is shown, never
-   * lost or entered twice. One that is not there yet may still arrive, so its key stays: it and a new one cannot both count.
-   */
-  async function cancelCorrection(load: FieldLoad, close: () => void) {
-    const old = outOfDate?.scope === scopeOf(load) ? outOfDate : null;
-    if (!old && !uncertain.current.has(scopeOf(load))) {
-      close();
-      return;
-    }
+  /** Leaving the form drops what was typed, unless the tank is in doubt. What was kept earlier stays either way. */
+  async function cancelCorrection(load: FieldLoad, mine: TypedCorrection | null) {
+    if (!mine || !doubts.current.has(scopeOf(load))) return;
     setSaving(true);
-    try {
-      const now = await loadFieldLoad(load.load_id);
-      setView({ kind: 'load', load: now });
-      if (old) setNotSaved(whatFollowed(now, load.current_revision_id, [old], actor) === 'ours' ? null : { ...old, loadId: load.load_id });
-      setOutOfDate(null);
-      close();
-      toast('info', now.current_revision_id === load.current_revision_id
-        ? 'Your correction is not on this tank yet, but it may still go through. Open the tank again to check before correcting it.'
-        : 'This tank has changed since you opened it, maybe by your earlier correction. Check it before correcting it again.');
-    } catch {
-      toast('error', 'Could not check whether the correction was saved, so it is still open. Try again.');
-    } finally {
-      setSaving(false);
-    }
+    await checkTank(load, mine, 'This tank may have changed.');
+    setSaving(false);
   }
 
   async function leftover(load: FieldLoad, disposition: LeftoverDisposition, gallons: number) {
-    const scope = `${load.load_id}:${load.current_revision_id}`;
+    const scope = scopeOf(load);
     setSaving(true);
     try {
       const { data, error } = await supabaseUntyped.rpc('record_field_load_leftover', {
@@ -403,17 +351,17 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       setLeftoverSavedFor(load.current_revision_id);
       await afterLoadChange(load.load_id, null, 'Leftover saved.');
     } catch (error) {
-      const answered = isDefinitiveRpcRejection(error) || MISMATCH.test(messageOf(error));
+      const answered = refusedByDatabase(error);
       const earlierTry = leftoverUnanswered.current.has(scope);
       if (!answered) leftoverUnanswered.current.add(scope);
       // The database takes one leftover per mix and answers a second one as "changed": the same mix means it is already recorded.
       // A key refused for other amounts says the same. For any other refusal the tank cannot tell: after a correction it still shows
       // the leftover recorded before it.
-      const mismatch = MISMATCH.test(messageOf(error));
-      const now = mismatch || CHANGED.test(messageOf(error)) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
+      const mismatch = answered && MISMATCH.test(messageOf(error));
+      const now = mismatch || (answered && CHANGED.test(messageOf(error))) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
       if (now?.leftover_disposition && now.current_revision_id === load.current_revision_id) {
         setLeftoverSavedFor(now.current_revision_id);
-        setView({ kind: 'load', load: now });
+        setView(readAgain(load.load_id, now));
         toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
       } else if (!answered) toast('error', 'The leftover may not have been saved. Tap Save leftover again; it will not be counted twice.');
       else if (earlierTry && !mismatch) toast('error', `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether your earlier try was saved, so ask the office to check this tank.`);
@@ -423,8 +371,7 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
     }
   }
 
-  const refusedOn = (load: FieldLoad) => ({ outOfDate: outOfDate?.scope === scopeOf(load), notSaved: notSaved?.loadId === load.load_id ? notSaved : null });
-  return { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, refusedOn, forgetNotSaved: () => setNotSaved(null) };
+  return { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped };
 }
 
 function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof useMixerJobs>) {
@@ -566,7 +513,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       load = await confirmLoad(request, tankConfirmKey(id));
     } catch (error) {
       // No answer, or one from a gateway in between: only the database can say it was refused.
-      if (!isDefinitiveRpcRejection(error) && !MISMATCH.test(messageOf(error))) {
+      if (!refusedByDatabase(error)) {
         unanswered.current.add(id);
         toast('error', NOT_KNOWN);
         return;

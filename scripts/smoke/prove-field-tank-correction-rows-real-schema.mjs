@@ -400,16 +400,22 @@ const functionState = () => val(`SELECT (SELECT md5(string_agg(concat_ws('|',pg_
 const dataState = () => val(`SELECT md5(${['field_loads', 'field_load_revisions', 'field_load_inputs', 'inventory', 'inventory_transactions', 'application_records']
   .map((t) => `COALESCE((SELECT string_agg(md5(to_jsonb(x)::text),'' ORDER BY md5(to_jsonb(x)::text)) FROM public.${t} x),'none')`).join('||')});`);
 let undoTanks = {};
-const undo = () => {
-  const run = psql(readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
+let sample = '';
+/** The undo file as it is run, or as its first step says: with ROLLBACK for its last line. */
+const undo = (last = 'COMMIT;') => {
+  const text = readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n').trimEnd();
+  assert.ok(text.endsWith('\nCOMMIT;'), 'the undo ends with COMMIT');
+  const run = psql(`${text.slice(0, -'COMMIT;'.length)}${last}\n`, { allowFailure: true });
   const named = (words) => new RegExp(`${words}[^\\n]*see KEPT above: ([^\\n]*)`).exec(run.stderr)?.[1] ?? '';
   const [one, apart] = [named('two rows that may be made one'), named('Do not make them one row')];
-  // Each tank as the warning names it, by the name the proof gave it.
+  // Each pair as the warning names it, by the name the proof gave its tank: both amounts, and both warehouses when they differ.
   const list = (text) => text.split('; ').filter(Boolean).map((item) => {
-    const [, load, product, places] = /^(\S+): (.*) from (.*)$/.exec(item) ?? [];
+    const [, load, product, ...pair] = /^(\S+): (.*): \[(.*)\] and \[(.*)\]$/.exec(item) ?? [];
+    const [first, second] = pair.sort().map((says) => says.replaceAll('[TCR] ', '').replaceAll(' Warehouse', '').split(', '));
     const own = Object.keys(undoTanks).find((name) => undoTanks[name].load === load);
-    return own && `${own}${product === undoTanks[own].product ? '' : ' WRONG PRODUCT'} (${places.replaceAll('[TCR] ', '').replaceAll(' Warehouse', '')})`;
+    return own && `${own}${product === undoTanks[own].product ? '' : ' WRONG PRODUCT'} (${first[0]} and ${second[0]}${first[1] === second[1] ? '' : `, ${first[1]} and ${second[1]}`})`;
   }).filter(Boolean).sort().join(', ');
+  sample = one.split('; ').find((item) => item.startsWith(undoTanks['mixed units']?.load)) ?? '';
   if (run.status === 0) return `undone; may be one row: ${list(one)}; never one row: ${list(apart)}`;
   return (/TANK_CORRECTION_ROWS_REVERSE: [^\n]*/.exec(run.stderr) ?? [run.stderr])[0].replace('TANK_CORRECTION_ROWS_REVERSE: ', '').trim();
 };
@@ -419,6 +425,8 @@ const WRONG = {
   'a row left out': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM (SELECT * FROM public.field_load_inputs x WHERE x.revision_id = r.id ORDER BY x.id OFFSET 1) i'],
   'the other rows\' rate': ["'rate_per_acre', i.rate_per_acre", "'rate_per_acre', (SELECT o.rate_per_acre FROM public.field_load_inputs o WHERE o.revision_id = r.id AND o.id <> i.id LIMIT 1)"],
   'the other rows\' supplier': ["'source_vendor_id', i.source_vendor_id", "'source_vendor_id', (SELECT o.source_vendor_id FROM public.field_load_inputs o WHERE o.revision_id = r.id AND o.id <> i.id LIMIT 1)"],
+  'the warehouse by another name': ["'warehouse', i.stock_location", "'warehouse', i.stock_location || ' new'"],
+  'another job': ["'originating_job_id', i.originating_job_id", "'originating_job_id', gen_random_uuid()"],
   'no supplier name': ["ELSE i.source_vendor_name END", "ELSE NULL END"],
   'each row twice': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM public.field_load_inputs i CROSS JOIN generate_series(1, 2) WHERE i.revision_id = r.id'],
   "one row's id on every row": ["'input_id', i.id", "'input_id', (SELECT max(o.id::text) FROM public.field_load_inputs o WHERE o.revision_id = r.id)"],
@@ -459,15 +467,18 @@ function proveUndo(stateBefore, stateAfter) {
     assert.match(answer, /^\d/, answer);
     return load;
   };
-  const [a, b, c, d, e, f] = Array.from({ length: 6 }, () => mkProduct());
+  const [a, b, c, d, e, f, g] = Array.from({ length: 7 }, () => mkProduct());
   const moved = mkProduct();
   const barnCalled = (name) => psql(`UPDATE public.warehouses SET name='[TCR] ${name}' WHERE id='${BARN}';`);
+  const mixed = more(planned(mkProduct()), () => [row(g, 7)], () => added(g, 3));
+  assert.match(fix(mixed, [...sentBack(mixed), added(g, 2, { unit: 'qt' })]), /^2 crx/, 'a tank with two gallon rows and one in quarts');
   const [noRate, rated, own, other] = [planned(a, 'customer', null), planned(b), planned(c), planned(mkProduct())];
   const onIt = (line, amount) => (at) => [row(line.product, amount, onLine(at, line))];
   undoTanks = Object.fromEntries(Object.entries({
     twins: [twinTank, twin], 'two warehouses': [apartTank, base], single: [singleTank, twin],
     'no rate': [more(noRate, onIt(noRate, 6), () => added(a, 2)), a],
     'two rates': [more(other, () => [row(d, 6)], () => added(d, 2, { rate_per_acre: 0.5, rate_unit: 'gal/ac' })), d],
+    'mixed units': [mixed, g],
     'two units': [more(planned(mkProduct()), () => [row(e, 6)], () => added(e, 4, { unit: 'qt' })), e],
     renamed: [more(planned(mkProduct()), () => [row(moved, 6, { warehouse_id: BARN })], () => { barnCalled('New Barn'); return added(moved, 2, { warehouse_id: BARN }); }), moved],
     uncounted: [more(planned(mkProduct()), () => [row(f, 6, { unit: 'jug' })], () => added(f, 1, { unit: 'jug' })), f],
@@ -476,8 +487,12 @@ function proveUndo(stateBefore, stateAfter) {
   }).map(([name, [load, product]]) => [name, { load, product: val(`SELECT product_name FROM public.products WHERE id='${product}';`) }]));
   barnCalled('Barn');
   const data = dataState();
+  const PAIRS = 'undone; may be one row: mixed units (3 gal and 7 gal), twins (3 gal and 7 gal), two rates (2 gal and 6 gal); never one row: mixed units (2 qt and 3 gal), mixed units (2 qt and 7 gal), no rate (2 gal and 6 gal), own substitute (2 gal and 6 gal), renamed (2 gal and 6 gal, New Barn and Barn), two units (4 qt and 6 gal), two warehouses (3 gal and 7 gal, Shed and Main), uncounted (1 jug and 6 jug)';
+  check('U0', 'its first step, with ROLLBACK for COMMIT, names the same pairs and changes nothing', `${PAIRS}, function and data same`,
+    `${undo('ROLLBACK;')}, ${functionState() === stateAfter && dataState() === data ? 'function and data same' : 'CHANGED'}`);
+  check('U0b', 'a pair is named row by row: amount, unit, warehouse, plan and supplier', '[3 gal, Main Warehouse, not on the plan, CRX stock] [7 gal, Main Warehouse, not on the plan, CRX stock]', (sample.match(/\[\d[^\]]*\]/g) ?? []).sort().join(' '));
   const answer = undo();
-  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone; may be one row: twins (Main), two rates (Main); never one row: no rate (Main), own substitute (Main), renamed (Barn and New Barn), two units (Main), two warehouses (Shed and Main), uncounted (Main), as before, data same',
+  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', `${PAIRS}, as before, data same`,
     `${answer}, ${functionState() === stateBefore ? 'as before' : 'NOT AS BEFORE'}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
   check('U2b', 'the smoke then says the migration is not applied', 'SMOKE_PREREQ', smoke().slice(0, 12));
   check('U3', 'a second undo is refused', '20270503110000 is not in the ledger, so it is not applied here or what came later is unknown', undo());
@@ -485,7 +500,7 @@ function proveUndo(stateBefore, stateAfter) {
   check('U4', 'the older matching is back', before, run());
   // The warnings are right when the earlier body refuses exactly the tanks they name, sent back as they are.
   const refusedNow = asOlderTablet(() => Object.entries(undoTanks).filter(([, { load }]) => !/^\d/.test(fix(load, sentBack(load)))).map(([name]) => name).sort().join(', '));
-  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'no rate, own substitute, renamed, twins, two rates, two units, two warehouses, uncounted', refusedNow);
+  check('U9', 'the earlier body refuses exactly the tanks the undo named, and still saves the others', 'mixed units, no rate, own substitute, renamed, twins, two rates, two units, two warehouses, uncounted', refusedNow);
   names = { [l.id]: 'line' };
   const whole = () => `${[twinTank, apartTank].map(filed).join(' / ')}, Shed ${drawn(base, '[TCR] Shed')}`;
   const kept = whole();
@@ -562,7 +577,7 @@ function prove() {
   const [one, two] = [mkProduct(), mkProduct()];
   const [mine, theirs] = [planned(one, VENDOR_A), planned(two, VENDOR_B, 0.5)]; const bought = mkJob([mine, theirs]);
   mix([bought], [row(one, 5, onLine(bought, mine)), row(two, 2, onLine(bought, theirs))]);
-  check('E5', 'the smoke catches a tank shown wrong: a row left out, rows twice, one id on every row, another row\'s rate or supplier, or no supplier name', Array(6).fill('caught').join(', '), Object.values(WRONG).map(smokeOnWrong).join(', '));
+  check('E5', 'the smoke catches a tank shown wrong: a row left out, rows twice, one id on every row, another row\'s rate or supplier, another warehouse name or job, or no supplier name', Array(8).fill('caught').join(', '), Object.values(WRONG).map(smokeOnWrong).join(', '));
   check('E6', 'and it left the function as it was', 'as after the migration', functionState() === stateAfter ? 'as after the migration' : 'CHANGED');
   proveUndo(stateBefore, stateAfter);
   const last = applyOthers('TANK_ROWS_AFTER');

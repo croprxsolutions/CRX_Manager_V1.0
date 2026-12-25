@@ -6,7 +6,7 @@ import MixerInputRows from './MixerInputRows';
 import MixerLineButtons from './MixerLineButtons';
 import {
   amountBoxId, amountOf, continuesSaved, correctProduct, currentInputs, draftFromInputs, draftFromRecipe, draftProblems, openLines, productLabel, rowDetails, sameProductRows, toRequest, unlistedProducts, unplannedInput,
-  withPlannedProduct, type DraftInput,
+  withPlannedProduct, type DraftInput, type TypedCorrection,
 } from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
 
@@ -17,11 +17,9 @@ interface MixerCorrectionFormProps {
   products: Choice[];
   warehouses: Choice[];
   saving: boolean;
-  /** The tank has changed since it was read, so nothing more can be saved from here. */
-  outOfDate?: boolean;
-  onCancel: () => void;
-  /** `typed` says the same rows in words, to show when they were not saved. */
-  onCorrect: (reason: string, inputs: LoadInputRequest[], typed: string[]) => void;
+  /** Null when nothing was typed or changed. */
+  onCancel: (typed: TypedCorrection | null) => void;
+  onCorrect: (typed: TypedCorrection, inputs: LoadInputRequest[]) => void;
 }
 
 /** One job's planned lines. A closed job's are read from its lines directly, which only the office may do. */
@@ -35,8 +33,7 @@ const readJobPlan = (jobId: string): Promise<RecipeLine[]> => loadRecipe([jobId]
  * warehouse, and an added one never takes them from a product's name: it comes from its own planned line's button, or it is
  * CRX stock nobody planned. A product the tank has already is asked about first, whichever way it is added.
  */
-export default function MixerCorrectionForm({ load, products, warehouses, saving, outOfDate = false, onCancel, onCorrect }: MixerCorrectionFormProps) {
-  const locked = saving || outOfDate;
+export default function MixerCorrectionForm({ load, products, warehouses, saving, onCancel, onCorrect }: MixerCorrectionFormProps) {
   const [saved] = useState<DraftInput[]>(() => draftFromInputs(currentInputs(load), warehouses));
   const [rows, setRows] = useState<DraftInput[]>(saved);
   // Rows put on in here and taken off again, as they were then; they can be put back like a saved one.
@@ -135,7 +132,8 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
     box?.closest('li')?.scrollIntoView?.({ block: 'center' });
     setGoTo(null);
   }, [goTo]);
-  const lists = { products, unlisted: unlistedProducts(products, [...saved, ...planned]), warehouses, jobLabel, disabled: locked };
+  const lists = { products, unlisted: unlistedProducts(products, [...saved, ...planned]), warehouses, jobLabel, disabled: saving };
+  const typed = (): TypedCorrection => ({ reason: reason.trim(), rows: withPlan(rows).map((row, _at, all) => `${productLabel(row.product_id, row.product_name, products)} · ${rowDetails(row, all, warehouses, jobLabel)}`) });
 
   return (
     <section aria-labelledby="correct-heading" className="space-y-4">
@@ -148,7 +146,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
         <>
           <p className="text-base">Add a product only if it was already in this tank and was left off. Pouring it in now? Mix a new tank instead; the leftover carries in.</p>
           <MixerLineButtons id="left-off-heading" heading="On the plan: tap one that was left off" rows={leftOff} {...lists} onAdd={add} onTank={onTank} />
-          <Button variant="secondary" size="lg" icon={<Plus className="h-5 w-5" />} disabled={locked} onClick={() => put({ ...unplannedInput(warehouses), added: 'unplanned' })}>
+          <Button variant="secondary" size="lg" icon={<Plus className="h-5 w-5" />} disabled={saving} onClick={() => put({ ...unplannedInput(warehouses), added: 'unplanned' })}>
             Add a product that was not planned
           </Button>
         </>
@@ -157,12 +155,12 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       {plan === null && (
         <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
           A product cannot be added or changed here, because the job&apos;s plan could not be read. Amounts can still be corrected.{' '}
-          <button type="button" className={RETRY} disabled={locked} onClick={() => void readPlan()}>Try again</button>
+          <button type="button" className={RETRY} disabled={saving} onClick={() => void readPlan()}>Try again</button>
         </p>
       )}
       <label className="block text-sm font-medium text-secondary">
         Reason for the correction
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={locked} rows={2}
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={saving} rows={2}
           className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
       </label>
       {tried && problems.length > 0 && (
@@ -170,21 +168,16 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
           {problems.map((p) => <li key={p}>{p}</li>)}
         </ul>
       )}
-      {outOfDate && (
-        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-base text-amber-800">
-          This tank has changed since you opened it, so this cannot be saved. Tap Cancel correction to see the tank as it is now, with what you typed beside it.
-        </p>
-      )}
       <div className="flex flex-wrap gap-3">
-        <Button variant="secondary" size="lg" onClick={onCancel} disabled={saving}>Cancel correction</Button>
-        <Button size="lg" loading={saving} disabled={outOfDate} onClick={() => {
+        <Button variant="secondary" size="lg" onClick={() => onCancel(rows === saved && !reason.trim() ? null : typed())} disabled={saving}>Cancel correction</Button>
+        <Button size="lg" loading={saving} onClick={() => {
           setTried(true);
-          if (problems.length === 0) onCorrect(reason.trim(), toRequest(rows), rows.map((row) => `${productLabel(row.product_id, row.product_name, products)} · ${rowDetails(row, rows, warehouses, jobLabel)}`));
+          if (problems.length === 0) onCorrect(typed(), toRequest(rows));
         }}>
           Save correction
         </Button>
       </div>
-      <MixerAlreadyOnTank row={asking} already={asking ? sameProductRows(asking, rows) : []} leaving={leaving?.says ?? null} warehouses={warehouses} jobLabel={jobLabel}
+      <MixerAlreadyOnTank row={asking && withPlan([asking])[0]} already={asking ? withPlan(sameProductRows(asking, rows)) : []} leaving={leaving?.says ?? null} warehouses={warehouses} jobLabel={jobLabel}
         onAddMore={addMore} onGoTo={goToRow} onClose={() => setAsking(null)} />
     </section>
   );

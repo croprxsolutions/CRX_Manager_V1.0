@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, needsPlan, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct, savedAsAsked } from './mixerLoadDraft';
+import { changeProduct, draftFromInputs, needsPlan, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const BEFORE_TANK = '2026-12-01T10:00:00Z';
@@ -104,31 +104,6 @@ describe('draftFromInputs', () => {
   it('next tank: a warehouse that has closed since is picked again before the save, not refused by it', () => {
     const [row] = draftFromInputs([input({ warehouse: 'Closed Barn', warehouse_id: 'w-barn' })], warehouses, { jobId: 'job-1', acres: 20, offPlan: true });
     expect(draftProblems([{ ...row, amount: '5' }], warehouses)).toEqual(['Herbicide: pick the warehouse it came from.']);
-  });
-
-  it('a correction was saved only when every row is, line, supplier and rate included', () => {
-    const mine = input({ input_id: 'in-1', originating_job_chemical_id: 'line-1', customer_supplied: true, source_label: '(customer)' });
-    const ours = input({ input_id: 'in-2', rate_per_acre: null, rate_unit: null, originating_job_id: null, originating_job_chemical_id: null });
-    const [first, second] = toRequest(draftFromInputs([mine, ours], warehouses));
-    const place = { warehouse_id: 'w-main' };
-    const after = [{ ...mine, ...place, input_id: 'n-1' }, { ...ours, ...place, input_id: 'n-2' }];
-    expect(savedAsAsked([first, second], [mine, ours], after)).toBe(true);
-    expect(savedAsAsked([first, second], [mine, ours], [...after].reverse())).toBe(true);
-    // Both rows the grower's, or both ours: the amounts read the same.
-    expect(savedAsAsked([first, second], [mine, ours], [after[0], { ...after[0] }])).toBe(false);
-    expect(savedAsAsked([first, second], [mine, ours], [after[0]])).toBe(false);
-    // A row whose saved one is not on the tank it corrected cannot be told.
-    expect(savedAsAsked([first, second], [ours], after)).toBe(false);
-    // A supplier is its id: renamed it is the same one, and another with the same name is not (Sol r5 MED 5).
-    const bought = { ...ours, source_vendor_id: 'v-1', source_label: 'Vendor A' };
-    const request = toRequest(draftFromInputs([bought], warehouses));
-    expect(savedAsAsked(request, [bought], [{ ...bought, ...place, source_label: 'Vendor A Inc' }])).toBe(true);
-    expect(savedAsAsked(request, [bought], [{ ...bought, ...place, source_vendor_id: 'v-2' }])).toBe(false);
-    // Put on now as CRX stock can be told. A planned line put on now cannot: the request does not say who supplies it.
-    const { saved_input_id: _id, ...added } = first.job_chemical_id ? first : second;
-    expect(savedAsAsked([{ ...added, saved_input_id: null }], [], [after[0]])).toBe(false);
-    expect(savedAsAsked([{ product_id: 'p-1', amount: ours.amount, unit: ours.unit, ...place, saved_input_id: null }], [], [after[1]])).toBe(true);
-    expect(savedAsAsked([{ product_id: 'p-1', amount: ours.amount, unit: ours.unit, ...place, saved_input_id: null }], [], [{ ...after[1], source_vendor_id: 'v-1', source_label: 'Vendor A' }])).toBe(false);
   });
 
   it('copies a load as it is for a correction, a substitute keeping its line as substitute_for', () => {

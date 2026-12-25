@@ -21,7 +21,7 @@ interface MixerAlreadyOnTankProps {
 /** The product is on the tank already: say how much, and let the mixer add more or fix that row. It never blocks (Mason, 2026-12-25). */
 export default function MixerAlreadyOnTank({ row, already, leaving, warehouses, jobLabel, onAddMore, onGoTo, onClose }: MixerAlreadyOnTankProps) {
   if (!row) return null;
-  const details = (other: DraftInput) => rowDetails(other, already, warehouses, jobLabel);
+  const details = (other: DraftInput) => rowDetails(other, [...already, row], warehouses, jobLabel);
   const one = already.length === 1;
   return (
     <Modal
@@ -52,7 +52,7 @@ export default function MixerAlreadyOnTank({ row, already, leaving, warehouses, 
             ))}
           </ul>
         )}
-        <p className="text-secondary">What you add counts on top of what is listed.</p>
+        <p className="text-secondary">To add: {details(row)}. It counts on top of what is listed.</p>
         {leaving && <p>If you go to {one ? 'that row' : 'one of those rows'} instead: {leaving}</p>}
       </div>
     </Modal>

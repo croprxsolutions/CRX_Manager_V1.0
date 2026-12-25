@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react';
 import Button from '../ui/Button';
-import { placeLabel, productLabel, type DraftInput } from './mixerLoadDraft';
+import { placeLabel, productLabel, substituteLabel, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerLineButtonsProps {
@@ -9,8 +9,6 @@ interface MixerLineButtonsProps {
   /** Ready-made rows. A tap puts one on the tank as it is, so nothing is worked out from a product's name. */
   rows: DraftInput[];
   products: Choice[];
-  /** Products of these rows that the list no longer has, for the name of the one a substitute stands for. */
-  unlisted: Choice[];
   warehouses: Choice[];
   jobLabel: (jobId: string | null) => string;
   disabled: boolean;
@@ -20,12 +18,10 @@ interface MixerLineButtonsProps {
 }
 
 /** One button for each row that can go on the tank. Rows that would read the same also show what sets them apart. */
-export default function MixerLineButtons({ id, heading, rows, products, unlisted, warehouses, jobLabel, disabled, onAdd, onTank }: MixerLineButtonsProps) {
+export default function MixerLineButtons({ id, heading, rows, products, warehouses, jobLabel, disabled, onAdd, onTank }: MixerLineButtonsProps) {
   if (rows.length === 0) return null;
-  const name = (productId: string | null) => [...products, ...unlisted].find((c) => c.id === productId)?.name;
-  const short = (row: DraftInput) => [row.product_id ? productLabel(row.product_id, row.product_name, products) : 'No product picked', row.job_id ? jobLabel(row.job_id) : 'Not on the plan',
-    row.substitute_for && `Substitute for ${name(row.planned_product_id) ?? 'a planned product'}`,
-    row.source_label && `Source: ${row.source_label}`].filter(Boolean).join(' · ');
+  const short = (row: DraftInput) => [productLabel(row.product_id, row.product_name, products), row.job_id ? jobLabel(row.job_id) : 'Not on the plan',
+    substituteLabel(row), row.source_label && `Source: ${row.source_label}`].filter(Boolean).join(' · ');
   const full = (row: DraftInput) => [short(row), (row.amount || !row.product_id) && `${row.amount} ${row.unit}`.trim(), placeLabel(row, warehouses),
     row.rate_per_acre != null && `${row.rate_per_acre} ${row.rate_unit ?? ''}`].filter(Boolean).join(' · ');
   const label = (row: DraftInput) => {

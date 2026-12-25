@@ -32,9 +32,6 @@ export interface MixInput {
 export interface LoadRevision {
   revision_id: string;
   revision_number: number;
-  /** For a correction: the revision it corrected, and who saved it. */
-  corrects_revision_id?: string | null;
-  performed_by?: string | null;
   kind: 'confirm' | 'add' | 'correct';
   reason: string | null;
   created_at: string;

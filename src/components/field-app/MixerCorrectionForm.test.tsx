@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FieldLoad, LoadInputRequest, MixInput, RecipeLine } from './mixerTabletApi';
+import type { TypedCorrection } from './mixerLoadDraft';
 
 const api = vi.hoisted(() => ({ loadRecipe: vi.fn(), loadClosedRecipe: vi.fn() }));
 vi.mock('./mixerTabletApi', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
@@ -28,7 +29,7 @@ const tank = (inputs: MixInput[], jobs = [job(1)]) => ({
   revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs: inputs.map((input, i) => ({ input_id: `in-${i + 1}`, ...input })) }],
 }) as unknown as FieldLoad;
 
-const onCorrect = vi.fn<(reason: string, inputs: LoadInputRequest[], typed: string[]) => void>();
+const onCorrect = vi.fn<(typed: TypedCorrection, inputs: LoadInputRequest[]) => void>();
 const READING = 'Reading the plan, to add or change a product. Amounts can be corrected now.';
 async function open(plan: RecipeLine[] | Error, load = tank([saved()]), waiting = false, list = products) {
   if (plan instanceof Error) api.loadRecipe.mockRejectedValue(plan);
@@ -723,19 +724,35 @@ describe('MixerCorrectionForm: Sol round 5', () => {
     await open([line()]);
     type(rowAt(0), 'Tank amount', '9');
     save();
-    expect(onCorrect.mock.lastCall?.[2]).toEqual(['Herbicide · 9 gal · J-1 · Acme · CRX stock · Main Warehouse']);
+    expect(onCorrect.mock.lastCall?.[0]).toEqual({ reason: 'Left one off', rows: ['Herbicide · 9 gal · J-1 · Acme · CRX stock · Main Warehouse'] });
   });
 
-  it('a tank known to have changed cannot be saved from here, only left (MED 3)', async () => {
+  it('two substitutes of one product name the planned product each stands for (LOW 9)', async () => {
+    const swap = (at: string) => saved({ product_id: 'p-3', product_name: 'Dye', amount: 5, originating_job_chemical_id: at, substitute_for: at });
+    await open([line(), { ...customerAdjuvant, rate_per_acre: 0.25 }], tank([swap('line-1'), swap('line-2')]));
+    save();
+    expect(onCorrect.mock.lastCall?.[0].rows).toEqual([
+      'Dye · 5 gal · J-1 · Acme · Substitute for Herbicide · CRX stock · Main Warehouse · 0.25 gal/ac', 'Dye · 5 gal · J-1 · Acme · Substitute for Adjuvant · CRX stock · Main Warehouse · 0.25 gal/ac',
+    ]);
+  });
+
+  it('the question shows the rate of the row on the tank and of the one being added, also when the supplier was renamed (LOW 8)', async () => {
+    await open([line(), line({ id: 'line-1b', rate_per_acre: 0.5, source_label: 'Vendor A Inc' })], tank([saved({ amount: 5, source_label: 'Vendor A' })]));
+    fireEvent.click(screen.getByRole('button', { name: /^Herbicide .*Already on this tank$/ }));
+    expect(question().getByText('5 gal · J-1 · Acme · Source: Vendor A · Main Warehouse · 0.25 gal/ac')).toBeVisible();
+    expect(question().getByText('To add: no amount entered yet · J-1 · Acme · Source: Vendor A Inc · Main Warehouse · 0.5 gal/ac. It counts on top of what is listed.')).toBeVisible();
+  });
+
+  it('Cancel hands over what was typed, and nothing when nothing was', async () => {
     api.loadRecipe.mockResolvedValue([line()]);
     const onCancel = vi.fn();
-    render(<MixerCorrectionForm load={tank([saved()])} products={products} warehouses={warehouses} saving={false} outOfDate onCancel={onCancel} onCorrect={onCorrect} />);
-    expect(screen.getByRole('button', { name: 'Save correction' })).toBeDisabled();
-    expect(screen.getByLabelText('Tank amount')).toBeDisabled();
-    expect(screen.getByText(/^This tank has changed since you opened it, so this cannot be saved\./)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
-    expect(onCancel).toHaveBeenCalledOnce();
+    render(<MixerCorrectionForm load={tank([saved()])} products={products} warehouses={warehouses} saving={false} onCancel={onCancel} onCorrect={onCorrect} />);
     await screen.findByRole('button', { name: NOT_PLANNED });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(onCancel).toHaveBeenLastCalledWith(null);
+    type(rowAt(0), 'Tank amount', '9');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(onCancel).toHaveBeenLastCalledWith({ reason: '', rows: ['Herbicide · 9 gal · J-1 · Acme · CRX stock · Main Warehouse'] });
   });
 });
 

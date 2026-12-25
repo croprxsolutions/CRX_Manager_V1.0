@@ -59,13 +59,16 @@ BEGIN
       SELECT r ->> 'revision_id' AS revision, i ->> 'input_id' AS id, i ->> 'product_id' AS product, i ->> 'unit' AS unit, i ->> 'warehouse_id' AS warehouse,
              i ->> 'originating_job_chemical_id' AS line, i ->> 'substitute_for' AS substitute, trim_scale((i ->> 'amount')::numeric) AS amount,
              i ->> 'source_vendor_id' AS supplier, i ->> 'source_label' AS supplier_name, i ->> 'customer_supplied' AS customers_own,
-             trim_scale((i ->> 'rate_per_acre')::numeric) AS rate, i ->> 'rate_unit' AS rate_unit
+             trim_scale((i ->> 'rate_per_acre')::numeric) AS rate, i ->> 'rate_unit' AS rate_unit,
+             i ->> 'warehouse' AS warehouse_name, i ->> 'originating_job_id' AS job, i ->> 'product_name' AS product_name,
+             trim_scale((i ->> 'stock_amount')::numeric) AS stock_amount, i ->> 'stock_unit' AS stock_unit, i ->> 'conversion_missing' AS uncounted
         FROM jsonb_array_elements(v_read -> 'revisions') r, jsonb_array_elements(r -> 'inputs') i
     ), kept AS (
       SELECT f.revision_id::text, f.id::text, f.product_id::text, f.input_unit, f.warehouse_id::text,
              f.originating_job_chemical_id::text, f.substitute_for::text, trim_scale(f.input_amount),
              f.source_vendor_id::text, CASE WHEN f.source_customer_supplied THEN '(customer)' ELSE f.source_vendor_name END,
-             f.source_customer_supplied::text, trim_scale(f.rate_per_acre), f.rate_unit
+             f.source_customer_supplied::text, trim_scale(f.rate_per_acre), f.rate_unit,
+             f.stock_location, f.originating_job_id::text, f.product_name, trim_scale(f.stock_amount), f.stock_unit, f.conversion_missing::text
         FROM public.field_load_inputs f JOIN public.field_load_revisions r ON r.id = f.revision_id WHERE r.load_id = v_tank
     )
     SELECT (SELECT count(*) FROM (TABLE shown EXCEPT ALL TABLE kept) x) + (SELECT count(*) FROM (TABLE kept EXCEPT ALL TABLE shown) y) INTO v_differ;

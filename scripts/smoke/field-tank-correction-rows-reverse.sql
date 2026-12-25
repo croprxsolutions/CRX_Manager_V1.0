@@ -1,14 +1,17 @@
 -- Reverse of 20270503110000_tank_correction_keeps_saved_rows.sql.
 -- Puts back the two bodies it replaced (copied unchanged from 20270413210000_field_loads_and_stock.sql; md5 checked below).
--- THE TABLET SCREEN GOES BACK FIRST. The earlier body does not read which saved row a corrected row continues, so a second row
+-- ORDER: 1. run this file with its last line COMMIT changed to ROLLBACK: it names the tanks under KEPT and changes nothing;
+-- 2. on the tablet, make one row of the pairs it says may be; 3. put the earlier screen back; 4. run this file as it is.
+-- THE TABLET SCREEN GOES BACK BEFORE STEP 4. The earlier body does not read which saved row a corrected row continues, so a second row
 -- of a product would be matched to the first by its name again.
 -- NEWEST FIRST: it is refused while the ledger (supabase_migrations.schema_migrations) holds any later migration. Undo that one
 -- first. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
 -- KEPT: every tank, correction and stock row as saved meanwhile. A tank corrected meanwhile may hold one product on two rows the
 -- earlier body cannot tell apart. It stays as it is and counts once each, but the earlier body refuses a correction that sends
--- both rows. This file names those tanks, with the product and warehouse, by the earlier body's own tests, in two lists:
+-- both rows. This file names those tanks by the earlier body's own tests, pair by pair, each row with its amount, unit, warehouse,
+-- job, supplier and rate, in two lists:
 --   - rows in one unit that differ in nothing stock or billing counts: BEFORE the screen goes back they may be made one row on the
---     tablet (remove one, put the whole amount on the other);
+--     tablet (remove one of the two rows named, put both amounts on the other);
 --   - rows from another warehouse, planned line or supplier, in two units, or in a unit stock cannot count: never make them one
 --     row, that moves stock, changes whose it was or makes up an amount.
 -- For two rows of one planned line even a single merged row is refused afterwards. To correct a named tank then, put this
@@ -48,12 +51,16 @@ BEGIN
            i.substitute_for AS sub, i.source_vendor_id AS vendor, i.source_customer_supplied AS theirs, trim_scale(i.rate_per_acre) AS rate, i.rate_unit,
            i.input_unit AS unit, i.conversion_missing AS uncounted,
            -- One warehouse is its id; a row keeps the name it was saved with, and stock is counted by that name.
-           COALESCE(i.warehouse_id::text, i.stock_location) AS house
+           COALESCE(i.warehouse_id::text, i.stock_location) AS house,
+           -- The row as the tablet shows it, so nobody takes another row of the product for it.
+           concat_ws(', ', trim_scale(i.input_amount) || ' ' || i.input_unit, i.stock_location, COALESCE(j.job_number, 'not on the plan'),
+             CASE WHEN i.substitute_for IS NOT NULL THEN 'substitute' END, CASE WHEN i.source_customer_supplied THEN '(customer)' ELSE COALESCE(i.source_vendor_name, 'CRX stock') END,
+             trim_scale(i.rate_per_acre) || ' ' || i.rate_unit) AS says
       FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
+      LEFT JOIN public.jobs j ON j.id = i.originating_job_id
      WHERE NOT i.is_carried_in
   ), pair AS (
-    SELECT format('%s: %s from %s', a.load_id, a.product_name,
-                  CASE WHEN a.place = b.place THEN a.place ELSE least(a.place, b.place) || ' and ' || greatest(a.place, b.place) END) AS names,
+    SELECT format('%s: %s: [%s] and [%s]', a.load_id, a.product_name, CASE WHEN a.id < b.id THEN a.says ELSE b.says END, CASE WHEN a.id < b.id THEN b.says ELSE a.says END) AS names,
            (a.house, a.place) = (b.house, b.place) AND (a.job, a.line, a.sub, a.vendor, a.theirs) IS NOT DISTINCT FROM (b.job, b.line, b.sub, b.vendor, b.theirs)
              AND a.unit = b.unit AND NOT a.uncounted AND NOT b.uncounted AS alike
       FROM now_on a JOIN now_on b ON b.load_id = a.load_id AND b.product_id = a.product_id AND b.id <> a.id

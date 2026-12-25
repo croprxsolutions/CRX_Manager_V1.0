@@ -12,16 +12,15 @@ New migration `20270503110000_tank_correction_keeps_saved_rows.sql` (not applied
 - A tank corrected to water only is fixed the same way.
 - On a new tank, a product that was removed can be put back with one tap as it was, with the last tank's warehouse if it came from there.
 - When a save gets no reply, or a gateway error, the message says it may have gone through and is safe to repeat. Before, it said the correction was not saved. The typed rows stay, and the retry uses the same key.
-- Cancelling such a correction reads the tank again and shows it as it is now. After a plain refusal, Cancel closes at once.
+- When a correction may or may not be on the tank (it was refused because the tank had changed, or refused or cancelled after no reply), the tablet reads the tank again and shows it as it is now, with "What you typed" beside it until a correction is saved or the mixer dismisses it. It does not say what became of an earlier try: the mixer compares the two. After a plain refusal of a first try the form stays open, and Cancel closes it at once.
 - A repeated save whose tank cannot be read afterwards returns to the job list. Before, it could show an older version of the tank.
 - A product on a tank that has since been discontinued shows its name and "not in the product list". Before, its box was blank and tapping in and out cleared it. Other rows cannot pick it.
-- A retry that is refused after a save with no reply no longer says "Nothing was saved", for a correction, a new tank or a leftover. For a correction or a new tank the tablet reads the tank and says whether the earlier try was saved, or that it is not known.
+- A retry that is refused after a save with no reply no longer says "Nothing was saved", for a correction, a new tank or a leftover. For a new tank the tablet reads the tank and says whether the earlier try was saved, or that it is not known.
 - A row's product and warehouse boxes always show what is sent. A row is not saved while either shows nothing.
 - A saved row given another product counts as a new row: more than 0, and an open warehouse. Setting it back to the planned product brings back its line, supplier and warehouse, on a closed job too.
 - A tablet opened before the update, or one showing an older answer, is told to reload when its rows cannot be matched for certain. Nothing is saved half-matched.
 - The "Already on this tank" question says what becomes of the row being changed if the mixer goes to the other row: an added one comes off and can be put back, a saved one stays or goes back to how it was saved. Nothing the mixer was changing is saved unseen.
-- When a correction is refused because the tank had changed, the tablet shows the tank as it is now, with what was typed beside it as "Not saved". Before, the old contents stayed on the screen.
-- Two rows of one product for one job show the rate each was planned at.
+- Two rows of one product for one job show the rate each was planned at, and a substitute names the planned product it stands for.
 - A closed job whose plan has nothing on it takes a product that was not planned.
 - An added row taken off can be put back as it was typed, also when no product was picked yet. When a substitute is taken off, its planned product has its button again.
 - The next tank starts without a unit when the last one held a product on two rows in different units.

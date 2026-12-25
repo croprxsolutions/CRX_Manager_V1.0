@@ -34,7 +34,7 @@ nothing; the tablet then says it was already recorded. Fix: have `get_field_load
 **Severity:** LOW. **Area:** field application, mixer tablet. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** #4649.
 
-- **Leaving the page after a correction got no reply** forgets its retry key, because the key lives in the open page. The tank
+- **Leaving the page after a correction got no reply** forgets its retry key and what was typed, because both live in the open page. The tank
   is read again when it is opened, so a correction that was saved is seen; one still on its way is refused if another came first.
 - **`add_to_field_load`** still matches rows by product and would count two rows that read the same wrongly. It refuses every
   batch tank today (`FIELD_LOAD_ADD_BLOCKED`). Fix it before that block is ever lifted.

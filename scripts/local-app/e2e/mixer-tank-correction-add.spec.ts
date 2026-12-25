@@ -195,25 +195,27 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await correct(page, loadA, 'Shed foam was 2');
   const typed = row(page, 'Foam').getByLabel('Tank amount');
   await typed.fill('2');
-  // 4. The office changed this tank meanwhile: the correction is refused, the tank is shown as it is now, and what was typed stays beside it.
+  // 4. The office changed this tank to 4 gal meanwhile: the correction is refused, the tank is shown as it is now, and what was typed stays beside it.
   asOffice(`SELECT public.correct_field_load('${loadA}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${loadA}'), 'Office', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-      'product_id', x->'product_id', 'amount', x->'amount', 'unit', x->'unit', 'warehouse_id', x->'warehouse_id', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
+      'product_id', x->'product_id', 'amount', CASE WHEN x->>'product_id' = ${id('foam')}::text THEN '4'::jsonb ELSE x->'amount' END, 'unit', x->'unit', 'warehouse_id', x->'warehouse_id', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
       'rate_per_acre', x->'rate_per_acre', 'rate_unit', x->'rate_unit'))) FROM jsonb_array_elements(public.get_field_load('${loadA}')->'revisions'->-1->'inputs') x), 'office-${tag}') \\g /dev/null`);
   await saveCorrection(page);
-  await expect(page.getByText('This load has changed since you opened it')).toBeVisible({ timeout: 20_000 });
-  const notSaved = page.getByRole('region', { name: 'Not saved: what you typed' });
-  await expect(notSaved.getByText(`Foam ${tag} · 2 gal · Not on the plan · CRX stock · Shed ${tag}`)).toBeVisible();
-  await expect(notSaved.getByText('Reason: Shed foam was 2')).toBeVisible();
+  const beside = page.getByRole('region', { name: 'What you typed' });
+  await expect(beside.getByText('This tank may have changed. Check it against what you typed, and correct it again if something is missing.')).toBeVisible({ timeout: 20_000 });
+  await expect(beside.getByText(`Foam ${tag} · 2 gal · Not on the plan · CRX stock · Shed ${tag}`)).toBeVisible();
+  await expect(beside.getByText('Reason: Shed foam was 2')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save correction' })).toHaveCount(0);
-  await expect(page.getByText(`3 gal · Shed ${tag}`)).toBeVisible();
-  await shot(page, info, '07b-not-saved-beside-the-tank');
-  expect(onHand('foam', `Shed ${tag}`)).toBe('97.000');
+  await expect(page.getByText(`4 gal · Shed ${tag}`)).toBeVisible();
+  await expect(page.getByText(`3 gal · Shed ${tag}`)).toHaveCount(0);
+  await shot(page, info, '07c-what-was-typed-beside-the-tank');
+  expect(onHand('foam', `Shed ${tag}`)).toBe('96.000');
   await page.getByRole('button', { name: 'Correct load' }).click();
   await expect(page.getByRole('button', { name: NOT_PLANNED })).toBeEnabled({ timeout: 20_000 });
   await page.getByLabel('Reason for the correction').fill('Shed foam was 2');
   await typed.fill('2');
   await saveCorrection(page);
   await saved(page);
+  await expect(beside).toHaveCount(0);
   expect(onHand('foam', `Shed ${tag}`)).toBe('98.000');
   expect(onHand('booster')).toBe('95.000');
   expect(filed(loadA)).toEqual([
@@ -241,7 +243,7 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await saved(page);
   expect(stock(loadB)).toBe('Herbicide -10.000 Main Warehouse; Herbicide +10.000 Main Warehouse; Booster -6.000 Main Warehouse');
 
-  // 5b. A save whose reply is lost, then Cancel: the tank is read again and shows what did save; the next correction starts from it.
+  // 5b. A save whose reply is lost, then Cancel: the tank is read again and shown with what was typed beside it; the next correction starts from it.
   await correct(page, loadB, 'Booster was 7');
   await row(page, 'Booster').getByLabel('Tank amount').fill('7');
   await page.route(CORRECT, async (route) => {
@@ -252,6 +254,7 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await expect(page.getByText(/The correction may not have been saved/)).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Cancel correction' }).click();
   await expect(page.getByText('7 gal · Main Warehouse')).toBeVisible({ timeout: 20_000 });
+  await expect(beside.getByText('Reason: Booster was 7')).toBeVisible();
   const before = Number(revisions(loadB));
   await page.getByRole('button', { name: 'Correct load' }).click();
   await expect(page.getByRole('button', { name: NOT_PLANNED })).toBeEnabled({ timeout: 20_000 });

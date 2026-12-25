@@ -442,7 +442,7 @@ async function fetchAhead(n, limit) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const prs = process.argv.slice(2);
+  const prs = [...new Set(process.argv.slice(2))]; // a number given twice is read and printed once
   if (!prs.length || !prs.every((n) => /^\d+$/.test(n))) {
     console.error("usage: npm run pr-readiness -- <pr-number> [<pr-number> ...]");
     process.exit(2);

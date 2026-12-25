@@ -1981,7 +1981,8 @@ function rawHistoryRecords(commits, root, execute) {
     // containment. Raw output already includes the destination mode and object,
     // avoiding one ls-tree process per path during a new branch's ancestry scan.
     // Rename detection is disabled so every record is one header/path pair.
-    return gitNulRecords(['diff-tree', '--stdin', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${commits.join('\n')}\n`);
+    // --always names every commit Git read, even one that changed nothing.
+    return gitNulRecords(['diff-tree', '--stdin', '--always', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${commits.join('\n')}\n`);
   } catch (error) {
     if (error?.code !== 'ENOBUFS' || commits.length < 2) throw error;
     const half = Math.ceil(commits.length / 2);
@@ -1990,17 +1991,19 @@ function rawHistoryRecords(commits, root, execute) {
 }
 // The changed entries of each commit, in the order given. One `diff-tree --stdin`
 // process covers a batch: it prints the commit's name ahead of that commit's
-// records (once per parent for a merge, not at all when nothing changed). A batch
-// is read only when the caller reaches it, so a history cap stops the reading.
+// records (once per parent for a merge). In this mode Git skips a commit it cannot
+// read and still succeeds, so a commit that is never named is refused. A batch is
+// read only when the caller reaches it, so a history cap stops the reading.
 function* changedEntriesByCommit(commits, root, execute) {
   for (let start = 0; start < commits.length; start += HISTORY_DIFF_BATCH_COMMITS) {
     const batch = commits.slice(start, start + HISTORY_DIFF_BATCH_COMMITS);
     const byCommit = new Map(batch.map(commit => [commit, new Map()]));
     const records = rawHistoryRecords(batch, root, execute);
+    const named = new Set();
     let entries = null;
     for (let index = 0; index < records.length; index += 1) {
       const header = decodeGitAsciiRecord(records[index], 'raw history header');
-      if (byCommit.has(header)) { entries = byCommit.get(header); continue; }
+      if (byCommit.has(header)) { named.add(header); entries = byCommit.get(header); continue; }
       const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(header);
       index += 1;
       if (!match || !entries || index >= records.length) throw new Error('private Phase 3C containment received malformed raw history entries');
@@ -2008,6 +2011,7 @@ function* changedEntriesByCommit(commits, root, execute) {
       if (!repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
       entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
     }
+    if (batch.some(commit => !named.has(commit))) throw new Error('private Phase 3C containment could not read every history commit');
     for (const commit of batch) yield [...byCommit.get(commit).values()];
   }
 }

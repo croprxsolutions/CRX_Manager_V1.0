@@ -29,10 +29,11 @@ import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
 import { SplitSaveStop, useSplitSave, type SaveProgress } from '../components/field-invoices/useSplitSave';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
 import { watchSignOut } from '../components/field-invoices/watchSignOut';
+import { acresText, readSprayedOnJob, sprayedAmount, sprayedDifferences, type SprayedOnJob } from '../components/field-invoices/sprayedForSplit';
 import { closedSplitMessage, memberNames } from '../components/field-invoices/splitMembersRead';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
-import type { ProductSearchResult, UnitConversion } from '../types';
+import type { ProductForm, ProductSearchResult, UnitConversion } from '../types';
 import { requireGroupVersions } from '../lib/invoicePostVersion';
 import { groupVersionsFromRows } from '../lib/invoiceBatchPosting';
 import { toSentryError } from '../lib/sentryError';
@@ -262,6 +263,17 @@ function FieldAppSplitInvoiceEditor() {
   const customerNamesRef = useRef(customerNames);
   useEffect(() => { customerNamesRef.current = customerNames; }, [customerNames]);
   const [resolving, setResolving] = useState(false);
+  /** What the source job's spray record holds: shown beside the boxes, and a different number is said. It never holds up a save. */
+  const [sprayed, setSprayed] = useState<SprayedOnJob | null>(null);
+  useEffect(() => {
+    setSprayed(null);
+    if (!sourceJobId) return;
+    const read = new AbortController();
+    readSprayedOnJob(sourceJobId, read.signal).then((found) => { if (!read.signal.aborted) setSprayed(found); }, (err) => {
+      if (!read.signal.aborted) Sentry.captureException(err, { extra: { context: 'split_billing_spray_record' } });
+    });
+    return () => read.abort();
+  }, [sourceJobId]);
 
   // Lines
   const [lines, setLines] = useState<LineDraft[]>([]);
@@ -524,6 +536,12 @@ function FieldAppSplitInvoiceEditor() {
 
   const shareSumPct = (l: LineDraft): number =>
     l.shares.reduce((sum, s) => sum + (parseFloat(s.pct) || 0), 0);
+
+  const notAsSprayed = sprayedDifferences(sprayed, {
+    fields,
+    services: lines.filter((l) => l.line_kind === 'service').map((l) => ({ name: serviceOptions.find((s) => s.id === l.application_service_id)?.name || 'Service line', acres: l.serviceAcres })),
+    products: lines.filter((l) => l.line_kind === 'chemical').map((l) => ({ id: l.product_id, name: l.product?.product_name ?? 'Product', form: (l.product?.product_form ?? null) as ProductForm | null, quantity: l.quantity, unit: l.rateUnit })),
+  });
 
   // ── Save ───────────────────────────────────────────────────────────────────
   function validateForSave(): string | null {
@@ -1092,6 +1110,15 @@ function FieldAppSplitInvoiceEditor() {
         </div>
       )}
 
+      {notAsSprayed.length > 0 && (
+        <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
+          <p className="font-medium">Not the same as what was sprayed.{fields.some((f) => Number(sprayed?.fields.get(f.field_id)) === 0) ? '' : ' You can still save.'}</p>
+          <ul className="mt-1 list-disc pl-5">
+            {notAsSprayed.map((said, i) => <li key={i}>{said}</li>)}
+          </ul>
+        </div>
+      )}
+
       {reopenBusy && (
         <div className="flex items-center justify-center py-10">
           <div className="w-6 h-6 border-4 border-crx-green border-t-transparent rounded-full animate-spin" />
@@ -1185,6 +1212,7 @@ function FieldAppSplitInvoiceEditor() {
             {fields.map((f) => (
               <div key={f.field_id} className="flex items-center gap-3">
                 <span className="flex-1 text-sm text-nav-dark">{f.field_name}</span>
+                {sprayed?.fields.has(f.field_id) && <span className="text-xs text-secondary">Sprayed: {acresText(sprayed.fields.get(f.field_id)!)}</span>}
                 <label className="flex items-center gap-2">
                   <span className="text-xs text-secondary">Applied acres</span>
                   <input
@@ -1250,6 +1278,7 @@ function FieldAppSplitInvoiceEditor() {
               const estimate = lineEstimateCents(l);
               const sum = shareSumPct(l);
               const sumOk = Math.abs(sum - 100) <= 0.01;
+              const sprayedHere = l.line_kind === 'chemical' ? sprayedAmount(sprayed, l.product_id, (l.product?.product_form ?? null) as ProductForm | null, l.rateUnit) : null;
               return (
                 <div key={l.uid} className="border border-gray-200 rounded-lg p-4">
                   <div className="flex items-center justify-between mb-3">
@@ -1309,6 +1338,7 @@ function FieldAppSplitInvoiceEditor() {
                             ariaLabel={`Rate unit for ${l.product?.product_name || 'chemical line'}`}
                           />
                         </div>
+                        {sprayedHere && <p className="text-xs text-secondary sm:col-span-2">Sprayed: {sprayedHere.amount} {sprayedHere.unit}</p>}
                         <div className="block sm:col-span-2">
                           <label className="inline-flex items-center gap-2 text-xs font-medium text-secondary">
                             <input
@@ -1347,6 +1377,7 @@ function FieldAppSplitInvoiceEditor() {
                           <span className="text-xs font-medium text-secondary">Total acres (optional)</span>
                           <input type="number" min="0" step="0.01" value={l.serviceAcres} onChange={(e) => patchLine(l.uid, { serviceAcres: e.target.value, serviceAcresNote: undefined })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" placeholder={`defaults to ${totalAppliedAcres.toFixed(2)}`} />
                         </label>
+                        {sprayed && <p className="text-xs text-secondary sm:col-span-2">Sprayed: {acresText(sprayed.total)}</p>}
                         {l.serviceAcresNote && <p role="status" className="text-xs text-amber-700 sm:col-span-2">{l.serviceAcresNote}</p>}
                         <p className="text-xs text-secondary sm:col-span-2">The service rate defaults to the application service's configured rate on save.</p>
                       </>

@@ -1,10 +1,10 @@
 ## 2026-12-25 — Follow-ups around Split Billing and the spray record
 
 **Severity:** MED. **Area:** Field billing, Split Billing, Jobs. **Status:** OPEN.
-**Owner:** unassigned; items 1 and 2 wait for Mason. **Tracked:** #3269.
+**Owner:** unassigned; item 2 waits for Mason. **Tracked:** #3269.
 
-1. **Split Billing does not show the spray record's figures.** The acres and product amounts on a split are the ones typed on the page.
-   Showing the recorded ones beside them, with a note when they differ, would be the light fix.
+1. **The database does not compare the acres and product amounts on a split with the spray record.** The page shows the recorded ones and
+   warns when they differ (Mason, 2026-12-25: "Warn them"). By his decision a different number is still saved, so nothing more is planned.
 2. **A field with no planned acres, beside fields that have them, is recorded at 0 acres when the phone card lists no fields.** Split
    Billing and Transfer to Invoice then both leave it off. It belongs with the phone form question already waiting for Mason (item 3 of
    `2026-12-25-spray-notice-and-completion-followups.md`).

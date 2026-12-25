@@ -374,6 +374,10 @@ code_review:
   const results = await Promise.allSettled([0, 1, 2, 3, 4].map(task));
   assert.equal(most, 2);
   assert.deepEqual(results.map((r) => r.value ?? r.status), [0, "rejected", 2, 3, 4]);
+  // A task that throws before it returns a promise is a failure too, and gives its slot back.
+  const one = limiter(1);
+  const thrown = await Promise.allSettled([one(() => { throw new Error("at once"); }), one(async () => "next")]);
+  assert.deepEqual(thrown.map((r) => r.value ?? r.reason.message), ["at once", "next"]);
   // The args of a library read, captured without running anything; a read that makes no call gives null.
   assert.deepEqual(firstGhArgs((read) => { try { read(["a", "1"]); } catch {} read(["b"]); }), ["a", "1"]);
   assert.equal(firstGhArgs(() => {}), null);

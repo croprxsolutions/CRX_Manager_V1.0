@@ -375,7 +375,8 @@ export function limiter(max) {
     if (active >= max || !waiting.length) return;
     active++;
     const { task, resolve, reject } = waiting.shift();
-    task().then(resolve, reject).finally(() => { active--; next(); });
+    // Started from a promise, so a task that throws at once still gives its slot back.
+    Promise.resolve().then(task).then(resolve, reject).finally(() => { active--; next(); });
   };
   return (task) => new Promise((resolve, reject) => { waiting.push({ task, resolve, reject }); next(); });
 }

@@ -67,27 +67,33 @@ export default class BalancedSequencer extends BaseSequencer {
     return SLOW_FILE_SECONDS[path] ?? 2 + (statSync(spec.moduleId).size / 1024) * (path.endsWith('x') ? 0.12 : 0.014);
   }
 
-  private slowestFirst(files: TestSpecification[]): TestSpecification[] {
+  // A file that runs in parts is listed once per part, each under its own project.
+  private slowestFirst(files: TestSpecification[]) {
+    const parts = new Map<string, number>();
+    for (const spec of files) parts.set(spec.moduleId, (parts.get(spec.moduleId) ?? 0) + 1);
     return files
-      .map((spec) => ({ spec, path: this.path(spec), seconds: this.seconds(spec) }))
-      .sort((a, b) => b.seconds - a.seconds || (a.path < b.path ? -1 : 1))
-      .map(({ spec }) => spec);
+      .map((spec) => ({
+        spec,
+        key: `${this.path(spec)} ${spec.project.name}`,
+        seconds: this.seconds(spec) / parts.get(spec.moduleId)!,
+      }))
+      .sort((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : 1));
   }
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { shard } = this.ctx.config;
     if (!shard) return files;
     const shards = Array.from({ length: shard.count }, () => ({ seconds: 0, files: [] as TestSpecification[] }));
-    for (const spec of this.slowestFirst(files)) {
+    for (const { spec, seconds } of this.slowestFirst(files)) {
       const lightest = shards.reduce((best, next) => (next.seconds < best.seconds ? next : best));
       lightest.files.push(spec);
-      lightest.seconds += this.seconds(spec);
+      lightest.seconds += seconds;
     }
     return shards[shard.index - 1].files;
   }
 
   // In a shard, start the slowest files first so none is left running alone at the end.
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    return this.ctx.config.shard ? this.slowestFirst(files) : super.sort(files);
+    return this.ctx.config.shard ? this.slowestFirst(files).map(({ spec }) => spec) : super.sort(files);
   }
 }

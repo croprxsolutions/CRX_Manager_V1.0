@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { cleanup, act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, dirty, who } = vi.hoisted(() => ({
-  who: { role: 'admin' },
+  who: { role: 'admin', today: '2026-08-19' },
   dirty: { value: false },
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -81,7 +81,7 @@ vi.mock('../lib/criticalAction', () => ({
 }));
 vi.mock('../lib/dateUtils', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
-  return { ...actual, todayInBusinessTz: (at?: Date) => (at ? (actual.todayInBusinessTz as (now: Date) => string)(at) : '2026-08-19') };
+  return { ...actual, todayInBusinessTz: (at?: Date) => (at ? (actual.todayInBusinessTz as (now: Date) => string)(at) : who.today) };
 });
 
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -141,6 +141,7 @@ beforeEach(() => {
   dbStatus = 'scheduled';
   readError = null;
   who.role = 'admin';
+  who.today = '2026-08-19';
   mockRpc.mockResolvedValue({ data: null, error: null });
 });
 
@@ -636,11 +637,11 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     const dialog = await openOn(thirtyOfEighty({ job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-18' }] }), 'scheduled');
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
-    expect(sent().actual_start_time).toBe('2026-08-18T17:00:00.000Z');
+    expect(sent().sprayed_on).toBe('2026-08-18');
     await box(dialog);
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
-    expect(sent(1).actual_start_time).toBe('2026-08-18T17:00:00.000Z');
+    expect(sent(1).sprayed_on).toBe('2026-08-18');
   });
 
   const daySegment = (dialog: HTMLElement) => within(dialog).findByRole('spinbutton', { name: /^day/i });
@@ -660,7 +661,45 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(await daySegment(again)).toHaveTextContent('18');
     await submitAndConfirm(again);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).toMatchObject({ sprayed_on: '2026-08-18' });
     expect(sent()).not.toHaveProperty('actual_start_time');
+  });
+
+  it('started on an earlier day and sprayed today: today is sent as a day, never as a time', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty({ applied_info: { actual_start_time: '2026-08-17T15:00:00Z' } }), 'in_progress');
+    expect(await daySegment(dialog)).toHaveTextContent('17');
+    for (const _step of [1, 2]) fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowUp' });
+    expect(await daySegment(dialog)).toHaveTextContent('19');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().sprayed_on).toBe('2026-08-19');
+    expect(sent()).not.toHaveProperty('actual_start_time');
+  });
+
+  it('a page left open past midnight sends the day the person confirmed, and the same request again after a lost reply', async () => {
+    let first = true;
+    answer(() => { if (!first) return done(); first = false; return { data: null, error: { message: 'Failed to fetch' } }; });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    expect(await daySegment(dialog)).toHaveTextContent('19');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Date sprayed: 8/19/2026.');
+    who.today = '2026-08-20';
+    await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /Complete|Confirm|Yes/ })); });
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().sprayed_on).toBe('2026-08-19');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
+    expect(calls('complete_job')[1]).toEqual(calls('complete_job')[0]);
+  });
+
+  it('when the computer clock is a day ahead, the server\'s sentence is shown and the job stays open', async () => {
+    who.today = '2026-08-20';
+    answer(() => ({ data: null, error: { code: '22023', message: 'SPRAYED_ON_FUTURE: the date sprayed (8/20/2026) is still to come. Today is 8/19/2026 in Central time. Check the date on this computer, then enter the day the job was sprayed. Nothing was completed.' } }));
+    const dialog = await openOn(thirtyOfEighty({ job_date: '2026-08-20' }), 'in_progress');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Check the date on this computer, then enter the day the job was sprayed.')));
+    expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeInTheDocument();
   });
 
   it('a picked date survives Cancel with the banner, and Clear entries puts the suggestion back', async () => {

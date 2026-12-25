@@ -1,0 +1,14 @@
+## 2026-12-25 - Completing a job sprayed today saves the real time (#3269)
+
+- On the job page's Complete Job form, choosing today as the date sprayed used to save midday, so a job completed at 9 am had a start time later than its completion. Now the server saves the real time (Mason, 2026-12-25). An earlier day is still saved as midday of that day, and the day the job was started keeps its real start.
+- A job started on an earlier day and sprayed today is filed under today.
+- The day in the confirm box is the day that is filed, also when the page stayed open past midnight. Sending the same request again after midnight returns the first answer.
+- When a computer's clock is ahead and offers a day still to come, nothing is completed and the message says what today is and to check the computer's date.
+
+The phone form, saved offline work and pages opened before the update do what they did. Logged passes keep their own days and times.
+
+Migration `20270503130000_complete_job_takes_the_day_sprayed.sql`, not applied yet. **It must be live before the page:** an older server ignores the day the new page sends and files the job under the day it was started.
+
+Proof: `node scripts/smoke/prove-complete-job-takes-the-day-sprayed-real-schema.mjs` on a local copy of the database with invented data.
+
+Plan: `docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md`.

@@ -2004,6 +2004,16 @@
         "regression"
       ]
     },
+    "complete_job_takes_the_day_sprayed": {
+      "chain": "smoke-complete-job-takes-the-day-sprayed.sql",
+      "container_prover": "prove-complete-job-takes-the-day-sprayed-real-schema.mjs",
+      "description": "Migration 20270503130000 (#3269): complete_job with p_applied_info.sprayed_on files the spray record under that day and works out the start by the server's clock (real start kept on the start day, now for today, midday for an earlier day), never after the completion; a later day or anything but one plain day is refused and saves nothing; a same-key retry returns the first answer and another day under that key is refused; without sprayed_on a stored start is kept. The container prover adds the red run, identical rows for the phone form, offline queue and older page, moved clocks (midnight, both daylight-saving days), recorded passes, refusals, unchanged grants and the reverse script. Terminal rollback; consumes record-number sequences.",
+      "covers": ["complete_job", "_sprayed_day_start_20270503"],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "post_notice_only_sprayed_growers": {
       "chain": "smoke-post-notice-only-sprayed-growers.sql",
       "container_prover": "prove-post-notice-only-sprayed-growers-real-schema.mjs",

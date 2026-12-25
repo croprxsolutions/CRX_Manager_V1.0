@@ -117,6 +117,11 @@ describe('sanitizeError', () => {
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
   });
 
+  it('shows the server sentence about the date sprayed without its code', () => {
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed must be one calendar day, without a time. Nothing was completed.'))
+      .toBe('The date sprayed must be one calendar day, without a time. Nothing was completed.');
+  });
+
   it('keeps the product and order details from active-status refusals', () => {
     expect(sanitizeError('PRODUCT_INACTIVE: Atrazine 4L is turned off; an admin must reactivate it before reopening order ORD-42'))
       .toBe('Atrazine 4L is turned off; an admin must reactivate it before reopening order ORD-42');

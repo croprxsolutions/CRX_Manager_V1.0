@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { from } = vi.hoisted(() => ({ from: vi.fn() }));
 vi.mock('../../lib/db', () => ({ supabase: { from } }));
 
-import { CompletionAcresUnreadableError, acresNotes, checkAcres, completionAcresInfo, confirmAcresMessage, dateSprayedError, dateSprayedNote, loggedAcres, readCompletionReview, suggestAcres } from './completionAcres';
+import { CompletionAcresUnreadableError, acresNotes, checkAcres, completionAcresInfo, confirmAcresMessage, dateSprayedError, dateSprayedNote, latestSprayDate, loggedAcres, readCompletionReview, suggestAcres } from './completionAcres';
 
 type Line = { field_id: string; applied_acres: number | string };
 const field = (id: string, planned: number | null, size: Partial<{ total_acres: number; override_acres: number; measured_acres: number }> = {}, sort = 0) => ({
@@ -172,12 +172,45 @@ describe('the date sprayed', () => {
   ])('starts at %s', async (_name, over, day) => {
     expect((await review(over)).suggestedDate).toBe(day);
   });
-  it('is sent as midday Central only when it is not the day the job was started', async () => {
+  it('says the same day in the confirm box and in what is sent', async () => {
     const r = await review({ applied_info: [{ actual_start_time: '2026-12-23T15:00:00Z' }] });
     const c = checkAcres(r, { a: '30' });
-    expect(completionAcresInfo(c, r, '2026-12-23')).not.toHaveProperty('actual_start_time');
-    expect(completionAcresInfo(c, r, '2026-12-22')).toMatchObject({ actual_start_time: '2026-12-22T17:00:00.000Z', expected_job_updated_at: 't1' });
+    expect(completionAcresInfo(c, r, '2026-12-22')).toEqual({
+      field_acres: [{ field_id: 'a', acres_applied: '30' }], acres_confirmed: true, sprayed_on: '2026-12-22', expected_job_updated_at: 't1',
+    });
     expect(confirmAcresMessage(r, c, '2026-12-22')).toContain('Date sprayed: 12/22/2026.');
+  });
+  // The server works out the time: whatever this computer's clock says, the request is the day the person confirmed.
+  it.each([
+    ['9 am', '2026-12-23T15:00:00Z'], ['noon', '2026-12-23T18:00:00Z'], ['a minute past noon', '2026-12-23T18:01:00Z'],
+    ['the last minute of the day', '2026-12-24T05:59:00Z'], ['just after midnight, the page left open', '2026-12-24T06:01:00Z'],
+    ['a clock a month behind', '2026-11-23T18:00:00Z'],
+  ])('is sent as a day and never as a time: %s', async (_name, clock) => {
+    vi.setSystemTime(new Date(clock));
+    for (const start of [null, '2026-12-20T22:00:00Z', '2026-12-23T14:00:00Z']) {
+      const r = await review({ applied_info: { actual_start_time: start } });
+      for (const day of ['2026-12-19', '2026-12-20', '2026-12-23']) {
+        const info = completionAcresInfo(checkAcres(r, { a: '30' }), r, day);
+        expect(info).toMatchObject({ sprayed_on: day });
+        expect(info).not.toHaveProperty('actual_start_time');
+        expect(info).not.toHaveProperty('actual_end_time');
+      }
+    }
+  });
+  // Today is the Central day, whatever the computer's own time zone or the season.
+  it.each([
+    ['winter, a minute before midnight', '2026-12-24T05:59:00Z', '2026-12-23'], ['winter, midnight', '2026-12-24T06:00:00Z', '2026-12-24'],
+    ['summer, a minute before midnight', '2026-07-02T04:59:00Z', '2026-07-01'], ['summer, midnight', '2026-07-02T05:00:00Z', '2026-07-02'],
+    ['the spring change begins', '2027-03-14T06:00:00Z', '2027-03-14'], ['the spring change ends', '2027-03-15T04:59:00Z', '2027-03-14'],
+    ['the fall change begins', '2026-11-01T05:00:00Z', '2026-11-01'], ['the fall change ends', '2026-11-02T05:59:00Z', '2026-11-01'],
+  ])('is suggested and allowed up to the Central day: %s', async (_name, clock, today) => {
+    vi.setSystemTime(new Date(clock));
+    const r = await review({ job_date: '2030-01-01' });
+    expect(r.suggestedDate).toBe(today);
+    expect(latestSprayDate(r)).toBe(today);
+    expect(dateSprayedError(r, today)).toBe('');
+    const next = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+    expect(dateSprayedError(r, next)).toMatch(/future/);
   });
   it('refuses a blank or future date and notes other logged days', async () => {
     expect(dateSprayedError(null, null)).toMatch(/Enter the date/);
@@ -186,7 +219,10 @@ describe('the date sprayed', () => {
     // A year typed as 26 is year 26 to the date box.
     expect(dateSprayedError(null, '0026-12-20')).toMatch(/all four digits/);
     // The server's own start day is never refused by a slow computer clock.
-    expect(dateSprayedError(await review({ applied_info: { actual_start_time: '2026-12-24T18:00:00Z' } }), '2026-12-24')).toBe('');
+    const ahead = await review({ applied_info: { actual_start_time: '2026-12-24T18:00:00Z' } });
+    expect(dateSprayedError(ahead, '2026-12-24')).toBe('');
+    expect(latestSprayDate(ahead)).toBe('2026-12-24');
+    expect(dateSprayedError(ahead, '2026-12-25')).toMatch(/future/);
     const r = await review({ job_applied_records: passes });
     expect(dateSprayedNote(r, '2026-12-23')).toBe('Spraying is logged on 12/21/2026, 12/22/2026.');
     expect(dateSprayedNote(await review({ job_date: '2026-12-23' }), '2026-12-23')).toBe('');

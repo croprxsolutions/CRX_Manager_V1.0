@@ -6,7 +6,6 @@
  */
 import { supabase } from '../../lib/db';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
-import { completedAtForDeliveredOn } from '../../lib/paperTicket';
 
 /** Acres are compared and added as whole numbers at 17 decimals, so 0.1 + 0.2 is 0.3 and nothing is rounded. */
 const DECIMALS = 17;
@@ -335,8 +334,8 @@ export function confirmAcresMessage(review: CompletionReview, checked: CheckedAc
 export function completionAcresInfo(checked: CheckedAcres, review: CompletionReview, sprayedOn: string) {
   return {
     ...(checked.payload.length > 0 ? { field_acres: checked.payload, acres_confirmed: true } : {}),
-    // The server files the record under the day of the start time; midday keeps the chosen day in Central time.
-    ...(sprayedOn !== review.startedOn ? { actual_start_time: completedAtForDeliveredOn(sprayedOn) } : {}),
+    // The day only. The server works out the time with its own clock (20270503130000), so this computer's cannot matter.
+    sprayed_on: sprayedOn,
     expected_job_updated_at: review.updatedAt,
   };
 }
@@ -344,12 +343,17 @@ export function completionAcresInfo(checked: CheckedAcres, review: CompletionRev
 /** No spray record in this app is older; it catches a year typed as 26. */
 export const EARLIEST_SPRAY_DATE = '2020-01-01';
 
+/** The last day the box offers. The day the job was started is the server's own, so a slow computer clock must not refuse it. */
+export function latestSprayDate(review: CompletionReview | null): string {
+  const today = todayInBusinessTz();
+  return review?.startedOn && review.startedOn > today ? review.startedOn : today;
+}
+
+/** An early word before anything is sent. The server decides what today is and refuses a later day (SPRAYED_ON_FUTURE). */
 export function dateSprayedError(review: CompletionReview | null, sprayedOn: string | null): string {
   if (!sprayedOn) return 'Enter the date sprayed.';
-  // The start day is the server's own, so a computer with a wrong clock must not refuse it.
-  if (sprayedOn === review?.startedOn) return '';
   if (sprayedOn < EARLIEST_SPRAY_DATE) return 'Check the year of the date sprayed. Type all four digits.';
-  return sprayedOn > todayInBusinessTz() ? 'The date sprayed cannot be in the future.' : '';
+  return sprayedOn > latestSprayDate(review) ? 'The date sprayed cannot be in the future.' : '';
 }
 
 /** Worth a second look, never a stop: what the job says when it is not the date in the box. */

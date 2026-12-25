@@ -1,8 +1,7 @@
 import { useId } from 'react';
-import { todayInBusinessTz } from '../../lib/dateUtils';
 import Button from '../ui/Button';
 import DatePicker from '../ui/DatePicker';
-import { EARLIEST_SPRAY_DATE, formatCompletionAcres } from './completionAcres';
+import { EARLIEST_SPRAY_DATE, formatCompletionAcres, latestSprayDate } from './completionAcres';
 import type { CompletionAcresState } from './useCompletionAcres';
 
 /** "Date sprayed" and the "Acres sprayed" boxes on the office Complete Job form, one box per field (#3269). */
@@ -23,11 +22,9 @@ export default function CompletionAcresFields({ acres, locked }: { acres: Comple
       {formatCompletionAcres(review.unassigned)} logged acres are not tied to a field on this job.{review.fields.length > 0 && ' Enter the acres for each field.'}
     </p>
   );
-  const today = todayInBusinessTz();
-  const latest = review.startedOn && review.startedOn > today ? review.startedOn : today;
   const date = (
     <DatePicker
-      label="Date sprayed" value={acres.sprayedOn} minValue={EARLIEST_SPRAY_DATE} maxValue={latest} disabled={locked}
+      label="Date sprayed" value={acres.sprayedOn} minValue={EARLIEST_SPRAY_DATE} maxValue={latestSprayDate(review)} disabled={locked}
       onChange={acres.setSprayedOn} onIncompleteChange={acres.setDateIncomplete}
       error={acres.dateError || undefined} helper={acres.dateNote || 'The spray record is filed under this date.'}
     />

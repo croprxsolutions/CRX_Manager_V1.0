@@ -1,7 +1,7 @@
 # Office Complete records the acres sprayed (issue #3269) — behavior contract
 
-Read at `origin/staging` `d850af030a`. The completion form is screen only. Two small migrations came later: the invoice date (round 5) and who gets
-the notice after spraying (round 6).
+Read at `origin/staging` `d850af030a`. The completion form began as screen only. Three migrations came later: the invoice date (round 5), who gets
+the notice after spraying (round 6), and the day sprayed (Mason, 2026-12-25).
 
 ## Outcome and authority
 
@@ -64,8 +64,8 @@ Field work review; `complete_job` refuses them). None changes.
 - **Date sprayed** (added after Sol round 4). The server files the record under the day of the start time, and Start stamps
   now, so a job sprayed earlier and never started was filed under today. The form shows the date, and the confirm box repeats
   it. It starts at the day the job was started; for a job never started, the first logged day, else the job date, never a
-  later day than today. A changed or never-started date is sent as midday Central in `actual_start_time`, which `complete_job`
-  already accepts. Blank, half-typed, future and pre-2020 dates are refused; a different start day, logged day or
+  later day than today. **The page sends the day and never a time; the server works out the time** (Mason, 2026-12-25: "use the
+  real time when the date is today"; see "The day sprayed"). Blank, half-typed, future and pre-2020 dates are refused; a different start day, logged day or
   job date is a note. The box follows the job on every read until someone picks a date, or this form's own Start goes out;
   then the picked or confirmed date stays. Clear entries puts the suggestion back. "Use current weather" shows only when the date is today (a
   job finished after midnight needs it typed), and once it was used, moving the date empties all four weather boxes.
@@ -147,7 +147,7 @@ None. Where the log is unclear the box starts blank. Settled 2026-12-23: where t
   double click, drafts, late replies, weather, navigation (62, 64, 65, 68, 69, 72).
 - **Answered by code:** Billing Office cannot open the page (1, 2); pass reads allow admin, rep and the assigned applicator
   (`20261217100000` L2021-2025) (4-6); `field_id` NOT NULL and unique (55); wrapper binding (59, 60).
-- **Existing behavior, unchanged:** start time as record date (22), crew without a version (7), phone payload (84, 85), old
+- **Existing behavior, unchanged:** start time as record date (22; the office form sends the day since 2026-12-25), crew without a version (7), phone payload (84, 85), old
   tabs (95), corrections (89-92).
 - **Declined:** a separate Start step (103) removes the one-click after-the-fact completion #68 asked for.
 - **Named proof cases:** 74, 76, 79, 81.
@@ -218,8 +218,39 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   retry returns its first answer, less anyone who does not qualify now, and logs nothing. "Nobody sprayed" is not reported to error
   monitoring. A job with no fields keeps its customer. An older record filed with 0 acres because no plan was entered also counts as not sprayed.
   Proof: `prove-post-notice-only-sprayed-growers-real-schema.mjs`.
-- **The time sent with the date sprayed when that date is today (open).** It went to Mason under the repository's stop rule.
-  The date box and `completionAcresInfo` are not changed in this round.
+- **The time sent with the date sprayed when that date is today (settled 2026-12-25).** It went to Mason under the repository's
+  stop rule. His answer is built as the next section says.
+
+**The day sprayed (Mason, 2026-12-25: the real time when the date is today).** Migration `20270503130000_complete_job_takes_the_day_sprayed.sql`.
+- **One rule in one place.** The page sends `p_applied_info.sprayed_on` ('YYYY-MM-DD'). `complete_job` turns it into the start
+  time through `_sprayed_day_start_20270503`, by the server's clock, in Central time: the day the job was started keeps the
+  real start; today is the server's now; an earlier day is midday of that day; a later day is refused with today's date in the
+  message. Anything but one plain calendar day, or a day together with a start or end time, is refused. Nothing is completed.
+- **Why the server.** With no time sent it keeps the stored start, so a job started Tuesday and sprayed today would be filed
+  under Tuesday. A time from the page depends on that computer's clock.
+- **No start after the completion.** The start is a stored start not later than now, now itself, or midday of an earlier day.
+  `jobs.completed_at` is the same now. The form sends no end time.
+- **Page left open past midnight.** The day in the confirm box is what is sent and filed. The day is part of the retry
+  fingerprint and the time is not, so the same request after midnight returns the first answer; the same key with another day is
+  refused, as for any changed input.
+- **Wrong computer clock.** Ahead: the server refuses the later day in plain words; a job this form just started stays started.
+  Behind: the box does not offer the real today until the clock is right, unless the job was started today.
+- **Logged passes** keep their own days and times. Before and after this change, completing files one record for the job, under
+  the confirmed day, and does not touch a pass.
+- **Unchanged without `sprayed_on`:** the phone form, the offline queue and a page opened before the update. That older page can
+  still send midday of today until it is reloaded. The offline queue refuses `sprayed_on`, as any item it does not know.
+- **Release order: migration first, then the page.** A new page on an older server completes the job, but the server ignores the
+  day and files under the day the job was started. To undo, take the page back before the migration.
+- Proof: `prove-complete-job-takes-the-day-sprayed-real-schema.mjs`.
+
+**Review findings on the date box, against this rule.**
+- Round 4 HIGH, earlier work filed under today: stays fixed. The day is now sent every time, not only when it differs from the start.
+- Round 5 HIGH, the invoice and harvest warning on the planned day: stays fixed. Both read the filed day, which this rule sets.
+- Round 5 HIGH, weather left behind when the date moves: a separate rule on the page, still needed and unchanged.
+- Round 6 HIGH, a start after the completion: removed. The page no longer works out any time.
+- Round 6 MED, not changed by this rule: a notice for an older job can state the start day while its record has the planned day; a
+  pass date edited in the instant before filing (#4681); Clear entries after a half-typed date; four typed weather readings
+  marked as fetched when a lookup returns late.
 
 **Dates after completion (Mason, 2026-12-23: "Date sprayed").**
 - Job page: the harvest warning counts from the later of the planned day and the day the record is filed under; the grower's
@@ -229,6 +260,6 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   field-application invoice with a source job stores the completion record's date, for Transfer to Invoice and the split save
   alike. No screen or PDF prints it today. Amounts, due dates, seasons and posted invoices are unchanged, nothing is
   backfilled, and the split save still decides whether a quote price is valid by the planned day.
-- The screen works before and after the apply. Proof: `prove-field-invoice-date-sprayed-real-schema.mjs`.
+- The screen works before and after this apply. Proof: `prove-field-invoice-date-sprayed-real-schema.mjs`.
 - Follow-ups (#4681): the proof email's own date (`get_job_proof_data`), printed job papers that show the planned day, jobs
   sprayed over several days, and the date for field-work (batch) jobs once they can be billed.

@@ -293,10 +293,10 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
 });
 
 async function drawFour(page: Page, product: Product) {
-  await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
-  await page.getByRole('menuitem', { name: /Choose amounts/ }).click();
-  await page.getByLabel('Quantity to draw for ' + product.name).fill('4');
   await page.getByRole('button', { name: 'Create order', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: /^Create order from/ });
+  await picker.getByLabel('Quantity to order for ' + product.name).fill('4');
+  await picker.getByRole('button', { name: 'Create order', exact: true }).click();
   const confirm = page.getByRole('button', { name: 'Create order anyway' });
   const orderUrl = /\/orders\/[0-9a-f-]{36}$/i;
   await expect.poll(async () => orderUrl.test(page.url()) || await confirm.isVisible()).toBe(true);

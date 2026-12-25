@@ -99,6 +99,17 @@ describe('todaysPricesMessage', () => {
   it('uses singular for one line', () => {
     expect(todaysPricesMessage({ ...t, changedCount: 1, tier: 2 }).title).toBe("1 line now uses today's Tier 2 prices");
   });
+  it('names the lines that have no catalog price and keep their price, instead of saying prices match', () => {
+    expect(todaysPricesMessage({ ...t, changedCount: 0, skippedCount: 2 })).toEqual({
+      title: '2 lines have no catalog price and keep their price',
+      body: 'Nothing changed.',
+    });
+    expect(todaysPricesMessage({ ...t, changedCount: 0, skippedCount: 1 }).title).toBe('1 line has no catalog price and keeps its price');
+    expect(todaysPricesMessage({ ...t, changedCount: 3, skippedCount: 1 })).toEqual({
+      title: "3 lines now use today's Tier 1 prices",
+      body: 'Total went from $14,380.00 to $14,422.50. 1 line has no catalog price and keeps its price. Save draft to keep it.',
+    });
+  });
 });
 
 describe('sectionDrawnBlockReason', () => {

@@ -20593,6 +20593,20 @@ export type Database = {
         Args: { p_blend_ticket_id: string }
         Returns: Json
       }
+      get_booking_draw_lines: {
+        Args: { p_quote_id: string }
+        Returns: {
+          draw_position: number
+          // Manual catalog overlay: NULL is a Just quoting line (20270503010000).
+          level: string | null
+          price: number
+          prior_money: number
+          prior_units: number
+          product_id: string
+          quote_item_id: string
+          units_left: number
+        }[]
+      }
       get_booking_settlement: { Args: { p_quote_id: string }; Returns: Json }
       get_bottom_line_pnl: {
         Args: { p_end_date: string; p_start_date: string }

@@ -540,12 +540,15 @@ export function sanitizeError(error: unknown): string {
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
-  // KI-193 (20270427160400): so does the first-send check.
-  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST):\s*(.+)$/s.exec(message)?.[2];
+  // KI-193 (20270427160400): so does the first-send check. T1.2 (20270503010000): so does a draw whose extra
+  // quantity was priced at a "today's price" that has changed since the rep saw it.
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|QUOTE_UPDATE_PRICES_REQUIRED|DRAW_EXTRA_PRICE_CHANGED):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    return text.charAt(0).toUpperCase() + text.slice(1);
+    // The send's own sentence ends "pick a later date or season end": say where that is picked (Sol r3 MED 8).
+    const where = message.startsWith('QUOTE_EXPIRY_IN_PAST:') ? ' under "Expires" on the quote, save, then send it again.' : '';
+    return text.charAt(0).toUpperCase() + text.slice(1) + where;
   }
   // #2063 (20270224130000): the server names only invoices the caller may read and what to do; keep it whole.
   if (/^BLEND_TICKET_ALREADY_BILLED:/.test(message)) {

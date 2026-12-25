@@ -276,9 +276,10 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   expect(localSql(`SELECT id FROM public.quote_items WHERE quote_id = '${quoteId}'`)).toBe(lineId);
   expect(localSql(`SELECT count(*) FROM public.quote_price_changes WHERE quote_id = '${quoteId}'`)).toBe('0');
 
-  await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
-  await page.getByRole('button', { name: 'Create order', exact: true }).click();
+  // T1.2: converting a whole open booking sits under More (admins).
+  await page.getByRole('button', { name: 'More actions' }).first().click();
+  await page.getByRole('menuitem', { name: /Convert whole booking/ }).click();
+  await page.getByRole('button', { name: 'Create order', exact: true }).last().click();
   await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/i);
   const orderId = page.url().split('/').at(-1)!;
   const order = localSql(`SELECT actual_rate, rate_unit, total_units_needed, price_per_unit, total_price

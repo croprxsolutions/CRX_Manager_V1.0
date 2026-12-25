@@ -604,11 +604,10 @@ test.describe.serial('Quote Builder V2 (12 Sprints)', () => {
     await nav(page, `/quotes/${S.quoteId}`);
     await waitStable(page);
 
-    // Draw from booking, Whole booking
-    const convertBtn = page.getByRole('button', { name: 'Draw from booking' });
+    // T1.2: one Create order button; an accepted quote with no order converts the whole quote.
+    const convertBtn = page.getByRole('button', { name: 'Create order' }).first();
     if (await convertBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await convertBtn.click();
-      await page.getByRole('menuitem', { name: 'Whole booking' }).click().catch(() => {});
       await waitStable(page, 1000);
 
       // Confirm the order

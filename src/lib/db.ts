@@ -153,6 +153,7 @@ export const RpcErrorCodes = {
   // accepted save refuse a quote whose prices, lines or customer differ from the version last
   // sent. The detail after the token is a plain-English instruction (re-send, or rewind).
   QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+  QUOTE_UPDATE_PRICES_REQUIRED: 'QUOTE_UPDATE_PRICES_REQUIRED',
   // create_job_from_quote_section (#3866): only an admin or the booking's saved rep may schedule a job.
   QUOTE_NOT_YOUR_BOOKING: 'QUOTE_NOT_YOUR_BOOKING',
   // A quote becomes sent or revised only once a version was sent (migration 20261105160000).
@@ -240,6 +241,9 @@ export const RpcErrorCodes = {
   // a governed token before PostgreSQL attempts the UUID cast.
   BOOKING_PRODUCT_INVALID: 'BOOKING_PRODUCT_INVALID',
   BOOKING_QUANTITY_PRECISION: 'BOOKING_QUANTITY_PRECISION',
+  // draw_down_quote (20270503010000): extra quantity at today's price carries the price the rep was shown; the draw
+  // refuses when today's price is no longer that price. The detail names the product and the new price.
+  DRAW_EXTRA_PRICE_CHANGED: 'DRAW_EXTRA_PRICE_CHANGED',
   // draw_down_quote cutover barrier (migration 20260816110000). Raised only
   // while the tier-split cutover holds its advisory key; the draw is refused
   // instantly having written nothing, and retrying after the cutover succeeds.

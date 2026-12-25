@@ -47,11 +47,14 @@ export default function SelectLocationsModal({
     const seq = ++loadSeqRef.current;
     setLoading(true);
     // Every active field, page by page: this list feeds the map, the table and the
-    // local filters, and one read stops at the server's row cap.
+    // local filters, and one read stops at the server's row cap. A field already on the
+    // invoice is listed even if it was turned off since, or confirming would drop it.
+    const onInvoice = initialSelectedIdsRef.current;
+    const listed = `is_active.eq.true${onInvoice.length > 0 ? `,id.in.(${onInvoice.join(',')})` : ''}`;
     const { data, error } = await fetchAllRows((from, to) => supabase
       .from('fields')
       .select('*, customer:customers!fields_customer_id_fkey(farm_name), billing_defaults:field_billing_defaults(customer_id, split_pct, is_primary, customer:customers!field_billing_defaults_customer_id_fkey(farm_name))', { count: 'exact' })
-      .eq('is_active', true)
+      .or(listed)
       .order('field_name')
       .order('id')
       .range(from, to));
@@ -84,7 +87,7 @@ export default function SelectLocationsModal({
 
     setFields(enriched);
     setLoading(false);
-  }, [toast]);
+  }, [toast, initialSelectedIdsRef]);
 
   useEffect(() => {
     if (isOpen) {

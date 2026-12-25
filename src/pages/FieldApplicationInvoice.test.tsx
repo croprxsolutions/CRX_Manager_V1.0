@@ -1425,12 +1425,12 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     openLocations();
     fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
     fireEvent.click(await screen.findByTestId('mock-select-two-fields'));
-    expectEstimate('$170.95'); // Selecting the fields sets their default acreages to 40 + 20.
+    expectEstimate('$284.91'); // The first field keeps its typed 80; the added one starts at its own 20.
 
     openLocations();
     fireEvent.click(screen.getByRole('button', { name: /Change Locations/i }));
     fireEvent.click(await screen.findByTestId('mock-select-one-field'));
-    expectEstimate('$113.96');
+    expectEstimate('$227.93'); // Back to the first field alone, still at 80.
   });
 
   it('estimates a metric line from the rate rounded to the four places Save stores (Sol round 1)', async () => {

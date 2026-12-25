@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const CACHE_DIR = 'node_modules/.cache/typecheck';
 const STALE_TEMP_MS = 60 * 60 * 1000;
+// Long enough that switching between branches with different keys keeps both records (about 0.6 MB each).
+const STALE_RECORD_MS = 7 * 24 * 60 * 60 * 1000;
 const KEY_FILES = ['tsconfig.app.json', 'package-lock.json', 'node_modules/.package-lock.json', 'scripts/typecheck.mjs'];
 // Folders the type check can read source from.
 const SOURCE_DIRS = ['src', 'supabase/functions', 'tests', 'scripts', '.claude/hooks'];
@@ -45,13 +47,13 @@ export function cacheKey(root) {
   return hash.digest('hex').slice(0, 32);
 }
 
-// Records for other keys, and temp files left by an interrupted run.
+// Old records for other keys, and temp files left by an interrupted run.
 function removeOld(dir, keep, now = Date.now()) {
   for (const name of readdirSync(dir)) {
     if (name === keep) continue;
     try {
       const file = path.join(dir, name);
-      if (!name.endsWith('.tmp') || now - statSync(file).mtimeMs > STALE_TEMP_MS) rmSync(file);
+      if (now - statSync(file).mtimeMs > (name.endsWith('.tmp') ? STALE_TEMP_MS : STALE_RECORD_MS)) rmSync(file);
     } catch { /* another run removed it */ }
   }
 }

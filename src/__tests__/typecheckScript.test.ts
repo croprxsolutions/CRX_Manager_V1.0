@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -77,6 +77,24 @@ describe('npm run typecheck wrapper', () => {
     write('src/page.ts', 'export const a = 2;');
     typecheck({ root, env: {}, spawn: tsc.spawn });
     expect(tsc.calls[1].before).toBe('run 1');
+  });
+
+  it('keeps the record of another branch for a week, then removes it', () => {
+    const tsc = fakeTsc();
+    typecheck({ root, env: {}, spawn: tsc.spawn });
+    const first = shared();
+    write('tsconfig.app.json', '{"other":"branch"}');
+    typecheck({ root, env: {}, spawn: tsc.spawn });
+    rmSync(path.join(root, 'tsconfig.app.json'));
+    typecheck({ root, env: {}, spawn: tsc.spawn });
+    expect(tsc.calls.map((call) => call.before)).toEqual([null, null, 'run 1']);
+
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(first, old, old);
+    write('tsconfig.app.json', '{"other":"branch"}');
+    typecheck({ root, env: {}, spawn: tsc.spawn });
+    expect(tsc.calls[3].before).toBe('run 2');
+    expect(existsSync(first)).toBe(false);
   });
 
   it('returns the exit code of tsc, and a failure when tsc never ran', () => {

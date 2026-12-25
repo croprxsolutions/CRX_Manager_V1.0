@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { brandDeliveryIds, brandPostWarningText, invoiceBrandWarnings, type BrandWarningLine, type DeliveryPickLine } from './invoiceBrandWarnings';
 import { paperBrandInfo, type BrandPaperEvent } from './deliveryBrandPaper';

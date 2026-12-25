@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * wpsNoticePdf.test.ts — Regression test for the WPS Pre-Application Notice PDF.
  *

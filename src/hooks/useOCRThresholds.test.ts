@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { useOCRThresholds, OCR_CONFIDENCE_THRESHOLD } from './useOCRThresholds';

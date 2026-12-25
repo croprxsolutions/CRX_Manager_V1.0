@@ -182,7 +182,8 @@ beforeEach(() => {
 
 async function renderPage() {
   render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
-  await screen.findAllByText(/DEL-1/);
+  // The number shows in more than one place, so findByText always threw here and every test waited the full 3s.
+  await screen.findAllByText('DEL-1');
 }
 
 function completeRpcCalls() {

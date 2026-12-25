@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 import { exportToCSV, fmtCSV, fmtDateCSV, formatCSVCell, formatProductMoneyCSV } from './csvExport';
 

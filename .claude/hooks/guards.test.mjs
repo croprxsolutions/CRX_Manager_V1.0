@@ -858,31 +858,6 @@ ok(r.stdout.includes("deny"), "live-testdata-guard denies real business-table up
 r = runHook("codex-push-guard.mjs", { tool_name: "Bash", tool_input: { command: "git status" } });
 eq(r.status, 0, "codex-push-guard exits 0 on non-push command");
 eq(r.stdout.trim(), "", "codex-push-guard silent on non-push command");
-// A program name assembled inside a NESTED command is refused by both gates, not
-// only an outer one (Codex connector, PR #956).
-for (const command of [
-  "bash -c '$(printf g)h pr m$(printf er)ge 951 --squash'",
-  "bash -c 'g$(printf i)t pu$(printf sh) origin HEAD'",
-  // Balanced NESTED substitutions stay one program word (CodeRabbit, PR #956).
-  "bash -c '$(echo $(printf g))h pr m$(echo $(printf er))ge 951 --squash'",
-  "bash -c 'g$(echo $(printf i))t pu$(echo $(printf sh)) origin HEAD'",
-  // An unclosed `$(` still opens a built name (CodeRabbit, PR #956).
-  "bash -c '$(printf g h pr m$(printf er)ge 951'",
-]) {
-}
-// Inline runtime code behind a short-option cluster or `deno eval`, through the REAL
-// merge and push guards (Codex connector, PR #956; Luna on the follow-up).
-for (const command of [
-  "node -pe \"require('child_process').execSync('gh pr merge 951 --squash')\"",
-  "node -pe \"require('child_process').execSync('git push origin HEAD:main')\"",
-  "perl -0e \"system('gh pr merge 951')\"",
-  "deno eval \"new Deno.Command('gh',{args:['pr','merge','951']}).outputSync()\"",
-  "deno --quiet eval \"new Deno.Command('git',{args:['push','origin','HEAD:main']}).outputSync()\"",
-  // A global option with a detached value before `eval` (Codex connector, PR #975).
-  "deno -L debug eval \"new Deno.Command('git',{args:['push']}).outputSync()\"",
-  "deno --log-level info eval \"new Deno.Command('gh',{args:['pr','merge','951']}).outputSync()\"",
-]) {
-}
 for (const command of ['node -pe "1+1"', 'perl -0e "print 1"', 'deno --quiet eval "console.log(1)"', 'deno -L debug eval "console.log(1)"']) {
   for (const hook of ["pr-merge-guard.mjs", "codex-push-guard.mjs"]) {
     const res = runHook(hook, { tool_name: "Bash", tool_input: { command } });

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * paymentAllocation.test.ts — Unit tests for auto-allocate algorithm
  *

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { billSplitCompletion } from './billSplitCompletion';
 import { billSplitPayerShares, buildInvoicePdfDataFromRow, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';

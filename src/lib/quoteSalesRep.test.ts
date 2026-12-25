@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { customerRepDefault, isEligibleRep, NO_REP, preparedByName, quoteRepErrorMessage, repOptions, type StaffMember } from './quoteSalesRep';
 

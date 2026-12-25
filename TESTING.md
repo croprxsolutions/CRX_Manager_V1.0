@@ -477,6 +477,14 @@ npm run test:contracts    # RPC contract and idempotency inventory tests
 npm run check:docs        # Documentation consistency check CI runs
 ```
 
+`.test.ts` files run in plain Node; `.test.tsx` files get a simulated browser. A `.ts` test that touches
+`window`, `document` or `localStorage`, directly or through what it imports, starts with
+`// @vitest-environment jsdom`. "window is not defined" means that line is missing.
+
+Do not write a test that cannot fail, repeats what the type checker proves, tests a library, or checks
+that a removed feature is still gone. Tests with a recorded catch are listed in
+`docs/reference/good-tests.md`; read it before deleting one.
+
 ### E2E Tests (Playwright)
 ```bash
 npm run test:e2e          # Run all E2E tests

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * buildInvoicePdfDataFromRow.test.ts — #33 (money-lens MED #2)
  *

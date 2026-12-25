@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { CsbFeature } from './csbLookup';
 import { CsbAdoptError, csbFeatureToDrawnParts } from './csbAdopt';

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./db', () => ({ supabaseUntyped: {}, assertRpcResult: (data: unknown) => data }));

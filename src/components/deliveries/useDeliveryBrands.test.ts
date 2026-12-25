@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { BRANDS_NOT_CONFIRMED, type DeliveryBrands } from '../../lib/deliveryBrands';

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * projectedUseReportFetch.test.ts — the scope/inclusion decision for the Projected Use
  * Report (#13), closing the prior test gap and pinning the root-cause fix.

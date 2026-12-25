@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { classifyParentRatesSaveFailure, handleRatesSaveFailure, type DeferredRatesRebase, type RatesState } from './setupWorkbookRateRecovery';
 import type { RateUploadRow } from '../../lib/productSetupWorkbook';

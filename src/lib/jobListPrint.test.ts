@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Field-app parity #15: tests for the pure job-list print logic — the mapping
 // of displayed jobs + visible columns -> print columns/rows + the acre totals
 // row. These prove paper == screen WITHOUT rendering a PDF.

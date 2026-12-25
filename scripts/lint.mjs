@@ -20,6 +20,9 @@ export const KEY_FILES = ['eslint.config.js', 'eslint-local-rules.cjs', 'package
   'node_modules/.package-lock.json', 'scripts/lint.mjs'];
 export const KEY_DIRS = ['eslint-local-rules'];
 const STALE_TEMP_MS = 60 * 60 * 1000;
+// Lint threads for a run that has every file to read (CI, or no cache yet). With a cache, starting the
+// threads costs more than linting the few changed files, and ESLint prints a warning about it.
+const FULL_RUN = ['--concurrency=4'];
 
 export function cacheKey(root, nodeVersion = process.version) {
   const files = [...KEY_FILES];
@@ -53,10 +56,11 @@ function removeOld(dir, keep, now = Date.now()) {
 export function lint({ root, args = [], env = process.env, spawn = spawnSync }) {
   const eslint = [path.join(root, 'node_modules/eslint/bin/eslint.js'), '.', '--max-warnings=0'];
   const run = (extra) => spawn(process.execPath, [...eslint, ...extra, ...args], { cwd: root, stdio: 'inherit' }).status ?? 1;
-  if (env.CI) return run([]);
+  if (env.CI) return run(FULL_RUN);
 
   let shared;
   let own;
+  let threads = [];
   try {
     const dir = path.join(root, CACHE_DIR);
     const name = `${cacheKey(root)}.json`;
@@ -70,17 +74,18 @@ export function lint({ root, args = [], env = process.env, spawn = spawnSync }) 
     } catch (error) {
       // No cache yet is the normal first run.
       if (error.code !== 'ENOENT') throw error;
+      threads = FULL_RUN;
     }
   } catch {
-    return run([]);
+    return run(FULL_RUN);
   }
-  const status = run(['--cache', '--cache-strategy', 'content', '--cache-location', own]);
+  const status = run([...threads, '--cache', '--cache-strategy', 'content', '--cache-location', own]);
   // 0 is clean and 1 is lint problems. Anything else is ESLint failing to run, which a damaged cache can
   // cause, so drop the cache and lint from zero.
   if (status > 1) {
     rmSync(own, { force: true });
     rmSync(shared, { force: true });
-    return run([]);
+    return run(FULL_RUN);
   }
   try {
     renameSync(own, shared);

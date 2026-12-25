@@ -102,13 +102,18 @@ export function dropSnapshot(file) {
   try { remove(file); } catch { /* left for the next run to try */ }
 }
 
-/** Keeps the `keep` most recently used archives and clears partial files abandoned by killed runs. */
+/** Keeps one archive for each of the `keep` most recently used keys and clears partials left by killed runs. */
 export function pruneSnapshots(dir, { keep = KEEP, now = Date.now() } = {}) {
   let names;
   try { names = readdirSync(dir); } catch { return; }
   const age = (name) => statSync(path.join(dir, name), { throwIfNoEntry: false })?.mtimeMs;
   const archives = names.filter((n) => ARCHIVE.test(n)).map((n) => [n, age(n) ?? 0]).sort((a, b) => b[1] - a[1]);
-  for (const [name] of archives.slice(keep)) remove(path.join(dir, name));
+  const kept = new Set();   // two builders of one key can each leave an archive: the newer one stays
+  for (const [name] of archives) {
+    const key = ARCHIVE.exec(name)[1];
+    if (!kept.has(key) && kept.size < keep) kept.add(key);
+    else remove(path.join(dir, name));
+  }
   for (const name of names.filter((n) => PARTIAL.test(n))) {
     const mtime = age(name);
     if (mtime !== undefined && now - mtime > STALE_PARTIAL_MS) remove(path.join(dir, name));

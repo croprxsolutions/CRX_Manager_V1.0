@@ -226,7 +226,7 @@ function saveSnapshot(key) {
     inside('cp -p /etc/postgresql/pg_hba.conf /tmp/crx-pg_hba && echo "local replication supabase_admin trust" >> /etc/postgresql/pg_hba.conf');
     try {
       psql('SELECT pg_reload_conf();', { user: 'supabase_admin' });
-      // The copied data folder keeps the real one's owner and mode.
+      // The copied data folder keeps the real one's owner (the image's entrypoint sets the mode at start).
       inside('d=/tmp/crx-snap/var/lib/postgresql/data && mkdir -p $d /tmp/crx-snap/etc && chown $(stat -c %U:%G /var/lib/postgresql/data) $d && chmod $(stat -c %a /var/lib/postgresql/data) $d');
       docker(['exec', '-u', 'postgres', NAME, 'pg_basebackup', '-U', 'supabase_admin', '-D', '/tmp/crx-snap/var/lib/postgresql/data', '-X', 'fetch', '-c', 'fast']);
       inside('cp -a /etc/postgresql-custom /tmp/crx-snap/etc/');

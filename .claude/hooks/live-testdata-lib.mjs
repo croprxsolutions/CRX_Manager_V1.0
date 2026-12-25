@@ -44,14 +44,19 @@ function liveTables() {
   try {
     const { columns } = JSON.parse(readFileSync(new URL("../schema-registry.json", import.meta.url), "utf8"));
     const names = Object.keys(columns).map((name) => name.toLowerCase());
-    if (names.length) registryTables = new Set([...BUSINESS_TABLES, ...names]);
+    // A registry without the core tables is damaged, so it counts as unreadable.
+    if (["customers", "orders", "invoices"].every((name) => names.includes(name))) {
+      registryTables = new Set([...BUSINESS_TABLES, ...names]);
+    }
   } catch { /* unreadable registry: null */ }
   return registryTables;
 }
 // `target` is a possibly qualified, possibly quoted name. Returns the live table it
-// names, or null for a pg_temp table or a name the registry does not know. A quoted
-// schema keeps its case, as in PostgreSQL. With no registry the word after a locking
-// read's FOR UPDATE counts as a table too: a refused read, never a missed write.
+// names, or null for a pg_temp table or a bare name the registry does not know (a
+// scratch table, most often). A name with any other schema written out is never a
+// scratch table, so it counts even when the registry is older than the table. A
+// quoted schema keeps its case, as in PostgreSQL. With no registry the word after a
+// locking read's FOR UPDATE counts too: a refused read, never a missed write.
 export function liveTableName(target, tables = liveTables()) {
   const parts = target.match(/"[^"]*"|[^\s."]+/g);
   const table = parts.pop().replace(/"/g, "").toLowerCase();
@@ -59,7 +64,7 @@ export function liveTableName(target, tables = liveTables()) {
   const schema = rawSchema?.startsWith('"') ? rawSchema.slice(1, -1) : rawSchema?.toLowerCase();
   if (/^pg_temp(?:_\d+)?$/.test(schema ?? "")) return null;
   if (schema !== undefined && schema !== "public") return `${schema}.${table}`;
-  return !tables || tables.has(table) ? table : null;
+  return !tables || schema === "public" || tables.has(table) ? table : null;
 }
 
 // A table name in any valid SQL form: bare, qualified (`public.t`, `db.public.t`),
@@ -78,13 +83,16 @@ const TO_NAME = `(?:\\s+only(?=[\\s("]))?(?:\\s*\\(\\s*|\\s+|(?="))`;
 // cancel/void; the same standard covers deletes from non-financial tables
 // (CodeRabbit, PR #352), and the AP/prepay/inventory tables joined the list in
 // Codex P1 2026-07-13.
-// liveTableName() decides which matches count. The match ends with the name, closing
-// quote included, or the INSERT head check below sees a stray `"` (Luna round 3).
-const WRITE_RE = new RegExp(`\\b(${DML_VERB})${TO_NAME}(${QUAL}${NAME})`, "gi");
-const CANCEL_VOID_SET_RE = /\bset\b[\s\S]*?status\s*=\s*'(?:cancelled|voided)'/i;
+// liveTableName() decides which matches count. The name is only looked at, never
+// consumed, so words that turn out to name no table cannot swallow the next write.
+// It includes the closing quote, or the INSERT head check below sees a stray `"`
+// (Luna round 3).
+const WRITE_RE = new RegExp(`\\b(${DML_VERB})${TO_NAME}(?=(${QUAL}${NAME}))`, "gi");
+const CANCEL_VOID_SET_RE = /\bset\b[\s\S]*?status"?\s*=\s*e?'(?:cancelled|voided)'/i;
 
 // Any hand-written touch of the append-only audit log — [E2E] does NOT exempt this.
-const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})${TO_NAME}${QUAL}"?financial_audit_log\\b`, "i");
+// A scratch copy in pg_temp is not the log.
+const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})${TO_NAME}(?!pg_temp(?:_\\d+)?\\s*\\.)${QUAL}"?financial_audit_log\\b`, "i");
 
 // Statement-anchored DDL (start of batch or after a `;`). `create temp`/`temporary`
 // tables are legitimate scratch space for analysis and stay allowed.
@@ -1694,8 +1702,13 @@ function findWrites(code, { literalsAreData = false } = {}) {
     // Text in a string nothing can run (a catalog search such as
     // `prosrc ILIKE '%insert into customers%'`) writes nothing.
     if (inLiteral[start] && literalsAreData) continue;
+    // The tables only the registry names are not looked for inside strings or quoted
+    // names: every way to run a string (EXECUTE, a quoted DO or function body, a
+    // query-running function) is refused by its own rule, so such text is a note or a label.
+    // BUSINESS_TABLES names still count there, `jobs.some_column` included.
+    if (masked[start] === " " && !m[2].match(/[^\s."]+/g).some((part) => BUSINESS_TABLES.includes(part.toLowerCase()))) continue;
     if (inLiteral[start] || verb === "merge") {
-      writes.push({ verb, table, text: m[0], fake: false, dynamic: !!inLiteral[start] });
+      writes.push({ verb, table, text: m[0] + m[2], fake: false, dynamic: !!inLiteral[start] });
       continue;
     }
     const end = writeEnd(masked, start);
@@ -1707,7 +1720,7 @@ function findWrites(code, { literalsAreData = false } = {}) {
     // qualified `c.name`. So a DO-body UPDATE/DELETE is never provably fake (its
     // VALUES literals still are, so marked inserts in smoke blocks pass).
     const fake = !(inDollar[start] && verb !== "insert") &&
-      targetsFakeRows(verb, text, masked.slice(start, end), inLiteral.subarray(start, end), m[0].length);
+      targetsFakeRows(verb, text, masked.slice(start, end), inLiteral.subarray(start, end), m[0].length + m[2].length);
     writes.push({ verb, table, text, fake, dynamic: false });
   }
   return { block: false, writes };

@@ -101,6 +101,9 @@ assert.throws(() => resolveSharedHook(root, "../outside.mjs"), /must be a file u
     { hookSpecificOutput: { permissionDecision: "defer" } },
     { hookSpecificOutput: { permissionDecision: "ask", updatedInput: { command: "x" } } },
     { decision: "ask", reason: "Needs approval." },
+    { decision: "defer" },
+    { hookSpecificOutput: { permissionDecision: null } },
+    { hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: { toString: 1 } } },
   ]) {
     const out = JSON.parse(normalizeHookOutput(JSON.stringify(payload)));
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny", `refused: ${JSON.stringify(payload)}`);

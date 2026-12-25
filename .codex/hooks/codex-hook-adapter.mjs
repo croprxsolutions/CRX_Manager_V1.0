@@ -11,7 +11,8 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
   try {
     const parsed = JSON.parse(trimmed);
     const hookOutput = parsed?.hookSpecificOutput;
-    if (hookOutput?.permissionDecision === "allow" && hookOutput.updatedInput === undefined) {
+    if (hookOutput?.permissionDecision === "allow" && hookOutput.updatedInput === undefined &&
+        [undefined, "approve"].includes(parsed.decision)) {
       // Swallowing the allow payload must not swallow its loud fail-open
       // warning (Codex P2 2026-07-13 round 5): the schema-registry hooks
       // attach a systemMessage when they had to skip their check — forward
@@ -19,6 +20,26 @@ export function normalizeHookOutput(output, warn = (msg) => process.stderr.write
       const sysMsg = parsed?.systemMessage ?? hookOutput?.systemMessage;
       if (typeof sysMsg === "string" && sysMsg) warn(`${sysMsg}\n`);
       return "";
+    }
+    // Codex supports only "allow" and "deny" before a tool runs: any other verdict
+    // fails the hook run and the tool call continues (learn.chatgpt.com/docs/hooks,
+    // read 2026-12-25). So "ask", or a verdict this adapter does not know, is a
+    // refusal here, and it names who can take the step.
+    // ("block" and "approve" are the older top-level spellings.)
+    const unknown = (value, known) => value !== undefined && !known.includes(value);
+    if (unknown(hookOutput?.permissionDecision, ["allow", "deny"]) || unknown(parsed?.decision, ["block", "approve"])) {
+      const why = [hookOutput?.permissionDecisionReason, parsed.reason].find((text) => typeof text === "string" && text.trim())?.trim()
+        ?? "This step needs a person's approval.";
+      const systemMessage = parsed.systemMessage ?? hookOutput?.systemMessage;
+      return JSON.stringify({
+        ...(typeof systemMessage === "string" && systemMessage ? { systemMessage } : {}),
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: `${why} Codex cannot ask for that approval, so it is refused here. ` +
+            "Mason does this step himself, or gives his explicit yes in a Claude session, which can then run it.",
+        },
+      });
     }
     // A warning with no decision at all (review-proof-guard's loud fail-open
     // on unreadable input) goes to the same warn channel, and nothing is

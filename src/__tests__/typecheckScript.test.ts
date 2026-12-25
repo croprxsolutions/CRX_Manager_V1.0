@@ -56,6 +56,7 @@ describe('npm run typecheck wrapper', () => {
       ['src/augment.ts', "export {};\ndeclare module './types' { interface Row { extra: string } }"],
       ['src/globals.ts', 'export {};\ndeclare global { interface Window { extra: string } }'],
       ['src/shim.d.ts', "declare module 'some-package';"],
+      ['src/commented.ts', "export {};\ndeclare /* why */ module './types' { interface Row { more: string } }"],
       ['src/script.ts', 'const everywhere = 1;'],
       ['tsconfig.app.json', '{}'],
       ['package-lock.json', '{}'],

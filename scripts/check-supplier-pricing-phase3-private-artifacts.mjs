@@ -708,6 +708,11 @@ export function readWorktreeCandidate(root, repoPath, { beforeRead, afterRead, m
     return { bytes: buffer.subarray(0, read), size: Number(entry.size), complete: read === Number(entry.size) };
   } finally { closeSync(fd); }
 }
+/** Same characters as OWNER_HEADER_RECORD_DELIMITER_RE, without a regex call per character. */
+function isRecordDelimiter(character) {
+  const code = character.charCodeAt(0);
+  return (code >= 0x0a && code <= 0x0d) || (code >= 0x1c && code <= 0x1f) || code === 0x85 || code === 0x2028 || code === 0x2029;
+}
 const RECORD_DELIMITER_SEARCH_RE = new RegExp(OWNER_HEADER_RECORD_DELIMITER_RE.source, 'g');
 /** Index of the next header record delimiter at or after `from`, or -1. */
 function nextRecordDelimiter(text, from) {
@@ -740,7 +745,7 @@ function createOwnerHeaderStreamDetector() {
           continue;
         }
         const character = text[index];
-        if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character)) { finishLine(); continue; }
+        if (isRecordDelimiter(character)) { finishLine(); continue; }
         // Header names contain no whitespace or quote characters. Compacting
         // only those legal CSV wrappers keeps arbitrary padding bounded while
         // retaining every meaningful byte in the exact ordered comparison.
@@ -780,7 +785,7 @@ function createProductHeaderStreamDetector() {
           continue;
         }
         const character = text[index];
-        if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character) && character !== '\t') { finishLine(); continue; }
+        if (isRecordDelimiter(character)) { finishLine(); continue; }
         if (character === '"' || isPaddingWhitespace(character)) continue;
         const expected = canonicalHeader[line.length];
         if (character === expected || (expected === ',' && character === '\t')) line += character;
@@ -1060,6 +1065,11 @@ function base64AlphabetValue(byte) {
   if (byte === 0x5f) return '/';
   return null;
 }
+const BASE64_SEXTETS = new Int8Array(256).fill(-1);
+for (let byte = 0; byte < 256; byte += 1) {
+  const symbol = base64AlphabetValue(byte);
+  if (symbol !== null) BASE64_SEXTETS[byte] = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.indexOf(symbol);
+}
 function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharacterSkip = 0 } = {}) {
   if (!Number.isInteger(initialCharacterSkip) || initialCharacterSkip < 0 || initialCharacterSkip > 3) throw new Error('private Phase 3C Base64 alignment is invalid');
   let characterSkip = initialCharacterSkip;
@@ -1151,7 +1161,30 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     flush();
   };
   return {
-    feed(bytes) { for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) receive(byte); },
+    feed(bytes) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      let index = 0;
+      while (index < source.length) {
+        // Inside a long token with nothing half-read, take four symbols at a
+        // time. `receive` would do exactly this, one symbol per call.
+        if (length >= 32 && active && !terminal && !whitespaceOverbound && characterSkip === 0 && quartet === '' && pendingQuartets === '') {
+          const start = index;
+          while (index + 4 <= source.length) {
+            const first = BASE64_SEXTETS[source[index]]; const second = BASE64_SEXTETS[source[index + 1]];
+            const third = BASE64_SEXTETS[source[index + 2]]; const fourth = BASE64_SEXTETS[source[index + 3]];
+            if ((first | second | third | fourth) < 0) break;
+            addDecodedByte((first << 2) | (second >> 4));
+            addDecodedByte(((second & 0x0f) << 4) | (third >> 2));
+            addDecodedByte(((third & 0x03) << 6) | fourth);
+            index += 4;
+          }
+          if (index > start) { length += index - start; whitespace = 0; }
+          if (index >= source.length) return;
+        }
+        receive(source[index]);
+        index += 1;
+      }
+    },
     finish() { flush(); return found; },
   };
 }

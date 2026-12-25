@@ -76,7 +76,7 @@ function seedFixtures() {
     UPDATE public.profiles SET is_active = false WHERE id IN ('${OFF_REP}', '${OFF_ADMIN}');
     INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${CUST}', '[BTO] Farm', true);
     INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${FIELD}', '${CUST}', '[BTO] Field', 10, true), ('${FIELD2}', '${CUST}', '[BTO] Field 2', 10, true);
-    INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, rate_unit, is_active) VALUES ('${PRODUCT}', '[BTO] Product', 'liquid', 'gal', 'gal', 'gal', true);
+    INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, rate_unit, is_active, no_cost_eligible) VALUES ('${PRODUCT}', '[BTO] Product', 'liquid', 'gal', 'gal', 'gal', true, false);
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${VEHICLE}', '[BTO] Rig', 'ground', 'active');
     INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, quantity_on_order) VALUES ('${PRODUCT}', 'Main Warehouse', 100, 0, 0);
     INSERT INTO public.quotes (id, quote_number, customer_id, status, created_by) VALUES ('${QUOTE}', 'BTO-Q', '${CUST}', 'accepted', '${ADMIN}');

@@ -347,6 +347,9 @@ for (const [sql, kind] of [
   ["DO $$ BEGIN REVOKE SELECT ON public.orders FROM anon; END $$;", "raw-ddl"],
   ["DO /* a */ LANGUAGE plpgsql $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
   ["DO LANGUAGE 'plpgsql' $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
+  ["DO LANGUAGE U&'plpgsql' $$ BEGIN DROP TABLE public.orders; END $$;", "raw-ddl"],
+  ["DO $$ <<tidy>> DROP TABLE public.orders; $$;", "raw-ddl"],
+  ["DELETE FROM postgres.public.financial_audit_log WHERE note = '[E2E]'", "audit-log-write"],
   ["DO 'BEGIN PERFORM 1; END'", "do-string-body"],
   ["SELECT 1 AS \"$$\"; DROP TABLE public.orders; SELECT 2 AS \"$$\"", "raw-ddl"],
   ["UPDATE profiles SET role = 'admin' WHERE id = 1", "real-update"],
@@ -371,6 +374,7 @@ for (const sql of [
   "UPDATE cycle_counts SET \"status\" = 'cancelled' WHERE id = 1",
   "UPDATE orders SET \"status\" = E'voided' WHERE id = 1",
 ]) eq(classifySql(sql, { realDataOk: true }).kind, "financial-cancel", `REAL-DATA-OK never covers a void: ${sql}`);
+ok(classifySql("UPDATE cycle_counts SET status = $$cancelled$$ WHERE id = 1", { realDataOk: true }).block, "a dollar-quoted status is refused too");
 // Words in a label or a note name no write, and never hide the real one after them.
 eq(classifySql("SELECT 1 AS \"status update\"; DELETE FROM \"invoices\" WHERE id = 1").kind, "financial-delete", "a write after a quoted label is still read");
 eq(classifySql("DO $$ BEGIN RAISE NOTICE 'functions that UPDATE jobs.commission_split'; END $$").kind, "dynamic-sql-write", "a core table named in a DO block's string is still refused");
@@ -385,6 +389,8 @@ for (const sql of [
   "CREATE TEMP TABLE scratch (id int); INSERT INTO pg_temp.scratch VALUES (1);",
   "UPDATE pg_temp_3.scratch SET id = 2",
   "CREATE TEMP TABLE financial_audit_log (id int); INSERT INTO pg_temp.financial_audit_log VALUES (1);",
+  "CREATE TEMP TABLE financial_audit_log (id int); INSERT INTO \"pg_temp\".\"financial_audit_log\" VALUES (1);",
+  "SELECT 'update scratch.financial_audit_log'",
   "CREATE TEMP TABLE scratch (note text); INSERT INTO scratch VALUES ('update vendors');",
   "SELECT count(*) AS \"update vendors\" FROM vendors",
   "DO $$ BEGIN CREATE TEMP TABLE scratch AS SELECT 1 AS id; INSERT INTO scratch VALUES (2); END $$;",

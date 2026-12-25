@@ -44,8 +44,8 @@ function liveTables() {
   try {
     const { columns } = JSON.parse(readFileSync(new URL("../schema-registry.json", import.meta.url), "utf8"));
     const names = Object.keys(columns).map((name) => name.toLowerCase());
-    // A registry without the core tables is damaged, so it counts as unreadable.
-    if (["customers", "orders", "invoices"].every((name) => names.includes(name))) {
+    // A registry missing any core table is damaged, so it counts as unreadable.
+    if (BUSINESS_TABLES.every((name) => names.includes(name))) {
       registryTables = new Set([...BUSINESS_TABLES, ...names]);
     }
   } catch { /* unreadable registry: null */ }
@@ -91,8 +91,8 @@ const WRITE_RE = new RegExp(`\\b(${DML_VERB})${TO_NAME}(?=(${QUAL}${NAME}))`, "g
 const CANCEL_VOID_SET_RE = /\bset\b[\s\S]*?status"?\s*=\s*e?'(?:cancelled|voided)'/i;
 
 // Any hand-written touch of the append-only audit log — [E2E] does NOT exempt this.
-// A scratch copy in pg_temp is not the log.
-const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})${TO_NAME}(?!pg_temp(?:_\\d+)?\\s*\\.)${QUAL}"?financial_audit_log\\b`, "i");
+// Read in strings too; findWrites catches every other spelling of the name in code.
+const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})${TO_NAME}(?:"?public"?\\s*\\.\\s*)?"?financial_audit_log\\b`, "i");
 
 // Statement-anchored DDL (start of batch or after a `;`). `create temp`/`temporary`
 // tables are legitimate scratch space for analysis and stay allowed.
@@ -101,11 +101,11 @@ const GRANT_REVOKE_RE = /(?:^|;)\s*(?:grant|revoke)\b/im;
 // The same statements inside a DO body, right after BEGIN/THEN/ELSE/LOOP or a label.
 // Tested on text whose string literals are blanked, so a message or a catalog
 // search that mentions one is not a schema change.
-const NESTED_DDL_RE = /(?:\b(?:begin|then|else|loop)|>>)\s*(?:(?:create(?!\s+(?:temp|temporary)\b)|alter|drop)\s+\S|(?:grant|revoke)\b)/i;
+const NESTED_DDL_RE = /(?:\b(?:begin|then|else|loop)|<<[^<>]*>>)\s*(?:(?:create(?!\s+(?:temp|temporary)\b)|alter|drop)\s+\S|(?:grant|revoke)\b)/i;
 // Also inside a DO body, where a statement can follow BEGIN/THEN/ELSE/LOOP
 // (Luna, 2026-10-25: `DO $$ BEGIN TRUNCATE customers; … $$` slipped through).
 // A literal EXECUTE 'TRUNCATE …' (or EXECUTE format('TRUNCATE …')) counts too.
-const TRUNCATE_RE = /(?:^|;|>>|\b(?:begin|then|else|loop))\s*truncate\b|\bexecute\s+(?:format\s*\(\s*)?[eE]?'\s*truncate\b/im;
+const TRUNCATE_RE = /(?:^|;|<<[^<>]*>>|\b(?:begin|then|else|loop))\s*truncate\b|\bexecute\s+(?:format\s*\(\s*)?[eE]?'\s*truncate\b/im;
 
 // Money-ish column assignment (column name on the LEFT of `=`) on a financial table.
 const MONEY_COL_RE = /\b[a-z_]*(?:cents|amount|total|balance|price|rate|paid)[a-z_]*\s*=/i;
@@ -113,10 +113,11 @@ const MONEY_COL_RE = /\b[a-z_]*(?:cents|amount|total|balance|price|rate|paid)[a-
 // A DO body is hand-written SQL that EXECUTES immediately (a DO block can even
 // COMMIT mid-transaction), so unlike a stored function body it must stay visible
 // to the classifier. Matches "DO $tag$" and "DO LANGUAGE plpgsql $tag$",
-// the language name quoted or not.
-const DO_HEAD = `\\bdo\\s*(?:language\\s*(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\\s*)?`;
-const DO_PREFIX_RE = new RegExp(`${DO_HEAD}$`, "i");
-const DO_DOLLAR_BODY_RE = new RegExp(`${DO_HEAD}\\$`, "i");
+// the language name quoted or not, and any other dollar quote in a statement that
+// starts with DO.
+const DO_HEAD = `\\bdo\\s*(?:language\\s*(?:(?:e|u&)?'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\\s*)?`;
+const DO_PREFIX_RE = new RegExp(`${DO_HEAD}$|(?:^|;)\\s*do\\b[^;]*$`, "i");
+const DO_DOLLAR_BODY_RE = new RegExp(`${DO_HEAD}\\$|(?:^|;)\\s*do\\b[^;$]*\\$`, "i");
 const DO_STRING_BODY_RE = new RegExp(`${DO_HEAD}(?:e|u&)?'`, "i");
 // When true, the walkers also treat a backslash inside a PLAIN '…' literal as
 // an escape, as PostgreSQL does with standard_conforming_strings off. A batch
@@ -1261,13 +1262,12 @@ function classifySqlInner(query, realDataOk, quotedNames = false) {
   // 1. financial_audit_log is append-only, written only by triggers/RPCs — a Hard
   //    Red Line. No [E2E] exemption and no REAL-DATA-OK override; a verified
   //    rollback-only smoke batch is the one exception (nothing it writes persists).
-  if (!verifiedRollback && (AUDIT_LOG_WRITE_RE.test(t) || AUDIT_LOG_WRITE_RE.test(code))) {
-    return {
-      block: true,
-      kind: "audit-log-write",
-      reason: "This writes to financial_audit_log by hand. The audit log is append-only and written ONLY by the database's own triggers/RPCs (Hard Red Line). If a correction is genuinely needed, it is Mason's call — surface the row IDs instead.",
-    };
-  }
+  const auditLogWrite = {
+    block: true,
+    kind: "audit-log-write",
+    reason: "This writes to financial_audit_log by hand. The audit log is append-only and written ONLY by the database's own triggers/RPCs (Hard Red Line). If a correction is genuinely needed, it is Mason's call — surface the row IDs instead.",
+  };
+  if (!verifiedRollback && (AUDIT_LOG_WRITE_RE.test(t) || AUDIT_LOG_WRITE_RE.test(code))) return auditLogWrite;
 
   // 2. TRUNCATE has no legitimate execute_sql use against the live DB.
   if (TRUNCATE_RE.test(t)) {
@@ -1368,7 +1368,8 @@ function classifySqlInner(query, realDataOk, quotedNames = false) {
 
   const scan = findWrites(code, { literalsAreData });
   if (scan.block) return scan;
-  const real = scan.writes.filter((w) => !w.fake);
+  if (scan.writes.some((w) => w.table === "financial_audit_log")) return auditLogWrite;
+  const real =scan.writes.filter((w) => !w.fake);
   const isFin = (w) => FINANCIAL_TABLES.includes(w.table);
   // A table neither list names may hold money, so its cancels meet the same rule.
   const mayBeFin = (w) => isFin(w) || !BUSINESS_TABLES.includes(w.table);

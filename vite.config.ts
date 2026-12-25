@@ -7,7 +7,10 @@ import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
 
 // .ts tests that need a simulated browser but take no per-file comment.
-const domTsTests = ['src/components/field-app/mixerLoadDraft.test.ts'];
+const domTsTests = [
+  'src/components/field-app/mixerLoadDraft.test.ts',
+  'src/lib/chemicalSummaryReportData.test.ts',
+];
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =

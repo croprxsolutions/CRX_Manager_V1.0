@@ -1585,7 +1585,7 @@ export default function JobDetail() {
     // WPS-notice label fetch so a retired product still prints its compliance data.
     const finished = status === 'completed' || status === 'invoiced';
     const { sprayed, filedApplication } = !isNew && id
-      ? await readFiledSpray(id, { office: !isCrew, finished, includeBatch, strict })
+      ? await readFiledSpray(id, { office: !isCrew, finished, includeBatch, withApplication: strict })
       : { sprayed: null, filedApplication: undefined };
     const pids = sprayed?.batch ? [] : [...new Set(chemRows.map((c) => c.product_id).filter(Boolean))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();

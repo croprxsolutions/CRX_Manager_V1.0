@@ -83,14 +83,14 @@ export async function readSprayedFigures(jobId: string, options: SprayedReadOpti
   return sprayedFigures(jobId, await readFiledRecords(jobId), options);
 }
 
-/** The same figures plus, for the Chemical Application Report (`strict`), when and by whom an ordinary job was sprayed. */
+/** The same figures plus, for the Chemical Application Report (`withApplication`), when and by whom an ordinary job was sprayed. */
 export async function readFiledSpray(
-  jobId: string, { strict, ...options }: SprayedReadOptions & { strict: boolean },
+  jobId: string, { withApplication, ...options }: SprayedReadOptions & { withApplication: boolean },
 ): Promise<{ sprayed: SprayedFigures | null; filedApplication?: FiledApplication }> {
   const rows = await readFiledRecords(jobId);
   const sprayed = await sprayedFigures(jobId, rows, options);
   const record = jobLevelRecord(rows);
-  if (!strict || sprayed?.batch || !record) return { sprayed };
+  if (!withApplication || sprayed?.batch || !record) return { sprayed };
   return { sprayed, filedApplication: { date: record.application_date, time: record.application_time?.slice(0, 5) ?? null,
     applicatorName: await filedApplicatorName(record) } };
 }

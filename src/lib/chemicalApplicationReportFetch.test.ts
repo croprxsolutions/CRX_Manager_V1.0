@@ -360,6 +360,13 @@ describe('Chemical Application Report header: the filed date and applicator, not
     expect((await fetchApplicatorSheetData('job-1'))!.applicator_name).toBe('Pat Planned');
   });
 
+  it('keeps a job in the summaries, which print no applicator, when that name cannot be looked up', async () => {
+    wire([{ ...OLDER, applicator_name: null }], PLANNED, new Error('offline'));
+    for (const options of [{ keptEpa: 'filed-only' as const }, { keptEpa: false, includeBatch: false }]) {
+      expect((await fetchChemicalApplicationReportData('job-1', options))!.total_acres).toBe(40);
+    }
+  });
+
   it('with several records, uses the one the sprayed acres come from', async () => {
     const later = { ...FILED, id: 'ar-2', created_at: '2026-07-02T15:00:00Z', application_date: '2026-07-02', applicator_name: 'Later Person' };
     expect(await headerOf([later, FILED])).toEqual(['2026-06-27', null, 'Sam Sprayer']);

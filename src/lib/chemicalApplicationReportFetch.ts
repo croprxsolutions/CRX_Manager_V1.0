@@ -157,7 +157,9 @@ export async function fetchChemicalApplicationReportData(
   // mirroring the JobDetail path which bails on the same failure (Codex P2).
   const finished = r.status === 'completed' || r.status === 'invoiced';
   const useFiledEpaOnly = keptEpa === 'filed-only' && finished;
-  const { sprayed, filedApplication } = await readFiledSpray(jobId, { office, finished, includeBatch, strict });
+  // The field sheet and the summaries (which set keptEpa) print no application header, so its name lookup cannot fail them.
+  const withApplication = strict && keptEpa === true;
+  const { sprayed, filedApplication } = await readFiledSpray(jobId, { office, finished, includeBatch, withApplication });
   const pids = sprayed?.batch ? [] : [...new Set((r.job_chemicals ?? []).map((c) => c.product_id).filter((x): x is string => !!x))];
   const labelById = new Map<string, ProductLabel>();
   if (pids.length > 0) {

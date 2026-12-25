@@ -7,12 +7,22 @@
 -- before applying 20270503130000 again.
 
 DO $reverse_preflight$
+DECLARE
+  v_users text;
 BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public.complete_job(uuid,jsonb,uuid,text)'))
-       IS DISTINCT FROM 'ec3fe81e39d456ab62b40de570efadf1' THEN
+       IS DISTINCT FROM 'fbcdbc69928ac00bc58d830073ac2f8c' THEN
     RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_REVERSE_PREFLIGHT: complete_job is not the body this file reverses';
+  END IF;
+  -- PostgreSQL does not track calls inside a function body, so the drop below would leave a later caller broken.
+  SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) INTO v_users
+    FROM pg_proc p
+   WHERE p.prosrc LIKE '%\_sprayed\_day\_start\_20270503%'
+     AND p.oid <> to_regprocedure('public.complete_job(uuid,jsonb,uuid,text)');
+  IF v_users IS NOT NULL THEN
+    RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_REVERSE_PREFLIGHT: still used by %', v_users;
   END IF;
 END
 $reverse_preflight$;

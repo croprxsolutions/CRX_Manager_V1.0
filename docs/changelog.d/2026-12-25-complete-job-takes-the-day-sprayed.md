@@ -3,7 +3,9 @@
 - On the job page's Complete Job form, choosing today as the date sprayed used to save midday, so a job completed at 9 am had a start time later than its completion. Now the server saves the real time (Mason, 2026-12-25). An earlier day is still saved as midday of that day, and the day the job was started keeps its real start.
 - A job started on an earlier day and sprayed today is filed under today.
 - The day in the confirm box is the day that is filed, also when the page stayed open past midnight. Sending the same request again after midnight returns the first answer.
-- When a computer's clock is ahead and offers a day still to come, nothing is completed and the message says what today is and to check the computer's date.
+- When a computer's clock is ahead and offers a day still to come, nothing is completed and the message says what today is and to check the computer's date. A date before 2020 is refused by the server too, as the form already did.
+- Clear entries after a half-typed date fills the suggested date in again. Before, Complete stayed blocked.
+- Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. Changing the date to an earlier day empties only the boxes the lookup filled. A reply that lands after the form was closed is ignored (#3966).
 
 The phone form, saved offline work and pages opened before the update do what they did. Logged passes keep their own days and times.
 

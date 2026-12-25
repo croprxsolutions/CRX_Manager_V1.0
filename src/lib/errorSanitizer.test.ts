@@ -120,6 +120,8 @@ describe('sanitizeError', () => {
   it('shows the server sentence about the date sprayed without its code', () => {
     expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed must be one calendar day, without a time. Nothing was completed.'))
       .toBe('The date sprayed must be one calendar day, without a time. Nothing was completed.');
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.'))
+      .toBe('The date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.');
   });
 
   it('keeps the product and order details from active-status refusals', () => {

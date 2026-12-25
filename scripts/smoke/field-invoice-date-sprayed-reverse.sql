@@ -11,6 +11,11 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'ab_field_invoice_date_sprayed') THEN
     RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_REVERSE_PREFLIGHT: the trigger or its function is not there';
   END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+       WHERE p.oid = to_regprocedure('public._field_invoice_date_sprayed_20270502()'))
+       IS DISTINCT FROM 'c265be1b9963abaecea64bae15667c5a' THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_REVERSE_PREFLIGHT: the function is not the body this file removes';
+  END IF;
   DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;
   DROP FUNCTION public._field_invoice_date_sprayed_20270502();
   RAISE NOTICE 'REVERSE_OK';

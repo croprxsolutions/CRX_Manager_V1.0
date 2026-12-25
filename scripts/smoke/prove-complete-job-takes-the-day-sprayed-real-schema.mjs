@@ -153,6 +153,7 @@ try {
     'older open page, an earlier day at midday': [USERS.admin, `${asUser(call(openPage, { actual_start_time: `${day(-6)}T17:00:00.000Z` }, 'cds-page'))} r3 := r;`],
     'older open page, the start day (no time sent)': [USERS.admin, `${asUser(call(openPage, {}, 'cds-page'))} r3 := r;`],
     'older open page, a job with two recorded passes': [USERS.admin, `${asUser(call(passed, { actual_start_time: `${day(-2)}T17:00:00.000Z` }, 'cds-page'))} r3 := r;`],
+    'an empty day, as if none was sent': [USERS.admin, `${asUser(call(openPage, { sprayed_on: null }, 'cds-page'))} r3 := r;`],
     'no start stored and none sent': [USERS.admin, `${asUser(call(bare, {}, 'cds-page'))} r3 := r;`],
   };
   const runCallers = () => Object.fromEntries(Object.entries(callers).map(([name, [uid, body]]) => [name, written(uid, body)]));
@@ -169,14 +170,19 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(auto.out, /COMPLETE_JOB_DAY_SPRAYED_NOT_IN_TRANSACTION/);
   // The same file, expecting a body the database does not have: what a changed function looks like to it.
-  for (const pin of ['3dee6dec122e07ff0b789abf6f02ac85', 'b96f46e3e15ab6a5955667d1b68f905e', '108aefcc7b180226a529a21447d0da8a']) {
+  for (const pin of ['3dee6dec122e07ff0b789abf6f02ac85', 'b96f46e3e15ab6a5955667d1b68f905e', 'f9e738c22176b30f1ec10b041a68768b', '108aefcc7b180226a529a21447d0da8a']) {
     const drift = applyFile(read(FILE).replace(pin, '0'.repeat(32)), 'drift.sql');
     assert.notEqual(drift.status, 0);
     assert.match(drift.out, /COMPLETE_JOB_DAY_SPRAYED_PREFLIGHT/);
   }
+  // The check after the change: a body that is not the reviewed one, or a rule that is not marked immutable, undoes everything.
+  for (const [from, to] of [['fbcdbc69928ac00bc58d830073ac2f8c', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
+    assert.ok(read(FILE).includes(from), from);
+    assert.match(applyFile(read(FILE).replace(from, to), 'post.sql').out, /COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT/);
+  }
   assert.equal(md5(SIG), oldBody);
   assert.equal(scalar("SELECT count(*) FROM pg_proc WHERE proname = '_sprayed_day_start_20270503';"), '0');
-  console.log('[refusals] statement by statement, a changed complete_job, a changed body behind it and a changed request form are refused; nothing replaced');
+  console.log('[refusals] statement by statement, a changed complete_job, body behind it, check or request form, and a wrong result after the change are refused; nothing replaced');
   applyAsOneMessage(FILE);
   const newBody = md5(SIG);
   assert.notEqual(newBody, oldBody);
@@ -219,6 +225,7 @@ try {
   check('an earlier day before the start', { started: "now() - interval '3 days'" }, { sprayed_on: day(-9) }, `${day(-9)}T12:00:00`);
   check('an earlier day after the start', { started: "now() - interval '9 days'" }, { sprayed_on: day(-2) }, `${day(-2)}T12:00:00`);
   check('the day it was started', { started: `'${day(-3)}T07:15:00'::timestamp ${TZ}` }, { sprayed_on: day(-3) }, `${day(-3)}T07:15:00`);
+  check('the first day accepted', { started: "now() - interval '1 day'" }, { sprayed_on: '2020-01-01' }, '2020-01-01T12:00:00');
   check('two recorded passes, the later day confirmed', { started: "now() - interval '1 day'", passes }, { sprayed_on: day(-2) }, `${day(-2)}T12:00:00`);
 
   // One click on a job never started: start_job stamps the server's now, then the confirmed day decides.
@@ -234,11 +241,14 @@ try {
     (SELECT count(*) FROM public.application_records), (SELECT count(*) FROM public.idempotency_keys), (SELECT count(*) FROM public.inventory_transactions),
     (SELECT quantity_available FROM public.inventory WHERE product_id = '${PROD}'), (SELECT count(*) FROM public.activity_feed))::text);`);
   const untouched = state();
-  const bad = [null, '', 20261225, true, [today], { day: today }, `${today}T09:00:00Z`, `${today} `, ` ${today}`, `${today}\n`, '12/25/2026', '2026-2-3', '2026-02-30', '2026-13-01', '0000-01-01', 'today', 'now', 'infinity'];
+  const bad = ['2019-12-31', '0202-06-01', '0001-01-01', '', 20261225, true, [today], { day: today }, `${today}T09:00:00Z`, `${today} `, ` ${today}`, `${today}\n`, '12/25/2026', '2026-2-3', '2026-02-30', '2026-13-01', '0000-01-01', 'today', 'now', 'infinity'];
   for (const value of bad) assert.match(complete(open, { sprayed_on: value }, 'cds-bad'), /^refused: SPRAYED_ON_INVALID: .*Nothing was completed\.$/, JSON.stringify(value));
   for (const over of [{ actual_start_time: `${yesterday}T17:00:00Z` }, { actual_end_time: `${yesterday}T17:00:00Z` }]) {
     assert.match(complete(open, { sprayed_on: yesterday, ...over }, 'cds-bad'), /^refused: SPRAYED_ON_INVALID/);
   }
+  const early = complete(open, { sprayed_on: '0202-06-01' }, 'cds-bad');
+  assert.match(early, /is before 2020\. Check the year/);
+  console.log(`[days] a mistyped year: ${early}`);
   const future = complete(open, { sprayed_on: day(1) }, 'cds-bad');
   assert.match(future, /^refused: SPRAYED_ON_FUTURE: .*Nothing was completed\.$/);
   assert.match(complete(open, { sprayed_on: '9999-12-31' }, 'cds-bad'), /^refused: SPRAYED_ON_FUTURE/);
@@ -314,6 +324,12 @@ try {
 
   // ── Reverse ───────────────────────────────────────────────────────────────
   const kept = check('answered before the undo', { started: "now() - interval '3 days'" }, { sprayed_on: today }, 'now');
+  psql(`CREATE FUNCTION public.proof_later_caller(d date) RETURNS timestamptz LANGUAGE plpgsql AS $$ BEGIN RETURN ${RULE}(d, NULL, now()); END $$;`);
+  const used = applyFile(REVERSE, 'reverse-used.sql');
+  assert.match(used.out, /REVERSE_PREFLIGHT: still used by (public\.)?proof_later_caller\(date\)/);
+  assert.equal(md5(SIG), newBody);
+  psql('DROP FUNCTION public.proof_later_caller(date);');
+  console.log('[reverse] refused by name while another function calls the rule');
   const rev = applyFile(REVERSE, 'reverse.sql');
   assert.equal(rev.status, 0, rev.out);
   assert.equal(md5(SIG), oldBody);

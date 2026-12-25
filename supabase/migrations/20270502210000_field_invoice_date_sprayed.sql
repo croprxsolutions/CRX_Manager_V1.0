@@ -11,7 +11,9 @@
 -- WHAT: one trigger. When a draft or unposted field-application invoice with a source job is inserted, or a save names
 --   its application_date or job_id, application_date becomes the application_date of that job's completion record: the
 --   record that kept the sprayed acres (as _job_sprayed_record_20270418), else the older one without them. That date is
---   the day the job was started, or the planned day when no start was recorded.
+--   the day sprayed as confirmed when the job was completed (20270503130000). A completion that sends no day (the phone
+--   form, saved offline work, a page opened before the update, or any before that migration) is filed under the day the
+--   job was started, or the planned day when no start was recorded.
 --   A job with no such record keeps the date the caller sent, as today. Field-work (batch) jobs are among these: they
 --   file one record per logged pass, and they cannot be invoiced yet (a3_refuse_batch_invoice_before_billing). The
 --   release that lets them bill must choose their date.
@@ -96,6 +98,13 @@ BEGIN
                     AND t.tgenabled = 'O' AND t.tgtype = 23 AND t.tgqual IS NOT NULL
                     AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure) THEN
     RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_POSTFLIGHT: the trigger is missing or off';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public._field_invoice_date_sprayed_20270502()')
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'c265be1b9963abaecea64bae15667c5a'
+                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
+                    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']) THEN
+    RAISE EXCEPTION 'FIELD_INVOICE_DATE_SPRAYED_POSTFLIGHT: the trigger function has the wrong body, owner, mode or search_path';
   END IF;
   IF has_function_privilege('anon', 'public._field_invoice_date_sprayed_20270502()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._field_invoice_date_sprayed_20270502()', 'EXECUTE')

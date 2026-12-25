@@ -2,7 +2,7 @@
  * JobDetail: the office Complete Job dialog across a lost or slow reply (#3439). Harness copied from
  * JobDetail.deletedJob.test.tsx.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { cleanup, act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, dirty, who } = vi.hoisted(() => ({
@@ -722,6 +722,107 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(within(dialog).getByText('Enter the whole date sprayed.')).toBeInTheDocument();
     expect(await daySegment(await reopen(dialog))).toHaveTextContent('19');
+  });
+
+  it('Clear entries after a half-typed date fills the date in again, and Complete goes on', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    const again = await reopen(dialog);
+    // One press blanks the 8, so the date the box last held is still the suggested one.
+    const month = () => within(again).findByRole('spinbutton', { name: /^month/i });
+    fireEvent.keyDown(await month(), { key: 'Backspace' });
+    expect(await month()).not.toHaveTextContent('8');
+    await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Clear entries' })); });
+    expect(await month()).toHaveTextContent('8');
+    expect(await daySegment(again)).toHaveTextContent('19');
+    fireEvent.change(await box(again), { target: { value: '30' } });
+    await submitAndConfirm(again);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().sprayed_on).toBe('2026-08-19');
+  });
+
+  describe('a weather reply that comes late', () => {
+    const boxes = [[/Wind Speed/, '3'], [/Wind Direction/, 'E'], [/Temperature/, '61'], [/Humidity/, '40']] as const;
+    const type = (dialog: HTMLElement, which: readonly (typeof boxes)[number][]) => {
+      for (const [name, value] of which) fireEvent.change(within(dialog).getByLabelText(name), { target: { value } });
+    };
+    const shown = (dialog: HTMLElement) => boxes.map(([name]) => (within(dialog).getByLabelText(name) as HTMLInputElement).value);
+    let reply: () => Promise<void>;
+    const pendingLookup = async () => {
+      answer(done);
+      const other = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((fn: string) => (fn === 'get_field_geojson'
+        ? Promise.resolve({ data: [{ centroid_geojson: '{"type":"Point","coordinates":[-89,40]}' }], error: null }) : other(fn)));
+      let land: (value: unknown) => void = () => {};
+      vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { land = resolve; })));
+      reply = () => act(async () => {
+        land({ ok: true, json: async () => ({ current: { temperature_2m: 72, relative_humidity_2m: 54, wind_speed_10m: 8, wind_direction_10m: 200 } }) });
+      });
+      const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+      const lookUp = async () => act(async () => { fireEvent.click(await within(dialog).findByRole('button', { name: /current weather/i })); });
+      return { dialog, lookUp };
+    };
+    const dayBefore = async (dialog: HTMLElement) => {
+      fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' });
+      expect(await daySegment(dialog)).toHaveTextContent('18');
+    };
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('keeps four typed readings, also when the date then moves', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      type(dialog, boxes);
+      await reply();
+      expect(shown(dialog)).toEqual(['3', 'E', '61', '40']);
+      await dayBefore(dialog);
+      expect(shown(dialog)).toEqual(['3', 'E', '61', '40']);
+      await submitAndConfirm(dialog);
+      await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+      expect(sent()).toMatchObject({ sprayed_on: '2026-08-18', wind_speed: '3', wind_direction: 'E', temperature: '61', humidity: '40' });
+    });
+
+    it('fills only the boxes nobody typed in, and moving the date empties only those', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      type(dialog, boxes.slice(0, 2));
+      await reply();
+      expect(shown(dialog)).toEqual(['3', 'E', '72', '54']);
+      await dayBefore(dialog);
+      await waitFor(() => expect(shown(dialog)).toEqual(['3', 'E', '', '']));
+    });
+
+    it('keeps a reading typed back to what it was before the lookup', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      type(dialog, boxes);
+      await lookUp();
+      fireEvent.change(within(dialog).getByLabelText(/Temperature/), { target: { value: '6' } });
+      fireEvent.change(within(dialog).getByLabelText(/Temperature/), { target: { value: '61' } });
+      await reply();
+      expect(shown(dialog)).toEqual(['8', 'SSW', '61', '54']);
+    });
+
+    it('is dropped when the form was closed meanwhile', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      const again = await reopen(dialog);
+      type(again, boxes.slice(0, 1));
+      await reply();
+      expect(shown(again)).toEqual(['3', '', '', '']);
+      expect(within(again).getByRole('button', { name: /current weather/i })).toBeEnabled();
+    });
+
+    it('is forgotten by Clear entries: readings typed after it stay when the date moves', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      await reply();
+      expect(shown(dialog)).toEqual(['8', 'SSW', '72', '54']);
+      const again = await reopen(dialog);
+      await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Clear entries' })); });
+      type(again, boxes);
+      await dayBefore(again);
+      expect(shown(again)).toEqual(['3', 'E', '61', '40']);
+    });
   });
 
   it("today's weather is taken out when the date moves to an earlier day", async () => {

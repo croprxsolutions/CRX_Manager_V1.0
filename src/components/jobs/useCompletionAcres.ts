@@ -42,6 +42,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   // The date picked by hand; undefined until then, so the box follows what the job says on every read.
   const [pickedDate, setPickedDate] = useState<string | null | undefined>(undefined);
   const [dateIncomplete, setDateIncomplete] = useState(false);
+  // The date box keeps a blank part when its date does not change, so Clear entries gives it a new key.
+  const [dateBoxKey, setDateBoxKey] = useState(0);
   // Once this form's own confirmed Start went out the job says "started today", so the confirmed date is held.
   const heldDateRef = useRef<string | undefined>(undefined);
   const sprayedOn = pickedDate === undefined ? review?.suggestedDate ?? null : pickedDate;
@@ -93,7 +95,11 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     }
   };
 
-  /** The job now. Throws when it is not the job on screen. `ownStart`: only this form's own Start may have moved it. */
+  /**
+   * The job now. Throws when it is not the job on screen. `ownStart`: only this form's own Start may have moved it.
+   * A pass whose own date changes after this read is not seen: that save does not move the job's version. The day filed is
+   * still the one the person confirmed (#4681 item 10; known-issues.d 2026-12-25 completion-date-gaps).
+   */
   const recheck = async (ownStart: boolean): Promise<CompletionReview> => {
     const read = ++readRef.current;
     const next = await readNow();
@@ -162,7 +168,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       if (dateIncomplete) setPickedDate(heldDateRef.current);
       setDateIncomplete(false);
     },
-    sprayedOn,
+    sprayedOn, dateBoxKey,
     dateError: showErrors ? dateError : '',
     dateNote: review ? dateSprayedNote(review, sprayedOn) : '',
     setSprayedOn: (day: string | null) => {
@@ -187,6 +193,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     },
     clear: () => {
       setPickedDate(heldDateRef.current);
+      setDateIncomplete(false);
+      setDateBoxKey((n) => n + 1);
       if (review) setTyped(suggestAcres(review));
       // Still loading: forget what the typed acres belonged to, so the read brings its own suggestions.
       else reviewRef.current = null;

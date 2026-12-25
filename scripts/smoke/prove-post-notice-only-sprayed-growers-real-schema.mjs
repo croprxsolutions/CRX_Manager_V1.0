@@ -155,11 +155,15 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(auto.out, /POST_NOTICE_SPRAYED_NOT_IN_TRANSACTION/);
   // The same file, expecting a body the database does not have: what a changed notice function looks like to it.
-  const drift = applyFile(read(FILE).replace('7249113fd8b48cab67f5c42a4e0486dd', '0'.repeat(32)), 'drift.sql');
-  assert.notEqual(drift.status, 0);
-  assert.match(drift.out, /POST_NOTICE_SPRAYED_PREFLIGHT: the notice function/);
+  for (const [pin, name] of [['7249113fd8b48cab67f5c42a4e0486dd', '_record_job_post_notifications'], ['b1576877acbff5e2de4d9d14843f0a43', '_job_sprayed_record_20270418']]) {
+    const drift = applyFile(read(FILE).replace(pin, '0'.repeat(32)), 'drift.sql');
+    assert.notEqual(drift.status, 0);
+    assert.match(drift.out, new RegExp(`POST_NOTICE_SPRAYED_PREFLIGHT: not the reviewed .*public\\.${name}`));
+  }
+  assert.ok(read(FILE).includes('cf5a340031d29d0c5a03d23c35f6144d'));
+  assert.match(applyFile(read(FILE).replace('cf5a340031d29d0c5a03d23c35f6144d', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
   assert.equal(bodyMd5(), oldBody);
-  console.log('[refusals] statement by statement, and a changed notice function, are refused; nothing replaced');
+  console.log('[refusals] statement by statement, a changed notice function or record helper, and a wrong result after the change are refused; nothing replaced');
 
   applyAsOneMessage(FILE);
   const newBody = bodyMd5();
@@ -182,6 +186,16 @@ try {
   console.log(`[after] one payer, one field at 0: ${after.one}\n[after] two growers, B at 0: ${after.two}\n[after] nobody sprayed: ${after.none}`);
   assert.deepEqual(after, { one: 'Farm A (1 logged)', two: 'Farm A (1 logged)',
     none: 'refused: NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent. (0 logged)' });
+  // An older completion record without field rows does not say who was sprayed. With rows at 0 it says nobody was.
+  const older = job([[F0, 0], [F02, 0]]);
+  assert.equal(complete(older, [[F0, 0], [F02, 0]]), 'true');
+  psql(`SET session_replication_role = replica; UPDATE public.application_records SET sprayed_revision = NULL WHERE source_type = 'job' AND source_id = '${older}';`);
+  assert.equal(told(older), after.none);
+  psql(`SET session_replication_role = replica; DELETE FROM public.application_record_fields
+    WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = '${older}');`);
+  const olderTold = told(older);
+  assert.equal(olderTold, before.none);
+  console.log(`[after] an older record without field rows, as before the change: ${olderTold}`);
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   console.log('[after] SMOKE_PASS_ROLLBACK');
 

@@ -4,8 +4,10 @@
 -- Jobs are completed through the real complete_job as an admin. Invented customers and fields; no product, so no stock.
 --   1. One payer; two growers with one at 0 (either one, the job's own customer too); a shared field; a job-only payer.
 --   2. A field added in the field counts for the customer stored on its pass, and nobody new is told.
---   3. An older completion record without the sprayed marker is read the same way.
+--   3. An older completion record without the sprayed marker is read the same way; one with no field rows does not say who
+--      was sprayed, so everyone on the job is told as before.
 --   4. A job with no fields still tells its customer.
+--      The activity line names the job's customer only when that customer was told.
 --   5. Nobody sprayed (all 0, or ended unsprayed): NO_RECIPIENTS, and no notice, activity or retry receipt is saved.
 --   6. A retry with the same key returns the first answer and saves nothing more, less any customer who does not qualify
 --      now; the applicator is still refused.
@@ -95,6 +97,10 @@ BEGIN
         RAISE EXCEPTION 'SMOKE_FAIL: a refused notice left a receipt or an activity line';
       END IF;
     ELSE
+      IF (SELECT count(*) FILTER (WHERE customer_id IS NOT DISTINCT FROM CASE WHEN v_got LIKE '%A%' THEN v_a END) || '/' || count(*)
+            FROM public.activity_feed WHERE related_entity_id = v_job AND event_type = 'job_post_notification_sent') <> '1/1' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: the activity line of % names the wrong customer', v_case->>'name';
+      END IF;
       SET LOCAL ROLE authenticated;
       v_again := public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, v_key);
       RESET ROLE;
@@ -129,6 +135,16 @@ BEGIN
       END;
       RESET ROLE;
       IF (SELECT count(*) FROM public.job_notifications WHERE job_id = v_job) <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL: a retry logged a notice'; END IF;
+      -- An older record with no field rows does not say who was sprayed: both are told.
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.application_records SET sprayed_revision = NULL WHERE source_type = 'job' AND source_id = v_job;
+      DELETE FROM public.application_record_fields
+        WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = v_job);
+      SET LOCAL session_replication_role = origin;
+      SET LOCAL ROLE authenticated;
+      v_again := public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, v_key || '-unclear');
+      RESET ROLE;
+      IF jsonb_array_length(v_again->'recipients') <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL: an unclear older record told %', v_again->'recipients'; END IF;
     END IF;
 
     IF v_case->>'name' = 'two growers, the second at 0' THEN
@@ -188,6 +204,18 @@ BEGIN
   BEGIN
     PERFORM public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, 'smoke-pns-extra-c-' || v_sfx);
     RAISE EXCEPTION 'SMOKE_FAIL: a customer who is not on the job was told';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  -- A pass record says what was sprayed even with no field rows: nobody.
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.application_record_fields WHERE application_record_id = v_rec;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, 'smoke-pns-pass-empty-' || v_sfx);
+    RAISE EXCEPTION 'SMOKE_FAIL: a pass record without field rows told someone';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
   END;

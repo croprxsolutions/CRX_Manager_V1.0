@@ -24,6 +24,7 @@ export default function CompletionAcresFields({ acres, locked }: { acres: Comple
   );
   const date = (
     <DatePicker
+      key={acres.dateBoxKey}
       label="Date sprayed" value={acres.sprayedOn} minValue={EARLIEST_SPRAY_DATE} maxValue={latestSprayDate(review)} disabled={locked}
       onChange={acres.setSprayedOn} onIncompleteChange={acres.setDateIncomplete}
       error={acres.dateError || undefined} helper={acres.dateNote || 'The spray record is filed under this date.'}

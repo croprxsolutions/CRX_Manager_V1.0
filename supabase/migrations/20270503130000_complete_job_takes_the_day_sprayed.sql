@@ -16,7 +16,8 @@
 --     - an earlier day: midday of that day;
 --     - a later day than today: refused (SPRAYED_ON_FUTURE).
 --   The start is therefore never after jobs.completed_at, which is the same now().
---   Anything but a plain calendar day, or a day sent together with a start or end time, is refused (SPRAYED_ON_INVALID).
+--   Anything but a plain calendar day, a day before 2020 (as on the form, EARLIEST_SPRAY_DATE), or a day sent together with a
+--   start or end time, is refused (SPRAYED_ON_INVALID). An explicit null counts as not sent, like every other optional item.
 --   The retry fingerprint covers the day as sent, not the time worked out, so a repeat after midnight still returns the
 --   first answer.
 --
@@ -48,12 +49,13 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.complete_job_day_sprayed_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
-  -- The body replaced below (20270429140000), the body behind it, whose start-time rule this relies on, and the canonical
-  -- form of the request, which must keep sprayed_on in the retry fingerprint.
+  -- The body replaced below (20270429140000), the body behind it, whose start-time rule this relies on, the check run before
+  -- it, and the canonical form of the request, which must keep sprayed_on in the retry fingerprint.
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'b96f46e3e15ab6a5955667d1b68f905e', true, '{postgres=X/postgres}'),
+      ('public._complete_job_work_check(jsonb)', 'f9e738c22176b30f1ec10b041a68768b', false, '{postgres=X/postgres}'),
       ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
@@ -111,7 +113,7 @@ BEGIN
   -- v0.5.0 apply review 17 (H1, H2), 18 Dec: work the writer refuses is refused before it can match a saved completion.
   PERFORM public._complete_job_work_check(p_applied_info);
   -- 20270503130000 (#3269): the day sprayed must be a plain calendar day, sent without a start or end time.
-  IF jsonb_typeof(p_applied_info) = 'object' AND p_applied_info ? 'sprayed_on' THEN
+  IF jsonb_typeof(p_applied_info) = 'object' AND p_applied_info->>'sprayed_on' IS NOT NULL THEN
     IF jsonb_typeof(p_applied_info->'sprayed_on') = 'string' AND p_applied_info->>'sprayed_on' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
        AND p_applied_info->>'actual_start_time' IS NULL AND p_applied_info->>'actual_end_time' IS NULL THEN
       BEGIN
@@ -121,6 +123,10 @@ BEGIN
     END IF;
     IF v_sprayed_on IS NULL THEN
       RAISE EXCEPTION 'SPRAYED_ON_INVALID: the date sprayed must be one calendar day, without a time. Nothing was completed.' USING ERRCODE = '22023';
+    END IF;
+    IF v_sprayed_on < DATE '2020-01-01' THEN
+      RAISE EXCEPTION 'SPRAYED_ON_INVALID: the date sprayed (%) is before 2020. Check the year and type all four digits. Nothing was completed.',
+        to_char(v_sprayed_on, 'FMMM/FMDD/YYYY') USING ERRCODE = '22023';
     END IF;
   END IF;
   -- v0.5.0 apply review 13 (H2): the work in its one canonical form (offline staging and processing use the same).
@@ -194,16 +200,17 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.complete_job(uuid,jsonb,uuid,text)', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._sprayed_day_start_20270503(date,timestamp with time zone,timestamp with time zone)', false, '{postgres=X/postgres}')
-    ) AS e(sig, secdef, acl)
+      ('public.complete_job(uuid,jsonb,uuid,text)', 'fbcdbc69928ac00bc58d830073ac2f8c', 'v', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._sprayed_day_start_20270503(date,timestamp with time zone,timestamp with time zone)', '27c0ca82455be02c7d73d7878c84eaa7', 'i', false, '{postgres=X/postgres}')
+    ) AS e(sig, body_md5, volatility, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
+      OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5 OR p.provolatile::text <> e.volatility
       OR pg_get_userbyid(p.proowner) <> 'postgres' OR p.prosecdef IS DISTINCT FROM e.secdef
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
       OR p.proacl::text IS DISTINCT FROM e.acl;
   IF v_bad IS NOT NULL OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'complete_job') <> 1 THEN
-    RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT: owner, search_path or grants wrong, or an extra complete_job: %', v_bad;
+    RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT: body, volatility, owner, search_path or grants wrong, or an extra complete_job: %', v_bad;
   END IF;
 END
 $postflight$;

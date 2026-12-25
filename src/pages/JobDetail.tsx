@@ -52,7 +52,7 @@ import {
   capacityForLoaderVesselSelection,
 } from '../lib/loaderVesselOptions';
 import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice, anySelectedFieldSharesLoading } from '../lib/jobSaveHelpers';
-import { fetchCurrentWeather, parseCentroid } from '../lib/weatherCapture';
+import { parseCentroid } from '../lib/weatherCapture';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
@@ -77,6 +77,7 @@ import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
 import { completionAcresInfo, confirmAcresMessage } from '../components/jobs/completionAcres';
+import { useCompletionWeather } from '../components/jobs/useCompletionWeather';
 import { CompletionReviewChangedError, useCompletionAcres, type CompletionAttempt } from '../components/jobs/useCompletionAcres';
 import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
 import FieldWorkReview from '../components/jobs/FieldWorkReview';
@@ -837,8 +838,6 @@ function ChemicalLineWarnings({ rowDefect, hazard, isCrew, rateUnit, unit, total
   );
 }
 
-const WEATHER_BOXES = ['wind_speed', 'wind_direction', 'temperature', 'humidity'] as const;
-
 export default function JobDetail() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
@@ -1001,6 +1000,7 @@ export default function JobDetail() {
   };
   const [jobDate, setJobDate] = useState(todayInBusinessTz);
   // The day the spray record is filed under (the start's day, Central); jobDate is only the day it was planned for.
+  // The start's day, not the record's filed date: older completions can differ (known-issues.d 2026-12-25 completion-date-gaps).
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
   // Never earlier than the planned day: a job sprayed over several days is filed under its first.
   const harvestWaitFrom = sprayedDay && sprayedDay > jobDate ? sprayedDay : jobDate;
@@ -1083,8 +1083,6 @@ export default function JobDetail() {
   const [generatingSheet, setGeneratingSheet] = useState<ApplicatorSheetFormat | null>(null);
   // #11: Chemical Application Report (per-job chemical-centric PDF) print in progress.
   const [generatingChemReport, setGeneratingChemReport] = useState(false);
-  // C4: weather auto-capture at completion
-  const [fetchingWeather, setFetchingWeather] = useState(false);
   // Field-app parity #40: per-job customer pre-notification log + send action.
   const [jobNotifications, setJobNotifications] = useState<JobNotification[]>([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
@@ -2309,6 +2307,8 @@ export default function JobDetail() {
     actual_gallons_applied: '',
     notes: '',
   });
+  const completionWeather = useCompletionWeather(completionAcres.sprayedOn, setAppliedInfo);
+  const { fetching: fetchingWeather, forget: forgetFetchedWeather } = completionWeather;
 
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
 
@@ -3036,6 +3036,7 @@ export default function JobDetail() {
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     setSprayedDay(aiData?.actual_start_time ? todayInBusinessTz(new Date(aiData.actual_start_time)) : null);
     if (aiData) {
+      forgetFetchedWeather();
       setAppliedInfo({
         wind_speed: aiData.wind_speed?.toString() || '',
         wind_direction: aiData.wind_direction || '',
@@ -3053,7 +3054,7 @@ export default function JobDetail() {
     setBaselineSettleTick((t) => t + 1);
     // initialLoadDone is armed by the loading-settle effect (rAF after loading=false).
     return true;
-  }, [id, toast, navigate, isAdmin, isEditable, isCrew]);
+  }, [id, toast, navigate, isAdmin, isEditable, isCrew, forgetFetchedWeather]);
 
   // Route invalidation runs in a LAYOUT effect, not the passive one below. Passive
   // effects are deferred: React commits the new route's render and can yield to the
@@ -3371,42 +3372,6 @@ export default function JobDetail() {
   useEffect(() => {
     resetPreNoticeKey();
   }, [id, resetPreNoticeKey]);
-
-  const handleFetchWeather = async () => {
-    if (!jobFieldCentroid) return;
-    const before = appliedInfo;
-    setFetchingWeather(true);
-    const w = await fetchCurrentWeather(jobFieldCentroid.lat, jobFieldCentroid.lng);
-    setFetchingWeather(false);
-    if (!w) {
-      toast('error', 'Could not fetch weather — enter conditions manually');
-      return;
-    }
-    const current = {
-      wind_speed: w.wind_speed_mph.toString(),
-      wind_direction: w.wind_direction,
-      temperature: w.temperature_f.toString(),
-      humidity: w.humidity_pct.toString(),
-    };
-    // A box someone typed in while the lookup ran keeps what they typed.
-    setAppliedInfo((prev) => {
-      const next = { ...prev };
-      for (const key of WEATHER_BOXES) if (prev[key] === before[key]) next[key] = current[key];
-      return next;
-    });
-    setTodaysWeatherUsed(true);
-    toast('success', 'Weather filled from current conditions — adjust if needed');
-  };
-
-  // Today's weather must not be filed for an earlier day: moving the date empties all four boxes, corrected ones too.
-  const [todaysWeatherUsed, setTodaysWeatherUsed] = useState(false);
-  const weatherDay = completionAcres.sprayedOn;
-  useEffect(() => {
-    if (!todaysWeatherUsed || !weatherDay || weatherDay === todayInBusinessTz()) return;
-    setTodaysWeatherUsed(false);
-    setAppliedInfo((prev) => ({ ...prev, wind_speed: '', wind_direction: '', temperature: '', humidity: '' }));
-    toast('info', 'The weather boxes were emptied because the date sprayed is not today. Enter the weather of that day.');
-  }, [todaysWeatherUsed, weatherDay, toast]);
 
   // ── Per-field customer-share validation: each field's shares must total 100% ──
   const fieldShareTotals = (() => {
@@ -4298,6 +4263,7 @@ export default function JobDetail() {
 
   const closeCompleteForm = () => {
     completionAcres.close();
+    completionWeather.stop();
     setShowCompleteModal(false);
   };
 
@@ -6400,6 +6366,7 @@ export default function JobDetail() {
               <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
                 setAppliedInfo({ wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' });
                 completionAcres.clear();
+                forgetFetchedWeather();
                 setCompleteDraftKept(false);
               }}>Clear entries</Button>
             </div>
@@ -6413,20 +6380,20 @@ export default function JobDetail() {
           <CompletionAcresFields acres={completionAcres} locked={completing || fetchingWeather || unansweredCompletion !== null} />
           {/* Only for a job sprayed today: the current weather is not the weather of an earlier day. */}
           {jobFieldCentroid && completionAcres.sprayedOn === todayInBusinessTz() && (
-            <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={handleFetchWeather} loading={fetchingWeather}>
+            <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={() => void completionWeather.lookUp(jobFieldCentroid)} loading={fetchingWeather}>
               
               Use current weather at {allFields.find(f => f.id === fieldRows.find(r => r.field_id)?.field_id)?.field_name || 'field'}
             </Button>
           )}
           <div className="grid grid-cols-2 gap-3">
             <Input label="Wind Speed (mph)" type="number" step="any" value={appliedInfo.wind_speed}
-              onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_speed: e.target.value })} />
+              onChange={(e) => completionWeather.type('wind_speed', e.target.value)} />
             <Input label="Wind Direction" value={appliedInfo.wind_direction}
-              onChange={(e) => setAppliedInfo({ ...appliedInfo, wind_direction: e.target.value })} placeholder="e.g. NW" />
+              onChange={(e) => completionWeather.type('wind_direction', e.target.value)} placeholder="e.g. NW" />
             <Input label="Temperature (&deg;F)" type="number" step="any" value={appliedInfo.temperature}
-              onChange={(e) => setAppliedInfo({ ...appliedInfo, temperature: e.target.value })} />
+              onChange={(e) => completionWeather.type('temperature', e.target.value)} />
             <Input label="Humidity (%)" type="number" step="any" value={appliedInfo.humidity}
-              onChange={(e) => setAppliedInfo({ ...appliedInfo, humidity: e.target.value })} />
+              onChange={(e) => completionWeather.type('humidity', e.target.value)} />
             <div className="col-span-2">
               <Input label="Actual Gallons Applied" type="number" step="any" min={0} value={appliedInfo.actual_gallons_applied}
                 onChange={(e) => setAppliedInfo({ ...appliedInfo, actual_gallons_applied: e.target.value })} />

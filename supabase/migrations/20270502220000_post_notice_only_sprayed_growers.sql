@@ -13,11 +13,15 @@
 --   a customer only when a field that customer was found on has more than 0 acres on the job's filed spray record:
 --     - the record that kept the sprayed acres (_job_sprayed_record_20270418), the one billing reads;
 --     - without one, every record filed for the job: one per pass on a field-work job, or an older completion record.
+--   An older completion record with no field rows (completions before 20260430150000 filed none) does not say who was
+--   sprayed: every customer on the job is told, as before. A field row at 0 counts as not sprayed on any record. A blank
+--   plan was filed as 0 too, but a completion made today with 0 typed and no plan is stored in exactly the same way.
 --   Acres of a field-work pass on a field added in the field (extra_field) count for the customer stored on that pass.
 --   A job with no fields keeps its customer as before, because it has no acres per field, unless it was ended unsprayed.
 --   It only removes customers: nobody is told who was not told before.
 --   A retry with a key already used returns the first answer without the customers who do not qualify now; it logs nothing.
 --   When nobody is left it raises NO_RECIPIENTS, as it already did for a job with no customer, and saves nothing.
+--   The activity line names the job's customer only when that customer is among those told.
 --
 -- NOT CHANGED: signature, grants, role and actor checks, the status check, the retry key and its receipt, the returned
 --   shape, notices already sent or logged, and the notice sent before spraying.
@@ -33,6 +37,8 @@ CREATE TEMP TABLE post_notice_sprayed_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
+DECLARE
+  v_bad text;
 BEGIN
   -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.post_notice_sprayed_tx') IS NULL THEN
@@ -42,14 +48,19 @@ BEGIN
     RAISE EXCEPTION 'POST_NOTICE_SPRAYED_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
   -- The body replaced below, and the helper it now reads.
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p
-       WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)')
-         AND md5(replace(p.prosrc, chr(13), '')) = '7249113fd8b48cab67f5c42a4e0486dd'
-         AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
-    RAISE EXCEPTION 'POST_NOTICE_SPRAYED_PREFLIGHT: the notice function is not the reviewed body';
-  END IF;
-  IF to_regprocedure('public._job_sprayed_record_20270418(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'POST_NOTICE_SPRAYED_PREFLIGHT: the sprayed record helper is missing';
+  SELECT string_agg(e.sig, ', ') INTO v_bad
+    FROM (VALUES
+      ('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)', '7249113fd8b48cab67f5c42a4e0486dd', true, '{postgres=X/postgres}'),
+      ('public._job_sprayed_record_20270418(uuid)', 'b1576877acbff5e2de4d9d14843f0a43', false, '{postgres=X/postgres}')
+    ) AS e(sig, body_md5, secdef, acl)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
+   WHERE p.oid IS NULL
+      OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5
+      OR pg_get_userbyid(p.proowner) <> 'postgres' OR p.prosecdef IS DISTINCT FROM e.secdef
+      OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+      OR p.proacl::text IS DISTINCT FROM e.acl;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'POST_NOTICE_SPRAYED_PREFLIGHT: not the reviewed body, owner, search_path or grants: %', v_bad;
   END IF;
 END
 $preflight$;
@@ -73,6 +84,7 @@ DECLARE
   v_job_status          text;
   v_ended_unsprayed     boolean;
   v_sprayed_record_id   uuid;
+  v_record_unclear      boolean;
   v_recipient           record;
   v_qualifies           uuid[] := '{}';
   v_email               text;
@@ -125,6 +137,14 @@ BEGIN
   END IF;
 
   v_sprayed_record_id := _job_sprayed_record_20270418(p_job_id);
+  -- An older completion record without field rows does not say who was sprayed (see the header).
+  v_record_unclear := v_sprayed_record_id IS NULL AND NOT v_ended_unsprayed
+    AND EXISTS (SELECT 1 FROM application_records ar WHERE ar.source_type = 'job' AND ar.source_id = p_job_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM application_records ar
+      LEFT JOIN application_record_fields arf ON arf.application_record_id = ar.id
+      WHERE ar.source_type = 'job' AND ar.source_id = p_job_id
+        AND (ar.job_applied_record_id IS NOT NULL OR arf.id IS NOT NULL));
 
   -- Resolve the DISTINCT share customers with the SAME precedence the compliance
   -- resolver uses (get_job_billed_customers), as record_job_pre_notifications does, then
@@ -191,7 +211,7 @@ BEGIN
       (c.id = v_primary_customer_id) AS is_primary
     FROM (
       SELECT DISTINCT r.customer_id FROM resolved r
-      WHERE r.field_id IS NULL
+      WHERE r.field_id IS NULL OR v_record_unclear
          OR EXISTS (SELECT 1 FROM sprayed s WHERE s.extra_customer_id IS NULL AND s.field_id = r.field_id)
          OR EXISTS (SELECT 1 FROM sprayed s WHERE s.extra_customer_id = r.customer_id)
     ) d
@@ -257,7 +277,8 @@ BEGIN
       || CASE WHEN v_failed_count > 0
               THEN ' (' || v_failed_count || ' with no email on file)'
               ELSE '' END,
-    v_actor, 'job', p_job_id, v_primary_customer_id
+    v_actor, 'job', p_job_id,
+    CASE WHEN v_primary_customer_id = ANY (v_qualifies) THEN v_primary_customer_id END
   );
 
   v_result := jsonb_build_object(
@@ -280,6 +301,14 @@ REVOKE ALL ON FUNCTION public._record_job_post_notifications_replay_impl_2026101
 
 DO $postflight$
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p
+       WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)')
+         AND md5(replace(p.prosrc, chr(13), '')) = 'cf5a340031d29d0c5a03d23c35f6144d'
+         AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
+         AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
+         AND p.proacl::text = '{postgres=X/postgres}') THEN
+    RAISE EXCEPTION 'POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function has the wrong body, owner, mode, search_path or grants';
+  END IF;
   IF (SELECT count(*) FROM pg_proc
        WHERE pronamespace = 'public'::regnamespace
          AND proname IN ('record_job_post_notifications', '_record_job_post_notifications_replay_impl_20261015')) <> 2 THEN

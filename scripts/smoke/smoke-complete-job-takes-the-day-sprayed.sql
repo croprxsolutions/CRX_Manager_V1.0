@@ -42,7 +42,7 @@ BEGIN
     SET LOCAL session_replication_role = origin;
 
     SET LOCAL ROLE authenticated;
-    FOR v_bad IN SELECT * FROM jsonb_array_elements(jsonb_build_array(v_today + 1, '12/25/2026', '2026-02-30', 'today', NULL, 20261225, v_today || ' 09:00')) LOOP
+    FOR v_bad IN SELECT * FROM jsonb_array_elements(jsonb_build_array(v_today + 1, '12/25/2026', '2026-02-30', 'today', '2019-12-31', '0202-06-01', 20261225, v_today || ' 09:00')) LOOP
       BEGIN
         PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_bad), v_admin, 'smoke-cds-bad-' || v_job);
         v_err := 'accepted';
@@ -57,7 +57,8 @@ BEGIN
     END IF;
 
     SET LOCAL ROLE authenticated;
-    v_first := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
+    -- An explicit null is the same as no day at all, also for a repeat.
+    v_first := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{"sprayed_on": null}'::jsonb ELSE jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
     v_again := public.complete_job(v_job, CASE WHEN v_case.day IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sprayed_on', v_case.day) END, v_admin, 'smoke-cds-' || v_job);
     BEGIN
       PERFORM public.complete_job(v_job, jsonb_build_object('sprayed_on', v_today - 5), v_admin, 'smoke-cds-' || v_job);

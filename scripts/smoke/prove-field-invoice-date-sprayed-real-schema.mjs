@@ -55,8 +55,13 @@ try {
   const splitDrift = applyFile(MIGRATION.replace('64acc9fc21ce7d251c34cefde4ac3ff9', '0'.repeat(32)), 'split-drift.sql');
   assert.notEqual(splitDrift.status, 0);
   assert.match(splitDrift.out, /FIELD_INVOICE_DATE_SPRAYED_PREFLIGHT: the split save/);
+  // The check after the change: a body or mode that is not the reviewed one undoes everything.
+  for (const [from, to] of [['c265be1b9963abaecea64bae15667c5a', '0'.repeat(32)], ['LANGUAGE plpgsql\nSECURITY DEFINER', 'LANGUAGE plpgsql']]) {
+    assert.ok(MIGRATION.includes(from), from);
+    assert.match(applyFile(MIGRATION.replace(from, to), 'post.sql').out, /FIELD_INVOICE_DATE_SPRAYED_POSTFLIGHT: the trigger function/);
+  }
   assert.equal(objects(), '0');
-  console.log('[refusals] statement by statement, and a changed Transfer to Invoice or split save, are refused; nothing created');
+  console.log('[refusals] statement by statement, a changed Transfer to Invoice or split save, and a wrong result after the change are refused; nothing created');
 
   const applied = applyFile(MIGRATION, 'migration.sql');
   assert.equal(applied.status, 0, applied.out);
@@ -69,6 +74,9 @@ try {
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   console.log('[after] SMOKE_PASS_ROLLBACK');
 
+  // The undo, expecting a body the database does not have: what a later change of the function looks like to it.
+  assert.match(applyFile(REVERSE.replace('c265be1b9963abaecea64bae15667c5a', '0'.repeat(32)), 'reverse-drift.sql').out, /REVERSE_PREFLIGHT: the function is not the body/);
+  assert.equal(objects(), '2');
   const rev = applyFile(REVERSE, 'reverse.sql');
   assert.equal(rev.status, 0, rev.out);
   assert.equal(objects(), '0');

@@ -7,17 +7,18 @@ const WEATHER_BOXES = ['wind_speed', 'wind_direction', 'temperature', 'humidity'
 type WeatherBox = (typeof WEATHER_BOXES)[number];
 type Weather = Record<WeatherBox, string>;
 
-const NOTHING_FETCHED: ReadonlySet<WeatherBox> = new Set();
+const NOTHING_FETCHED: { boxes: ReadonlySet<WeatherBox>; fieldId: string | null } = { boxes: new Set(), fieldId: null };
 
 /**
  * "Use current weather" on the office Complete Job form (#3269). These readings go on the spray record, so:
  * - a box typed in while the lookup runs keeps what was typed, and is never counted as fetched;
  * - a reply belongs to the job and the opening of the form it was asked for: once the form was closed, or another job came
  *   on screen (also when the first one is back), it is dropped (#3966);
- * - today's weather must not be filed for another day: moving the date empties the boxes the lookup filled, corrected
- *   ones too, and leaves the typed ones.
+ * - today's weather must not be filed for another day, nor one field's for another: moving the date, or a job that now starts
+ *   at another field, empties the boxes the lookup filled, corrected ones too, and leaves the typed ones.
+ * `fieldId`: the first field the form shows, null when it shows none, undefined while it is still loading.
  */
-export function useCompletionWeather(jobId: string | undefined, sprayedOn: string | null, setInfo: (update: <T extends Weather>(info: T) => T) => void) {
+export function useCompletionWeather(jobId: string | undefined, sprayedOn: string | null, fieldId: string | null | undefined, setInfo: (update: <T extends Weather>(info: T) => T) => void) {
   const { toast } = useToast();
   const [fetching, setFetching] = useState(false);
   const [fetched, setFetched] = useState(NOTHING_FETCHED);
@@ -44,6 +45,7 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
 
   const lookUp = async (at: { lat: number; lng: number }) => {
     const lookup = ++lookupRef.current;
+    const lookedUpFor = fieldId ?? null;
     typedRef.current = new Set();
     setFetching(true);
     const found = await fetchCurrentWeather(at.lat, at.lng);
@@ -65,19 +67,26 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
       return;
     }
     setInfo((info) => ({ ...info, ...Object.fromEntries(filled.map((box) => [box, now[box]])) }));
-    setFetched((before) => new Set([...before, ...filled]));
+    setFetched((before) => ({ boxes: new Set([...before.boxes, ...filled]), fieldId: lookedUpFor }));
     toast('success', filled.length === WEATHER_BOXES.length ? 'Weather filled from current conditions — adjust if needed'
       : 'Weather filled from current conditions. The boxes you typed in keep what you typed.');
   };
 
   useEffect(() => {
-    if (fetched.size === 0 || !sprayedOn || sprayedOn === todayInBusinessTz()) return;
+    if (fetched.boxes.size === 0) return;
+    const otherDay = sprayedOn !== null && sprayedOn !== todayInBusinessTz();
+    const otherField = fieldId !== undefined && fieldId !== fetched.fieldId;
+    if (!otherDay && !otherField) return;
     setFetched(NOTHING_FETCHED);
-    setInfo((info) => ({ ...info, ...Object.fromEntries([...fetched].map((box) => [box, ''])) }));
-    toast('info', fetched.size === WEATHER_BOXES.length
+    setInfo((info) => ({ ...info, ...Object.fromEntries([...fetched.boxes].map((box) => [box, ''])) }));
+    if (!otherDay) {
+      toast('info', "The weather filled from current conditions was taken out because the job's first field changed. Look it up again or enter it.");
+      return;
+    }
+    toast('info', fetched.boxes.size === WEATHER_BOXES.length
       ? 'The weather boxes were emptied because the date sprayed is not today. Enter the weather of that day.'
       : 'The weather filled from current conditions was taken out because the date sprayed is not today. Check the readings you typed, and enter the rest for that day.');
-  }, [fetched, sprayedOn, setInfo, toast]);
+  }, [fetched, sprayedOn, fieldId, setInfo, toast]);
 
   return {
     fetching, lookUp, stop, forget,

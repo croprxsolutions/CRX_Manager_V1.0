@@ -59,7 +59,7 @@ Field work review; `complete_job` refuses them). None changes.
   - A 0 logged on a field is a known 0, not blank. A total of 0 with no field line is what a weather-only entry saves, so it
     is not.
   - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
-- **Accepted text:** digits with an optional decimal part, up to 17 decimals, so any stored number fits. No sign, exponent or
+- **Accepted text:** digits with an optional decimal part, up to 40 decimals, so any stored number fits. No sign, exponent or
   separator. Acres are compared and added exactly. The exact text shown is what is sent.
 - **Date sprayed** (added after Sol round 4). The server files the record under the day of the start time, and Start stamps
   now, so a job sprayed earlier and never started was filed under today. The form shows the date, and the confirm box repeats
@@ -258,14 +258,39 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
 - Round 6 HIGH, a start after the completion: removed. The page no longer works out any time.
 - Round 6 MED, fixed on the page: Clear entries after a half-typed date; typed weather readings marked as fetched, or overwritten,
   when a lookup returns late.
-- Round 6 MED, left with a reason (`docs/manual/known-issues.d/2026-12-25-completion-date-gaps.md`): a notice for an older job can
-  state the start day while its record has the planned day; a pass date edited in the instant before filing (#4681).
+- Round 6 MED, left with a reason (`docs/manual/known-issues.d/2026-12-25-completion-date-gaps.md`): a pass date edited in the
+  instant before filing (#4681).
 - Security read of the three migrations, 2026-12-25 (0 HIGH). Fixed: the 2020 limit on the server, null as not sent, the older record
   above, the activity line, fuller checks before and after each apply, and undo files that refuse a changed or still used function.
 
+**Review round 7 (Sol, 2026-12-25).** The date rule drew no serious finding.
+- **HIGH, Split Billing and a field filed at 0 acres: open, Mason decides. Not built here.** The split screen and its save want
+  more than 0 acres on every field of the job. The phone form can already file such a job, so the gap is older than this work.
+  Transfer to Invoice leaves the field out, as it should.
+- **Product without planned acres, on the server.** `complete_job` now refuses it itself when a day is sent
+  (`SPRAYED_ON_NEEDS_PLAN`), with the form's rule: fields, a product amount above 0, and planned acres that add up to 0. The
+  check reads the record just filed and undoes it, so the body's own refusals come first and someone who may not complete the job
+  gets the same answer as before. A call without `sprayed_on` (the phone form) is unchanged and still waits for Mason.
+- **Every field taken off a finished job that had acres filed: nobody is told until they are put back. Kept.** The filed record
+  does not say whose field it was: `application_record_fields` holds the field and its acres, and `application_records.customer_id`
+  is the job's customer, whoever owns the field. Saving the job without its fields also removes its payer rows, and today's
+  owner of the field need not be the one of that job. Telling the job's customer could tell a grower who was not sprayed, which is
+  what this rule is there to stop. The screen says nothing was sent. The job page cannot change the fields of a finished
+  job, so this state comes only from a save made outside it, and putting the fields back takes one too.
+- **A definite "nobody to tell" gets a new key**, on the job page and on the field invoice: nothing was sent, so a later try after a
+  correction is not held to the first try's list. A try without an answer, or one that failed, keeps its key.
+- **The weather button uses the first field the form itself shows.** If that field is replaced while the form is open, the readings
+  the lookup filled are taken out, as when the day moves; typed ones stay. The "not started yet" line also goes by the form's own read.
+- **Acres are read as text and kept to the last decimal.** As a JSON number, a third of 200 acres comes back larger than it is stored
+  (66.66666666666667), and the server refuses it as more than the field has when that plan is the largest size known for the field.
+  Checked against a local PostgREST for an admin and an applicator.
+- **Only an entry with acres suggests the day sprayed** or counts as logged spraying; one that holds only weather does not.
+- **The invoice check** now goes through Transfer to Invoice and the split save, on jobs completed through `complete_job`.
+
 **Dates after completion (Mason, 2026-12-23: "Date sprayed").**
 - Job page: the harvest warning counts from the later of the planned day and the day the record is filed under; the grower's
-  post-notice states the day it is filed under. This is the harvest check office users reach: an invoice made from a job opens
+  post-notice states the day on the filed record itself, read when it is sent; a field-work job files one record per pass, so there
+  the start day stays. If that read fails nothing is sent. This is the harvest check office users reach: an invoice made from a job opens
   on `InvoiceDetail`, which has none, and `FieldApplicationInvoice` sends such an invoice there.
 - Invoice: migration `20270502210000_field_invoice_date_sprayed.sql`, one trigger on `invoices`. A draft or unposted
   field-application invoice with a source job stores the completion record's date, for Transfer to Invoice and the split save

@@ -7,9 +7,9 @@
 import { supabase } from '../../lib/db';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
 
-/** Acres are compared and added as whole numbers at 17 decimals, so 0.1 + 0.2 is 0.3 and nothing is rounded. */
-const DECIMALS = 17;
-const ACRES_TEXT = /^(\d{1,7}(\.\d{1,17})?|\.\d{1,17})$/;
+/** Acres are compared and added as whole numbers at 40 decimals, so 0.1 + 0.2 is 0.3 and nothing is rounded. */
+const DECIMALS = 40;
+const ACRES_TEXT = /^(\d{1,7}(\.\d{1,40})?|\.\d{1,40})$/;
 
 type Num = number | string | null | undefined;
 
@@ -60,6 +60,8 @@ export interface CompletionField {
   passCount: number;
   /** The largest size the app knows, as complete_job checks it; 0 means no known size. */
   size: number;
+  /** The same three as stored, every decimal: what is compared and filled in. The numbers above are for showing. */
+  exact: { planned: string; logged: string | null; size: string };
 }
 
 export interface CompletionReview {
@@ -69,7 +71,7 @@ export interface CompletionReview {
   customerName: string | null;
   /** The day the job was started: what the spray record is filed under unless another date is sent. */
   startedOn: string | null;
-  /** Days with a logged pass, oldest first. */
+  /** Days with acres logged, oldest first. An entry holding only weather is not a day of spraying. */
   passDates: string[];
   jobDate: string | null;
   suggestedDate: string;
@@ -87,11 +89,12 @@ export interface CompletionReview {
 
 export type TypedAcres = Record<string, string>;
 
+// Acres are read as text: as a JSON number, 66.6666666666666667 would arrive as 66.66666666666667, more than the field has.
 const fieldColumns = (customers: string) =>
-  `field_id, acres_to_treat, sort_order, field:fields(field_name, total_acres, override_acres, measured_acres, customer:${customers}(farm_name))`;
-const PASS_COLUMNS = 'id, application_date, applied_acres, job_applied_record_fields(field_id, applied_acres)';
+  `field_id, acres_to_treat::text, sort_order, field:fields(field_name, total_acres::text, override_acres::text, measured_acres::text, customer:${customers}(farm_name))`;
+const PASS_COLUMNS = 'id, application_date, applied_acres::text, job_applied_record_fields(field_id, applied_acres::text)';
 const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
-  total_acres, job_date, notes, season, carrier_rate_gpa, application_service_bills_customer, application_service_vendor_id, customer:customers(farm_name),
+  total_acres::text, job_date, notes, season, carrier_rate_gpa, application_service_bills_customer, application_service_vendor_id, customer:customers(farm_name),
   job_fields(${fieldColumns('customers')}),
   job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, customer_supplied),
   job_field_shares(id, field_id, customer_id, split_pct, is_primary),
@@ -100,7 +103,7 @@ const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, ap
   applied_info:job_applied_info(actual_start_time)`;
 /** What crew may read: no prices, share percentages or billing settings. The version still catches a change to those. */
 const JOB_CREW_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
-  total_acres, job_date, notes, season, carrier_rate_gpa, customer:customers_crew(farm_name),
+  total_acres::text, job_date, notes, season, carrier_rate_gpa, customer:customers_crew(farm_name),
   job_fields(${fieldColumns('customers_crew')}),
   job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
   job_applied_records(${PASS_COLUMNS}),
@@ -111,20 +114,22 @@ export class CompletionAcresUnreadableError extends Error {}
 /** No row came back: cancelled, deleted or given to someone else since the page opened. */
 export class CompletionJobGoneError extends CompletionAcresUnreadableError {}
 
-/** Plain digits, never "1e-7". */
-const acresText = (n: number) => String(n).includes('e') ? n.toFixed(DECIMALS).replace(/\.?0+$/, '') : String(n);
-
-/** A stored number that is not a real acreage stops the form instead of counting as 0. */
+/** A stored number that is not a real acreage, or cannot be read to the last decimal, stops the form instead of being guessed. */
 function units(value: Num): bigint {
   const n = Number(value ?? 0);
-  if (!(n >= 0 && n < 1e12)) throw new CompletionAcresUnreadableError("This job has acres that are not a number of 0 or more. Correct the job's acres, then complete it.");
-  const [whole, decimals = ''] = (typeof value === 'string' && ACRES_TEXT.test(value) ? value : acresText(n)).split('.');
-  return BigInt((whole || '0') + decimals.padEnd(DECIMALS, '0'));
+  const [, whole = '', decimals = '', exponent = '0'] = /^(\d*)(?:\.(\d*?)0*)?(?:e([+-]\d+))?$/.exec(String(value ?? 0)) ?? [];
+  const shift = DECIMALS - decimals.length + Number(exponent);
+  if (!(n >= 0 && n < 1e12) || (n > 0 && !(whole || decimals)) || shift < 0) {
+    throw new CompletionAcresUnreadableError("This job has acres that are not a number of 0 or more. Correct the job's acres, then complete it.");
+  }
+  return BigInt(`${whole}${decimals}` || '0') * 10n ** BigInt(shift);
 }
-const acres = (u: bigint) => {
+/** Plain digits, never "1e-7". */
+const acresText = (u: bigint) => {
   const digits = u.toString().padStart(DECIMALS + 1, '0');
-  return Number(`${digits.slice(0, -DECIMALS)}.${digits.slice(-DECIMALS)}`);
+  return `${digits.slice(0, -DECIMALS)}.${digits.slice(-DECIMALS)}`.replace(/\.?0+$/, '');
 };
+const acres = (u: bigint) => Number(acresText(u));
 const showDay = (day: string) => parseLocalDate(day).toLocaleDateString('en-US');
 const largest = (list: bigint[]) => list.reduce((a, b) => (b > a ? b : a), 0n);
 /** A field size only caps the box; the server ignores a bad one when a good one exists, so this does too. */
@@ -142,7 +147,7 @@ function fieldLabels(rows: FieldRead[]): string[] {
 }
 
 export function formatCompletionAcres(value: number): string {
-  return value.toLocaleString('en-US', { maximumFractionDigits: DECIMALS });
+  return value.toLocaleString('en-US', { maximumFractionDigits: 17 });
 }
 
 /** Logged acres and the number of passes per field on the job, and the acres that belong to none of them. */
@@ -178,7 +183,9 @@ function sprayDates(job: JobRead, passes: PassRead[]) {
   const today = todayInBusinessTz();
   const start = (Array.isArray(job.applied_info) ? job.applied_info[0] : job.applied_info)?.actual_start_time;
   const startedOn = start ? todayInBusinessTz(new Date(start)) : null;
-  const passDates = [...new Set(passes.flatMap((p) => (p.application_date ? [p.application_date] : [])))].sort();
+  // By its lines when it has any, as tallyPasses counts it.
+  const sprayed = (p: PassRead) => (p.job_applied_record_fields?.length ? p.job_applied_record_fields : [p]).some((l) => units(l.applied_acres) > 0n);
+  const passDates = [...new Set(passes.flatMap((p) => (p.application_date && sprayed(p) ? [p.application_date] : [])))].sort();
   const pastDay = [passDates[0], job.job_date].find((day) => day && day <= today);
   // Never started: the first day someone logged spraying, else the day it was planned for.
   return { startedOn, passDates, jobDate: job.job_date, suggestedDate: startedOn ?? pastDay ?? today };
@@ -193,13 +200,15 @@ function buildReview(job: JobRead): CompletionReview {
   const fields = rows.map((r, i) => {
     const planned = units(r.acres_to_treat ?? r.field?.total_acres);
     const known = logged.get(r.field_id);
+    const size = largest([planned, sizeUnits(r.field?.override_acres), sizeUnits(r.field?.measured_acres), sizeUnits(r.field?.total_acres)]);
     return {
       fieldId: r.field_id,
       name: labels[i],
       planned: acres(planned),
       logged: known === undefined ? null : acres(known),
       passCount: passCount.get(r.field_id) ?? 0,
-      size: acres(largest([planned, sizeUnits(r.field?.override_acres), sizeUnits(r.field?.measured_acres), sizeUnits(r.field?.total_acres)])),
+      size: acres(size),
+      exact: { planned: acresText(planned), logged: known === undefined ? null : acresText(known), size: acresText(size) },
     };
   });
   const byId = <T extends { id: string }>(list: T[] | null | undefined) => [...(list ?? [])].sort((a, b) => a.id.localeCompare(b.id));
@@ -212,8 +221,8 @@ function buildReview(job: JobRead): CompletionReview {
     hasProduct: (job.job_chemicals ?? []).some((c) => Number(c.quantity) > 0),
     hasPasses: passes.length > 0,
     unassigned: acres(unassigned),
-    loggedTotal: acres(unassigned + fields.reduce((sum, f) => sum + units(f.logged), 0n)),
-    plannedTotal: acres(fields.reduce((sum, f) => sum + units(f.planned), 0n)),
+    loggedTotal: acres(unassigned + fields.reduce((sum, f) => sum + units(f.exact.logged), 0n)),
+    plannedTotal: acres(fields.reduce((sum, f) => sum + units(f.exact.planned), 0n)),
     signature: JSON.stringify([
       job.customer_id, job.application_service_id, job.applicator_id, job.ground_crew_id, job.vehicle_id, job.total_acres, fields,
       job.job_date, job.notes, job.season, job.carrier_rate_gpa, job.application_service_bills_customer, job.application_service_vendor_id,
@@ -253,7 +262,8 @@ export async function readCompletionReview(jobId: string, office: boolean): Prom
 /** The logged acres that are clear enough to offer: tied to a field and within its plan. */
 export function loggedAcres(review: CompletionReview): TypedAcres {
   if (review.unassigned > 0) return {};
-  return Object.fromEntries(review.fields.filter((f) => f.logged !== null && f.logged <= f.planned).map((f) => [f.fieldId, acresText(f.logged!)]));
+  return Object.fromEntries(review.fields.flatMap(({ fieldId, exact }) =>
+    (exact.logged !== null && units(exact.logged) <= units(exact.planned) ? [[fieldId, exact.logged]] : [])));
 }
 
 /**
@@ -261,8 +271,8 @@ export function loggedAcres(review: CompletionReview): TypedAcres {
  * person types the acres or taps "Use logged acres": the log never becomes the bill by itself (Mason, 2026-12-23).
  */
 export function suggestAcres(review: CompletionReview): TypedAcres {
-  const agrees = (f: CompletionField) => !review.hasPasses || (review.unassigned === 0 && f.logged === f.planned);
-  return Object.fromEntries(review.fields.map((f) => [f.fieldId, agrees(f) ? acresText(f.planned) : '']));
+  const agrees = (f: CompletionField) => !review.hasPasses || (review.unassigned === 0 && f.exact.logged === f.exact.planned);
+  return Object.fromEntries(review.fields.map((f) => [f.fieldId, agrees(f) ? f.exact.planned : '']));
 }
 
 export interface CheckedAcres {
@@ -281,8 +291,8 @@ export function checkAcres(review: CompletionReview, typed: TypedAcres): Checked
     if (!text) { errors[f.fieldId] = `Enter the acres sprayed on ${f.name}. Enter 0 if it was not sprayed.`; continue; }
     if (!ACRES_TEXT.test(text)) { errors[f.fieldId] = `Acres sprayed on ${f.name} must be a plain number, such as 30 or 30.5.`; continue; }
     const value = units(text);
-    if (f.size > 0 && value > units(f.size)) {
-      errors[f.fieldId] = `${text} acres is more than ${f.name} has (${acresText(f.size)}). Check the number.`;
+    if (f.size > 0 && value > units(f.exact.size)) {
+      errors[f.fieldId] = `${text} acres is more than ${f.name} has (${f.exact.size}). Check the number.`;
       continue;
     }
     total += value;
@@ -304,13 +314,13 @@ export function acresNotes(review: CompletionReview, typed: TypedAcres): Record<
   for (const f of review.fields) {
     const text = (typed[f.fieldId] ?? '').trim();
     if (!ACRES_TEXT.test(text)) {
-      if (!text && f.logged !== null && f.logged > f.planned) notes[f.fieldId] = 'More acres are logged than planned. Enter the acres to bill.';
+      if (!text && units(f.exact.logged) > units(f.exact.planned)) notes[f.fieldId] = 'More acres are logged than planned. Enter the acres to bill.';
       continue;
     }
     const value = units(text);
     const said = [
-      f.logged !== null && value !== units(f.logged) ? `The log says ${formatCompletionAcres(f.logged)} acres.` : '',
-      value > units(f.planned) ? 'More than planned.' : '',
+      f.logged !== null && value !== units(f.exact.logged) ? `The log says ${formatCompletionAcres(f.logged)} acres.` : '',
+      value > units(f.exact.planned) ? 'More than planned.' : '',
     ].filter(Boolean).join(' ');
     if (said) notes[f.fieldId] = said;
   }

@@ -100,8 +100,9 @@ vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
+const { keyResets } = vi.hoisted(() => ({ keyResets: {} as Record<string, ReturnType<typeof vi.fn>> }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  useIdempotencyKey: (operation: string) => ({ getKey: () => 'test-idem-key', resetKey: (keyResets[operation] ??= vi.fn()) }),
 }));
 
 vi.mock('../hooks/useUnsavedChanges', () => ({
@@ -885,6 +886,7 @@ describe('FieldApplicationInvoice — proof preview', () => {
       }, error: null };
       return { data: { success: true }, error: null };
     });
+    keyResets.record_job_post_notifications?.mockClear();
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     vi.mocked(sendEmail).mockImplementationOnce(async () => {
@@ -909,6 +911,8 @@ describe('FieldApplicationInvoice — proof preview', () => {
       const { Sentry } = await import('../lib/sentry');
       const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
       expect(contexts.some((hint) => hint?.includes('invoice_send_post_notification"'))).toBe(outcome === 'refused');
+      // Nobody to tell is a definite answer, so the next try has a new key. A try that failed keeps its key.
+      expect(keyResets.record_job_post_notifications?.mock.calls ?? []).toHaveLength(outcome === 'refused' ? 0 : 1);
       return;
     }
     await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());

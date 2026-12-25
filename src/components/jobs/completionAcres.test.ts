@@ -93,7 +93,7 @@ describe('what the boxes start at', () => {
 });
 
 describe('what may be sent', () => {
-  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.123456789012345678'])('refuses %j and names the field', async (text) => {
+  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', `1.${'1'.repeat(41)}`])('refuses %j and names the field', async (text) => {
     const c = checkAcres(await review(), { a: text });
     expect(c.errors.a).toContain('A');
     expect(c.payload).toEqual([]);
@@ -212,6 +212,16 @@ describe('the date sprayed', () => {
     const next = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
     expect(dateSprayedError(r, next)).toMatch(/future/);
   });
+  it.each([
+    ['no field and no acres', pass('p1', [], null, '2026-12-21')],
+    ['a line at 0', pass('p1', [{ field_id: 'a', applied_acres: 0 }], 80, '2026-12-21')],
+  ])('an entry with %s is not a day of spraying', async (_name, weatherOnly) => {
+    const r = await review({ job_date: '2026-12-20', job_applied_records: [weatherOnly, pass('p2', [{ field_id: 'a', applied_acres: 30 }], null, '2026-12-22')] });
+    expect(r.suggestedDate).toBe('2026-12-22');
+    expect(dateSprayedNote(r, '2026-12-22')).toBe('The job date is 12/20/2026.');
+    // With nothing sprayed on the log, the planned day is the better guess.
+    expect((await review({ job_date: '2026-12-20', job_applied_records: [weatherOnly] })).suggestedDate).toBe('2026-12-20');
+  });
   it('refuses a blank or future date and notes other logged days', async () => {
     expect(dateSprayedError(null, null)).toMatch(/Enter the date/);
     expect(dateSprayedError(null, '2026-12-24')).toMatch(/future/);
@@ -300,6 +310,29 @@ describe('awkward log rows', () => {
   it('a pass line with no field counts as tied to none', async () => {
     const r = await review({ job_applied_records: [{ id: 'p1', applied_acres: 30, job_applied_record_fields: [{ field_id: null, applied_acres: 10 }, { field_id: null, applied_acres: 20 }] }] });
     expect([r.unassigned, suggestAcres(r)]).toEqual([30, { a: '' }]);
+  });
+  // A bare number is what a page would get without the text read; the database's own division gives 16 decimals or more.
+  it.each(['0.000001234567890123456', 0.000001234567890123456])('logged acres with more than 17 decimals are offered as they are: %s', async (value) => {
+    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: value }])] });
+    expect(loggedAcres(r)).toEqual({ a: '0.000001234567890123456' });
+    expect(checkAcres(r, loggedAcres(r)).payload).toEqual([{ field_id: 'a', acres_applied: '0.000001234567890123456' }]);
+  });
+  it('a plan of a third is sent to its last decimal, not rounded up past the size of the field', async () => {
+    const third = '66.6666666666666667';
+    const r = await review({ job_fields: [{ ...field('a', null), acres_to_treat: third }], job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: third }])] });
+    expect(suggestAcres(r)).toEqual({ a: third });
+    expect(checkAcres(r, suggestAcres(r))).toMatchObject({ errors: {}, payload: [{ field_id: 'a', acres_applied: third }] });
+    expect(checkAcres(r, { a: '66.66666666666667' }).errors.a).toContain('more than');
+  });
+  it('every acreage is read as text, so no decimal is lost on the way', async () => {
+    const asked: string[] = [];
+    const reply = chain({ data: job(), error: null });
+    from.mockReturnValue({ ...reply, select: (columns: string) => { asked.push(columns); return reply; } });
+    await readCompletionReview('job-1', true);
+    await readCompletionReview('job-1', false).catch(() => {});
+    const names = asked.slice(0, 2).join(' ').match(/\b(?:\w+_acres|acres_to_treat)\b(?:::text)?/g)!;
+    expect(names.length).toBeGreaterThanOrEqual(14);
+    expect(names.filter((name) => !name.endsWith('::text'))).toEqual([]);
   });
   it('a tiny plan is suggested as plain digits', async () => {
     const r = await review({ job_fields: [field('a', 0.0000001)] });

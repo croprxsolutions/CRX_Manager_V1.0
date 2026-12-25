@@ -5,8 +5,9 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { cleanup, act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const { mockFrom, mockRpc, mockToast, mockNavigate, dirty, who } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockNavigate, dirty, who, keyResets } = vi.hoisted(() => ({
   who: { role: 'admin', today: '2026-08-19' },
+  keyResets: {} as Record<string, ReturnType<typeof vi.fn>>,
   dirty: { value: false },
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -66,7 +67,7 @@ vi.mock('react-router-dom', async () => {
   return { ...actual, useNavigate: () => mockNavigate };
 });
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
+  useIdempotencyKey: (operation: string) => ({ getKey: () => 'test-idem-key', resetKey: (keyResets[operation] ??= vi.fn()), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
 }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
@@ -334,10 +335,13 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     answer(done);
     const dialog = await openOn(thirtyOfEighty(), 'scheduled');
     await box(dialog);
+    expect(within(dialog).getByText(/hasn.t been started yet/)).toBeInTheDocument();
     dbStatus = 'in_progress';
     await submitAndConfirm(dialog);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed')));
     expect(calls('complete_job')).toHaveLength(0);
+    // The form goes by the job it just read, not by the page behind it.
+    expect(within(dialog).queryByText(/hasn.t been started yet/)).toBeNull();
   });
 
   it('two quick confirms send one completion', async () => {
@@ -881,6 +885,32 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       expect(within(onB).queryByLabelText(/North/)).toBeNull();
     });
 
+    it("is asked for at the form's own first field, also when the page still shows the field it replaced", async () => {
+      const { dialog } = await pendingLookup();
+      expect(await within(dialog).findByRole('button', { name: 'Use current weather at North' })).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      current = { ...current, job_fields: [acresField('f2', 'South', 80)], job_applied_records: [] };
+      const again = await openDialog();
+      await act(async () => { fireEvent.click(await within(again).findByRole('button', { name: 'Use current weather at South' })); });
+      expect(calls('get_field_geojson').at(-1)![1]).toEqual({ p_field_id: 'f2' });
+      await reply();
+      expect(shown(again)).toEqual(['8', 'SSW', '72', '54']);
+    });
+
+    it('is taken out when the first field is replaced while the form is open; typed readings stay', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      type(dialog, boxes.slice(0, 2));
+      await reply();
+      expect(shown(dialog)).toEqual(['3', 'E', '72', '54']);
+      current = { ...current, job_fields: [acresField('f2', 'South', 80)], job_applied_records: [] };
+      await submitAndConfirm(dialog);
+      await within(dialog).findByLabelText(/South/);
+      await waitFor(() => expect(shown(dialog)).toEqual(['3', 'E', '', '']));
+      expect(calls('complete_job')).toHaveLength(0);
+      expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining("the job's first field changed"));
+    });
+
     it('is forgotten by Clear entries: readings typed after it stay when the date moves', async () => {
       const { dialog, lookUp } = await pendingLookup();
       await lookUp();
@@ -981,7 +1011,36 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
     });
 
+    const sendNotice = async () => {
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
+      const confirm = await screen.findByRole('alertdialog');
+      await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
+    };
+    const records = (result: { data: unknown; error: unknown }) => {
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => (table === 'application_records' ? buildChain(result) : serve(table)));
+    };
+
+    it("the grower's notice names the day an older record is filed under, not the start day", async () => {
+      await show('2026-08-03T15:00:00Z');
+      records({ data: { application_date: '2026-08-02' }, error: null });
+      await sendNotice();
+      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
+      const said = JSON.stringify(calls('record_job_post_notifications')[0][1]);
+      expect(said).toContain('2026-08-02');
+      expect(said).not.toMatch(/2026-08-0[13]/);
+    });
+
+    it('when the filed day cannot be read, nothing is sent', async () => {
+      await show('2026-08-03T15:00:00Z');
+      records({ data: null, error: { message: 'down' } });
+      await sendNotice();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Could not read the day this job was sprayed, so nothing was sent. down'));
+      expect(calls('record_job_post_notifications')).toHaveLength(0);
+    });
+
     it("the grower's notice names the day sprayed", async () => {
+      // No completion record: a field-work job, which files one per pass.
       await show('2026-08-03T15:00:00Z');
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
@@ -998,6 +1057,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await show('2026-08-03T15:00:00Z');
       const { Sentry } = await import('../lib/sentry');
       vi.mocked(Sentry.captureException).mockClear();
+      keyResets.record_job_post_notifications.mockClear();
       mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message } });
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
@@ -1006,6 +1066,8 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', says));
       const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
       expect(contexts.some((hint) => hint?.includes('"send_post_notification"'))).toBe(reported);
+      // Nobody to tell is a definite answer, so the next try has a new key. A try that failed keeps its key.
+      expect(keyResets.record_job_post_notifications).toHaveBeenCalledTimes(reported ? 0 : 1);
     });
   });
 });

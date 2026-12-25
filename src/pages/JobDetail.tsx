@@ -25,7 +25,7 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readFiledSprayDay, readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
@@ -52,7 +52,7 @@ import {
   capacityForLoaderVesselSelection,
 } from '../lib/loaderVesselOptions';
 import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice, anySelectedFieldSharesLoading } from '../lib/jobSaveHelpers';
-import { parseCentroid } from '../lib/weatherCapture';
+import { useFieldCentroid } from '../components/jobs/useFieldCentroid';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
@@ -1001,8 +1001,8 @@ export default function JobDetail() {
     return null;
   };
   const [jobDate, setJobDate] = useState(todayInBusinessTz);
-  // The day the spray record is filed under (the start's day, Central); jobDate is only the day it was planned for.
-  // The start's day, not the record's filed date: older completions can differ (known-issues.d 2026-12-25 completion-date-gaps).
+  // The day the job was started (Central), which its spray record is filed under; jobDate is only the day it was planned for.
+  // An older record can have another day, so the notice after spraying reads the record itself (readFiledSprayDay).
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
   // Never earlier than the planned day: a job sprayed over several days is filed under its first.
   const harvestWaitFrom = sprayedDay && sprayedDay > jobDate ? sprayedDay : jobDate;
@@ -1383,10 +1383,19 @@ export default function JobDetail() {
       // Render once with the primary customer's name for the recorded log subject/
       // message; per-recipient bodies are re-rendered with each farm name below.
       const primaryFarm = customers.find((c) => c.id === customerId)?.farm_name ?? '';
+      // The day the spray record is filed under. Read now, not taken from the start time: older records can differ. A failed
+      // read stops here, so nobody is told a guessed day. A field-work job has no such record: its start day, as before.
+      let filedDay: string | null;
+      try {
+        filedDay = await readFiledSprayDay(id);
+      } catch (dayErr) {
+        throw new Error(`Could not read the day this job was sprayed, so nothing was sent. ${sanitizeError(dayErr)}`);
+      }
+      const noticeDay = filedDay ?? sprayedDay ?? jobDate;
       const recorded = renderPostNotification(template, {
         customer: primaryFarm,
         jobNumber,
-        jobDate: sprayedDay ?? jobDate,
+        jobDate: noticeDay,
       });
 
       // 1) Record the per-recipient log (admin/sales only; resolves recipients).
@@ -1433,7 +1442,7 @@ export default function JobDetail() {
           const rendered = renderPostNotification(template, {
             customer: r.farm_name ?? primaryFarm,
             jobNumber,
-            jobDate: sprayedDay ?? jobDate,
+            jobDate: noticeDay,
           });
           const payload = buildPostNotificationEmailPayload({
             customerEmail: r.email,
@@ -1501,7 +1510,11 @@ export default function JobDetail() {
       let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
-      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) msg = NO_SPRAYED_CUSTOMER_MESSAGE;
+      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) {
+        msg = NO_SPRAYED_CUSTOMER_MESSAGE;
+        // A definite answer: nothing was sent. A new key, so a later try after a correction is not held to the first try's list.
+        resetPostNoticeKey();
+      }
       toast('error', msg);
       // Nobody sprayed is a normal answer, not a fault.
       if (!hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) Sentry.captureException(toSentryError(err), { extra: { context: 'send_post_notification', jobId: id } });
@@ -2310,7 +2323,10 @@ export default function JobDetail() {
     setCompleteDraftKept(false);
     setAppliedInfo(NO_APPLIED_INFO);
   }, [id]);
-  const completionWeather = useCompletionWeather(id, completionAcres.sprayedOn, setAppliedInfo);
+  const completionField = completionAcres.review && (completionAcres.review.fields[0] ?? null);
+  const completionFieldCentroid = useFieldCentroid(completionField?.fieldId ?? null);
+  const completionWeather = useCompletionWeather(
+    id, completionAcres.sprayedOn, completionAcres.review ? completionField?.fieldId ?? null : undefined, setAppliedInfo);
   const { fetching: fetchingWeather, forget: forgetFetchedWeather } = completionWeather;
 
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
@@ -3332,32 +3348,9 @@ export default function JobDetail() {
       })),
   });
 
-  // C4: weather auto-capture at completion (first selected field's centroid).
+  // The page's first field. The Complete Job form reads the job itself, so its weather uses the first field it shows.
   const firstFieldId = fieldRows.find((r) => r.field_id)?.field_id ?? null;
-  const [jobFieldCentroid, setJobFieldCentroid] = useState<{ lat: number; lng: number } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    // The last field's place is not this one's: no weather button until this field's place is known.
-    setJobFieldCentroid(null);
-    if (!firstFieldId) return;
-    (async () => {
-      try {
-        const { data, error } = await supabase.rpc('get_field_geojson', { p_field_id: firstFieldId });
-        if (cancelled) return;
-        if (error) {
-          setJobFieldCentroid(null);
-          return;
-        }
-        const rows = assertRpcResult<Array<{ centroid_geojson?: string | null }>>(data, 'get_field_geojson');
-        setJobFieldCentroid(parseCentroid(rows[0]?.centroid_geojson));
-      } catch {
-        if (!cancelled) setJobFieldCentroid(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [firstFieldId]);
+  const jobFieldCentroid = useFieldCentroid(firstFieldId);
 
   // Field-app parity #40: load the customer notification log for a saved job (the
   // Notifications section is always on the page now, so it loads with the job).
@@ -6375,7 +6368,7 @@ export default function JobDetail() {
               }}>Clear entries</Button>
             </div>
           )}
-          {status === 'scheduled' && (
+          {(completionAcres.review?.status ?? status) === 'scheduled' && (
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-blue-50 text-xs text-blue-800">
               <Check className="w-4 h-4 shrink-0 mt-0.5" />
               <span>This job hasn&apos;t been started yet &mdash; completing it will mark it started and finished in one step (for a job sprayed earlier and recorded now).</span>
@@ -6383,10 +6376,10 @@ export default function JobDetail() {
           )}
           <CompletionAcresFields acres={completionAcres} locked={completing || fetchingWeather || unansweredCompletion !== null} />
           {/* Only for a job sprayed today: the current weather is not the weather of an earlier day. */}
-          {jobFieldCentroid && completionAcres.sprayedOn === todayInBusinessTz() && (
-            <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={() => void completionWeather.lookUp(jobFieldCentroid)} loading={fetchingWeather}>
+          {completionFieldCentroid && completionAcres.sprayedOn === todayInBusinessTz() && (
+            <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={() => void completionWeather.lookUp(completionFieldCentroid)} loading={fetchingWeather}>
               
-              Use current weather at {allFields.find(f => f.id === fieldRows.find(r => r.field_id)?.field_id)?.field_name || 'field'}
+              Use current weather at {completionField?.name}
             </Button>
           )}
           <div className="grid grid-cols-2 gap-3">

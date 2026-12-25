@@ -5,6 +5,8 @@
 - A spray record from before fields were listed on it does not say who was sprayed. There everyone on the job is told, as before.
 - When every field recorded at 0 acres is later taken off the job, the job's customer is still not told.
 - The activity line no longer names the job's customer when that customer was left out.
+- The notice sent from the job page states the date on the filed spray record. For an older job it could state the day the job was started instead. If that date cannot be read, nothing is sent.
+- When the answer is that nobody had acres sprayed, a later try after the job is corrected picks the growers fresh, on the job page and the field invoice.
 - The confirm box says that a customer whose fields were all recorded at 0 acres is left out.
 - The Complete Job form refuses a job that has product amounts but no planned acres, before it is started, and says to enter the planned acres first. Without a plan the server would take and bill the full typed amount whatever was sprayed.
 

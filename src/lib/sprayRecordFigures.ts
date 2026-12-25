@@ -77,6 +77,26 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   return (data ?? []) as unknown as SprayRecordRow[];
 }
 
+/**
+ * The day a finished job's completion record is filed under, picked as a field invoice's date is (20270502210000): the record
+ * that kept the sprayed acres, else the older one without them. Null when the job has none: field work files one per pass.
+ */
+export async function readFiledSprayDay(jobId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('application_records')
+    .select('application_date')
+    .eq('source_type', 'job')
+    .eq('source_id', jobId)
+    .is('job_applied_record_id', null)
+    .order('sprayed_revision', { nullsFirst: false })
+    .order('created_at')
+    .order('id')
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.application_date ?? null;
+}
+
 /** The oldest sprayed job-level record for ordinary jobs, or all filed passes for a closed batch. */
 export async function readSprayedFigures(jobId: string, options: SprayedReadOptions = {}): Promise<SprayedFigures | null> {
   const { office = true, finished = false, includeBatch = true } = options;

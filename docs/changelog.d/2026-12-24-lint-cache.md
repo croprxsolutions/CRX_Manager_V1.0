@@ -2,7 +2,8 @@
 
 `npm run lint` now runs `scripts/lint.mjs`: the same `eslint . --max-warnings=0`, plus ESLint's cache
 (by file content) under `node_modules/.cache/lint/`. A repeat run on the same computer went from about
-98 s to about 5 s; a first run is unchanged. CI always lints from zero.
+98 s to about 5 s. CI always lints from zero. A run with no cache to start from (CI, or the first one)
+uses four lint threads, the change #4693 made on its own.
 
 ESLint's own cache does not notice a change to `eslint-local-rules/` or to installed package versions,
 so the cache file is named after a hash of those, the config, `package.json`, both lock files and the Node

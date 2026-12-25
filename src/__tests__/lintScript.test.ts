@@ -39,7 +39,7 @@ describe('npm run lint wrapper', () => {
   it('lints from zero in CI', () => {
     const eslint = fakeEslint();
     lint({ root, env: { CI: 'true' }, spawn: eslint.spawn });
-    expect(eslint.calls[0].slice(1)).toEqual(['.', '--max-warnings=0']);
+    expect(eslint.calls[0].slice(1)).toEqual(['.', '--max-warnings=0', '--concurrency=4']);
   });
 
   it('keeps one cache, named after the current rules', () => {
@@ -49,6 +49,14 @@ describe('npm run lint wrapper', () => {
     lint({ root, env: {}, spawn: eslint.spawn });
     expect(eslint.calls[1]).toContain('content');
     expect(readdirSync(path.join(root, CACHE_DIR))).toEqual([`${cacheKey(root)}.json`]);
+  });
+
+  it('uses four threads only when there is no cache to start from', () => {
+    const eslint = fakeEslint();
+    lint({ root, env: {}, spawn: eslint.spawn });
+    lint({ root, env: {}, spawn: eslint.spawn });
+    expect(eslint.calls.map((args) => args.includes('--concurrency=4'))).toEqual([true, false]);
+    expect(eslint.calls.every((args) => args.includes('--cache'))).toBe(true);
   });
 
   it('starts a new cache when a rule, the config, a package or Node changes', () => {
@@ -75,6 +83,7 @@ describe('npm run lint wrapper', () => {
     };
     expect(lint({ root, env: {}, spawn })).toBe(0);
     expect(calls[1]).not.toContain('--cache');
+    expect(calls[1]).toContain('--concurrency=4');
     expect(existsSync(path.join(root, CACHE_DIR, `${cacheKey(root)}.json`))).toBe(false);
   });
 

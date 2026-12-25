@@ -477,6 +477,9 @@ npm run test:contracts    # RPC contract and idempotency inventory tests
 npm run check:docs        # Documentation consistency check CI runs
 ```
 
+"Cannot redefine property: location" means the test needs a process of its own: add it to
+`ownProcessTests` in `vite.config.ts`.
+
 Do not write a test that cannot fail, repeats what the type checker proves, tests a library, or checks
 that a removed feature is still gone. Tests with a recorded catch are listed in
 `docs/reference/good-tests.md`; read it before deleting one.

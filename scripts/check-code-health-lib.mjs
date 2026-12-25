@@ -222,7 +222,7 @@ function itemName(item) {
   return item?.name ?? String(item);
 }
 
-function sortKeys(object) {
+export function sortKeys(object) {
   return Object.fromEntries(Object.entries(object).sort(([a], [b]) => a.localeCompare(b)));
 }
 

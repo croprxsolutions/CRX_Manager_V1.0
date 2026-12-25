@@ -1990,17 +1990,17 @@ function rawHistoryRecords(commits, root, execute) {
 }
 // The changed entries of each commit, in the order given. One `diff-tree --stdin`
 // process covers a batch: it prints the commit's name ahead of that commit's
-// records (once per parent for a merge, not at all when nothing changed).
-function changedEntriesForCommits(commits, root, execute) {
-  const byCommit = new Map(commits.map(commit => [commit, new Map()]));
+// records (once per parent for a merge, not at all when nothing changed). A batch
+// is read only when the caller reaches it, so a history cap stops the reading.
+function* changedEntriesByCommit(commits, root, execute) {
   for (let start = 0; start < commits.length; start += HISTORY_DIFF_BATCH_COMMITS) {
     const batch = commits.slice(start, start + HISTORY_DIFF_BATCH_COMMITS);
-    const asked = new Set(batch);
+    const byCommit = new Map(batch.map(commit => [commit, new Map()]));
     const records = rawHistoryRecords(batch, root, execute);
     let entries = null;
     for (let index = 0; index < records.length; index += 1) {
       const header = decodeGitAsciiRecord(records[index], 'raw history header');
-      if (asked.has(header)) { entries = byCommit.get(header); continue; }
+      if (byCommit.has(header)) { entries = byCommit.get(header); continue; }
       const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(header);
       index += 1;
       if (!match || !entries || index >= records.length) throw new Error('private Phase 3C containment received malformed raw history entries');
@@ -2008,8 +2008,8 @@ function changedEntriesForCommits(commits, root, execute) {
       if (!repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
       entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
     }
+    for (const commit of batch) yield [...byCommit.get(commit).values()];
   }
-  return commits.map(commit => [...byCommit.get(commit).values()]);
 }
 function commitTreeEntries(commit, root, execute) {
   const entries = [];
@@ -2057,9 +2057,9 @@ async function historyViolations(commits, root, execute, budget, historyBudget) 
     const reason = commitReasons.get(entry.key);
     if (reason) violations.push({ repoPath: entry.repoPath, reason });
   }
-  const changedPerCommit = changedEntriesForCommits(commitEntries.map(entry => entry.spec), root, execute);
-  for (const [position, commit] of commits.entries()) {
-    const changedEntries = changedPerCommit[position];
+  const changedByCommit = changedEntriesByCommit(commitEntries.map(entry => entry.spec), root, execute);
+  for (const commit of commits) {
+    const changedEntries = changedByCommit.next().value;
     historyBudget.admit(changedEntries.length);
     for (const tree of changedEntries) {
       const { repoPath } = tree;

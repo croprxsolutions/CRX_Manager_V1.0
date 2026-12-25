@@ -1,0 +1,8 @@
+## 2026-12-25 — Three v0.6.0 release review findings to fix in the next release (split-stock feed line, blend ticket access timing, kept label record)
+
+**Severity:** HIGH as reviewed; reported as MED in the v0.6.0 release review. **Area:** Activity feed, Blend Tickets, Jobs. **Status:** OPEN, to fix in the next release. Accepted for v0.6.0 by Mason on 2026-12-28 (`docs/manual/decision-log.d/2026-12-25-v060-accepted-known-issues.md`).
+**Owner:** unassigned. **Tracked:** #4368, #4487, #4350.
+
+1. **Split-stock feed line** (`20270430120000`, `trg_inventory_significant_change`). A split writes its own activity-feed line, so the generic line is skipped for its two stock updates. The check does not prove the split belongs to the same transaction, so a separate stock change with the same product and balances could go without its feed line. The stock figure stays right, and by reading the code no screen can cause it. Fix: also require that the split record was written in the same transaction, with a database test.
+2. **Blend ticket access timing** (`20270501220000`, `blend_tickets_office_update`). If someone's access to a blend ticket is taken away while their direct change to it is waiting for another save, that one change still goes through. The next one is refused. The ticket's product and field lines already check again. Fix: check access again once the ticket is locked, with a two-session test.
+3. **Kept label record** (`20270430090000`, `_trg_job_product_epa_label_final`). A sprayed job's kept label values cannot be changed, but the record's job and product are not protected in the same way. App users can only read this table, and no screen or function changes those two columns. Fix: protect both columns in the same trigger, with a database test.

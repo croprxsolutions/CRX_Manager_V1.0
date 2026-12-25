@@ -1,0 +1,5 @@
+## 2026-12-25 — Split Billing leaves off a field recorded at 0 acres (#3269)
+
+**Decision (Mason, 2026-12-25):** "Leave Jones off", chosen on a card. The card asked: "A job covers two growers. Smith's field gets 30 acres sprayed, and Jones's 40-acre field gets rained out, so it's recorded at 0. Split Billing won't accept 0 acres for Jones and won't let you drop the field, so someone could type 40 and bill Jones for a field nobody sprayed. This can happen in the live app today. What should Split Billing do?" (Smith and Jones are made-up names.)
+**Why:** Transfer to Invoice already bills only the sprayed fields, and the two ways to bill a job must agree.
+**What this forbids/implies:** the rule is in the database (`20270503150000_split_billing_leaves_off_unsprayed_fields.sql`), not only on the screen. A field filed at 0 acres is never billed on a split of that job; a field above 0 may not be left off. A job whose record kept no acres is billed as before. The acres typed for the other fields are still not compared with the filed ones.

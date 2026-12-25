@@ -546,8 +546,9 @@ export function sanitizeError(error: unknown): string {
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
-  // KI-193 (20270427160400): so does the first-send check. #3269 (20270503130000): so does the date sprayed.
-  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|SPRAYED_ON_(?:INVALID|FUTURE|NEEDS_PLAN|NEEDS_ACRES)):\s*(.+)$/s.exec(message)?.[2];
+  // KI-193 (20270427160400): so does the first-send check. #3269 (20270503130000): so do the date sprayed
+  // and Split Billing (20270503150000), which names a field recorded at 0 acres.
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|SPRAYED_ON_(?:INVALID|FUTURE|NEEDS_PLAN|NEEDS_ACRES)|SPLIT_FIELD_NOT_SPRAYED):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();

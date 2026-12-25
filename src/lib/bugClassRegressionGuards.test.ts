@@ -117,6 +117,7 @@ const SQL_FUNCTION_GUARDS: Record<string, { pattern: RegExp; bug: string }[]> = 
     { pattern: /SPLIT_JOB_IMMUTABLE/, bug: 'r3 P1 — re-save could consume a SECOND source job' },
     { pattern: /SPLIT_DUPLICATE_PRODUCT/, bug: 'r7 — duplicate product lines under-reported RUP quantities' },
     { pattern: /SPLIT_FIELD_NOT_ON_JOB/, bug: 'r4 — billing fields not on the source job' },
+    { pattern: /SPLIT_FIELD_NOT_SPRAYED/, bug: '#3269 — a field filed at 0 acres could be billed, and could not be left off' },
     { pattern: /SPLIT_SERVICE_ACRES_NONPOSITIVE/, bug: 'Fable adversarial — service acres ≤ 0 minted negative/credit invoices' },
   ],
   // r12's assigned-rep boundary (RESOLVER_NOT_AUTHORIZED) was removed on purpose by 20261013220000:

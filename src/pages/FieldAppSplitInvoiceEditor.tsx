@@ -176,8 +176,8 @@ export function splitBackendError(err: unknown): string {
   else if (err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
     msg = (err as { message: string }).message;
   } else msg = String(err ?? '');
-  // A named refusal can quote user text (a blend ticket number), so it never reads as a missing backend.
-  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED/.test(msg)
+  // A named refusal can quote user text (a blend ticket number, a field name), so it never reads as a missing backend.
+  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED/.test(msg)
     && /does not exist|schema cache|could not find|PGRST202|42883|find the function/i.test(msg)) {
     return 'Split billing backend not enabled yet.';
   }

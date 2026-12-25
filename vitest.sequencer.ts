@@ -47,7 +47,7 @@ export default class BalancedSequencer extends BaseSequencer {
 
   private seconds(spec: TestSpecification): number {
     const path = this.path(spec);
-    return SLOW_FILE_SECONDS[path] ?? 2 + (statSync(spec.moduleId).size / 1024) * (path.endsWith('x') ? 0.09 : 0.03);
+    return SLOW_FILE_SECONDS[path] ?? 2 + (statSync(spec.moduleId).size / 1024) * (path.endsWith('x') ? 0.12 : 0.014);
   }
 
   private slowestFirst(files: TestSpecification[]): TestSpecification[] {

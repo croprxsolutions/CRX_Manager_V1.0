@@ -3055,6 +3055,20 @@
         "idempotency",
         "regression"
       ]
+    },
+    "tank_correction_rows": {
+      "chain": "smoke-tank-correction-rows.sql",
+      "description": "REQUIRES 20270503110000 (#4649). Each saved row of a field tank shows its input_id, a correction that names a saved row the tank does not have is refused, and no login can execute the two private functions. Every row's line, supplier and warehouse, stock, carryover, the filed record, an older tablet and the undo run in scripts/smoke/prove-field-tank-correction-rows-real-schema.mjs. Terminal rollback.",
+      "covers": [
+        "_field_load_store_inputs",
+        "_field_load_public_json",
+        "correct_field_load",
+        "get_field_load"
+      ],
+      "area": [
+        "inventory",
+        "regression"
+      ]
     }
   }
 }

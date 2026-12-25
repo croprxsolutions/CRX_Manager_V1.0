@@ -8,14 +8,19 @@ New migration `20270503110000_tank_correction_keeps_saved_rows.sql` (not applied
 - The correction form has a button for each planned product that no row stands for. Its row keeps its job line, so a customer's own product takes no CRX stock.
 - "Add a product that was not planned" adds CRX stock nobody planned.
 - An added product needs an amount above 0, a unit and a warehouse, and can be removed. A saved row removed by mistake can be put back with one tap.
-- If a job's plan cannot be read, nothing can be added, but amounts can still be corrected. The office can add on a closed job that has a correction open.
+- If a job's plan cannot be read, no product can be added or changed, but amounts can still be corrected. Before, a failed read could block the whole correction. The office can add on a closed job that has a correction open.
 - A tank corrected to water only is fixed the same way.
 - On a new tank, a product that was removed can be put back with one tap as it was, with the last tank's warehouse if it came from there.
 - When a save gets no reply, or a gateway error, the message says it may have gone through and is safe to repeat. Before, it said the correction was not saved. The typed rows stay, and the retry uses the same key.
 - Cancelling such a correction reads the tank again and shows it as it is now. After a plain refusal, Cancel closes at once.
 - A repeated save whose tank cannot be read afterwards returns to the job list. Before, it could show an older version of the tank.
 - A product on a tank that has since been discontinued shows its name and "not in the product list". Before, its box was blank and tapping in and out cleared it. Other rows cannot pick it.
-- A retry that is refused after a save with no reply no longer says "Nothing was saved".
+- A retry that is refused after a save with no reply no longer says "Nothing was saved", for a correction, a new tank or a leftover. For a correction or a new tank the tablet reads the tank and says whether the earlier try was saved, or that it is not known.
+- A row's product and warehouse boxes always show what is sent. A row is not saved while either shows nothing.
+- A saved row given another product counts as a new row: more than 0, and an open warehouse. Setting it back to the planned product brings back its line, supplier and warehouse, on a closed job too.
+- A tablet opened before the update, or one showing an older answer, is told to reload when its rows cannot be matched for certain. Nothing is saved half-matched.
+- "Go to that row" keeps what was typed, ready to put back.
+- The next tank starts without a unit when the last one held a product on two rows in different units.
 - The product, warehouse and remove controls in a tank row are at least 44px tall at every width.
 
 Contract: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`. Database proof: `prove-field-tank-correction-rows-real-schema.mjs`. Local browser proof: `mixer-tank-correction-add.spec.ts`. `mixer-tablet.spec.ts` runs to the end again after four test fixes: stock units the database accepts, clearing both browser stores between sign-ins, one message reworded by #4195, and waiting for a save instead of the last one's message.

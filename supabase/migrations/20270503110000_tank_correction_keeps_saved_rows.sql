@@ -6,7 +6,9 @@
 --    and a second row of one product was filed as the first or refused. A correction may now name the saved row each row
 --    continues (saved_input_id): that row keeps its job, line, supplier, rate and, even if it has closed, its warehouse. A null
 --    saved_input_id is a row put on now: its own planned line, or CRX stock. Two rows that read the same are then accepted.
---    Without saved_input_id, and for a new tank, nothing changes.
+--    A row put on now needs more than 0. A correction without saved_input_id comes from a screen opened before this change: it
+--    is matched as before, but refused, with words that say to reload, unless every row clearly continues its own saved row.
+--    For a new tank nothing changes.
 -- 2. _field_load_public_json, re-emitted from its only definition (20270413210000): each saved row also shows its input_id.
 --
 -- Both bodies are pinned below, before and after. Owner, settings and grants are unchanged. No row, schema or money change.
@@ -75,6 +77,8 @@ DECLARE
   v_line record;
   v_flags text[];
   v_keyed boolean;
+  v_sent_line_id uuid;
+  v_continued uuid[] := '{}';
 BEGIN
   IF jsonb_typeof(p_inputs) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'FIELD_LOAD_INPUTS_INVALID: inputs must be a JSON array';
@@ -88,14 +92,14 @@ BEGIN
     FROM public.field_loads l WHERE l.id = p_load_id;
   -- #4649: a correction whose rows say which saved row they continue (saved_input_id; null for a row put on now) is filed by
   -- that. Nothing is matched by product, so one row never takes another's job line, supplier or rate. A correction without
-  -- the key, from a tablet opened before this change, is matched as before.
+  -- the key, from a tablet opened before this change, is matched as before, and refused when that is not certain.
   v_keyed := v_revision_kind = 'correct' AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE e ? 'saved_input_id');
   -- Only a JSON null means "put on now": an empty or malformed id is refused, never read as a new row.
   IF v_keyed AND (EXISTS (SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE NOT e ? 'saved_input_id'
                      OR lower(e->>'saved_input_id') !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_inputs) e WHERE e->>'saved_input_id' IS NOT NULL
                   GROUP BY lower(e->>'saved_input_id') HAVING count(*) > 1)) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_ROW_INVALID: every row must name its own saved row, or none';
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_ROW_INVALID: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
   END IF;
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_inputs)
@@ -112,6 +116,10 @@ BEGIN
     IF v_amount < 0 OR v_amount::text IN ('NaN','Infinity','-Infinity') THEN
       RAISE EXCEPTION 'FIELD_LOAD_INPUT_AMOUNT_INVALID';
     END IF;
+    -- A saved row may go to 0 (it was never added). A row put on now, or now holding another product, went in.
+    IF v_keyed AND v_amount = 0 AND v_item->>'saved_input_id' IS NULL THEN
+      RAISE EXCEPTION 'FIELD_LOAD_INPUT_AMOUNT_INVALID: a product put on in a correction needs an amount above zero';
+    END IF;
 
     v_substitute_for := NULLIF(v_item->>'substitute_for', '')::uuid;
     IF v_substitute_for IS NOT NULL AND NULLIF(v_item->>'job_chemical_id', '') IS NOT NULL
@@ -119,6 +127,7 @@ BEGIN
       RAISE EXCEPTION 'FIELD_LOAD_SUBSTITUTE_LINE_INVALID: substitute_for must identify its originating job line';
     END IF;
     v_line_id := COALESCE(v_substitute_for, NULLIF(v_item->>'job_chemical_id', '')::uuid);
+    v_sent_line_id := v_line_id;
     v_requested_job_id := NULLIF(v_item->>'job_id', '')::uuid;
     v_origin_job_id := NULL;
     v_source_vendor_id := NULL;
@@ -198,7 +207,7 @@ BEGIN
         END IF;
       END IF;
       IF v_previous_match_count > 1 THEN
-        RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: unlinked product has multiple prior snapshots';
+        RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
       ELSIF v_previous_match_count = 1 THEN
         SELECT i.* INTO v_previous_input
           FROM public.field_load_inputs i
@@ -222,7 +231,7 @@ BEGIN
          AND i.substitute_for IS NOT DISTINCT FROM v_substitute_for
          AND NOT i.is_carried_in;
       IF v_previous_match_count > 1 THEN
-        RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: line has multiple prior snapshots';
+        RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
       ELSIF v_previous_match_count = 1 THEN
         SELECT i.* INTO v_previous_input
           FROM public.field_load_inputs i
@@ -296,7 +305,7 @@ BEGIN
              AND NOT i.is_carried_in;
         END IF;
         IF v_previous_match_count > 1 THEN
-          RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: product has multiple prior snapshots';
+          RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
         ELSIF v_previous_match_count = 1 THEN
           SELECT i.* INTO v_previous_input
             FROM public.field_load_inputs i
@@ -324,6 +333,15 @@ BEGIN
         RAISE EXCEPTION 'FIELD_LOAD_JOB_INVALID: job must be linked to this load';
       END IF;
       v_origin_job_id := v_requested_job_id;
+    END IF;
+
+    -- Without the key a row was matched by its product. That is certain only when it names the line its saved row has (or both
+    -- have none) and no other row was matched to the same one. Otherwise it could take another row's supplier or line.
+    IF v_revision_kind = 'correct' AND NOT v_keyed AND v_source_snapshot THEN
+      IF v_previous_input.id = ANY (v_continued) OR v_previous_input.originating_job_chemical_id IS DISTINCT FROM v_sent_line_id THEN
+        RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: this tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again.';
+      END IF;
+      v_continued := v_continued || v_previous_input.id;
     END IF;
 
     SELECT p.product_name, NULLIF(p.inventory_unit, ''), p.product_form::text
@@ -486,7 +504,7 @@ DECLARE v_names text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '42964d667bd6dbda78e07194ed6358b6'),
+      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
       ('_field_load_public_json', 'public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

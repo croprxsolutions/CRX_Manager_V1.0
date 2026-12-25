@@ -6,15 +6,19 @@
 -- first. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
 -- KEPT: every tank, correction and stock row as saved meanwhile. A tank corrected meanwhile to hold two rows that read the same
 -- stays as it is and counts once each, but the earlier body refuses any correction that names that product, one merged row
--- too. This file names those tanks in a warning. Best: make them one row on the tablet before the screen goes back (remove
--- one, put the whole amount on the other). Afterwards it takes two corrections: one without the product, then one with it.
+-- too. This file names those tanks in a warning, in two lists:
+--   - the rows also draw from ONE warehouse: before the screen goes back, they may be made one row on the tablet (remove one,
+--     put the whole amount on the other);
+--   - the rows draw from DIFFERENT warehouses: never make them one row, that moves stock between the warehouses.
+-- Afterwards no correction of these tanks that names that product is saved, and the earlier tablet cannot put a product back on.
+-- To correct one then, put this migration and its screen on again; nothing was lost.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 DO $reverse_preflight$
-DECLARE v_names text;
+DECLARE v_names text; v_apart text;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270503110000_tank_correction_keeps_saved_rows') THEN
     RAISE EXCEPTION 'TANK_CORRECTION_ROWS_REVERSE: 20270503110000 is not in the ledger, so it is not applied here or what came later is unknown';
@@ -29,7 +33,7 @@ BEGIN
   -- A body changed outside a migration would be overwritten.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '42964d667bd6dbda78e07194ed6358b6'),
+      ('_field_load_store_inputs', 'public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
       ('_field_load_public_json', 'public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -38,15 +42,20 @@ BEGIN
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'TANK_CORRECTION_ROWS_REVERSE: a function is not the body 20270503110000 wrote: %', v_names;
   END IF;
-  SELECT string_agg(DISTINCT twin.load_id::text, ', ') INTO v_names
-    FROM (SELECT l.id AS load_id
+  SELECT string_agg(DISTINCT twin.load_id::text, ', ') FILTER (WHERE twin.places = 1),
+         string_agg(DISTINCT twin.load_id::text, ', ') FILTER (WHERE twin.places > 1)
+    INTO v_names, v_apart
+    FROM (SELECT l.id AS load_id, count(DISTINCT i.warehouse_id) AS places
             FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id
            WHERE NOT i.is_carried_in
            GROUP BY l.id, i.product_id, i.originating_job_chemical_id, i.substitute_for,
                     CASE WHEN i.originating_job_chemical_id IS NULL THEN concat_ws('|', i.warehouse_id, trim_scale(i.rate_per_acre), i.rate_unit) END
           HAVING count(*) > 1) twin;
   IF v_names IS NOT NULL THEN
-    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: these tanks hold two rows that read the same, see KEPT above: %', v_names;
+    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: these tanks hold two rows that read the same, from one warehouse, see KEPT above: %', v_names;
+  END IF;
+  IF v_apart IS NOT NULL THEN
+    RAISE WARNING 'TANK_CORRECTION_ROWS_REVERSE: these tanks hold one planned line from different warehouses. Do not make them one row, see KEPT above: %', v_apart;
   END IF;
 END
 $reverse_preflight$;

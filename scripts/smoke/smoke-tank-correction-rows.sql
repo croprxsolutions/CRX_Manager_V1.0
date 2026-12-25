@@ -3,7 +3,7 @@
 -- ----------------------------------------------------------------------------
 -- Migration 20270503110000_tank_correction_keeps_saved_rows. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  no login can execute either private function
---   S2  where there is a tank: an active admin reads it, and every saved row shows its input_id
+--   S2  where there is a tank: an active admin reads it, and each saved row is shown once, under its own input_id
 --   S3  where there is a tank whose jobs are all open: a correction that names a saved row it does not have is refused
 -- The last line names every check that had nothing to test.
 -- Every row, supplier, warehouse and stock amount is proven on a disposable database by
@@ -21,12 +21,13 @@ DECLARE
   v_read jsonb;
   v_input jsonb;
   v_error text;
+  v_differ integer;
   v_s2 text := 'not checked (no tank)';
   v_s3 text := 'not checked (no tank on open jobs)';
   v_fails text := '';
 BEGIN
   IF (SELECT count(*) FROM pg_proc p JOIN (VALUES
-        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '42964d667bd6dbda78e07194ed6358b6'),
+        ('public._field_load_store_inputs(uuid,uuid,jsonb)', '88c70c2dac645171690bea448548e763'),
         ('public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')) AS pin(sig, body_md5)
       ON p.oid = to_regprocedure(pin.sig) AND md5(replace(p.prosrc, chr(13), '')) = pin.body_md5) <> 2 THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503110000_tank_correction_keeps_saved_rows is not applied, or one of its functions changed since';
@@ -53,9 +54,19 @@ BEGIN
   IF v_tank IS NOT NULL THEN
     v_s2 := 'ok';
     v_read := public.get_field_load(v_tank);
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_read -> 'revisions') r, jsonb_array_elements(r -> 'inputs') i
-                WHERE NOT EXISTS (SELECT 1 FROM public.field_load_inputs f WHERE f.id::text = i ->> 'input_id' AND f.revision_id::text = r ->> 'revision_id')) THEN
-      v_fails := v_fails || ' S2: a saved row shows no input_id, or another row''s;';
+    -- Row by row, both ways: what is shown against what is saved. A row left out, shown twice or under another's id is a difference.
+    WITH shown AS (
+      SELECT r ->> 'revision_id' AS revision, i ->> 'input_id' AS id, i ->> 'product_id' AS product, i ->> 'unit' AS unit, i ->> 'warehouse_id' AS warehouse,
+             i ->> 'originating_job_chemical_id' AS line, i ->> 'substitute_for' AS substitute, trim_scale((i ->> 'amount')::numeric) AS amount
+        FROM jsonb_array_elements(v_read -> 'revisions') r, jsonb_array_elements(r -> 'inputs') i
+    ), kept AS (
+      SELECT f.revision_id::text, f.id::text, f.product_id::text, f.input_unit, f.warehouse_id::text,
+             f.originating_job_chemical_id::text, f.substitute_for::text, trim_scale(f.input_amount)
+        FROM public.field_load_inputs f JOIN public.field_load_revisions r ON r.id = f.revision_id WHERE r.load_id = v_tank
+    )
+    SELECT (SELECT count(*) FROM (TABLE shown EXCEPT ALL TABLE kept) x) + (SELECT count(*) FROM (TABLE kept EXCEPT ALL TABLE shown) y) INTO v_differ;
+    IF v_differ > 0 THEN
+      v_fails := v_fails || format(' S2: %s rows shown and saved do not match;', v_differ);
     END IF;
   END IF;
 

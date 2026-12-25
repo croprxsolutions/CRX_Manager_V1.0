@@ -247,12 +247,37 @@ const CASES_BEFORE_AFTER = {
   }, '6 crx line substitute Main | CRX stock 6', '6 crx line substitute Main | CRX stock 6'],
 };
 
-/** Every case again as an older tablet sends it, to compare before and after. */
-function fromOlderTablet() {
+const RELOAD = 'FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS';
+/**
+ * What an older tablet, which sends no saved_input_id, gets after the migration. Where each row clearly continues its own saved
+ * row it is as before. Where one could take another's line or supplier (B1, B2, B5, B8 did before) it is refused, and no stock moves.
+ */
+const FROM_OLDER_TABLET = {
+  B1: `${RELOAD} | CRX stock 5 Main, 0 Shed`, B2: `${RELOAD} | CRX stock 0`, B3: `${RELOAD} | CRX stock 7`, B4: 'before',
+  B5: `${RELOAD} | CRX stock 0 Main, 7 Shed`, B6: `${RELOAD} | CRX stock 7`, B7: 'before', B8: `${RELOAD} | CRX stock 0 new, 7 old`, B9: 'before', B10: 'before',
+};
+function asOlderTablet(run) {
   olderTablet = true;
-  const answers = Object.entries(CASES_BEFORE_AFTER).map(([key, [, run]]) => `${key}: ${run()}`).join(' || ');
-  olderTablet = false;
-  return answers;
+  try { return run(); } finally { olderTablet = false; }
+}
+/** The words the database adds after the code are what an older tablet shows. */
+const OLDER_ON_TWINS = 'This tank was opened before the app was updated, so nothing was saved. Reload the app, then open the tank again. | as it was | then with the key: 2 crx line Main; 3 crx no line Main; 7 crx no line Main';
+function olderOnTwins() {
+  const p = mkProduct(); const base = mkProduct(); const l = planned(base); const j = mkJob([l]);
+  names = { [l.id]: 'line' };
+  const load = mix([j], [row(base, 1, onLine(j, l)), row(p, 7)]);
+  fix(load, [...sentBack(load), added(p, 3)]);
+  const was = [revision(load), ledger(load), filed(load)].join();
+  const now = sentBack(load);
+  const changed = change(now, indexOf(now, (r) => r.product_id === base), { amount: 2 });
+  const words = (/AMBIGUOUS: ([^\n]*?again\.)/.exec(rpc(ADMIN, correctExpr(load, unkeyed(changed)))) ?? ['', 'SAVED OR OTHER WORDS'])[1];
+  const same = [revision(load), ledger(load), filed(load)].join() === was ? 'as it was' : 'CHANGED';
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)} | ${same} | then with the key: ${fix(load, changed)}`;
+}
+function olderSwap() {
+  const [p, r] = [mkProduct(), mkProduct()]; const own = planned(p, 'customer'); const j = mkJob([own]);
+  const load = mix([j], [row(p, 6, onLine(j, own)), row(r, 7)]);
+  return asOlderTablet(() => `${fix(load, [row(p, 7)])} | CRX stock ${drawn(p)} and ${drawn(r)}`);
 }
 const unkeyed = (rows) => rows.map(({ saved_input_id: _known, ...r }) => r);
 
@@ -283,6 +308,8 @@ function refusals() {
     'a saved row with another product': say2(change(now, at, { product_id: r })),
     'some rows with the key and some without': say2([now[at], ...unkeyed(now.filter((_, i) => i !== at))]),
     'a made-up id': say2(change(now, at, { saved_input_id: 'nonsense' })),
+    'a new row with nothing in it': say2([...now, added(mkProduct(), 0)]),
+    'a saved row that now holds another product, with nothing in it': say2(change(now, at, { product_id: mkProduct(), amount: 0, job_chemical_id: undefined, substitute_for: l.id, saved_input_id: null })),
     'an empty id': say2(change(now, at, { saved_input_id: '' })),
     'a number for an id': say2(change(now, at, { saved_input_id: 7 })),
     'a new row from a closed warehouse': closedShed(() => say2([...now, added(r, 1, { warehouse_id: SHED })])),
@@ -338,14 +365,36 @@ const functionState = () => val(`SELECT (SELECT md5(string_agg(concat_ws('|',pg_
     FROM pg_proc p WHERE p.oid IN ${PINNED})||' '||(SELECT md5(string_agg(version||name,'#' ORDER BY version)) FROM supabase_migrations.schema_migrations);`);
 const dataState = () => val(`SELECT md5(${['field_loads', 'field_load_revisions', 'field_load_inputs', 'inventory', 'inventory_transactions', 'application_records']
   .map((t) => `COALESCE((SELECT string_agg(md5(to_jsonb(x)::text),'' ORDER BY md5(to_jsonb(x)::text)) FROM public.${t} x),'none')`).join('||')});`);
-let twinTank = 'none'; let singleTank = 'none';
+let twinTank = 'none'; let singleTank = 'none'; let apartTank = 'none';
 const undo = () => {
   const run = psql(readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
-  const twins = /these tanks hold two rows that read the same, see KEPT above: ([^\n]*)/.exec(run.stderr)?.[1] ?? '';
-  if (run.status === 0) return `undone${twins ? `, warned of ${twins.includes(twinTank) ? 'the tank with two' : 'other tanks'}${twins.includes(singleTank) ? ' AND ONE WITHOUT' : ''}` : ''}`;
+  const named = (words) => new RegExp(`${words}[^\\n]*see KEPT above: ([^\\n]*)`).exec(run.stderr)?.[1] ?? '';
+  const [one, apart] = [named('from one warehouse'), named('Do not make them one row')];
+  if (run.status === 0) {
+    const says = [one.includes(twinTank) && 'one row is fine for the twins', apart.includes(apartTank) && 'never for two warehouses',
+      (one.includes(apartTank) || apart.includes(twinTank)) && 'BUT MIXED UP', `${one}${apart}`.includes(singleTank) && 'BUT NAMED ONE WITHOUT'].filter(Boolean);
+    return ['undone', ...says].join(', ');
+  }
   return (/TANK_CORRECTION_ROWS_REVERSE: [^\n]*/.exec(run.stderr) ?? [run.stderr])[0].replace('TANK_CORRECTION_ROWS_REVERSE: ', '').trim();
 };
 
+/** The smoke against a wrong copy of the function that shows a tank, both rolled back: it must say so, whatever the mistake. */
+const WRONG = {
+  'a row left out': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM (SELECT * FROM public.field_load_inputs x WHERE x.revision_id = r.id ORDER BY x.id OFFSET 1) i'],
+  'each row twice': ['FROM public.field_load_inputs i WHERE i.revision_id = r.id', 'FROM public.field_load_inputs i CROSS JOIN generate_series(1, 2) WHERE i.revision_id = r.id'],
+  "one row's id on every row": ["'input_id', i.id", "'input_id', (SELECT max(o.id::text) FROM public.field_load_inputs o WHERE o.revision_id = r.id)"],
+};
+function smokeOnWrong([right, wrong]) {
+  const text = readFileSync(FILE, 'utf8').replaceAll('\r\n', '\n');
+  const from = text.indexOf('CREATE OR REPLACE FUNCTION public._field_load_public_json(');
+  const made = text.slice(from, text.indexOf('$function$;', from) + 11);
+  assert.equal(made.split(right).length, 2, `the text to break is there once: ${right}`);
+  const body = (sql) => createHash('md5').update(sql.slice(sql.indexOf('$function$') + 10, sql.lastIndexOf('$function$'))).digest('hex');
+  const broken = made.replace(right, () => wrong);
+  const file = readFileSync(SMOKE, 'utf8').replaceAll('\r\n', '\n').replace(body(made), body(broken));
+  const run = psql(`BEGIN;\n${broken}\n${file}`, { allowFailure: true });
+  return /SMOKE_FAIL: S2: \d+ rows/.test(run.stderr) ? 'caught' : `NOT CAUGHT ${run.stderr.slice(0, 200)}`;
+}
 /** The smoke file as it is run: one statement, always rolled back. */
 const smoke = () => (/SMOKE_[A-Z]+[^\n]*/.exec(psql(readFileSync(SMOKE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true }).stderr) ?? ['no answer'])[0].trim();
 
@@ -361,23 +410,28 @@ function proveUndo(stateBefore, stateAfter) {
   twinTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 7)]);
   assert.equal(fix(twinTank, [...sentBack(twinTank), added(twin, 3)]), '1 crx line Main; 3 crx no line Main; 7 crx no line Main', 'a tank with two rows that read the same');
   singleTank = mix([j], [row(base, 1, onLine(j, l)), row(twin, 2), row(twin, 3, { warehouse_id: SHED })]);
+  apartTank = mix([j], [row(base, 7, onLine(j, l))]);
+  assert.equal(fix(apartTank, [...sentBack(apartTank), added(base, 3, { ...onLine(j, l), warehouse_id: SHED })]), '3 crx line Shed; 7 crx line Main', 'a tank with one planned line from two warehouses');
   const data = dataState();
   const answer = undo();
-  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone, warned of the tank with two, as before, data same',
+  check('U2', 'the undo puts back both functions and the ledger exactly; no tank or stock row changes', 'undone, one row is fine for the twins, never for two warehouses, as before, data same',
     `${answer}, ${functionState() === stateBefore ? 'as before' : 'NOT AS BEFORE'}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
   check('U2b', 'the smoke then says the migration is not applied', 'SMOKE_PREREQ', smoke().slice(0, 12));
   check('U3', 'a second undo is refused', '20270503110000 is not in the ledger, so it is not applied here or what came later is unknown', undo());
   const [, run, before] = CASES_BEFORE_AFTER.B1;
   check('U4', 'the older matching is back', before, run());
-  olderTablet = true;
   names = { [l.id]: 'line' };
-  const back = sentBack(twinTank); const rest = back.filter((x) => x.product_id === base);
-  check('U7', 'as the undo file says: a tank with two rows that read the same is fixed in two corrections, not one', 'one row of 10: FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS | without it: 1 crx line Main | with it again: 1 crx line Main; 10 crx no line Main | CRX stock 10',
-    `one row of 10: ${fix(twinTank, [...rest, added(twin, 10)])} | without it: ${fix(twinTank, rest)} | with it again: ${fix(twinTank, [...sentBack(twinTank), added(twin, 10)])} | CRX stock ${drawn(twin) - 2}`);
-  olderTablet = false;
+  const whole = () => `${[twinTank, apartTank].map(filed).join(' / ')}, Shed ${drawn(base, '[TCR] Shed')}`;
+  const kept = whole();
+  const tries = asOlderTablet(() => [fix(twinTank, [row(base, 1, onLine(j, l)), row(twin, 10)]), fix(apartTank, sentBack(apartTank)), fix(apartTank, [row(base, 10, onLine(j, l))])]);
+  check('U7', 'as the undo file says: neither kind of tank can be corrected then, as one row either, and nothing is lost', `${Array(3).fill(RELOAD).join(', ')} | same`, `${tries.join(', ')} | ${whole() === kept ? 'same' : 'CHANGED'}`);
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   check('U5', 'the migration goes on again as the first time, and works', `applied, same | ${CASES_BEFORE_AFTER.B1[3]}`,
     `${again.status === 0 ? `applied, ${functionState() === stateAfter ? 'same' : 'DIFFERENT'}` : again.stderr.trim()} | ${run()}`);
+  names = { [l.id]: 'line' };
+  const [pair, places] = [sentBack(twinTank), sentBack(apartTank)];
+  check('U8', 'with the migration on again both kinds can be corrected, each warehouse by its own amount', '1 crx line Main; 4 crx no line Main; 7 crx no line Main / 4 crx line Shed; 7 crx line Main, Shed 4',
+    `${fix(twinTank, change(pair, indexOf(pair, (x) => x.amount === 3), { amount: 4 }))} / ${fix(apartTank, change(places, indexOf(places, (x) => x.amount === 3), { amount: 4 }))}, Shed ${drawn(base, '[TCR] Shed')}`);
   const twice = applyAsOneMessage(FILE, { allowFailure: true });
   check('U6', 'applying it twice is refused', 'TANK_CORRECTION_ROWS_PREFLIGHT', (/TANK_CORRECTION_ROWS_PREFLIGHT/.exec(twice.stderr) ?? ['ran'])[0]);
 }
@@ -407,7 +461,6 @@ function prove() {
 
   say('--- BEFORE the migration ---');
   for (const [key, [name, run, before]] of Object.entries(CASES_BEFORE_AFTER)) check(`${key}a`, name, before, run());
-  const older = fromOlderTablet();
   const tanksBefore = newTanks();
   const stateBefore = functionState();
 
@@ -415,13 +468,18 @@ function prove() {
   const stateAfter = functionState();
   say('--- AFTER the migration ---');
   for (const [key, [name, run, , after]] of Object.entries(CASES_BEFORE_AFTER)) check(`${key}b`, name, after, run());
-  check('C1', 'a tablet that does not send saved_input_id gets every answer it got before', older, fromOlderTablet());
+  for (const [key, [name, run, before]] of Object.entries(CASES_BEFORE_AFTER)) {
+    const expected = FROM_OLDER_TABLET[key] === 'before' ? before : FROM_OLDER_TABLET[key];
+    check(`${key}o`, `from an older tablet: ${name}`, expected, asOlderTablet(run));
+  }
+  check('C1', 'an older tablet on a tank with two rows that read the same is told to reload, whichever row it changes, and nothing moves', OLDER_ON_TWINS, olderOnTwins());
+  check('C3', 'an older tablet that took one row off and changed another to its product does not get the first one\'s supplier', `${RELOAD} | CRX stock 0 and 7`, olderSwap());
   const tanks = newTanks();
   check('C2', 'a new tank is filed as before: a product twice from one place is refused, and saved_input_id means nothing',
     `${tanksBefore} || twice: FIELD_LOAD_DUPLICATE_INPUT | with the key: 5 crx crx-line Main; 7 customer own-line Main`, `${tanks} || ${tanks}`);
   const refused = refusals();
   const ROW = 'FIELD_LOAD_CORRECTION_ROW_INVALID';
-  const EXPECTED = { 'a new row from a closed warehouse': 'FIELD_LOAD_WAREHOUSE_INVALID', 'a saved row moved to a closed warehouse': 'FIELD_LOAD_WAREHOUSE_INVALID',
+  const EXPECTED = { 'a new row with nothing in it': 'FIELD_LOAD_INPUT_AMOUNT_INVALID', 'a saved row that now holds another product, with nothing in it': 'FIELD_LOAD_INPUT_AMOUNT_INVALID', 'a new row from a closed warehouse': 'FIELD_LOAD_WAREHOUSE_INVALID', 'a saved row moved to a closed warehouse': 'FIELD_LOAD_WAREHOUSE_INVALID',
     "a new row on another tank's job line": 'FIELD_LOAD_JOB_LINE_INVALID' };
   Object.entries(refused).forEach(([what, answer], i) => check(`D${i + 1}`, `refused, tank and stock unchanged: ${what}`, EXPECTED[what] ?? ROW, answer));
   check('E1', 'what is sent beside the id cannot move a saved row to another line, supplier or rate', '6 crx crx-line Main, rate 0.25 gal/ac | CRX stock 6', claims());
@@ -431,6 +489,10 @@ function prove() {
     WHERE p.oid IN ${PINNED} AND has_function_privilege(who,p.oid,'EXECUTE');`));
   const data = dataState();
   check('E4', 'the rolled-back smoke passes and writes nothing', 'SMOKE_PASS_ROLLBACK tank correction rows: S1 ok, S2 ok, S3 ok, data same', `${smoke()}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
+  const [one, two] = [mkProduct(), mkProduct()];
+  mix([mkJob([planned(one)])], [row(one, 5), row(two, 2)]);
+  check('E5', 'the smoke catches a tank shown wrong: a row left out, rows twice, or one id on every row', 'caught, caught, caught', Object.values(WRONG).map(smokeOnWrong).join(', '));
+  check('E6', 'and it left the function as it was', 'as after the migration', functionState() === stateAfter ? 'as after the migration' : 'CHANGED');
   proveUndo(stateBefore, stateAfter);
   const last = applyOthers('TANK_ROWS_AFTER');
   if (last > 0) for (const [key, [name, run, , after]] of Object.entries(CASES_BEFORE_AFTER)) check(`${key}c`, `${name} (the other files applied last)`, after, run());

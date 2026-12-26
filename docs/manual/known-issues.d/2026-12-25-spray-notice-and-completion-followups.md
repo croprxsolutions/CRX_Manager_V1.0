@@ -1,4 +1,4 @@
-## 2026-12-25 — Five follow-ups around completing a spray job and telling the grower
+## 2026-12-25 — Six follow-ups around completing a spray job and telling the grower
 
 **Severity:** MED. **Area:** Jobs, Complete Job, post-notice, stock and billing. **Status:** OPEN.
 **Owner:** unassigned; item 3 waits for Mason. **Tracked:** #3269 (Sol round 8 on `fix/office-complete-sprayed-acres`).
@@ -15,3 +15,5 @@
    to the new one, also for work done before the change. Older behavior (`20260701210000`).
 5. **Completing a job and correcting a field's acreage at the same moment can block each other,** because they lock the job and the
    field in a different order. The database stops one of them, nothing is half saved, and trying again works. Older behavior.
+6. **The sprayed-field proof sent from a field invoice shows the planned job date as the application date.** The notice from the job page
+   uses the date on the spray record. Older behavior (`20270417120000`).

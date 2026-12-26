@@ -75,9 +75,10 @@ try {
   console.log('[after] SMOKE_PASS_ROLLBACK');
 
   // The trigger, its function and any schema a case below makes, exactly.
-  const installed = () => scalar(`SELECT (SELECT string_agg(pg_get_triggerdef(oid) || tgenabled::text || tgfoid::regprocedure::text || tgtype, '|') FROM pg_trigger WHERE tgname = 'ab_field_invoice_date_sprayed')
-    || (SELECT string_agg(pronamespace::regnamespace::text || md5(prosrc), '|') FROM pg_proc WHERE proname = '_field_invoice_date_sprayed_20270502') || to_regnamespace('proof_other') IS NULL;`);
+  const installed = () => scalar(`SELECT concat_ws(' | ', (SELECT string_agg(pg_get_triggerdef(oid) || tgenabled::text || tgfoid::regprocedure::text || tgtype, '|') FROM pg_trigger WHERE tgname = 'ab_field_invoice_date_sprayed'),
+    (SELECT string_agg(pronamespace::regnamespace::text || md5(prosrc), '|') FROM pg_proc WHERE proname = '_field_invoice_date_sprayed_20270502'), coalesce(to_regnamespace('proof_other')::text, 'no other schema'));`);
   const wanted = installed();
+  assert.match(wanted, /^CREATE TRIGGER ab_field_invoice_date_sprayed .*\| public[0-9a-f]{32} \| no other schema$/);
   // The undo, expecting a body the database does not have: what a later change of the function looks like to it.
   assert.match(applyFile(REVERSE.replace('c265be1b9963abaecea64bae15667c5a', '0'.repeat(32)), 'reverse-drift.sql').out, /REVERSE_PREFLIGHT: the function is not the body/);
   assert.equal(installed(), wanted);

@@ -81,6 +81,7 @@ for (const { name, status, wind, temperature, humidity, gallons, direction, note
         field_acres: [{ field_id: field, acres_applied: '40' }],
         acres_confirmed: true,
         expected_job_updated_at: expect.any(String),
+        sprayed_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       });
 
       expect(JSON.parse(localSql(`SELECT jsonb_build_array(j.status, a.wind_speed, a.temperature,

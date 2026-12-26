@@ -7,14 +7,15 @@ const WEATHER_BOXES = ['wind_speed', 'wind_direction', 'temperature', 'humidity'
 type WeatherBox = (typeof WEATHER_BOXES)[number];
 type Weather = Record<WeatherBox, string>;
 
-const NOTHING_FETCHED: { boxes: ReadonlySet<WeatherBox>; fieldId: string | null } = { boxes: new Set(), fieldId: null };
+const NOTHING_FETCHED: { boxes: ReadonlySet<WeatherBox>; fieldId: string | null; day: string } = { boxes: new Set(), fieldId: null, day: '' };
 
 /**
  * "Use current weather" on the office Complete Job form (#3269). These readings go on the spray record, so:
  * - a box typed in while the lookup runs keeps what was typed, and is never counted as fetched;
  * - a reply belongs to the job and the opening of the form it was asked for: once the form was closed, or another job came
  *   on screen (also when the first one is back), it is dropped (#3966);
- * - today's weather must not be filed for another day, nor one field's for another: moving the date, or a job that now starts
+ * - one day's weather must not be filed for another day, nor one field's for another: the readings keep the day and field they were
+ *   looked up for, also when the page stays open past midnight. Moving the date, or a job that now starts
  *   at another field, empties the boxes the lookup filled, corrected ones too, and leaves the typed ones.
  * `fieldId`: the first field the form shows, null when it shows none, undefined while it is still loading.
  */
@@ -45,7 +46,7 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
 
   const lookUp = async (at: { lat: number; lng: number }) => {
     const lookup = ++lookupRef.current;
-    const lookedUpFor = fieldId ?? null;
+    const lookedUpFor = { fieldId: fieldId ?? null, day: todayInBusinessTz() };
     typedRef.current = new Set();
     setFetching(true);
     const found = await fetchCurrentWeather(at.lat, at.lng);
@@ -67,14 +68,14 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
       return;
     }
     setInfo((info) => ({ ...info, ...Object.fromEntries(filled.map((box) => [box, now[box]])) }));
-    setFetched((before) => ({ boxes: new Set([...before.boxes, ...filled]), fieldId: lookedUpFor }));
+    setFetched((before) => ({ boxes: new Set([...before.boxes, ...filled]), ...lookedUpFor }));
     toast('success', filled.length === WEATHER_BOXES.length ? 'Weather filled from current conditions — adjust if needed'
       : 'Weather filled from current conditions. The boxes you typed in keep what you typed.');
   };
 
   useEffect(() => {
     if (fetched.boxes.size === 0) return;
-    const otherDay = sprayedOn !== null && sprayedOn !== todayInBusinessTz();
+    const otherDay = sprayedOn !== null && sprayedOn !== fetched.day;
     const otherField = fieldId !== undefined && fieldId !== fetched.fieldId;
     if (!otherDay && !otherField) return;
     setFetched(NOTHING_FETCHED);
@@ -84,8 +85,8 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
       return;
     }
     toast('info', fetched.boxes.size === WEATHER_BOXES.length
-      ? 'The weather boxes were emptied because the date sprayed is not today. Enter the weather of that day.'
-      : 'The weather filled from current conditions was taken out because the date sprayed is not today. Check the readings you typed, and enter the rest for that day.');
+      ? 'The weather boxes were emptied because that weather is not from the date sprayed. Enter the weather of that day.'
+      : 'The weather filled from current conditions was taken out because it is not from the date sprayed. Check the readings you typed, and enter the rest for that day.');
   }, [fetched, sprayedOn, fieldId, setInfo, toast]);
 
   return {

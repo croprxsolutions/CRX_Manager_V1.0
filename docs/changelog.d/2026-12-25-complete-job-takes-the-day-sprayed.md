@@ -5,10 +5,12 @@
 - The day in the confirm box is the day that is filed, also when the page stayed open past midnight. Sending the same request again after midnight returns the first answer.
 - When a computer's clock is ahead and offers a day still to come, nothing is completed and the message says what today is and to check the computer's date. A date before 2020 is refused by the server too, as the form already did.
 - Clear entries after a half-typed date fills the suggested date in again. Before, Complete stayed blocked.
-- Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. Changing the date to an earlier day empties only the boxes the lookup filled. A reply that lands after the form was closed or for another job is ignored (#3966), and the button waits until the place of the first field on the form is known. If that field is replaced while the form is open, the readings the lookup filled are taken out.
+- Weather readings someone types while "Use current weather" is looking them up are kept and never treated as fetched. The readings the lookup filled belong to the day they were looked up: any other date empties those boxes, also when the page stayed open overnight. A reply that lands after the form was closed or for another job is ignored (#3966), and the button waits until the place of the first field on the form is known. If that field is replaced while the form is open, the readings the lookup filled are taken out.
 - A job with product amounts and no planned acres is now refused by the server too when the office form sends it. Nothing is completed and the message says to enter the planned acres.
 - The office form's request must hold the acres of every field, or the server refuses it. Before, a field left out was filed at its planned acres. A job with 1,000 or more fields, products or log entries cannot be read whole by the form, so the form refuses it and says to split the fields into smaller jobs.
 - Clear entries always puts back the first date the open form suggested, also after a refused try or when someone else started the job meanwhile.
+- Clear entries shows as soon as there is something to clear. Closing the form with part of the date blank goes back to the last whole date chosen.
+- The harvest warning looks for the harvest in the season of the day sprayed.
 - An entry in the log that holds only weather no longer suggests the date sprayed.
 - Acres stored with many decimals, such as a third of a field, are filled in exactly. Before, the last digit could round up, and the server could then refuse it as more than the field has.
 

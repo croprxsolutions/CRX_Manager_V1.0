@@ -23,12 +23,14 @@ export default function CompletionAcresFields({ acres, locked }: { acres: Comple
     </p>
   );
   const date = (
-    <DatePicker
-      key={acres.dateBoxKey}
-      label="Date sprayed" value={acres.sprayedOn} minValue={EARLIEST_SPRAY_DATE} maxValue={latestSprayDate(review)} disabled={locked}
-      onChange={acres.setSprayedOn} onIncompleteChange={acres.setDateIncomplete}
-      error={acres.dateError || undefined} helper={acres.dateNote || 'The spray record is filed under this date.'}
-    />
+    <div onBlur={acres.keepDate}>
+      <DatePicker
+        key={acres.dateBoxKey}
+        label="Date sprayed" value={acres.sprayedOn} minValue={EARLIEST_SPRAY_DATE} maxValue={latestSprayDate(review)} disabled={locked}
+        onChange={acres.setSprayedOn} onIncompleteChange={acres.setDateIncomplete}
+        error={acres.dateError || undefined} helper={acres.dateNote || 'The spray record is filed under this date.'}
+      />
+    </div>
   );
   if (review.fields.length === 0) return <>{date}{unassigned}</>;
   return (

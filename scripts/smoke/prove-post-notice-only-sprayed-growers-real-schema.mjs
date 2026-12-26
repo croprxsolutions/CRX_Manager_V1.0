@@ -10,6 +10,7 @@
  *   APPLY:      as one message, the way it is applied live; a second apply is refused; grants are unchanged.
  *   REPLAY:     keys used before the apply and retried after it: B at 0 is left out, a one-payer answer is identical, and
  *               nothing is logged.
+ *   CORRECTION: while the record is being corrected nobody is told; corrected to another grower, the retry says so.
  *   AFTER:      the same three jobs again, then the smoke chain (rolled back).
  *   REVERSE:    the undo script restores the earlier body and the earlier answer.
  *
@@ -163,8 +164,8 @@ try {
     assert.notEqual(drift.status, 0);
     assert.match(drift.out, new RegExp(`POST_NOTICE_SPRAYED_PREFLIGHT: not the reviewed .*public\\.${name}`));
   }
-  assert.ok(read(FILE).includes('a5a62ec1f6370b12596d951dfccd361d'));
-  assert.match(applyFile(read(FILE).replace('a5a62ec1f6370b12596d951dfccd361d', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
+  assert.ok(read(FILE).includes('d5de2b9d8dae15d66eb634f84497141c'));
+  assert.match(applyFile(read(FILE).replace('d5de2b9d8dae15d66eb634f84497141c', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
   assert.equal(bodyMd5(), oldBody);
   console.log('[refusals] statement by statement, a changed notice function or record helper, and a wrong result after the change are refused; nothing replaced');
 
@@ -181,9 +182,30 @@ try {
   assert.deepEqual(answer(kept.one, 'pns-kept-1'), first.one);
   const retried = answer(kept.two, 'pns-kept-2');
   assert.deepEqual(retried, { ...first.two, recipients_with_email: 1, recipients: first.two.recipients.filter((r) => r.customer_id === A) });
-  assert.match(answer(kept.none, 'pns-kept-3'), /refused: NO_RECIPIENTS/);
+  assert.match(answer(kept.none, 'pns-kept-3'), /refused: NO_RECIPIENTS: none of the growers in the first try has sprayed acres any more/);
   assert.equal(noticeRows(), rows);
   console.log(`[replay] a key used before the apply: first ${first.two.recipients.map((r) => r.farm_name).join(' + ')}, retried ${retried.recipients.map((r) => r.farm_name).join(' + ')}; one payer: identical answer; nobody sprayed: refused; nothing logged`);
+
+  // While a correction is open nobody is told, on a first send or a retry; finished, both answer as before.
+  const mark = (on) => psql(`SET session_replication_role = replica;
+    UPDATE public.application_records SET being_corrected = ${on} WHERE source_type = 'job' AND source_id = '${kept.one}';`);
+  mark(true);
+  for (const key of ['pns-kept-1', 'pns-mark-1']) assert.match(answer(kept.one, key), /refused: APPLICATION_RECORD_BEING_CORRECTED/);
+  assert.equal(noticeRows(), rows);
+  mark(false);
+  assert.deepEqual(answer(kept.one, 'pns-kept-1'), first.one);
+  assert.equal(answer(kept.one, 'pns-mark-1').recipients.length, 1);
+  console.log('[correction open] a first send and a retry are refused and log nothing; after the finish both answer');
+
+  // The first try told A. Corrected so that only B was sprayed: the retry says so of A, and a new send reaches B.
+  const swapped = job([[FA, 60], [FB, 40]]);
+  assert.equal(complete(swapped, [[FA, 30], [FB, 0]]), 'true');
+  assert.deepEqual(answer(swapped, 'pns-swap-1').recipients.map((r) => r.customer_id), [A]);
+  psql(`SET session_replication_role = replica; UPDATE public.application_record_fields SET acres = CASE field_id WHEN '${FA}' THEN 0 ELSE 30 END
+    WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = '${swapped}');`);
+  assert.match(answer(swapped, 'pns-swap-1'), /refused: NO_RECIPIENTS: none of the growers in the first try/);
+  assert.deepEqual(answer(swapped, 'pns-swap-2').recipients.map((r) => r.customer_id), [B]);
+  console.log('[corrected to another grower] the retry says none of the first growers qualifies; a new send tells the other one');
 
   const after = threeJobs();
   console.log(`[after] one payer, one field at 0: ${after.one}\n[after] two growers, B at 0: ${after.two}\n[after] nobody sprayed: ${after.none}\n[after] nobody sprayed, fields taken off the job later: ${after.removed}`);

@@ -9,7 +9,7 @@ BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)'))
-       IS DISTINCT FROM 'a5a62ec1f6370b12596d951dfccd361d' THEN
+       IS DISTINCT FROM 'd5de2b9d8dae15d66eb634f84497141c' THEN
     RAISE EXCEPTION 'POST_NOTICE_SPRAYED_REVERSE_PREFLIGHT: the notice function is not the body this file reverses';
   END IF;
 END

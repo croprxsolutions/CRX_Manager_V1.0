@@ -518,11 +518,76 @@ equal(
       );
     }
   }
-  for (const run of ['npm run lint', 'npm run typecheck', 'npm run build', 'node scripts/npm-audit-gate.test.mjs && node scripts/npm-audit-gate.mjs', 'npm run test:ci-scope', 'npm run check:docs']) {
+  for (const run of ['npm run check:code-health', 'npm run build', 'node scripts/npm-audit-gate.test.mjs && node scripts/npm-audit-gate.mjs', 'npm run test:ci-scope', 'npm run check:docs']) {
     equal(jobSlice('lint-typecheck-build').includes(`run: ${run}`), true, `lint/build part runs ${run}`);
   }
   for (const run of ['npm run test:supplier-pricing-phase3c-packet', 'npm run check:pricing-phase2-live-smoke', 'npm run check:smoke-product-inserts', 'npm run check:smoke-not-null-inserts', 'node scripts/run-correction-guards.mjs test:agent-workflows', 'npm run test:contracts']) {
     equal(jobSlice('regression-tests').includes(`run: ${run}`), true, `regression part runs ${run}`);
+  }
+
+  // Lint and the type check share one step. Run the ACTUAL shell from ci.yml, with a
+  // stand-in npm, so a lost exit code or a skipped check cannot pass.
+  const checksJob = jobSlice('lint-typecheck-build');
+  const checksStep = checksJob.slice(checksJob.indexOf('      - name: Run ESLint and TypeScript type check side by side')).split(/\r?\n\r?\n/)[0];
+  equal(/\n        if: \$\{\{ needs\.ci-scope\.outputs\.full_ci == 'true' \}\}\r?\n        shell: bash\r?\n        run: \|\r?\n/.test(checksStep), true, 'lint and type check run together in the full lane, under Bash');
+  equal(checksJob.includes('continue-on-error'), false, 'no lint/build step may fail without failing the job');
+  const checksScript = checksStep.slice(checksStep.indexOf('        run: |') + '        run: |'.length)
+    .split(/\r?\n/).map((line) => line.replace(/^ {10}/, '')).join('\n');
+  equal(['lint', 'typecheck'].every((name) => checksScript.split(`npm run ${name};`).length === 2), true, 'extracted the real side-by-side shell');
+  if (bindBash) {
+    // Each stand-in check waits for the other to start, so running them in turn exits 99.
+    // The slow one also waits for the other to finish, so both finishing orders are
+    // covered without a fixed delay.
+    const fakeNpm = [
+      'npm() {',
+      '  local other=lint mark=started tries=0; [ "$2" = lint ] && other=typecheck',
+      '  [ "$2" != "$SLOW" ] || mark=done',
+      '  : > "$RUNNER_TEMP/$2.started"',
+      '  until [ -e "$RUNNER_TEMP/$other.$mark" ]; do tries=$((tries + 1)); [ "$tries" -lt 500 ] || return 99; sleep 0.01; done',
+      '  echo "$2 finished"',
+      '  : > "$RUNNER_TEMP/$2.done"',
+      '  local code="$TYPES_EXIT"; [ "$2" != lint ] || code="$LINT_EXIT"',
+      // A fresh Bash takes over this background process and kills its own PID ($$).
+      // $BASHPID would do, but the Bash 3.2 that macOS ships does not have it.
+      `  [ "$code" != 137 ] || exec "$BASH" -c 'kill -KILL "$$"'`,
+      '  return "$code"',
+      '}',
+    ].join('\n');
+    const runChecks = (lintExit, typesExit, slow, makeTemp = true) => {
+      const root = tempDir('crx-ci-checks-');
+      try {
+        const runnerTemp = makeTemp ? root : path.join(root, 'missing');
+        // GitHub runs `shell: bash` steps with exactly these options.
+        return spawnSync(bindBash, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `${fakeNpm}\n${checksScript}`], {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, RUNNER_TEMP: runnerTemp.replaceAll('\\', '/'), LINT_EXIT: String(lintExit), TYPES_EXIT: String(typesExit), SLOW: slow },
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    for (const [lintExit, typesExit, slow, passes] of [
+      [0, 0, 'lint', true],
+      [0, 0, 'typecheck', true],
+      [1, 0, 'typecheck', false], // lint fails first, type check still running
+      [1, 0, 'lint', false],
+      [0, 2, 'lint', false], // type check fails first, lint still running
+      [0, 2, 'typecheck', false],
+      [1, 2, 'lint', false],
+      [137, 0, 'lint', false], // really killed (SIGKILL), as when out of memory
+      [0, 137, 'typecheck', false],
+    ]) {
+      const label = `lint exit ${lintExit}, type check exit ${typesExit}, slow ${slow}`;
+      const result = runChecks(lintExit, typesExit, slow);
+      equal(result.error, undefined, `bash ran: ${label}`);
+      equal(result.status === 0, passes, `${label}: ${result.stdout}${result.stderr}`);
+      for (const [name, exit] of [['lint', lintExit], ['typecheck', typesExit]]) {
+        equal(result.stdout.includes(`=== npm run ${name}: exit ${exit} ===`), true, `${label} reports the real ${name} exit: ${result.stdout}`);
+        equal(result.stdout.includes(`${name} finished`), true, `${label} waits for ${name} and shows its output`);
+      }
+    }
+    equal(runChecks(0, 0, 'lint', false).status === 0, false, 'unwritable logs fail the step');
   }
 }
 equal(

@@ -382,19 +382,35 @@ jobs:
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
         run: npm run test:ci-scope
 
-      - name: Run ESLint
+      - name: Run ESLint and TypeScript type check side by side
+        # 2026-12-26: these ran one after the other. Each mostly keeps one CPU
+        # busy and the runner has four. Both always run to the end, so one run
+        # reports the problems of both, and the step passes only if both exit 0.
+        # Each log is printed whole after both finish, so lines never interleave.
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
-        run: npm run lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          TIMEFORMAT='took %0Rs'
+          { time npm run lint; } > "$RUNNER_TEMP/lint.log" 2>&1 &
+          lint_pid=$!
+          { time npm run typecheck; } > "$RUNNER_TEMP/typecheck.log" 2>&1 &
+          typecheck_pid=$!
+          lint_status=0
+          typecheck_status=0
+          wait "$lint_pid" || lint_status=$?
+          wait "$typecheck_pid" || typecheck_status=$?
+          echo "=== npm run lint: exit $lint_status ==="
+          cat "$RUNNER_TEMP/lint.log"
+          echo "=== npm run typecheck: exit $typecheck_status ==="
+          cat "$RUNNER_TEMP/typecheck.log"
+          [ "$lint_status" = 0 ] && [ "$typecheck_status" = 0 ] || { echo "Failed: lint exit $lint_status, typecheck exit $typecheck_status" >&2; exit 1; }
 
       - name: Code-health ratchet (no new oversized, tangled, or unused code)
         if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
         env:
           CODE_HEALTH_BASE: origin/${{ github.base_ref || 'main' }}
         run: npm run check:code-health
-
-      - name: Run TypeScript type check
-        if: ${{ needs.ci-scope.outputs.full_ci == 'true' }}
-        run: npm run typecheck
 
       - name: Detect Edge Function changes
         # 2026-09-03: supabase/functions/ is Deno, so tsc and vitest never see

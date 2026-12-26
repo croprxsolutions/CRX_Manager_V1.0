@@ -174,8 +174,8 @@ export const ZERO_ACRES_LEFT_OUT = 'A customer whose fields were all recorded at
  * action, given how many recipients have ALREADY been notified.
  *
  * When `alreadySentCount > 0` the job has live post-notices: relabel to "Re-send", and
- * the confirm modal must explicitly warn that confirming notifies those customers a
- * SECOND time. A stray second click sees the warning; a deliberate re-send is an
+ * the confirm modal must explicitly warn that a customer who already got it can get it a
+ * SECOND time. Who gets it is worked out again, so it does not promise the earlier ones. A stray second click sees the warning; a deliberate re-send is an
  * explicit, informed confirmation (mirrors #40's pre-notice re-send safety).
  */
 export function describePostNotificationSend(alreadySentCount: number): {
@@ -197,7 +197,8 @@ export function describePostNotificationSend(alreadySentCount: number): {
       confirmTitle: 'Re-send Post-Notification',
       confirmMessage:
         `This job already has post-notifications sent to ${alreadySentCount} ${plural}. `
-        + `Sending again will notify them a second time. ${ZERO_ACRES_LEFT_OUT} `
+        + 'Sending again goes to the customers this job bills now, and one who already got the notice gets it a second time. '
+        + `${ZERO_ACRES_LEFT_OUT} `
         + 'Only continue if you intend a deliberate re-send.',
       confirmLabel: 'Re-send Anyway',
     };

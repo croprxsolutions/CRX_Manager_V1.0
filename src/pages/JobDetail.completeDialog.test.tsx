@@ -891,6 +891,15 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await waitFor(() => expect(shown(dialog)).toEqual(['', '', '', '']));
     });
 
+    it('is dropped when the day changed before it came, and says to look again', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      who.today = '2026-08-20';
+      await reply();
+      expect(shown(dialog)).toEqual(['', '', '', '']);
+      expect(mockToast).toHaveBeenLastCalledWith('info', 'The day changed while the weather was looked up, so it was not filled in. Look it up again or enter it.');
+    });
+
     it('keeps a reading typed back to what it was before the lookup', async () => {
       const { dialog, lookUp } = await pendingLookup();
       type(dialog, boxes);
@@ -1105,23 +1114,42 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
     });
 
-    it('the harvest warning reads the season of the day sprayed', async () => {
-      who.role = 'sales_rep';
-      dbStatus = 'completed';
-      serveJob({ ...finished('2026-10-02T15:00:00Z'), job_date: '2026-09-30' });
+    /** Harvest dates by season; a season left out is never answered. */
+    const harvests = (bySeason: Record<number, string | null>) => {
       const serve = mockFrom.getMockImplementation()!;
       mockFrom.mockImplementation((table: string) => {
         if (table !== 'field_crop_history') return serve(table);
-        const found = (season: number | null) => {
-          const chain = buildChain({ data: season === 2027 ? [{ harvest_date: '2026-10-10' }] : [], error: null });
-          chain.eq = (_column: string, value: number) => found(value);
-          for (const m of ['select', 'in']) chain[m] = () => chain;
-          return chain;
-        };
-        return found(null);
+        let seasons: number[] = [];
+        const chain = chainShell();
+        for (const name of ['in', 'eq']) chain[name] = (column: string, value: number | number[]) => { if (column === 'season') seasons = [value].flat(); return chain; };
+        chain.then = (ok: (v: unknown) => unknown) => (seasons.every((s) => s in bySeason)
+          ? Promise.resolve({ data: seasons.map((s) => bySeason[s]).filter(Boolean).sort().map((harvest_date) => ({ harvest_date })), error: null }).then(ok)
+          : new Promise(() => undefined));
+        return chain;
       });
+    };
+
+    it.each([
+      ['sprayed in the season after', '2026-09-30', '2026-10-02T15:00:00Z', { 2026: null, 2027: '2026-10-10' }],
+      ['sprayed in the season before', '2026-10-02', '2026-09-30T15:00:00Z', { 2026: '2026-10-10', 2027: null }],
+    ])('the harvest warning reads the seasons of the planned day and the day sprayed: %s', async (_name, job_date, start, bySeason) => {
+      who.role = 'sales_rep';
+      dbStatus = 'completed';
+      serveJob({ ...finished(start), job_date });
+      harvests(bySeason);
       mountAt('/jobs/job-x');
       expect(await screen.findByText(/Harvest 2026-10-10 is inside the 14-day PHI window/)).toBeInTheDocument();
+    });
+
+    it("the harvest warning never shows another season's harvest while the next one is read", async () => {
+      who.role = 'sales_rep';
+      dbStatus = 'scheduled';
+      serveJob({ ...finished(null), status: 'scheduled', job_date: '2026-08-05' });
+      harvests({ 2026: '2026-08-15' }); // the next season is never answered
+      mountAt('/jobs/job-x');
+      expect(await screen.findByText(/Harvest 2026-08-15 is inside the 14-day PHI window/)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Job Date *'), { target: { value: '2026-10-05' } });
+      expect(screen.queryByText(/PHI window/)).toBeNull();
     });
 
     it('a job ended unsprayed offers no notice', async () => {

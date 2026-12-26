@@ -14,6 +14,7 @@ const NOTHING_FETCHED: { boxes: ReadonlySet<WeatherBox>; fieldId: string | null;
  * - a box typed in while the lookup runs keeps what was typed, and is never counted as fetched;
  * - a reply belongs to the job and the opening of the form it was asked for: once the form was closed, or another job came
  *   on screen (also when the first one is back), it is dropped (#3966);
+ * - a reply that comes on another day than it was asked for is dropped: it can be the weather of either day;
  * - one day's weather must not be filed for another day, nor one field's for another: the readings keep the day and field they were
  *   looked up for, also when the page stays open past midnight. Moving the date, or a job that now starts
  *   at another field, empties the boxes the lookup filled, corrected ones too, and leaves the typed ones.
@@ -54,6 +55,10 @@ export function useCompletionWeather(jobId: string | undefined, sprayedOn: strin
     setFetching(false);
     if (!found) {
       toast('error', 'Could not fetch weather — enter conditions manually');
+      return;
+    }
+    if (todayInBusinessTz() !== lookedUpFor.day) {
+      toast('info', 'The day changed while the weather was looked up, so it was not filled in. Look it up again or enter it.');
       return;
     }
     const now: Weather = {

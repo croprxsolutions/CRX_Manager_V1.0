@@ -21,9 +21,17 @@ BEGIN
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no admin'; END IF;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  -- A product is born pricing-free, so price it through the governed preview/apply path: cost $5.00, every tier $15.00.
+  INSERT INTO products (id, product_name, product_form, inventory_unit, unit_size, rate_unit)
+    VALUES (v_prod, '[SMOKE] SUF ' || v_sfx, 'liquid', 'Gal', 'Gal', 'Gal');
+  v_res := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object('product_id', v_prod, 'row_version', 1, 'pricing_mode', 'price_driven',
+    'new_cost', '5.00', 'tier1_price', '15.00', 'tier2_price', '15.00', 'tier3_price', '15.00')), v_admin, 'smoke-suf-pp' || v_sfx);
+  IF v_res->>'status' IS DISTINCT FROM 'previewed' OR (v_res->>'apply_allowed')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'SMOKE_SETUP: product pricing preview: %', v_res; END IF;
+  PERFORM apply_product_pricing_change_set((v_res->>'change_set_id')::uuid, v_res->>'request_fingerprint', v_admin, 'smoke-suf-pa' || v_sfx);
+  IF NOT EXISTS (SELECT 1 FROM products WHERE id = v_prod AND is_active AND current_cost = 5 AND tier1_price = 15 AND tier2_price = 15 AND tier3_price = 15) THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: the product is not priced';
+  END IF;
   SET LOCAL session_replication_role = replica;
-  INSERT INTO products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-    VALUES (v_prod, '[SMOKE] SUF ' || v_sfx, 'liquid', 'Gal', 'Gal', 'Gal', 5, 15, 15, 15, 1, true);
   INSERT INTO inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES (v_prod, 'Main Warehouse', 'Gal', 1000, 0, 0);
   INSERT INTO app_settings (setting_key, setting_value) VALUES ('per_line_split_billing_enabled', 'true') ON CONFLICT (setting_key) DO UPDATE SET setting_value = 'true';
   FOR v_i IN 1..3 LOOP

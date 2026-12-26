@@ -14,6 +14,7 @@ import {
   manualStampProblems,
   migrationIndexProblems,
   recordFileProblems,
+  unindexedMigrations,
 } from './check-doc-drift-lib.mjs';
 import { combineMigrationHistory } from '../.claude/hooks/migration-records-lib.mjs';
 
@@ -50,6 +51,21 @@ import { combineMigrationHistory } from '../.claude/hooks/migration-records-lib.
   assert.match(frozenHistoryProblems(captures(FROZEN_LIVE_CAPTURES + 1)).join(' '), /1 new live capture/, 'a new capture in the frozen file fails');
   assert.deepEqual(recordFileProblems(['20261102090000_a.md', '20261102090000_b.md'], ['20261102090000_a.sql']).orphans, ['20261102090000_b.md'], 'a record with no matching migration file fails');
   assert.deepEqual(recordFileProblems(['20261102090000_a.md'], ['20261030090000_old.sql', '20261102090000_a.sql', '20261102090000_b.sql']).unrecorded, ['20261102090000_b.sql'], 'two migrations cannot share one version\'s record; older files are exempt');
+}
+{
+  const history = [
+    '| 1 | 20260101000000 | whole version |',
+    '| 2 | 9920260102000000 | version inside a longer number |',
+    '| 3 | - | legacy_name_only |',
+    '| 4 | - | unversioned_file |',
+    '| 5 | 20260105 | short version |',
+  ].join('\n');
+  const found = ['20260101000000_a.sql', '20260102000000_b.sql', '20260103000000_legacy_name_only.sql', 'unversioned_file.sql', '20260105_e.sql'];
+  const absent = ['20260106000000_not_recorded.sql', '20260105000000_longer_than_the_run.sql', 'unversioned_missing.sql', '1234567_too_short.sql'];
+  for (const file of found) assert.deepEqual(unindexedMigrations(history, [file]), [], `${file} is indexed`);
+  for (const file of absent) assert.deepEqual(unindexedMigrations(history, [file]), [file], `${file} is reported missing`);
+  assert.deepEqual(unindexedMigrations(history, [absent[0], ...found, absent[2]]), [absent[0], absent[2]], 'missing files keep their order');
+  assert.deepEqual(unindexedMigrations('', [found[0], 'unversioned_file.sql']), [found[0], 'unversioned_file.sql'], 'a history with no digits reports every file');
 }
 assert.deepEqual(manualStampProblems('# Doc\n\n**Last verified:** 2026-10-29 (America/Chicago), ledger only.\n'), [], 'a short single stamp passes');
 assert.match(manualStampProblems(`**Last verified:** 2026-10-29 ${'x'.repeat(200)}`).join(' '), /limit 200/, 'a 201+ character stamp line fails');

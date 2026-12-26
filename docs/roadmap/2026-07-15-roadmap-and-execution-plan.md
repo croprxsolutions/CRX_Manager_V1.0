@@ -1,18 +1,18 @@
 # CRX Manager — 3–6 Month Roadmap & Execution Plan (2026-07-15)
 
 **Author:** Senior product architect (final handoff). **Audience:** Mason + future junior-level engineering sessions.
-**Grounding:** origin/main @ a9271769 (PR #132 merged), live `schema_migrations` read 2026-07-15, live counts from `docs/manual/CURRENT_STATE.md` (2026-07-13), gauntlet audits (incl. 2026-07-15 §8 refresh), `docs/research/` deep-dive + open-source comparison, TODO.md, KNOWN_ISSUES.md, recent CHANGELOG.
+**Grounding:** origin/main @ a9271769 (PR #132 merged), live `schema_migrations` read 2026-07-15, live counts from `docs/manual/CURRENT_STATE.md` (2026-07-13), gauntlet audits (incl. 2026-07-15 §8 refresh), `docs/research/` deep-dive + open-source comparison, TODO.md (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)), KNOWN_ISSUES.md, recent CHANGELOG.
 
 > ⚠️ **Standing warning for every future session:** several `docs/roadmap/` plan docs are STALE (sell-side G5, Inventory Layer 2, EPA Stage 1 all say "open" but shipped live in June/July). Never build from a plan doc without first verifying live state (git ancestry + `list_migrations` + live reads). `docs/manual/CURRENT_STATE.md` and `docs/CHANGELOG.md` (plus `docs/changelog.d/` for work after 2026-08-27) outrank plan docs.
 
-> **Status check 2026-09-26** (against `TODO.md`, the live migration ledger and git — this board is otherwise the 2026-07-15 plan):
+> **Status check 2026-09-26** (against `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)), the live migration ledger and git — this board is otherwise the 2026-07-15 plan):
 > - **Done:** N2/T1 schema-registry regen (2026-07-16; regenerated again since — latest 2026-09-20). T2 (2026-07-15). T14 — #106/#109 live
 >   2026-07-06 (`20260707050000`), #117 live 2026-07-22 (`20260722012359`, PR #199). T4's `u12`/`u13` draft folders were deleted 2026-07-15.
 > - **Changed:** the negative-inventory re-base (N5, §4 item 1, §6 task 2) was **deferred by Mason 2026-07-16** and deliveries are flowing,
 >   so it does not block deliveries (still present at the 2026-08-08 check). T4's #40 RPC is **KEEP** per Mason 2026-07-16; only the
 >   `setup-blend-tickets-storage` retirement remains.
 > - **Model names in §5 are July's.** Current Codex routing (GPT-6 class since 2026-09-23, PR #796) is in `docs/reference/codex-model-tuning.md`.
-> - Everything else here is still open; the current tracker is `docs/manual/TO_DO_LIST.md` (since 2026-10-22; it replaced `TODO.md` §1–§2).
+> - Everything else here is still open; the current tracker is `docs/manual/TO_DO_LIST.md` (since 2026-10-22; it replaced `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §1–§2).
 
 ---
 
@@ -34,7 +34,7 @@ The identity, in order: **(1) billing engine you can trust, (2) cash-collection 
 | N1 | **Close the gauntlet.** Status as of 2026-07-15 midday: PR #132 merged AND four fix migrations applied live (`20260715115155` return-lifecycle hardening, `20260714185129` commission admin policies, `20260714185130` batch-prepay admin gate, `20260714185631` is_admin search_path) — most surviving HIGHs are now landed. Remaining: re-run gauntlet §5–§8 from *fresh main* to confirm closure with live evidence (prior audit runs used stale checkouts), update the remediation LEDGER, and fix anything that genuinely survives (e.g. return actor binding, `save_job_applied_record`/`create_commission_payment` gaps if not already covered). | Foundation must be quiet before adoption ramps |
 | N2 | ~~**Regenerate the schema registry**~~ **DONE 2026-07-16** — (`/regen-schema-registry` from live introspection) — 8+ applied migrations (the 2026-07-14 batch plus the four applied 2026-07-15) are past the registry high-water; schema-aware hooks are validating stale data right now. | Guard integrity |
 | N3 | **Offline Stage 1B production proof** — verify PR #124 actually landed the browser rollout, then run the real-phone proof (lost-response recovery, two-tab replay, office resolution) with `[E2E]` fixtures. | Field completions touch inventory + billing |
-| N4 | ~~**First real billing cycle**~~ *(2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` §1 item 2))* — Mason routes real orders → deliveries → invoices → posting → payments through the app; then re-run `/foundation-ultra-review` money audits on non-empty data (prior audits were "vacuously clean"). | Everything downstream compounds off this |
+| N4 | ~~**First real billing cycle**~~ *(2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §1 item 2))* — Mason routes real orders → deliveries → invoices → posting → payments through the app; then re-run `/foundation-ultra-review` money audits on non-empty data (prior audits were "vacuously clean"). | Everything downstream compounds off this |
 | N5 | **Owner data unblocks** — negative-inventory products re-based (*2026-09-26: deferred by Mason 2026-07-16 — do only when Mason asks or a delivery fails on it*), junk-data delete packet, label-data load via `/label-data-quality`. | Cheap, unblocks built features |
 
 ### NEXT (weeks 6–14) — "Open the cash door + compliance quick wins"
@@ -79,11 +79,11 @@ Native iOS/Android apps · multi-tenancy now · ML demand forecasting · autonom
 
 ## 4. Owner actions that block the biggest value (ranked)
 
-1. **Re-base the negative-inventory products — DEFERRED** — *2026-09-26: DEFERRED by Mason 2026-07-16 and not in the active queue. Deliveries are flowing; do it only when Mason asks or a delivery fails on it (`TODO.md` §1).*
-2. ~~**Use the app for a real billing cycle**~~ — *2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` §1 item 2).*
+1. **Re-base the negative-inventory products — DEFERRED** — *2026-09-26: DEFERRED by Mason 2026-07-16 and not in the active queue. Deliveries are flowing; do it only when Mason asks or a delivery fails on it (`TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §1).*
+2. ~~**Use the app for a real billing cycle**~~ — *2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §1 item 2).*
 3. **Create a Stripe account and hand over API keys** (~15 min) — unblocks A1 now and the portal later.
 4. **Label-data load + approve EPA backfill** — compliance/WPS/spray-safety features render blank until then.
-5. **Decision packets** (from `docs/loops/owner-decisions-2026-07.md` + KNOWN_ISSUES §3): junk-data deletes, vendor-name merges, category remap, #107 auto-draft-on-applicator policy, D3 commission halves.
+5. **Decision packets** (from `docs/loops/owner-decisions-2026-07.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/loops/owner-decisions-2026-07.md)) + KNOWN_ISSUES §3): junk-data deletes, vendor-name merges, category remap, #107 auto-draft-on-applicator policy, D3 commission halves.
 6. **Send ~10 real vendor bills + Anthropic API key** — unblocks D1 pilot.
 7. **Supabase Pro upgrade decision** — once real money flows, PITR + leaked-password protection stop being optional (FREE plan today; weekly dumps are the only recovery). Also: **refresh the local JSON dump** with `/backup-db` and confirm it re-stamps — *(at the 2026-09-27 check the local marker (`backups/LATEST-OK.json`) was over a month old, while the separate weekly off-site encrypted backup was current)*.
 8. **Create the staging Supabase project + GitHub secrets** — unblocks the parked E2E CI lane.
@@ -102,7 +102,7 @@ Native iOS/Android apps · multi-tenancy now · ML demand forecasting · autonom
 | ID | Ticket | Files / systems | Model | Proof required |
 |---|---|---|---|---|
 | T1 | ~~Regenerate schema registry from live introspection~~ **DONE 2026-07-16** | `.claude/schema-registry.json` via `/regen-schema-registry` | Lower | Registry high-water ≥ 20260714224000; staleness hook silent on next session start |
-| T2 | ~~Merge return-lifecycle hardening branch~~ **DONE 2026-07-15** — PR #132 merged, migration `20260715115155` applied live (verified in `schema_migrations`). Ticket reduces to: update the gauntlet remediation LEDGER + KNOWN_ISSUES to record it. | `docs/audits/gauntlet/sections-2-15-remediation-LEDGER.md`, `docs/manual/KNOWN_ISSUES.md` | Lower | Docs match live `schema_migrations` entries |
+| T2 | ~~Merge return-lifecycle hardening branch~~ **DONE 2026-07-15** — PR #132 merged, migration `20260715115155` applied live (verified in `schema_migrations`). Ticket reduces to: update the gauntlet remediation LEDGER + KNOWN_ISSUES to record it. | `docs/audits/gauntlet/sections-2-15-remediation-LEDGER.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/gauntlet/sections-2-15-remediation-LEDGER.md)), `docs/manual/KNOWN_ISSUES.md` | Lower | Docs match live `schema_migrations` entries |
 | T3 | Re-run gauntlet §5–§8 from fresh main; close survivors | `docs/audits/gauntlet/` refresh; fix migrations only for what survives the re-check (most §7/§8 HIGHs were applied live 2026-07-15 — verify, don't re-fix) | Fable + Codex gate | Refreshed section reports cite live evidence; each fix has live policy/function read-back |
 | T4 | Delete dead structure batch | `supabase/functions/setup-blend-tickets-storage/`, `scripts/.staging-migrations/workflow-fix-parked/{u12,u13}/` (done 2026-07-15); *#40 RPC retirement dropped — KEEP per Mason 2026-07-16* | Lower | Grep zero references; build+tests green |
 | T5 | Offline Stage 1B real-phone proof | No code (unless bugs found); `[E2E]` fixtures on prod | Fable orchestrating, phone in hand | Documented proof file: lost-response recovery, two-tab replay, office `already_completed` resolution each observed live |
@@ -125,7 +125,7 @@ Native iOS/Android apps · multi-tenancy now · ML demand forecasting · autonom
 
 1. **"Close out the gauntlet"** — one session: `/regen-schema-registry`, re-run §5–§8 fresh to confirm the fixes that landed live on 2026-07-15, update the ledger, land anything that survives (T1–T3). Also say **"back up the database"** — *(the local dump needs refreshing: at the 2026-09-27 check the local marker (`backups/LATEST-OK.json`) was over a month old, while the separate weekly off-site encrypted backup was current)*.
 2. **"Fix my negative inventory products" — DEFERRED** — *(2026-09-26: DEFERRED by Mason 2026-07-16 and not in the active queue; only when Mason asks or a delivery fails on it. Then: bring physical counts and the session walks the adjustment workflow.)*
-3. ~~**Run a real billing cycle yourself**~~ — *2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` §1 item 2). No further cycle is owed on this item.*
+3. ~~**Run a real billing cycle yourself**~~ — *2026-09-26: DONE — the first real cycle completed 2026-07-17 and the money-audit re-run ran as the 2026-08-08 foundation ultra review (`docs/manual/CURRENT_STATE.md` §1, `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §1 item 2). No further cycle is owed on this item.*
 4. **Create the Stripe account** (~15 min) and start ticket T6 (ACH pay-now links) — the single highest-ROI feature on the board.
 5. **Label-data session** — load label data with `/label-data-quality` and approve the Wave 4–5 EPA backfill (T7), which switches on the whole compliance track (T8/T9).
 

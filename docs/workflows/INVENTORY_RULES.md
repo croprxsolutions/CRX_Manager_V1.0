@@ -289,6 +289,8 @@ Record only usable goods. Choose **Good** for an expected shipment, including a 
    - Does NOT change product cost/tier prices or write `cost_history` (see Cost History below)
    - Updates PO status to `partially_received` or `fully_received`
 
+A receipt restored after a lost reply can only be retried exactly as it was sent. It is never offered as a fresh Confirm.
+
 ### Warehouses: only Main Warehouse ships (decision 2026-11-02)
 Crop RX operates from Main Warehouse only; more warehouses are planned, so the `warehouses` table and per-location `inventory` rows are kept on purpose (`docs/manual/DECISION_LOG.md`, 2026-11-02). Deliveries, jobs, blends and holds read and write `location = 'Main Warehouse'` only, and there is no transfer function. Receiving (`receive_po_items`) and Add Inventory (`manual_inventory_add`) accept only an active Main Warehouse as the location, even if another `warehouses` row is active, and the receiving screens list active `warehouses` rows (KI-85, `20261102220000`), so stock can no longer be received somewhere it cannot ship from. Adding a warehouse makes it pickable but the server still refuses it, so do the checklist below first. Never rename or deactivate the `Main Warehouse` row: receives that send no location (Receiving Hub, the Inventory page, offline sync) default to it and would all be refused.
 
@@ -358,6 +360,7 @@ Physical inventory verification process.
 4. System calculates variance (counted - expected)
 5. Complete the count via `complete_cycle_count()` RPC
 6. Variances create `inventory_transactions` of type 'adjusted'
+If another tab changed a counted line, Complete refreshes the count and needs a second click. It never completes on numbers the person has not seen.
 
 ### Tables
 - `cycle_counts` — count sessions (status: in_progress/completed/cancelled)

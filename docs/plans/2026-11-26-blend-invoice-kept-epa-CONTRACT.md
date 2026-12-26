@@ -22,7 +22,7 @@ number that was actually sprayed, blend-ticket invoices included." Reuses the se
 - The parent EPA correction refuses while a size has open work (20270309140000): a scheduled or in-progress job, a
   completed job not yet billed, an unbilled or unrecorded ticket not covered by such a job, a draft or unposted
   invoice. So a corrected number reaches a blend invoice through, for example: bill and post, correct, void, re-bill;
-  or the named gaps in `known-issues.d/2026-11-26-par1-epa-open-work-gaps.md`.
+  or the named gaps in `known-issues.d/2026-11-26-par1-epa-open-work-gaps.md` (removed 2026-12-23, now in KNOWN_ISSUES.md, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-26-par1-epa-open-work-gaps.md)).
 - Kept rows are written when a spray is saved or the job is finished (20261204120000), insert-only, first number wins,
   one per job and product.
 

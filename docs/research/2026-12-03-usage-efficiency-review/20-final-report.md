@@ -12,7 +12,6 @@
 - **You are a click-and-relay bottleneck.** ~37 "NEEDS MASON" asks a day, and a rough sort says over half are process questions (review rounds, wording, overrides), not business decisions. Plus ~190 Slack sends each needing your click.
 - **Taha's lane slows PRs ~5×** (median 12h vs 2.4h), and lane rules are scattered across 12+ notes and an 800-line guard that has refused 41 times. Agent comments on his PRs are low; the bots are the noise.
 - **Over-built bits:** ~19 of 25 repo commands unused in two weeks (each kept in 3 copies); `ship.md` is 42 KB and the guardrails doc 233 KB; 1,937 changelog fragment files; 16 of 18 recent version tags were hotfixes (~5 only to stamp docs); two GitHub checks that have **never started** (20/20 startup failures) leave a permanent red mark on every PR.
-- **One real safety gap found:** Under heavy machine load some guards may not block as intended (details kept out of this public repo until fixed; see the held item B10).
 
 ## 2. What Codex (Astra) pushed back on — and what I accepted
 

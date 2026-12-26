@@ -1,14 +1,19 @@
 import { exactDecimalSum } from './chemCalculator';
 
+const groupedSmallQuantity = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4, useGrouping: true });
+const ungroupedSmallQuantity = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4, useGrouping: false });
+const groupedQuantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4, useGrouping: true });
+const ungroupedQuantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4, useGrouping: false });
+
 /**
  * A stock quantity for display, to 4 decimals. A smaller balance keeps its leading digits instead:
  * only an actual zero ever shows as 0.
  */
 export function formatQuantity(value: number, useGrouping = true): string {
-  const precision = value !== 0 && Math.abs(value) < 0.0001
-    ? { maximumSignificantDigits: 4 }
-    : { maximumFractionDigits: 4 };
-  return new Intl.NumberFormat('en-US', { ...precision, useGrouping }).format(value);
+  if (value !== 0 && Math.abs(value) < 0.0001) {
+    return (useGrouping ? groupedSmallQuantity : ungroupedSmallQuantity).format(value);
+  }
+  return (useGrouping ? groupedQuantity : ungroupedQuantity).format(value);
 }
 
 export interface UnitTotal {

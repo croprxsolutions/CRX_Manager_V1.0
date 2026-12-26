@@ -8,6 +8,10 @@ describe('formatQuantity', () => {
   ])('shows %d as %s', (value, text) => expect(formatQuantity(value)).toBe(text));
 
   it('can leave out the thousands separator', () => expect(formatQuantity(1234.5, false)).toBe('1234.5'));
+  it('keeps small balances visible with or without grouping', () => {
+    expect(formatQuantity(0.00004, false)).toBe('0.00004');
+    expect(formatQuantity(-0.00004, false)).toBe('-0.00004');
+  });
 });
 
 describe('totalsByUnit', () => {

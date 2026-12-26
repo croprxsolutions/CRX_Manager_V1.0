@@ -97,7 +97,7 @@ export function sprayedDifferences(job: SprayedOnJob | null, typed: TypedAmounts
     return amount != null && recorded != null && !sameExactDecimal(amount, recorded) ? amount : null;
   };
   const said: string[] = [];
-  if (job.total == null) said.push("The job's spray record has too many fields to read whole, so the sprayed acres of some fields cannot be compared here.");
+  if (job.total == null) said.push("The job's spray record has 1,000 or more fields, so the sprayed acres of some of them may not be compared here.");
   for (const f of typed.fields) {
     const recorded = job.fields.get(f.field_id);
     const other = typedOther(f.applied_acres, recorded);

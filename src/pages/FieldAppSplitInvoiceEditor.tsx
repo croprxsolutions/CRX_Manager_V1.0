@@ -85,7 +85,7 @@ interface LineDraft {
   customized: boolean; // when true, send an explicit COMPLETE shares vector
   splitReason: string; // #L: optional "why" for a customized split
   shares: ShareDraft[];
-  ownPercents?: boolean; // a percent was typed on this line: a new split leaves its percents alone. A typed price alone does not
+  percentsDropped?: boolean; // the split changed under typed percents: said until one is typed again or the line is reset
 }
 
 interface FieldPick {
@@ -149,18 +149,18 @@ function defaultSharesFromMembers(members: Member[]): ShareDraft[] {
   }));
 }
 
-/** Puts a line on the growers of a newly resolved split. Percents nobody typed are always the new default ones; typed prices stay, and
- *  so do the percents of a line where one was typed. A grower left off goes, a new one comes in at the default percent. With a single
- *  grower left there is no split to keep, only their price. */
-function lineForMembers(l: LineDraft, members: Member[]): LineDraft {
-  const defaults = defaultSharesFromMembers(members);
-  if (!l.customized) return { ...l, shares: defaults };
-  const shares = defaults.map((d) => {
+const sameSplit = (a: Member[], b: Member[]) =>
+  a.length === b.length && a.every((m) => b.some((n) => n.customer_id === m.customer_id && n.micro_pct === m.micro_pct));
+
+/** Puts a line on a split other than the one it was made for: every percent goes to the new default, typed ones too, and typed prices
+ *  stay. The line says so when typed percents went. */
+function lineForSplit(l: LineDraft, madeFor: Member[], members: Member[]): LineDraft {
+  const shares = defaultSharesFromMembers(members).map((d) => {
     const before = l.shares.find((s) => s.customer_id === d.customer_id);
-    return before ? { ...before, pct: l.ownPercents ? before.pct : d.pct } : d;
+    return before ? { ...before, pct: d.pct } : d;
   });
-  if (shares.length === 1) return { ...l, shares: [{ ...shares[0], pct: '100' }], customized: shares[0].override, splitReason: '', ownPercents: false };
-  return { ...l, shares };
+  const typed = defaultSharesFromMembers(madeFor).some((d, i) => !sameExactDecimal(l.shares[i]?.pct ?? '', d.pct));
+  return { ...l, shares, customized: shares.some((s) => s.override), splitReason: '', percentsDropped: l.percentsDropped || typed };
 }
 
 function dollarsToCents(raw: string): number | null {
@@ -272,11 +272,12 @@ function FieldAppSplitInvoiceEditor() {
   // the next number.
   // Only the answer to the current number counts, and only until the next one is taken, also when the old numbers are typed back.
   const splitNumberRef = useRef(0);
-  const [split, setSplit] = useState<{ members: Member[]; state: 'none' | 'asking' | 'shown' | 'old' }>({ members: [], state: 'none' });
-  const members = split.members;
+  // The lines are always made for the last answer, so it is kept while it is out of date. It is not shown or saved then.
+  const [split, setSplit] = useState<{ answer: Member[]; state: 'none' | 'asking' | 'shown' | 'old' }>({ answer: [], state: 'none' });
+  const members = useMemo(() => (split.state === 'shown' ? split.answer : []), [split]);
   const outdateSplit = () => {
     splitNumberRef.current += 1;
-    setSplit((prev) => ({ members: [], state: prev.state === 'none' ? 'none' : 'old' }));
+    setSplit((prev) => ({ ...prev, state: prev.state === 'none' ? 'none' : 'old' }));
   };
   const changeFields = (update: (prev: FieldPick[]) => FieldPick[]) => {
     outdateSplit();
@@ -471,7 +472,7 @@ function FieldAppSplitInvoiceEditor() {
     }
     const number = ++splitNumberRef.current;
     const current = () => splitNumberRef.current === number;
-    setSplit({ members: [], state: 'asking' });
+    setSplit((prev) => ({ ...prev, state: 'asking' }));
     try {
       const acresMap: Record<string, number> = {};
       validFields.forEach((f) => { acresMap[f.field_id] = typedNumber(f.applied_acres); });
@@ -484,8 +485,8 @@ function FieldAppSplitInvoiceEditor() {
       const vector = assertRpcResult<Array<{ customer_id: string; micro_pct: number }>>(data, 'resolve_line_split_vector');
       const nextMembers = vector.map((v) => ({ customer_id: v.customer_id, micro_pct: Number(v.micro_pct) }));
       if (!current()) return;
-      setSplit({ members: nextMembers, state: 'shown' });
-      setLines((prev) => prev.map((l) => lineForMembers(l, nextMembers)));
+      setSplit({ answer: nextMembers, state: 'shown' });
+      if (!sameSplit(split.answer, nextMembers)) setLines((prev) => prev.map((l) => lineForSplit(l, split.answer, nextMembers)));
 
       // Fetch farm names for the resolved members.
       const ids = nextMembers.map((m) => m.customer_id);
@@ -498,7 +499,7 @@ function FieldAppSplitInvoiceEditor() {
       if (current()) toast('success', `Default split resolved for ${nextMembers.length} customer${nextMembers.length === 1 ? '' : 's'}.`);
     } catch (err) {
       if (!current()) return;
-      setSplit((prev) => (prev.state === 'asking' ? { members: [], state: 'none' } : prev));
+      setSplit((prev) => (prev.state === 'asking' ? { ...prev, state: 'none' } : prev));
       toast('error', splitBackendError(err));
     }
   };
@@ -522,7 +523,7 @@ function FieldAppSplitInvoiceEditor() {
         rateUnit: '',
         customized: false,
         splitReason: '',
-        shares: defaultSharesFromMembers(members),
+        shares: defaultSharesFromMembers(split.answer),
       },
     ]);
   };
@@ -540,14 +541,14 @@ function FieldAppSplitInvoiceEditor() {
         return {
           ...l,
           customized: true,
-          ownPercents: l.ownPercents || patch.pct !== undefined,
+          percentsDropped: l.percentsDropped && patch.pct === undefined,
           shares: shares.map((s) => (s.customer_id === customerId ? { ...s, ...patch } : s)),
         };
       }),
     );
 
   const resetLineToDefault = (uid: string) =>
-    patchLine(uid, { customized: false, splitReason: '', ownPercents: false, shares: defaultSharesFromMembers(members) });
+    patchLine(uid, { customized: false, splitReason: '', percentsDropped: false, shares: defaultSharesFromMembers(members) });
 
   // Pre-save SOURCE estimate for a line (flat only). NOT authoritative.
   // Chemical prices are resolved server-side (quote → tier) with a rate→sold-unit
@@ -560,10 +561,6 @@ function FieldAppSplitInvoiceEditor() {
 
   const shareSumPct = (l: LineDraft): number =>
     l.shares.reduce((sum, s) => sum + (parseFloat(s.pct) || 0), 0);
-
-  /** Worked out each time, so it holds for whatever left the percents there. */
-  const notTheDefault = (l: LineDraft): boolean =>
-    defaultSharesFromMembers(members).some((d) => l.shares.some((s) => s.customer_id === d.customer_id && !sameExactDecimal(s.pct, d.pct)));
 
   // A record too long to read whole, or a field at 0 acres, is more than a number that differs.
   const toCheck = sprayed?.total === null || fields.some((f) => recordedAtZero(sprayed, f.field_id));
@@ -1459,7 +1456,7 @@ function FieldAppSplitInvoiceEditor() {
                           </button>
                         )}
                       </div>
-                      {notTheDefault(l) && <p role="status" className="mb-2 text-xs text-amber-700">The percents on this line are not the default split above.</p>}
+                      {l.percentsDropped && <p role="status" className="mb-2 text-xs text-amber-700">The split changed, so this line is back to the default percents. Type yours again if you want them.</p>}
                       <div className="space-y-2">
                         {l.shares.map((s) => (
                           <div key={s.customer_id} className="flex flex-wrap items-center gap-2">

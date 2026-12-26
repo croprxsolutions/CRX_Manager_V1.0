@@ -15,5 +15,6 @@
 6. **To align with Transfer to Invoice: the check for a deleted job.**
 7. **Acres with more than about 15 digits are saved to the nearest number the page can hold.** Older behavior. It can move a line by a
    cent when the exact amount lies right at half a cent: 1.00499999999999999 acres at $1.00 is saved as 1.005.
-8. **Two fields of the same name whose customers have no farm name still look alike on Split Billing and in its refusals.** The save works
-   on the field itself, so nothing is billed wrong; the person has to go by the acres.
+8. **Two fields of the same name whose customers have no farm name still look alike on Split Billing and in its refusals.** The save
+   bills the field that was picked, so a person who picks or removes the wrong one of the two bills the wrong grower. A farm name on the
+   customer tells them apart.

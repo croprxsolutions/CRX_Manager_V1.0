@@ -70,11 +70,12 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % is not the reviewed function', v_fn.signature;
     END IF;
   END LOOP;
-  -- The whole definition, its WHEN included. The schema names are taken out because search_path decides which ones are printed.
+  -- Everything up to EXECUTE as printed, so also the WHEN. What it runs is compared as the function itself: search_path decides how
+  -- its name is printed.
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
                   WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgenabled = 'O'
-                    AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure
-                    AND replace(pg_get_triggerdef(t.oid), 'public.', '') = 'CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON invoices FOR EACH ROW WHEN (((new.invoice_type = ''field_application''::text) AND (new.job_id IS NOT NULL) AND (new.status = ANY (ARRAY[''draft''::text, ''unposted''::text])))) EXECUTE FUNCTION _field_invoice_date_sprayed_20270502()') THEN
+                    AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure AND t.tgnargs = 0
+                    AND split_part(pg_get_triggerdef(t.oid), ' EXECUTE ', 1) = 'CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON public.invoices FOR EACH ROW WHEN (((new.invoice_type = ''field_application''::text) AND (new.job_id IS NOT NULL) AND (new.status = ANY (ARRAY[''draft''::text, ''unposted''::text]))))') THEN
     RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing, off or not the reviewed one';
   END IF;
   -- No split may be written between this count and the new body.

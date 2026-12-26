@@ -163,9 +163,11 @@ try {
     assert.match(applyFile(MIGRATION.replace(from, to), 'drift.sql').out, why);
   }
   const DROP_TRIGGER = 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;';
-  const neverFires = `${DROP_TRIGGER} CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON public.invoices
-    FOR EACH ROW WHEN (false) EXECUTE FUNCTION public._field_invoice_date_sprayed_20270502();`;
-  for (const change of ['ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;', DROP_TRIGGER, neverFires]) {
+  // Never fires, and never fires for a field invoice: the word 'public.' stands in a value, not in a name.
+  const withCondition = (when) => `${DROP_TRIGGER} CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON public.invoices
+    FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION public._field_invoice_date_sprayed_20270502();`;
+  const otherConditions = ['false', "NEW.invoice_type = 'public.field_application' AND NEW.job_id IS NOT NULL AND NEW.status IN ('draft', 'unposted')"].map(withCondition);
+  for (const change of ['ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;', DROP_TRIGGER, ...otherConditions]) {
     assert.match(applyFile(`${change}\n${MIGRATION}`, 'trigger.sql').out, /PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing, off or not the reviewed one/, change);
   }
   // The undo is a transaction of its own: refused, it changes nothing, also when psql goes on after an error.

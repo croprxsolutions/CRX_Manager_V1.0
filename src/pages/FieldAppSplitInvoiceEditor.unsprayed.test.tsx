@@ -57,7 +57,7 @@ const vector = ({ p_field_ids: ids, p_applied_acres_map: map }: { p_field_ids: s
 };
 const resolveSplit = () => fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
 const OUT_OF_DATE = 'The source job, fields or acres changed, so the default split is out of date. Press Resolve default split again.';
-const NOT_DEFAULT = 'The percents on this line are not the default split above.';
+const DROPPED = 'The split changed, so this line is back to the default percents. Type yours again if you want them.';
 const setUp = async () => {
   render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
   await pick('Source job', 'JOB', /JOB-1/);
@@ -75,6 +75,9 @@ const pickJob2 = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Clear source job' }));
   await pick('Source job', 'JOB', /JOB-2/);
 };
+/** What the next press of Resolve gives. */
+const willResolveTo = (...split: Array<[string, number]>) =>
+  H.resolve.mockResolvedValueOnce({ data: split.map(([customer_id, pct]) => ({ customer_id, micro_pct: pct * 1_000_000 })), error: null });
 const removeCreek = () => fireEvent.click(screen.getAllByRole('button', { name: 'Remove field' })[1]);
 const flatFee = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Flat fee' }));
@@ -145,33 +148,54 @@ it('the grower left keeps a price typed for them, and what is sent holds only th
   expect(H.save.mock.calls[0][0].p_lines[0].shares).toEqual([{ customer_id: 'c1', micro_pct: 100_000_000, split_mode: 'custom', price_mode: 'override', override_unit_price_cents: 725 }]);
 });
 
-it('a line says so whenever its percents are not the default split, whatever left them there', async () => {
-  const answer = (...split: Array<[string, number]>) => H.resolve.mockResolvedValueOnce({ data: split.map(([customer_id, pct]) => ({ customer_id, micro_pct: pct * 1_000_000 })), error: null });
-  answer(['c1', 60], ['c2', 40]);
+it('typed percents go when the split changes, also between growers nobody edited, and the line says so', async () => {
+  willResolveTo(['c1', 40], ['c2', 30], ['c3', 20], ['c4', 10]);
+  await setUp();
+  flatFee();
+  const note = () => screen.queryByText(DROPPED);
+  for (const [i, value] of ['45', '25'].entries()) fireEvent.change(percents()[i], { target: { value } });
+  fireEvent.change(screen.getByPlaceholderText('Reason for custom split (optional)'), { target: { value: 'Agreed' } });
+  fireEvent.change(acres()[1], { target: { value: '41' } });
+  willResolveTo(['c1', 40], ['c2', 30], ['c3', 10], ['c4', 20]);
+  resolveSplit();
+  await waitFor(() => expect(percents().map((b) => b.value)).toEqual(['40', '30', '10', '20']));
+  expect(note()).toBeInTheDocument();
+  H.save.mockResolvedValueOnce(SAVED);
+  await pressSave();
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(1));
+  expect(H.save.mock.calls[0][0].p_lines).toEqual([{ line_kind: 'flat_fee', description: 'Spraying', source_flat_cents: 10001 }]); // the default split
+  fireEvent.change(percents()[0], { target: { value: '45' } });
+  expect(note()).not.toBeInTheDocument();
+  expect(screen.getByPlaceholderText('Reason for custom split (optional)')).toHaveValue('');
+});
+
+it('Resolve that gives the same split again keeps what was typed, also on a line added while it was out of date', async () => {
+  await setUp();
+  flatFee();
+  const typed = () => percents().map((b) => b.value);
+  for (const [i, value] of ['45', '55'].entries()) fireEvent.change(percents()[i], { target: { value } });
+  fireEvent.change(screen.getByPlaceholderText('Reason for custom split (optional)'), { target: { value: 'Agreed' } });
+  resolveSplit();
+  await waitFor(() => expect(typed()).toEqual(['45', '55']));
+  for (const value of ['41', '40']) fireEvent.change(acres()[1], { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Service' }));
+  resolveSplit();
+  await waitFor(() => expect(typed()).toEqual(['45', '55', '42.857143', '57.142857']));
+  expect(screen.getByPlaceholderText('Reason for custom split (optional)')).toHaveValue('Agreed');
+  expect(screen.queryByText(DROPPED)).not.toBeInTheDocument();
+});
+
+it('the note about dropped percents goes when the line is reset, not when a price is typed', async () => {
   await setUp();
   fireEvent.click(screen.getByRole('button', { name: 'Service' }));
-  const note = () => screen.queryByText(NOT_DEFAULT);
-  expect(note()).not.toBeInTheDocument();
   fireEvent.change(percents()[0], { target: { value: '50' } });
-  expect(note()).toBeInTheDocument();
-  fireEvent.change(percents()[0], { target: { value: '60' } });
-  expect(note()).not.toBeInTheDocument();
-  const again = async (...split: Array<[string, number]>) => {
-    fireEvent.change(acres()[1], { target: { value: String(split[0][1]) } });
-    answer(...split);
-    resolveSplit();
-    await screen.findByText(`${split[0][1]}.0000%`);
-  };
-  await again(['c1', 75], ['c2', 25]);
-  expect(percents().map((b) => b.value)).toEqual(['60', '40']); // typed ones stay
-  expect(note()).toBeInTheDocument();
-  fireEvent.click(screen.getAllByLabelText('price override')[0]); // a price changes no percent
-  expect(note()).toBeInTheDocument();
-  await again(['c1', 65], ['c3', 35]); // Jones left, and Third came in at the default
-  expect(percents().map((b) => b.value)).toEqual(['60', '35']);
-  expect(note()).toBeInTheDocument();
+  fireEvent.change(acres()[1], { target: { value: '10' } });
+  resolveSplit();
+  expect(await screen.findByText(DROPPED)).toBeInTheDocument();
+  fireEvent.click(screen.getAllByLabelText('price override')[0]);
+  expect(screen.getByText(DROPPED)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }));
-  expect(note()).not.toBeInTheDocument();
+  expect(screen.queryByText(DROPPED)).not.toBeInTheDocument();
 });
 
 it('acres typed on a service line have to be typed again once a field is taken off, with or without a job', async () => {
@@ -266,9 +290,8 @@ it('acres changed and changed back need Resolve again', async () => {
 });
 
 it('another job picked while its split is awaited: with a price typed, only the split of the new job is sent', async () => {
-  const shares = (c1: number) => ({ data: [{ customer_id: 'c1', micro_pct: c1 * 1_000_000 }, { customer_id: 'c2', micro_pct: (100 - c1) * 1_000_000 }], error: null });
   let late: (v: unknown) => void = () => undefined;
-  H.resolve.mockResolvedValueOnce(shares(70));
+  willResolveTo(['c1', 70], ['c2', 30]);
   await setUp();
   fireEvent.click(screen.getByRole('button', { name: 'Service' }));
   fireEvent.change(screen.getByLabelText('Application service'), { target: { value: 'svc-1' } });
@@ -277,15 +300,15 @@ it('another job picked while its split is awaited: with a price typed, only the 
   H.resolve.mockImplementationOnce(() => new Promise((ok) => { late = ok; }));
   resolveSplit();
   await pickJob2();
-  await act(async () => { late(shares(70)); });
+  await act(async () => { late({ data: [{ customer_id: 'c1', micro_pct: 70_000_000 }, { customer_id: 'c2', micro_pct: 30_000_000 }], error: null }); });
   await pressSave();
   expect(H.toast).toHaveBeenLastCalledWith('error', 'Resolve the default split before saving.');
   expect(H.save).not.toHaveBeenCalled();
-  H.resolve.mockResolvedValueOnce(shares(50));
+  willResolveTo(['c1', 50], ['c2', 50]);
   resolveSplit();
   await waitFor(() => expect(screen.getAllByText('50.0000%')).toHaveLength(2));
   expect(H.resolve.mock.lastCall![0]).toMatchObject({ p_source_job_id: 'job-2' });
-  expect(screen.queryByText(NOT_DEFAULT)).not.toBeInTheDocument();
+  expect(screen.queryByText(DROPPED)).not.toBeInTheDocument(); // only a price was typed
   H.save.mockResolvedValueOnce(SAVED);
   await pressSave();
   await waitFor(() => expect(H.save).toHaveBeenCalledTimes(1));

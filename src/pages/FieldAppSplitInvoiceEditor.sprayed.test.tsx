@@ -165,5 +165,5 @@ it('a record too long to read whole says so, and does not say it can simply be s
   await open();
   type(acres()[0], '40');
   expect(await screen.findByText('Check this against what was sprayed.')).toBeInTheDocument();
-  expect(screen.getByRole('listitem')).toHaveTextContent('too many fields to read whole');
+  expect(screen.getByRole('listitem')).toHaveTextContent('some of them may not be compared here');
 });

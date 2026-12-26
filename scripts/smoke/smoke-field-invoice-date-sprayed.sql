@@ -30,11 +30,19 @@ BEGIN
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] FID other ' || v_sfx) RETURNING id INTO v_cust_b;
 
   -- ── The real billing actions ──────────────────────────────────────────────
+  -- A product is born pricing-free, so price it through the governed preview/apply path: cost $5.00, every tier $15.00.
+  INSERT INTO products (id, product_name, product_form, inventory_unit, unit_size, rate_unit)
+    VALUES (v_prod, '[SMOKE] FID ' || v_sfx, 'liquid', 'Gal', 'Gal', 'Gal');
+  v_res := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object('product_id', v_prod, 'row_version', 1, 'pricing_mode', 'price_driven',
+    'new_cost', '5.00', 'tier1_price', '15.00', 'tier2_price', '15.00', 'tier3_price', '15.00')), v_admin, 'smoke-fid-pp' || v_sfx);
+  IF v_res->>'status' IS DISTINCT FROM 'previewed' OR (v_res->>'apply_allowed')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'SMOKE_SETUP: product pricing preview: %', v_res; END IF;
+  PERFORM apply_product_pricing_change_set((v_res->>'change_set_id')::uuid, v_res->>'request_fingerprint', v_admin, 'smoke-fid-pa' || v_sfx);
+  IF NOT EXISTS (SELECT 1 FROM products WHERE id = v_prod AND is_active AND current_cost = 5 AND tier1_price = 15 AND tier2_price = 15 AND tier3_price = 15) THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: the product is not priced';
+  END IF;
   SET LOCAL session_replication_role = replica;
   INSERT INTO fields (id, customer_id, field_name, total_acres) VALUES (v_field, v_cust, '[SMOKE] FID A', 40), (v_field_b, v_cust_b, '[SMOKE] FID B', 40);
   INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field, v_cust, 100, true), (v_field_b, v_cust_b, 100, true);
-  INSERT INTO products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-    VALUES (v_prod, '[SMOKE] FID ' || v_sfx, 'liquid', 'Gal', 'Gal', 'Gal', 5, 15, 15, 15, 1, true);
   INSERT INTO inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES (v_prod, 'Main Warehouse', 'Gal', 1000, 0, 0);
   INSERT INTO app_settings (setting_key, setting_value) VALUES ('per_line_split_billing_enabled', 'true') ON CONFLICT (setting_key) DO UPDATE SET setting_value = 'true';
   SET LOCAL session_replication_role = origin;

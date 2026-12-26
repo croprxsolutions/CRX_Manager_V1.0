@@ -324,7 +324,7 @@ describe('draw_down_quote actor and intent binding migration', () => {
     expect(smokeSql).toContain('c.recipient_user_id = v_rep_a');
     expect(smokeSql).toContain('i.quantity_prebooked = 1');
     expect(smokeSql).toContain("RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';");
-    expect(proverSource).toContain("const smokeSql = readFileSync(SMOKE_PATH, 'utf8');");
+    expect(proverSource).toContain("const smokeSql = earlierChain(path.basename(SMOKE_PATH));");
     expect(proverSource).toContain('/SMOKE_PASS_ROLLBACK/');
     expect(proverSource).toContain('listed.stderr.trim()');
     expect(proverSource).toContain('BEGIN ISOLATION LEVEL REPEATABLE READ;');

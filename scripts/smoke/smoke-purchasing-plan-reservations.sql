@@ -35,7 +35,8 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
 
-  INSERT INTO customers (farm_name) VALUES ('[SMOKE] Reservations Farm ' || v_suffix) RETURNING id INTO v_customer;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO customers (farm_name, account_number) VALUES ('[SMOKE] Reservations Farm ' || v_suffix, '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_customer;
   FOR v_i IN 1..30 LOOP
     INSERT INTO products (product_name, unit_size, inventory_unit, product_form)
     VALUES ('[SMOKE] Reservations ' || lpad(v_i::text, 2, '0') || ' ' || v_suffix, 'Gal', 'Gal', 'liquid')
@@ -387,16 +388,26 @@ BEGIN
   IF pg_temp.g(pg_temp.prod(get_purchasing_plan(12), v_p[13]), 'shown') <> '500/0/0/500' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (C11 sent) %', pg_temp.prod(get_purchasing_plan(12), v_p[13]);
   END IF;
-  UPDATE inventory_holds SET expires_at = v_t - 1 WHERE source_id = v_q;
+  -- Sending rebuilds a booking's holds from its levels, and a Maybe gets none: put the expired hold in place.
+  DELETE FROM inventory_holds WHERE source_id = v_q;
+  INSERT INTO inventory_holds (product_id, customer_id, quantity, hold_type, source_id, created_by, is_active, expires_at)
+  VALUES (v_p[13], v_customer, 500, 'crop_program', v_q, v_admin, true, v_t - 1);
   v_x := pg_temp.prod(get_purchasing_plan(12), v_p[13]);
   IF pg_temp.g(v_x, 'shown') <> '500/0/0/500' OR (v_x->>'suggested')::numeric <> 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (C11 hold expired, booking open) %', v_x;
   END IF;
-  -- As Likely: could add 500. As Firm: buy 500 at +30.
-  UPDATE quote_sections SET confidence = 'likely' WHERE quote_id = v_q;
+  -- There is no Likely any more (20270407100000). With no level (Just quoting, 20270429050000) the booking asks
+  -- for nothing; the order of 13 keeps its cover. As Firm: buy 500 at +30.
+  BEGIN
+    UPDATE quote_sections SET confidence = 'likely' WHERE quote_id = v_q;
+    RAISE EXCEPTION 'SMOKE_FAIL: (C11 a section was saved as Likely)';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  UPDATE quote_sections SET confidence = NULL WHERE quote_id = v_q;
   v_x := pg_temp.prod(get_purchasing_plan(12), v_p[13]);
-  IF (v_x->>'could_add')::numeric <> 500 OR (v_x->>'suggested')::numeric <> 0 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: (C11 as Likely) %', v_x;
+  IF pg_temp.g(v_x, 'shown') <> '-' OR pg_temp.g(v_x, 'committed') <> '13/13/0/0' OR (v_x->>'suggested')::numeric <> 0 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: (C11 with no level) %', v_x;
   END IF;
   UPDATE quote_sections SET confidence = 'firm' WHERE quote_id = v_q;
   v_x := pg_temp.prod(get_purchasing_plan(12), v_p[13]);

@@ -23,6 +23,7 @@ DECLARE
   v_replay_result jsonb;
   v_order_id uuid;
   v_count integer;
+  v_version bigint;  -- the booking version the screen loaded; a draw sends it, and a retry sends the same one
 BEGIN
   INSERT INTO auth.users (id, email, raw_user_meta_data, created_at, updated_at)
   VALUES
@@ -116,10 +117,7 @@ BEGIN
     'SMK-DRAW-DEL-' || v_suffix, v_customer, v_rep_b, 'sent', '{"splits":[]}'::jsonb, now()
   ) RETURNING id INTO v_deleted_quote;
 
-  -- Simulate an already-booked historical line. Bracket only fixture creation;
-  -- every production trigger is enabled for the draw itself.
-  ALTER TABLE public.quote_items DISABLE TRIGGER trg_snapshot_quote_item_cost;
-  ALTER TABLE public.quote_items DISABLE TRIGGER zz_crx_below_cost_quote_items;
+  -- The booked line, at the catalog cost set above; every production trigger is on.
   INSERT INTO public.quote_items (
     quote_id, section_id, product_id, sort_order, price_per_unit,
     current_cost, total_units_needed, total_price, profit, net_margin, unit_size,
@@ -128,8 +126,6 @@ BEGIN
     v_quote, v_section, v_product, 0, 10.00,
     5, 3, 30.00, 15.00, 50.00, 'gal', 500
   );
-  ALTER TABLE public.quote_items ENABLE TRIGGER trg_snapshot_quote_item_cost;
-  ALTER TABLE public.quote_items ENABLE TRIGGER zz_crx_below_cost_quote_items;
 
   PERFORM set_config(
     'request.jwt.claims',
@@ -137,12 +133,13 @@ BEGIN
     true
   );
   PERFORM set_config('request.jwt.claim.sub', v_rep_a::text, true);
+  SELECT (to_jsonb(q)->>'row_version')::bigint INTO v_version FROM public.quotes q WHERE q.id = v_quote;
 
   BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_a, NULL, NULL
+      v_rep_a, NULL, NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: keyless draw reached the money implementation';
   EXCEPTION WHEN OTHERS THEN
@@ -156,7 +153,7 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_a, E'smk-control\ncharacter', NULL
+      v_rep_a, E'smk-control\ncharacter', NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: control-character key reached the money implementation';
   EXCEPTION WHEN OTHERS THEN
@@ -170,7 +167,7 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_a, U&'smk-\2603', NULL
+      v_rep_a, U&'smk-\2603', NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: Unicode key reached the money implementation';
   EXCEPTION WHEN OTHERS THEN
@@ -184,7 +181,7 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_a, repeat('a', 201), NULL
+      v_rep_a, repeat('a', 201), NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: overlength key reached the money implementation';
   EXCEPTION WHEN OTHERS THEN
@@ -197,7 +194,7 @@ BEGIN
   v_first_result := public.draw_down_quote(
     v_quote,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-    v_rep_a, v_idem_key, NULL
+    v_rep_a, v_idem_key, NULL, v_version
   );
   v_order_id := (v_first_result->>'order_id')::uuid;
 
@@ -206,7 +203,7 @@ BEGIN
   v_replay_result := public.draw_down_quote(
     v_quote,
     jsonb_build_array(jsonb_build_object('quantity', 1.00, 'product_id', v_product)),
-    v_rep_a, v_idem_key, 'different retry metadata'
+    v_rep_a, v_idem_key, 'different retry metadata', v_version
   );
   IF v_replay_result IS DISTINCT FROM v_first_result OR v_order_id IS NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL: exact draw retry did not return the committed receipt';
@@ -216,7 +213,7 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 2)),
-      v_rep_a, v_idem_key, NULL
+      v_rep_a, v_idem_key, NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: changed draw quantity replayed a stale order';
   EXCEPTION WHEN OTHERS THEN
@@ -237,7 +234,7 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_b, v_idem_key, NULL
+      v_rep_b, v_idem_key, NULL, v_version
     );
     RAISE EXCEPTION 'SMOKE_FAIL: a second actor replayed the first actor receipt';
   EXCEPTION WHEN OTHERS THEN
@@ -260,7 +257,7 @@ BEGIN
   v_replay_result := public.draw_down_quote(
     v_quote,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-    v_rep_a, v_idem_key, NULL
+    v_rep_a, v_idem_key, NULL, v_version
   );
   IF v_replay_result IS DISTINCT FROM v_first_result THEN
     RAISE EXCEPTION
@@ -347,7 +344,8 @@ BEGIN
     PERFORM public.draw_down_quote(
       v_deleted_quote,
       jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 1)),
-      v_rep_a, 'smk-deleted-' || v_suffix, NULL
+      v_rep_a, 'smk-deleted-' || v_suffix, NULL,
+      (SELECT (to_jsonb(q)->>'row_version')::bigint FROM public.quotes q WHERE q.id = v_deleted_quote)
     );
     RAISE EXCEPTION 'SMOKE_FAIL: deleted quote draw was allowed';
   EXCEPTION WHEN OTHERS THEN

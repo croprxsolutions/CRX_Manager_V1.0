@@ -168,6 +168,24 @@ BEGIN
   END IF;
 
   -- ===== NEGATIVE REGRESSIONS: durable order history must block reopen =====
+  -- The invoice goes first and is then voided, so it cannot hide the delivery checks after it.
+  BEGIN
+    PERFORM public.revert_quote_status(v_quote, 'must reject active invoice', v_admin,
+      'e2e-b2-invoice-' || v_suffix);
+    RAISE EXCEPTION 'SMOKE_FAIL: quote reopened despite active invoice history';
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err NOT LIKE 'QUOTE_REOPEN_HAS_ORDER_HISTORY:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: active-invoice guard raised unexpected error: %', v_err;
+    END IF;
+  END;
+  PERFORM public.void_invoice(
+    v_invoice,
+    'B2 smoke: terminalize active-invoice regression fixture',
+    'e2e-b2-void-invoice-' || v_suffix
+  );
+
   UPDATE public.order_items
      SET quantity_delivered = 1
    WHERE order_id = v_order1;
@@ -225,23 +243,6 @@ BEGIN
     IF v_err IS DISTINCT FROM 'B2_COMPLETED_FIXTURE_ROLLBACK' THEN RAISE; END IF;
   END;
 
-  BEGIN
-    PERFORM public.revert_quote_status(v_quote, 'must reject active invoice', v_admin,
-      'e2e-b2-invoice-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: quote reopened despite active invoice history';
-  EXCEPTION WHEN OTHERS THEN
-    v_err := SQLERRM;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'QUOTE_REOPEN_HAS_ORDER_HISTORY:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: active-invoice guard raised unexpected error: %', v_err;
-    END IF;
-  END;
-  PERFORM public.void_invoice(
-    v_invoice,
-    'B2 smoke: terminalize active-invoice regression fixture',
-    'e2e-b2-void-invoice-' || v_suffix
-  );
-
   -- Commission history is append-only (earned-state ledger), so roll the fixture back instead of deleting it.
   BEGIN
     INSERT INTO public.commissions (
@@ -275,8 +276,12 @@ BEGIN
       commission_amount, order_profit, order_date, status
     ) VALUES (
       v_order1, v_customer, 'B2 batched history', v_admin, 100,
-      1, 1, CURRENT_DATE, 'pending'
+      1, 1, (now() AT TIME ZONE 'America/Chicago')::date, 'pending'  -- a batch is dated in Central time
     ) RETURNING id INTO v_commission;
+    -- A batch from before payouts were switched off (20270309010000): the switch is on for this fixture
+    -- only; the block's own rollback below puts it back.
+    CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+      SET search_path = pg_catalog, pg_temp AS 'SELECT true';
     INSERT INTO public.commission_payments (
       payment_number, recipient_id, total_amount, status, created_by
     ) VALUES (

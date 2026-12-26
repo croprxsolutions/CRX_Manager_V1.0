@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NAME = `crx-blend-pricing-${process.pid}-${Date.now().toString(36)}`;
@@ -200,7 +201,7 @@ function seed() {
 
 /** Run a chain file; `prefix` runs first in the same transaction (a mutation). */
 function chain(file, prefix = '') {
-  stageText('chain.sql', lf(file));
+  stageText('chain.sql', earlierChain(path.basename(file))); // #4500: today's chains need a later schema
   const r = docker([...psqlArgs()], { input: `BEGIN;\n${prefix}\n\\i /tmp/chain.sql\nROLLBACK;\n`, allowFailure: true });
   const out = `${r.stdout}\n${r.stderr}`;
   const pass = /SMOKE_PASS_ROLLBACK/.test(out);

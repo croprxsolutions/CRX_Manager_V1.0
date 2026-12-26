@@ -10,9 +10,9 @@
 -- rep on the new season's quote, and that exception cannot be claimed outside the rollover.
 --
 -- Runs as the table owner with request.jwt.claims switched between an admin and a rep, so the
--- guard sees the same auth.uid() it sees on live; the rep's INSERT and UPDATE are also tried as the
--- authenticated role through Row Level Security, the way the browser reaches them. Terminal
--- SMOKE_PASS_ROLLBACK.
+-- guard sees the same auth.uid() it sees on live. Since 20270426170000 the browser's own role cannot
+-- write a quote's salesperson at all (no column grant), so as the authenticated role the chain checks
+-- that refusal, and the guard is checked the way the RPCs reach it. Terminal SMOKE_PASS_ROLLBACK.
 -- ============================================================================
 DO $smoke$
 DECLARE
@@ -71,7 +71,7 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
 
   -- 1. A rep cannot create a quote naming another rep: as the owner (the path every definer RPC
-  --    takes) and as the authenticated role through quotes_insert (the browser's path).
+  --    takes), refused by the guard, and as the authenticated role, refused by the column grant.
   BEGIN
     INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season, salesman_id)
     VALUES ('E2E-QSN-1-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), v_other_rep);
@@ -91,7 +91,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err IS DISTINCT FROM 'SALESMAN_SCOPE_DENIED' THEN
+    IF v_err IS DISTINCT FROM 'permission denied for table quotes' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong Data API quote-insert refusal: %', v_err;
     END IF;
   END;
@@ -102,20 +102,20 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused quote insert left a row';
   END IF;
 
-  -- 2. A rep creates quotes under their own name or none, also through the Data API.
+  -- 2. A rep creates quotes under their own name or none; through the Data API only without a name.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season, salesman_id)
   VALUES ('E2E-QSN-2A-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), v_rep);
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season, salesman_id)
   VALUES ('E2E-QSN-2B-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), NULL);
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
-    INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season, salesman_id)
-    VALUES ('E2E-QSN-2C-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), v_rep);
+    INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season)
+    VALUES ('E2E-QSN-2C-' || v_suffix, v_customer, v_rep, 'draft', public.current_season());
     RAISE EXCEPTION 'SMOKE_STEP_OK';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err IS DISTINCT FROM 'SMOKE_STEP_OK' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not create a quote under their own name through the Data API: %', v_err;
+      RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not create a quote without a salesperson through the Data API: %', v_err;
     END IF;
   END;
   IF (SELECT count(*) FROM public.quotes WHERE quote_number IN ('E2E-QSN-2A-' || v_suffix, 'E2E-QSN-2B-' || v_suffix)) <> 2 THEN
@@ -123,10 +123,20 @@ BEGIN
   END IF;
 
   -- 3. A rep's salesperson changes: another rep's name is never replaced or cleared, a blank is
-  --    never filled with someone else, the rep's own name is never handed to someone else. Tried
-  --    through quotes_update as the authenticated role (the rep created all three quotes).
+  --    never filled with someone else, the rep's own name is never handed to someone else (the rep
+  --    created all three quotes). As the authenticated role not even their own name can be written.
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
+    UPDATE public.quotes SET salesman_id = v_rep WHERE id = v_q_blank;
+    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep wrote a quote salesperson through the Data API';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err IS DISTINCT FROM 'permission denied for table quotes' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong Data API salesperson refusal: %', v_err;
+    END IF;
+  END;
+  BEGIN
     UPDATE public.quotes SET salesman_id = v_rep WHERE id = v_q_other;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep took over another rep''s quote';
   EXCEPTION WHEN OTHERS THEN
@@ -137,7 +147,6 @@ BEGIN
     END IF;
   END;
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.quotes SET salesman_id = NULL WHERE id = v_q_other;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep cleared another rep''s name from a quote';
   EXCEPTION WHEN OTHERS THEN
@@ -148,7 +157,6 @@ BEGIN
     END IF;
   END;
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.quotes SET salesman_id = v_other_rep WHERE id = v_q_blank;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep filled a blank quote salesperson with another rep';
   EXCEPTION WHEN OTHERS THEN
@@ -159,7 +167,6 @@ BEGIN
     END IF;
   END;
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.quotes SET salesman_id = v_other_rep WHERE id = v_q_own;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep handed their own quote to another rep';
   EXCEPTION WHEN OTHERS THEN
@@ -170,7 +177,6 @@ BEGIN
     END IF;
   END;
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.quotes SET salesman_id = NULL WHERE id = v_q_own;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep cleared their own name from a quote';
   EXCEPTION WHEN OTHERS THEN
@@ -201,7 +207,7 @@ BEGIN
 
   -- 5. Season rollover keeps the original rep, also when a rep rolls over another rep's quote.
   BEGIN
-    v_res := public.rollover_quote_to_season(v_q_other, public.current_season() + 1, v_rep, NULL);
+    v_res := public.rollover_quote_to_season(v_q_other, public.current_season() + 1, v_rep, 'e2e-qsn-rep-' || v_suffix);
   EXCEPTION WHEN raise_exception THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not roll over another rep''s quote: %', SQLERRM;
   END;
@@ -243,7 +249,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  v_res := public.rollover_quote_to_season(v_q_own, public.current_season() + 1, v_admin, NULL);
+  v_res := public.rollover_quote_to_season(v_q_own, public.current_season() + 1, v_admin, 'e2e-qsn-admin-' || v_suffix);
   IF (SELECT salesman_id FROM public.quotes WHERE id = (v_res->>'quote_id')::uuid) IS DISTINCT FROM v_rep THEN
     RAISE EXCEPTION 'SMOKE_FAIL: an admin''s season rollover did not keep the original rep: %', v_res;
   END IF;

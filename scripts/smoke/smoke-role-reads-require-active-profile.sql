@@ -67,8 +67,8 @@ BEGIN
   VALUES ('[SMOKE] RRA-' || v_suffix, v_customer, 'confirmed', false)
   RETURNING id INTO v_order;
   INSERT INTO public.deliveries (delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by) VALUES
-    (v_mine,  v_order, v_customer, v_driver, CURRENT_DATE, 'scheduled', v_admin),
-    (v_other, v_order, v_customer, NULL,     CURRENT_DATE, 'scheduled', v_admin);
+    (v_mine,  v_order, v_customer, v_driver, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin),
+    (v_other, v_order, v_customer, NULL,     (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin);
   INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at)
   VALUES (v_key, 'mark_inventory_row_verified', '{"cleared":true,"reason":"smoke-cache"}'::jsonb, now() + interval '1 day');
 

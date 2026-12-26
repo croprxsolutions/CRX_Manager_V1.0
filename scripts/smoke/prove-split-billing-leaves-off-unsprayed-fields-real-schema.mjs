@@ -30,7 +30,7 @@ const REVERSE = read('scripts/smoke/split-billing-leaves-off-unsprayed-fields-re
 // The read-only queries of the release order are run from the migration record itself.
 const QUERIES = [...read(`docs/reference/migrations.d/${CANDIDATE.replace('.sql', '.md')}`).matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]);
 const SMOKE = read('scripts/smoke/smoke-split-billing-leaves-off-unsprayed-fields.sql');
-const BEFORE = '64acc9fc21ce7d251c34cefde4ac3ff9', AFTER = '043a77efad50e8c77c931c6a0973ab7f';
+const BEFORE = '64acc9fc21ce7d251c34cefde4ac3ff9', AFTER = 'c4ec2bd16bedda2a38026a3ca5530772';
 const IMPL = 'public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)';
 
 /** Runs the undo file as it is meant to be run: psql -f, no -1. With `carryOn` psql does not stop on errors. */
@@ -95,6 +95,13 @@ const versions = (set) => scalar(`SELECT jsonb_object_agg(id::text, public._invo
 /** An admin cancels a draft split, as the page does. Returns how many invoices were cancelled. */
 const cancelDraft = (set, key) => JSON.parse(ok(attempt(USERS.admin, `${asUser(`r := public.cancel_field_app_split_draft('${set}', '${versions(set)}'::jsonb, 'proof', '${USERS.admin}', '${key}');`)} v := r::text;`, { commit: true }))).cancelled_count;
 
+/** An admin voids every invoice of a posted split. */
+const voidPosted = (set) => {
+  for (const [i, inv] of Object.keys(JSON.parse(versions(set))).entries()) {
+    ok(attempt(USERS.admin, `${asUser(`r := to_jsonb(public.void_invoice('${inv}', 'proof', 'suf-v${i}'));`)}`, { commit: true }));
+  }
+};
+
 try {
   buildContainer({ stopBefore: CANDIDATE });
   seedUsers();
@@ -125,31 +132,38 @@ try {
   const phoneBefore = phoneJob(), phoneSet = save(phoneBefore, PHONE, 'suf-ph1').billing_set_id;
   const phoneBilled = billed(phoneBefore);
   assert.equal(phoneBilled, 'Jones 5715 draft, Smith 4286 draft');
-  // Two drafts the earlier body takes, with the field at 0 acres in them.
+  // Two splits the earlier body takes, with the field at 0 acres in them. The second is posted.
   const early = [job(), job()], earlySets = early.map((j, i) => save(j, BOTH, `suf-e${i}`).billing_set_id);
   assert.equal(billed(early[0]), 'Jones 5715 draft, Smith 4286 draft');
+  const group = scalar(`SELECT invoice_group_id FROM public.field_app_billing_sets WHERE id = '${earlySets[1]}';`);
+  ok(attempt(USERS.rep, asUser(`r := to_jsonb(public.post_invoice_group('${group}', '${USERS.rep}', '${versions(earlySets[1])}'::jsonb, 'suf-ep'));`), { commit: true }));
+  assert.equal(billed(early[1]), 'Jones 5715 posted, Smith 4286 posted');
 
   // ── Refusals and apply ────────────────────────────────────────────────────
   assert.equal(QUERIES.length, 3);
-  // The phone job's draft is not counted: its record kept no acres.
+  // The phone job's draft is not counted: its record kept no acres. The posted split is: it could be unposted and posted again.
   for (const left of [2, 1]) {
     assert.equal(scalar(QUERIES[0]), String(left));
     // Two invoices each: the whole split is cleared, not only the grower at 0 acres.
     assert.equal(docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t'], { input: QUERIES[1] }).stdout.trim().split('\n').length, left * 2);
-    assert.match(applyFile(MIGRATION, 'drafts.sql').out, new RegExp(`PREFLIGHT: ${left} open draft split\\(s\\) hold a field`));
-    assert.throws(() => applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE)), new RegExp(`${left} open draft split`));
+    assert.match(applyFile(MIGRATION, 'drafts.sql').out, new RegExp(`PREFLIGHT: ${left} split\\(s\\) not voided or cancelled hold a field`));
+    assert.throws(() => applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE)), new RegExp(`${left} split\\(s\\) not voided`));
     assert.equal(body(), BEFORE);
     assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '20270503150000';"), '0');
-    cancelDraft(earlySets[left - 1], `suf-ec${left}`);
+    if (left === 2) voidPosted(earlySets[1]);
+    else cancelDraft(earlySets[0], 'suf-ec1');
   }
   assert.equal(scalar(QUERIES[0]), '0');
   assert.match(scalar(QUERIES[2].replace('<time the apply finished>', 'now')), /^\d+$/);
-  console.log('[drafts] with 2, then 1 open draft holding the field at 0 acres the file does not apply and says how many; after Cancel draft it does');
+  console.log('[splits before] a posted and a draft split holding the field at 0 acres are counted, and the file does not apply; after a void and Cancel draft it does');
   assert.match(applyFile(MIGRATION, 'auto.sql', { oneTransaction: false }).out, /SPLIT_UNSPRAYED_NOT_IN_TRANSACTION/);
   for (const [from, to, why] of [[BEFORE, '0'.repeat(32), /PREFLIGHT: public\._save_field_app_split_invoice_impl\(.*is not the reviewed/], [AFTER, '0'.repeat(32), /POSTFLIGHT: the split save/],
     ["'public.cancel_field_app_split_draft(", "'public.not_there_yet(", /PREFLIGHT: public\.not_there_yet\(.*is not the reviewed/]]) {
     assert.ok(MIGRATION.includes(from), from);
     assert.match(applyFile(MIGRATION.replace(from, to), 'drift.sql').out, why);
+  }
+  for (const change of ['ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;', 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;']) {
+    assert.match(applyFile(`${change}\n${MIGRATION}`, 'trigger.sql').out, /PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing or off/, change);
   }
   // The undo is a transaction of its own: refused, it changes nothing, also when psql goes on after an error.
   for (const carryOn of [false, true]) assert.match(undo(REVERSE, carryOn).out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
@@ -158,7 +172,7 @@ try {
   assert.equal(body(), AFTER);
   assert.equal(access(), wasAccess);
   assert.match(applyFile(MIGRATION, 'again.sql').out, /PREFLIGHT/);
-  console.log('[apply] applied once, owner, grants and settings unchanged; statement by statement, a changed body, no Cancel draft, a second apply and an early undo are refused');
+  console.log('[apply] applied once, owner, grants and settings unchanged; statement by statement, a changed body, no Cancel draft, the date trigger off or gone, a second apply and an early undo are refused');
 
   // ── After ─────────────────────────────────────────────────────────────────
   assert.equal(runSmoke(SMOKE), 'SMOKE_PASS_ROLLBACK');
@@ -169,7 +183,7 @@ try {
   assert.equal(save(phoneBefore, PHONE, 'suf-ph2', { set: phoneSet }).billing_set_id, phoneSet);
   assert.equal(billed(phoneBefore), phoneBilled);
   const phoneAfter = phoneJob();
-  assert.match(save(phoneAfter, { [NO_ACRES[0]]: 30 }, 'suf-ph3'), /^refused: SPLIT_JOB_FIELDS_INCOMPLETE: this job also has Old ground\./);
+  assert.match(save(phoneAfter, { [NO_ACRES[0]]: 30 }, 'suf-ph3'), /^refused: SPLIT_JOB_FIELDS_INCOMPLETE: this job also has Old ground \(Jones\)\./);
   save(phoneAfter, PHONE, 'suf-ph4');
   assert.equal(billed(phoneAfter), phoneBilled);
   console.log(`[phone job] no planned acres, no product, no acres sent: ${phoneBilled} before and after`);
@@ -190,7 +204,7 @@ try {
   console.log(`[changed job] refused, nothing saved: ${Object.keys(refusedAs).join('; ')}`);
 
   const typed = save(old, BOTH, 'suf-a0');
-  assert.equal(typed, "refused: SPLIT_FIELD_NOT_SPRAYED: this job's spray record has 0 acres for Creek field, so it is not billed. Remove it from the split, then save again. Nothing was saved.");
+  assert.equal(typed, "refused: SPLIT_FIELD_NOT_SPRAYED: this job's spray record has 0 acres for Creek field (Jones), so it is not billed. Remove it from the split, then save again. Nothing was saved.");
   assert.match(save(old, { [JONESS]: 40 }, 'suf-a0b'), /^refused: SPLIT_FIELD_NOT_SPRAYED/);
   assert.equal(billed(old), 'nobody');
   assert.equal(jobStatus(old), 'completed');
@@ -234,7 +248,7 @@ try {
   ok(attempt(USERS.rep, asUser(`r := to_jsonb(public.post_invoice_group('${p.invoice_group_id}', '${USERS.rep}', '${versions(p.billing_set_id)}'::jsonb, 'suf-p2'));`), { commit: true }));
   assert.equal(billed(posted), 'Smith 10001 posted');
   const sprayed = job('10');
-  assert.match(save(sprayed, ONE, 'suf-q1'), /^refused: SPLIT_JOB_FIELDS_INCOMPLETE: this job also has Creek field\./);
+  assert.match(save(sprayed, ONE, 'suf-q1'), /^refused: SPLIT_JOB_FIELDS_INCOMPLETE: this job also has Creek field \(Jones\)\./);
   save(sprayed, { ...ONE, [JONESS]: 10 }, 'suf-q2');
   assert.equal(billed(sprayed), 'Jones 2500 draft, Smith 7501 draft');
   console.log(`[post] ${billed(posted)}; with Jones at 10 acres, leaving Jones off is refused and both are billed: ${billed(sprayed)}`);

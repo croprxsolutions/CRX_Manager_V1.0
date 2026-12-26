@@ -136,11 +136,15 @@ it('a field recorded at 0 acres is said with what to do, and not that it can be 
   await open();
   await screen.findByText('Sprayed: 0 acres');
   type(acres()[0], '30');
+  type(acres()[1], '0');
+  expect(screen.getByRole('listitem')).toHaveTextContent('Creek field: 0 sprayed. Remove this field; it is not billed.');
+  fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+  expect(H.toast).toHaveBeenLastCalledWith('error', 'The spray record has 0 acres for Creek field, so it is not billed. Remove the field.');
   type(acres()[1], '40');
-  expect(screen.getByText('Not the same as what was sprayed.')).toBeInTheDocument();
+  expect(screen.getByText('Check this against what was sprayed.')).toBeInTheDocument();
   expect(screen.getByRole('listitem')).toHaveTextContent('Creek field: 40 acres typed, 0 sprayed. Remove this field; it is not billed.');
   fireEvent.click(screen.getAllByRole('button', { name: 'Remove field' })[1]);
-  expect(screen.queryByText(/Not the same as what was sprayed/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/what was sprayed/)).not.toBeInTheDocument();
 });
 
 it('another job shows its own numbers, never the first one\'s late answer', async () => {

@@ -73,7 +73,7 @@ async function openSplit(page: Page, tag: string, smith: string, jones: string) 
   await page.getByLabel('Amount ($)').fill('100');
 }
 const save = (page: Page) => page.getByRole('button', { name: /(Re-save|Save) Draft/ });
-const warning = (page: Page) => page.getByRole('status').filter({ hasText: 'Not the same as what was sprayed.' });
+const warning = (page: Page) => page.getByRole('status').filter({ hasText: 'what was sprayed.' });
 const saved = (page: Page) => page.getByText('Draft split invoice saved.');
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
 
@@ -83,7 +83,7 @@ test('a rep sees what was sprayed, is told of a different number, and saves eith
   await openSplit(page, tag, '40', '10');
   await expect(page.getByText('Sprayed: 30 acres')).toBeVisible();
   await expect(page.getByText('Sprayed: 10 acres')).toBeVisible();
-  await expect(warning(page).getByRole('listitem')).toHaveText([`Home ${tag}: 40 acres typed, 30 sprayed.`]);
+  await expect(warning(page).getByRole('listitem')).toHaveText([`Home ${tag} (Smith ${tag} (invented)): 40 acres typed, 30 sprayed.`]);
 
   // A product line in another unit than the job's: 10 gallons planned, half the acres sprayed, so 5 gallons, which are 40 pints.
   await page.getByRole('button', { name: 'Chemical' }).click();
@@ -124,18 +124,18 @@ test('a rep leaves off the field recorded at 0 acres', async ({ page }) => {
   await openSplit(page, tag, '30', '40');
   await page.getByRole('button', { name: 'Service', exact: true }).click();
   await page.getByLabel('Total acres (optional)').fill('70');
-  await expect(warning(page).getByRole('listitem')).toHaveText([`Creek ${tag}: 40 acres typed, 0 sprayed. Remove this field; it is not billed.`, 'Service line: 70 acres typed, 30 sprayed.']);
+  await expect(warning(page).getByRole('listitem')).toHaveText([`Creek ${tag} (Jones ${tag} (invented)): 40 acres typed, 0 sprayed. Remove this field; it is not billed.`, 'Service line: 70 acres typed, 30 sprayed.']);
   await shot(page, 'split-zero');
   await page.getByRole('button', { name: 'Remove line' }).nth(1).click();
   await save(page).click();
-  await expect(page.getByText(`This job's spray record has 0 acres for Creek ${tag}, so it is not billed. Remove it from the split, then save again. Nothing was saved.`).first()).toBeVisible();
+  await expect(page.getByText(`This job's spray record has 0 acres for Creek ${tag} (Jones ${tag} (invented)), so it is not billed. Remove it from the split, then save again. Nothing was saved.`).first()).toBeVisible();
   expect(billed(tag)).toBe('');
 
   await page.getByRole('button', { name: 'Service', exact: true }).click();
   await page.getByLabel('Total acres (optional)').fill('70');
   await page.getByRole('button', { name: 'Remove field' }).nth(1).click();
-  await expect(page.getByText(`This was typed before Creek ${tag} was removed. The growers left now pay all of it.`)).toBeVisible();
-  await expect(page.getByText(`70 acres were typed here before Creek ${tag} was removed. Enter the acres again.`)).toBeVisible();
+  await expect(page.getByText(`This was typed before Creek ${tag} (Jones ${tag} (invented)) was removed. The growers left now pay all of it.`)).toBeVisible();
+  await expect(page.getByText(`70 acres were typed here before Creek ${tag} (Jones ${tag} (invented)) was removed. Enter the acres again.`)).toBeVisible();
   await expect(page.getByText('The fields or acres changed, so the default split is out of date. Press Resolve default split again.')).toBeVisible();
   await expect(warning(page)).toHaveCount(0);
   await shot(page, 'split-removed');

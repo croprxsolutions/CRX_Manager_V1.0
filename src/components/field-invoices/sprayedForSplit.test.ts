@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../lib/db', () => ({ supabase: {} }));
-import { sprayedAmount, sprayedDifferences, type SprayedOnJob, type TypedAmounts } from './sprayedForSplit';
+const H = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock('../../lib/db', () => {
+  const q: Record<string, unknown> = { maybeSingle: async () => ({ data: { product_data: [], application_record_fields: H.rows }, error: null }) };
+  for (const name of ['select', 'eq', 'is', 'not', 'order', 'limit']) q[name] = () => q;
+  return { supabase: { from: () => q } };
+});
+import { readSprayedOnJob, sprayedAmount, sprayedDifferences, typedAmount, typedNumber, type SprayedOnJob, type TypedAmounts } from './sprayedForSplit';
 
 const job: SprayedOnJob = {
   fields: new Map([['f1', '66.6666666666666666666667'], ['f2', '0']]),
@@ -35,15 +40,35 @@ describe('what was sprayed, beside a line', () => {
 
 describe('a different number', () => {
   it('is compared to the last decimal, however it is written', () => {
-    const field = (applied_acres: string) => sprayedDifferences(job, typed({ fields: [{ field_id: 'f1', field_name: 'Home', applied_acres }] }));
+    const field = (applied_acres: string) => sprayedDifferences(job, typed({ fields: [{ field_id: 'f1', name: 'Home', applied_acres }] }));
     expect(field('66.66666666666666666666670')).toEqual([]);
     expect(field('66.6666666666666666666666')).toHaveLength(1);
     expect(field('66.67')).toEqual(['Home: 66.67 acres typed, 66.6666666666666666666667 sprayed.']);
     expect(field('')).toEqual([]);
   });
-  it('is said for a field at 0 acres, not for one the record does not hold', () => {
-    expect(sprayedDifferences(job, typed({ fields: [{ field_id: 'f2', field_name: 'Creek', applied_acres: '1' }, { field_id: 'f3', field_name: 'New', applied_acres: '5' }] })))
-      .toEqual(['Creek: 1 acre typed, 0 sprayed. Remove this field; it is not billed.']);
+  it('is read as the save reads it: 3e1 is 30', () => {
+    const thirty: SprayedOnJob = { fields: new Map([['f1', '30']]), total: '30', products: [] };
+    const say = (acres: string) => sprayedDifferences(thirty, typed({ fields: [{ field_id: 'f1', name: 'Home', applied_acres: acres }], services: [{ name: 'Ground', acres }] }));
+    expect(say('3e1')).toEqual([]);
+    expect(say('4e1')).toEqual(['Home: 40 acres typed, 30 sprayed.', 'Ground: 40 acres typed, 30 sprayed.']);
+    // What the save sends for a box is what it was: the number in it.
+    for (const text of ['40', '3e1', '0.1', '66.6666666666666666666667', '.5', '5.', '-3', '1e-7', ' 12.50 ']) expect(typedNumber(text)).toBe(parseFloat(text));
+    for (const text of ['', ' ', 'abc', '1e9999', '1e-99999999']) expect(typedAmount(text)).toBeNull();
+  });
+  it('is compared with every digit of the acres in all, and not when the list of fields may be cut off', async () => {
+    H.rows = [{ field_id: 'f1', acres: '66.6666666666666666666667' }, { field_id: 'f2', acres: '0.0' }];
+    const all = await readSprayedOnJob('j');
+    expect(all?.total).toBe('66.6666666666666666666667');
+    expect(sprayedDifferences(all, typed({ services: [{ name: 'Ground', acres: '66.6666666666666666666667' }] }))).toEqual([]);
+    H.rows = Array.from({ length: 1000 }, (_, i) => ({ field_id: `f${i}`, acres: '1' }));
+    const cut = await readSprayedOnJob('j');
+    expect(cut?.total).toBeNull();
+    expect(sprayedDifferences(cut, typed({ services: [{ name: 'Ground', acres: '1001' }] }))).toEqual([]);
+  });
+  it('is said for a field at 0 acres whatever is typed, not for one the record does not hold', () => {
+    const say = (applied_acres: string) => sprayedDifferences(job, typed({ fields: [{ field_id: 'f2', name: 'Creek', applied_acres }, { field_id: 'f3', name: 'New', applied_acres: '5' }] }));
+    expect(say('1')).toEqual(['Creek: 1 acre typed, 0 sprayed. Remove this field; it is not billed.']);
+    for (const text of ['0', '']) expect(say(text)).toEqual(['Creek: 0 sprayed. Remove this field; it is not billed.']);
   });
   it('is never said without a record', () => {
     expect(sprayedDifferences(null, typed({ services: [{ name: 'Ground', acres: '5' }] }))).toEqual([]);

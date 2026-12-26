@@ -68,7 +68,7 @@ BEGIN
         v_err := 'accepted';
       EXCEPTION WHEN invalid_parameter_value THEN v_err := SQLERRM;
       END;
-      v_want := CASE v_i WHEN 1 THEN 'SPLIT_FIELD_NOT_SPRAYED: this job''s spray record has 0 acres for Field 2, so it is not billed.%Nothing was saved.' ELSE 'SPLIT_JOB_FIELDS_INCOMPLETE:%' END;
+      v_want := CASE v_i WHEN 1 THEN 'SPLIT_FIELD_NOT_SPRAYED: this job''s spray record has 0 acres for Field 2%, so it is not billed.%Nothing was saved.' ELSE 'SPLIT_JOB_FIELDS_INCOMPLETE:%' END;
       IF v_err NOT LIKE v_want THEN RAISE EXCEPTION 'SMOKE_FAIL: job %, refusal %: %', v_case.no, v_i, v_err; END IF;
       IF EXISTS (SELECT 1 FROM field_app_billing_sets WHERE source_job_id = v_job) OR (SELECT status FROM jobs WHERE id = v_job) <> 'completed' THEN
         RAISE EXCEPTION 'SMOKE_FAIL: job %, a refused split left something behind', v_case.no;

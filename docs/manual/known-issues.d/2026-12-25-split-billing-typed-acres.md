@@ -17,3 +17,5 @@
    only their acres do.
 8. **Picking another source job does not put the shown split out of date.** Changing the fields or acres does. A job can carry its own
    grower shares; the save always works the split out from the job picked.
+9. **Acres with more than about 15 digits are saved to the nearest number the page can hold.** Older behavior; the difference is far below
+   a cent.

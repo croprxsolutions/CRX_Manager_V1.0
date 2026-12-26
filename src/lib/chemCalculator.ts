@@ -34,8 +34,9 @@ function payloadAcreValues(fieldRows: { acres_to_treat: string }[]): number[] {
   return fieldRows.map((field) => parseFloat(field.acres_to_treat) || 0);
 }
 
-export function exactDecimalSum(values: number[]): ExactDecimal | null {
-  if (values.some((value) => !Number.isFinite(value))) return null;
+/** Numbers, or decimal text whose every digit counts. */
+export function exactDecimalSum(values: Array<number | string>): ExactDecimal | null {
+  if (values.some((value) => !Number.isFinite(Number(value)))) return null;
   const decimals = values.map((value) => exactDecimal(value));
   if (decimals.some((value) => value == null)) return null;
   const exactValues = decimals as ExactDecimal[];
@@ -49,7 +50,7 @@ export function exactDecimalSum(values: number[]): ExactDecimal | null {
   };
 }
 
-function exactDecimalText(value: ExactDecimal): string {
+export function exactDecimalText(value: ExactDecimal): string {
   const negative = value.coefficient < 0n;
   const digits = (negative ? -value.coefficient : value.coefficient).toString();
   const sign = negative ? '-' : '';

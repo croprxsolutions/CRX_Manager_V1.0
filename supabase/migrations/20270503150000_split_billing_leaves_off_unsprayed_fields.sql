@@ -24,8 +24,9 @@
 --   with the filed ones), the public function save_field_app_split_invoice with its checks and retry key, Cancel draft, posting,
 --   owner, grants, SECURITY DEFINER, search_path and every row.
 --
--- REFUSES TO APPLY while an open draft split holds a field its job's record has at 0 acres, and says how many: a saved draft can be
---   posted without being saved again. How to find and clear them, and when to count again: docs/reference/migrations.d/20270503150000_split_billing_leaves_off_unsprayed_fields.md. A save already running
+-- REFUSES TO APPLY while a split that is not voided or cancelled holds a field its job's record has at 0 acres, and says how many: a
+--   saved draft can be posted, and a posted split unposted and posted again, without being saved again. Also when the trigger of
+--   20270502210000 is missing or off. How to find and clear the splits, and when to count again: docs/reference/migrations.d/20270503150000_split_billing_leaves_off_unsprayed_fields.md. A save already running
 --   under the earlier body can still finish after the check, so count again once those saves have finished.
 --
 -- ORDERING: after 20270502120000 (Cancel draft) and 20270502210000 (date sprayed). Both check the earlier body when they are
@@ -45,7 +46,7 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 DO $preflight$
 DECLARE
   v_fn record;
-  v_drafts integer;
+  v_splits integer;
 BEGIN
   -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.split_unsprayed_tx') IS NULL THEN
@@ -69,17 +70,24 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % is not the reviewed function', v_fn.signature;
     END IF;
   END LOOP;
-  -- No draft may be written between this count and the new body.
+  -- tgtype 23 = BEFORE, FOR EACH ROW, INSERT OR UPDATE.
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t
+                  WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgname = 'ab_field_invoice_date_sprayed'
+                    AND t.tgenabled = 'O' AND t.tgtype = 23 AND t.tgqual IS NOT NULL
+                    AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure) THEN
+    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing or off';
+  END IF;
+  -- No split may be written between this count and the new body.
   LOCK TABLE public.field_app_locations IN SHARE MODE;
-  SELECT count(DISTINCT s.id) INTO v_drafts
+  SELECT count(DISTINCT s.id) INTO v_splits
     FROM public.field_app_billing_sets s
     JOIN public.field_app_locations l ON l.invoice_group_id = s.invoice_group_id
    WHERE s.source_job_id IS NOT NULL
      AND public._job_field_sprayed_20270418(s.source_job_id, l.field_id) <= 0
      AND EXISTS (SELECT 1 FROM public.invoices i WHERE i.field_app_billing_set_id = s.id AND i.invoice_group_id = s.invoice_group_id
-                    AND i.deleted_at IS NULL AND i.status IN ('draft', 'unposted'));
-  IF v_drafts > 0 THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % open draft split(s) hold a field their job''s spray record has at 0 acres. Clear them first, as its migration record says; then apply this file.', v_drafts;
+                    AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled'));
+  IF v_splits > 0 THEN
+    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % split(s) not voided or cancelled hold a field their job''s spray record has at 0 acres. Clear them first, as its migration record says; then apply this file.', v_splits;
   END IF;
 END
 $preflight$;
@@ -375,20 +383,24 @@ BEGIN
     END IF;
     -- 20270503150000 (Mason, 2026-12-25: "Leave Jones off"): a field the job's spray record has at 0 acres is not billed here, as the
     -- transfer leaves it off. A job whose record kept no acres (NULL) bills every field, as before.
-    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name'), ', ' ORDER BY f.field_name, f.id)
+    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name')
+                      || COALESCE(' (' || NULLIF(btrim(c.farm_name), '') || ')', ''), ', ' ORDER BY f.field_name, f.id)
       INTO v_field_names_said
       FROM unnest(v_field_ids) AS fid
       JOIN fields f ON f.id = fid
+      LEFT JOIN customers c ON c.id = f.customer_id -- tells two fields of the same name apart
      WHERE public._job_field_sprayed_20270418(p_source_job_id, fid) <= 0;
     IF v_field_names_said IS NOT NULL THEN
       RAISE EXCEPTION 'SPLIT_FIELD_NOT_SPRAYED: this job''s spray record has 0 acres for %, so it is not billed. Remove it from the split, then save again. Nothing was saved.', v_field_names_said
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
     -- (b) no sprayed job field left unbilled:
-    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name'), ', ' ORDER BY f.field_name, f.id)
+    SELECT string_agg(COALESCE(NULLIF(btrim(f.field_name), ''), 'a field without a name')
+                      || COALESCE(' (' || NULLIF(btrim(c.farm_name), '') || ')', ''), ', ' ORDER BY f.field_name, f.id)
       INTO v_field_names_said
       FROM job_fields jf
       LEFT JOIN fields f ON f.id = jf.field_id
+      LEFT JOIN customers c ON c.id = f.customer_id
      WHERE jf.job_id = p_source_job_id
        AND NOT (jf.field_id = ANY (v_field_ids))
        AND COALESCE(public._job_field_sprayed_20270418(p_source_job_id, jf.field_id), 1) > 0;
@@ -1477,7 +1489,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '043a77efad50e8c77c931c6a0973ab7f'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'c4ec2bd16bedda2a38026a3ca5530772'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

@@ -8,7 +8,8 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const from = (table: string) => {
     const all: Record<string, unknown[]> = {
-      fields: [{ id: 'field-1', field_name: 'Home quarter' }, { id: 'field-2', field_name: 'Creek field' }, { id: 'field-3', field_name: 'Third field' }],
+      fields: [{ id: 'field-1', field_name: 'Home quarter' }, { id: 'field-2', field_name: 'Creek field' }, { id: 'field-3', field_name: 'Third field' },
+        { id: 'field-4', field_name: 'Twin', customer: { farm_name: 'Smith Farms' } }, { id: 'field-5', field_name: 'Twin', customer: { farm_name: 'Jones Farms' } }],
       customers: [{ id: 'c1', farm_name: 'Smith' }, { id: 'c2', farm_name: 'Jones' }, { id: 'c3', farm_name: 'Third' }],
       jobs: [{ id: 'job-1', job_number: 'JOB-1', job_date: '2026-06-01', status: 'completed', customer: { farm_name: 'Seed Farm' } }],
       application_services: [{ id: 'svc-1', name: 'Ground' }],
@@ -56,6 +57,7 @@ const vector = ({ p_field_ids: ids, p_applied_acres_map: map }: { p_field_ids: s
 };
 const resolveSplit = () => fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
 const OUT_OF_DATE = 'The fields or acres changed, so the default split is out of date. Press Resolve default split again.';
+const KEPT = 'This line keeps percents from before this split. Check them against the default split above.';
 const setUp = async () => {
   render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
   await pick('Source job', 'JOB', /JOB-1/);
@@ -144,7 +146,7 @@ it('growers swapped under a line split by hand are said, also when its percents 
   await setUp();
   flatFee();
   for (const value of ['50', '60']) fireEvent.change(percents()[0], { target: { value } });
-  const note = () => screen.queryByText('The growers on this split changed. Check the percents on this line.');
+  const note = () => screen.queryByText(KEPT);
   fireEvent.change(acres()[1], { target: { value: '20' } });
   H.resolve.mockResolvedValueOnce({ data: [{ customer_id: 'c1', micro_pct: 60_000_000 }, { customer_id: 'c2', micro_pct: 40_000_000 }], error: null });
   resolveSplit();
@@ -173,6 +175,13 @@ it('acres typed on a service line have to be typed again once a field is taken o
   await screen.findByText('100.0000%');
   await pressSave();
   expect(H.toast).toHaveBeenLastCalledWith('error', 'A field was removed after the acres on a service line were typed. Enter the acres again.');
+  expect(H.save).not.toHaveBeenCalled();
+  // One key typed and erased again is still no answer.
+  fireEvent.change(box, { target: { value: '1' } });
+  expect(screen.queryByText(/acres were typed here/)).not.toBeInTheDocument();
+  fireEvent.change(box, { target: { value: '' } });
+  expect(screen.getByText(/acres were typed here/)).toBeInTheDocument();
+  await pressSave();
   expect(H.save).not.toHaveBeenCalled();
   fireEvent.change(box, { target: { value: '25' } });
   expect(screen.queryByText(/acres were typed here/)).not.toBeInTheDocument();
@@ -205,20 +214,82 @@ const CHANGES: Array<[string, () => void | Promise<void>]> = [
     fireEvent.click(screen.getByRole('button', { name: /^Add$/ }));
   }],
 ];
-it.each(CHANGES)('the split shown is out of date once %s, and so is every earlier answer or error', async (_what, change) => {
+it.each(CHANGES)('the split shown is out of date once %s, and only the answer to the last press of Resolve counts', async (_what, change) => {
   await setUp();
-  let answer: (v: unknown) => void = () => undefined, refuse: (e: Error) => void = () => undefined;
-  H.resolve.mockImplementationOnce(() => new Promise((ok) => { answer = ok; })).mockImplementationOnce(() => new Promise((_ok, no) => { refuse = no; }));
-  resolveSplit();
-  resolveSplit();
+  const replies: Array<{ ok: (v: unknown) => void; no: (e: Error) => void }> = [];
+  H.resolve.mockImplementation(() => new Promise((ok, no) => { replies.push({ ok, no }); }));
+  const members = () => screen.queryByText('Billing Members (default split)');
+  const resolveButton = () => screen.getByRole('button', { name: /Resolve default split/ });
+  resolveSplit(); // answered late
   await change();
-  expect(screen.queryByText('Billing Members (default split)')).not.toBeInTheDocument();
+  expect(members()).not.toBeInTheDocument();
   expect(screen.getByText(OUT_OF_DATE)).toBeInTheDocument();
+  resolveSplit(); // refused late
+  fireEvent.change(acres()[0], { target: { value: '29' } });
+  resolveSplit();
+  expect(replies).toHaveLength(3);
   H.toast.mockReset();
-  await act(async () => { answer({ data: [{ customer_id: 'c1', micro_pct: 100_000_000 }], error: null }); refuse(new Error('late')); });
-  expect(screen.queryByText('Billing Members (default split)')).not.toBeInTheDocument();
+  await act(async () => { replies[0].ok({ data: [{ customer_id: 'c1', micro_pct: 100_000_000 }], error: null }); replies[1].no(new Error('late')); });
+  expect(members()).not.toBeInTheDocument();
   expect(H.toast).not.toHaveBeenCalled();
-  expect(screen.getByRole('button', { name: /Resolve default split/ })).toBeEnabled();
+  for (const button of [resolveButton(), screen.getByRole('button', { name: /save draft/i })]) expect(button).toBeDisabled(); // still waiting for the last one
+  await act(async () => { replies[2].ok({ data: [{ customer_id: 'c1', micro_pct: 70_000_000 }, { customer_id: 'c2', micro_pct: 30_000_000 }], error: null }); });
+  expect(members()).toBeInTheDocument();
+  expect(screen.getByText('70.0000%')).toBeInTheDocument();
+  expect(resolveButton()).toBeEnabled();
+  expect(screen.getByRole('button', { name: /save draft/i })).toBeEnabled();
+});
+
+it('acres changed and changed back need Resolve again', async () => {
+  await setUp();
+  flatFee();
+  for (const value of ['41', '40']) fireEvent.change(acres()[1], { target: { value } });
+  expect(screen.queryByText('Billing Members (default split)')).not.toBeInTheDocument();
+  await pressSave();
+  expect(H.toast).toHaveBeenLastCalledWith('error', 'Resolve the default split before saving.');
+  expect(H.save).not.toHaveBeenCalled();
+});
+
+it('a line whose percents are only left over, because a price was typed on it, says so after the next split', async () => {
+  await setUp(); // 30 and 40 acres
+  fireEvent.click(screen.getByRole('button', { name: 'Service' }));
+  fireEvent.click(screen.getAllByLabelText('price override')[0]);
+  const note = () => screen.queryByText(KEPT);
+  resolveSplit();
+  await screen.findByText('Billing Members (default split)');
+  expect(note()).not.toBeInTheDocument(); // the same percents
+  fireEvent.change(acres()[1], { target: { value: '10' } });
+  resolveSplit();
+  await screen.findByText('75.0000%');
+  expect(percents()[0].value).toBe('42.857143');
+  expect(note()).toBeInTheDocument();
+});
+
+it('two fields of the same name are told apart by their farm', async () => {
+  await setUp();
+  for (const farm of ['Smith', 'Jones']) {
+    await pick('Add a field', 'Twin', new RegExp(`Twin.*${farm} Farms`));
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }));
+  }
+  expect(screen.getByText('Smith Farms')).toBeInTheDocument();
+  expect(screen.getByText('Jones Farms')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Flat fee' }));
+  fireEvent.change(screen.getByLabelText('Amount ($)'), { target: { value: '5' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Remove field' })[3]);
+  expect(screen.getByText('This was typed before Twin (Jones Farms) was removed. The growers left now pay all of it.')).toBeInTheDocument();
+});
+
+it('an open search list closes when Save starts', async () => {
+  await setUp();
+  flatFee();
+  const input = screen.getByRole('combobox', { name: 'Add a field' });
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: 'Third' } });
+  await screen.findByRole('option', { name: /Third field/ });
+  H.save.mockImplementationOnce(() => new Promise(() => undefined));
+  fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('option', { name: /Third field/ })).not.toBeInTheDocument();
 });
 
 it('two fields taken off one after the other, then resolved, show the split of what is left', async () => {

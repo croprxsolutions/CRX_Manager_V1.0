@@ -7,10 +7,11 @@ Leaving a field off divides the bill among the growers who remain. An amount per
 Split Billing also makes the check Transfer to Invoice makes: a job whose fields or chemicals no longer match its spray record is refused in plain words.
 
 On the page, for every split, with or without a job:
-- The default split belongs to the fields and acres it was worked out from. After any change to them the page asks to press Resolve default split again before saving, and a late answer for the earlier ones is dropped.
-- A line split by hand keeps what was typed for the growers still on it and says when its growers changed. With one grower left it is an ordinary line again.
-- Removing a field clears acres typed on a service line, and they have to be typed again. A chemical quantity or fixed fee stays, with a note that the growers left pay all of it.
-- Nothing on the split can be changed while a save runs.
+- Any change to the fields or their acres puts the default split out of date, also when the old number is typed back. The page asks to press Resolve default split again before saving. Only the answer to the last press counts, and Save waits for it.
+- A line with its own percents or prices keeps them, and says so when its growers changed or its percents are not the new default. With one grower left it is an ordinary line again.
+- Removing a field clears acres typed on a service line, and there has to be a number in that box again before saving. A chemical quantity or fixed fee stays, with a note that the growers left pay all of it.
+- Nothing on the split can be changed while a save runs, and an open search list closes when it starts.
+- Each field shows its farm, and so do the notes and refusals that name a field, so two fields of the same name are told apart.
 
 The save itself works as before for a job finished before the app kept sprayed acres, a job filed with no planned and no sprayed acres, and a split without a job.
 

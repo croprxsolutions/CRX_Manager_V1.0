@@ -13,7 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Resolve routine technical choices yourself. Skip repeat notices for an unchanged outage. A blocked gate stays blocked and all stop rules apply.
+- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Skip repeat notices for an unchanged outage. A blocked gate stays blocked and all stop rules apply.
 
 ## Operating Contract
 
@@ -25,7 +25,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 ## Start and Route
 
 Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied; create a new one at `C:\CRX_wt\<name>`, never under `.claude\`, which the guards protect. One writer per checkout.
-Current code, migrations, tests, grants, and live read-only evidence outrank history. Load task-relevant guidance only; search large logs/schema registries, never read them whole.
+Current code, migrations, tests, grants, and live read-only evidence outrank history. Search large logs/schema registries, never read them whole.
 
 | Task | Read or invoke |
 |---|---|
@@ -55,6 +55,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 - Financial and inventory invariants belong in PostgreSQL RPCs, triggers, or constraints — not only in React.
 - Use `src/lib/db.ts` as the only Supabase client. Call `assertRpcResult()` after RPCs and `checkMutationResult()` after updates or deletes. Never write generated columns.
 - Match status values to `.claude/schema-registry.json`; UI and shared-type conventions: `docs/reference/coding-guidelines.md`.
+- Never let a blank or half-typed number save as 0 (`Number('')` is 0): refuse it by name. Tell Mason if code you touch does it.
 
 ## Safety and Protected Delivery
 

@@ -47,9 +47,10 @@ export function calculateSimilarity(left: string, right: string): number {
   if (!left || !right) return 0;
   if (left.includes(right) || right.includes(left)) return 0.85;
 
-  const previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  let current = new Array<number>(right.length + 1);
   for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
-    const current = [leftIndex];
+    current[0] = leftIndex;
     for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
       const substitutionCost = left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1;
       current[rightIndex] = Math.min(
@@ -58,7 +59,9 @@ export function calculateSimilarity(left: string, right: string): number {
         previous[rightIndex - 1] + substitutionCost,
       );
     }
-    previous.splice(0, previous.length, ...current);
+    const completed = previous;
+    previous = current;
+    current = completed;
   }
   return 1 - (previous[right.length] / Math.max(left.length, right.length));
 }

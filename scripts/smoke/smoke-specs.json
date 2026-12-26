@@ -505,6 +505,125 @@
         "regression"
       ]
     },
+    "cancel_delivery_limits": {
+      "chain": "smoke-cancel-delivery-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Canceling a delivery gives back its room on the order and, only when the order goes with it, its stock promise, exactly once; who may, and which deliveries cannot be canceled. Terminal rollback.",
+      "covers": [
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "create_delivery_with_items",
+        "cancel_delivery",
+        "confirm_delivery",
+        "complete_delivery",
+        "create_followup_delivery",
+        "create_quick_delivery",
+        "update_order_items",
+        "post_invoice",
+        "_invoice_post_version",
+        "create_return"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "security",
+        "regression"
+      ]
+    },
+    "edit_delivery_limits": {
+      "chain": "smoke-edit-delivery-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Editing a delivery changes only what was sent, never schedules more than the order has left, moves no stock, and refuses a stale form. Terminal rollback.",
+      "covers": [
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "create_delivery_with_items",
+        "confirm_delivery",
+        "complete_delivery",
+        "cancel_delivery",
+        "edit_delivery"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "security",
+        "regression"
+      ]
+    },
+    "quick_delivery_limits": {
+      "chain": "smoke-quick-delivery-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "A quick delivery writes one order, delivery and draft invoice at the customer's own price, promises exactly what was entered, and warns when stock or credit runs out. Terminal rollback.",
+      "covers": [
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "set_product_active",
+        "preview_product_active_change",
+        "create_quick_delivery"
+      ],
+      "area": [
+        "billing",
+        "inventory",
+        "security",
+        "regression"
+      ]
+    },
+    "restore_cancelled_delivery_limits": {
+      "chain": "smoke-restore-cancelled-delivery-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "A canceled delivery comes back once, with the same load, and only while its order still has room. Terminal rollback.",
+      "covers": [
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "create_delivery_with_items",
+        "cancel_delivery",
+        "restore_cancelled_delivery"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "security",
+        "regression"
+      ]
+    },
+    "fix_delivery_limits": {
+      "chain": "smoke-fix-delivery-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Fix delivery undoes a completed delivery and everything billed on it in one step, giving back stock, prepay and credit exactly once; what stops it. Terminal rollback.",
+      "covers": [
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "create_delivery_with_items",
+        "confirm_delivery",
+        "complete_delivery",
+        "post_invoice",
+        "_invoice_post_version",
+        "create_prepay_check_splits",
+        "apply_prepay_to_invoice",
+        "apply_credit_memo_to_invoice",
+        "preview_fix_delivery",
+        "create_return",
+        "allocate_payment",
+        "apply_write_off",
+        "void_invoice",
+        "fix_delivery"
+      ],
+      "area": [
+        "billing",
+        "inventory",
+        "lifecycle",
+        "regression"
+      ]
+    },
     "adjust_inventory": {
       "chain": "smoke-adjust-inventory-intent-binding.sql",
       "container_only": true,

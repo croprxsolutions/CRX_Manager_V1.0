@@ -8,7 +8,7 @@ Split Billing also makes the check Transfer to Invoice makes: a job whose fields
 
 On the page, for every split, with or without a job:
 - Picking another source job, or none, and any change to the fields or their acres puts the default split out of date, also when the old number is typed back. The page asks to press Resolve default split again before saving. Only the answer to the last press counts, and Save waits for it.
-- When Resolve gives other growers or percents than before, every line goes back to the new default percents, typed ones and their reason too. Typed prices stay. A line that lost typed percents says to type them again if they are wanted. When Resolve gives the same split, nothing on the lines changes.
+- When Resolve gives other growers or percents than before, every line goes back to the new default percents, typed ones and their reason too. Typed prices stay. Every line where a percent, price or reason was typed says that the split changed, and to type other percents again if they were agreed. When Resolve gives the same split, nothing on the lines changes.
 - Removing a field clears acres typed on a service line, and there has to be a number in that box again before saving. A chemical quantity or fixed fee stays, with a note that the growers left pay all of it.
 - Nothing on the split can be changed while a save runs, and an open search list closes when it starts.
 - Each field shows its farm, and so do the notes and refusals that name a field, so two fields of the same name are told apart.

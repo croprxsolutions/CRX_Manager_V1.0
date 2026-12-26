@@ -14,7 +14,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { checkSplitGroupBeforePost } from '../lib/splitGroupPostChecks';
 import { Sentry } from '../lib/sentry';
 import { INVOICES_POSTABLE } from '../lib/costFields';
-import { formatCents, sameExactDecimal } from '../lib/money';
+import { formatCents } from '../lib/money';
 import { pctsToMicro } from '../lib/splitVectorMath';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
@@ -85,7 +85,7 @@ interface LineDraft {
   customized: boolean; // when true, send an explicit COMPLETE shares vector
   splitReason: string; // #L: optional "why" for a customized split
   shares: ShareDraft[];
-  percentsDropped?: boolean; // the split changed under typed percents: said until one is typed again or the line is reset
+  splitChanged?: boolean; // the split changed under a customized line: said until a percent is typed or the line is reset
 }
 
 interface FieldPick {
@@ -153,14 +153,13 @@ const sameSplit = (a: Member[], b: Member[]) =>
   a.length === b.length && a.every((m) => b.some((n) => n.customer_id === m.customer_id && n.micro_pct === m.micro_pct));
 
 /** Puts a line on a split other than the one it was made for: every percent goes to the new default, typed ones too, and typed prices
- *  stay. The line says so when typed percents went. */
-function lineForSplit(l: LineDraft, madeFor: Member[], members: Member[]): LineDraft {
+ *  stay. A line customized in any way says so. */
+function lineForSplit(l: LineDraft, members: Member[]): LineDraft {
   const shares = defaultSharesFromMembers(members).map((d) => {
     const before = l.shares.find((s) => s.customer_id === d.customer_id);
     return before ? { ...before, pct: d.pct } : d;
   });
-  const typed = defaultSharesFromMembers(madeFor).some((d, i) => !sameExactDecimal(l.shares[i]?.pct ?? '', d.pct));
-  return { ...l, shares, customized: shares.some((s) => s.override), splitReason: '', percentsDropped: l.percentsDropped || typed };
+  return { ...l, shares, customized: shares.some((s) => s.override), splitReason: '', splitChanged: l.splitChanged || l.customized };
 }
 
 function dollarsToCents(raw: string): number | null {
@@ -486,7 +485,7 @@ function FieldAppSplitInvoiceEditor() {
       const nextMembers = vector.map((v) => ({ customer_id: v.customer_id, micro_pct: Number(v.micro_pct) }));
       if (!current()) return;
       setSplit({ answer: nextMembers, state: 'shown' });
-      if (!sameSplit(split.answer, nextMembers)) setLines((prev) => prev.map((l) => lineForSplit(l, split.answer, nextMembers)));
+      if (!sameSplit(split.answer, nextMembers)) setLines((prev) => prev.map((l) => lineForSplit(l, nextMembers)));
 
       // Fetch farm names for the resolved members.
       const ids = nextMembers.map((m) => m.customer_id);
@@ -541,14 +540,14 @@ function FieldAppSplitInvoiceEditor() {
         return {
           ...l,
           customized: true,
-          percentsDropped: l.percentsDropped && patch.pct === undefined,
+          splitChanged: l.splitChanged && patch.pct === undefined,
           shares: shares.map((s) => (s.customer_id === customerId ? { ...s, ...patch } : s)),
         };
       }),
     );
 
   const resetLineToDefault = (uid: string) =>
-    patchLine(uid, { customized: false, splitReason: '', percentsDropped: false, shares: defaultSharesFromMembers(members) });
+    patchLine(uid, { customized: false, splitReason: '', splitChanged: false, shares: defaultSharesFromMembers(members) });
 
   // Pre-save SOURCE estimate for a line (flat only). NOT authoritative.
   // Chemical prices are resolved server-side (quote → tier) with a rate→sold-unit
@@ -1456,7 +1455,7 @@ function FieldAppSplitInvoiceEditor() {
                           </button>
                         )}
                       </div>
-                      {l.percentsDropped && <p role="status" className="mb-2 text-xs text-amber-700">The split changed, so this line is back to the default percents. Type yours again if you want them.</p>}
+                      {l.splitChanged && <p role="status" className="mb-2 text-xs text-amber-700">The split changed, so this line is on the default percents. If you agreed on other percents, type them again.</p>}
                       <div className="space-y-2">
                         {l.shares.map((s) => (
                           <div key={s.customer_id} className="flex flex-wrap items-center gap-2">

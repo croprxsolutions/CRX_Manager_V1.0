@@ -3,7 +3,7 @@
 **Date:** 2026-06-10 (last iterated 2026-06-10) · **Status:** VISION — collecting & iterating ideas. NOT a plan yet.
 **Branch (original):** `claude/customer-portal-architecture-ej5in9` (PR #74, since CLOSED; this doc now lives on `main`)
 **Owner:** Mason
-**Current status (2026-09-26):** the portal is deferred and not built — see `TODO.md` §3 "Grower portal".
+**Current status (2026-09-26):** the portal is deferred and not built.
 
 This doc collects the vision for CRX's expansion into agronomy services
 (tissue sampling, soil testing, fertilizer/nutrition programs), a customer-facing

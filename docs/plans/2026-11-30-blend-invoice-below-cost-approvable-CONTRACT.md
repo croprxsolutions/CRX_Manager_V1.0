@@ -221,7 +221,7 @@ new screen on the old database is no worse than today, so neither half deadlocks
   name), MED 2 wording (the changelog now says a change that leaves a line below cost re-asks; a price raised to cost
   saves with nothing to approve, proof case 4, by design).
 - **Deferred:** MED 1 (grower split swapped mid-window; shared #2617 fingerprint), MED 3 (draft re-save re-asks),
-  LOW 6 (one-cent log rounding): `docs/manual/known-issues.d/2026-11-30-blend-belowcost-2743-deferrals.md`.
+  LOW 6 (one-cent log rounding): `docs/manual/known-issues.d/2026-11-30-blend-belowcost-2743-deferrals.md` (removed 2026-12-23, now issue #4535, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-30-blend-belowcost-2743-deferrals.md)).
 - **Refuted:** MED 5 (statement-by-statement apply): the apply gate runs each migration file in one transaction and
   every migration of this family uses the same xid postflight; a split apply is not a supported path. LOW 7 (two
   "changed" toasts on a mixed ticket): accepted above (re-check 3). LOW 8 (200-row cap): settled #2617 design (re-check
@@ -250,7 +250,7 @@ new screen on the old database is no worse than today, so neither half deadlocks
 ## Settled for Luna
 
 - Grower split swapped mid-window, draft re-save re-asks, one-cent shortfall log rounding: deferred, known-issues.d
-  `2026-11-30-blend-belowcost-2743-deferrals.md`.
+  `2026-11-30-blend-belowcost-2743-deferrals.md` (removed 2026-12-23, now issue #4535, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-30-blend-belowcost-2743-deferrals.md)).
 - Statement-by-statement apply detected after the replace: not a supported apply path (one transaction per file).
 - Two "changed" toasts on a mixed ticket; 200-row listing cap: accepted / settled #2617 design (re-check 3 and 4).
 - A $0 line repriced above cost mid-click while another line stays below cost: the remembered $0 list is refused

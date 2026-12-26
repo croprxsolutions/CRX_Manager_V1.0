@@ -1,6 +1,6 @@
 # Quote Page Upgrades PR 1: stop reps losing work (B3, B4) — behavior contract
 
-Sources: `docs/plans/2026-12-07-quote-page-master-list.md` › PR 1; `docs/plans/2026-12-07-quote-builder-action-plan.md` (B3, B4, both confirmed in the 12-07 live headless test). Read at `origin/staging` 7ac90f6a77 (after PR 7, 8 and 9).
+Sources: `docs/plans/2026-12-07-quote-page-master-list.md` › PR 1; `docs/plans/2026-12-07-quote-builder-action-plan.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-12-07-quote-builder-action-plan.md)) (B3, B4, both confirmed in the 12-07 live headless test). Read at `origin/staging` 7ac90f6a77 (after PR 7, 8 and 9).
 
 ## 1. Outcome and authority
 

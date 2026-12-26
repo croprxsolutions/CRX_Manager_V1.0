@@ -1,6 +1,6 @@
 # Quote Page Upgrades: Master List v3 (2026-12-07, nothing new built yet)
 
-**This file is the one authority for what we build and in what order.** [The action plan v2](2026-12-07-quote-builder-action-plan.md) only holds per-item details and Astra's conditions; where they differ, this file wins.
+**This file is the one authority for what we build and in what order.** [The action plan v2](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-12-07-quote-builder-action-plan.md) (removed 2026-12-23) held per-item details and Astra's conditions. Read the old copy before building an item that is still open. Where they differ, this file wins. The rules still needed are at the end of this file.
 
 Reviews so far:
 - Astra plan review: 28 findings, folded in.
@@ -105,3 +105,10 @@ B6 (unit cleared), E8 (typed quantity lost), KI-193 (if not done earlier), #2770
 
 - Add the "what changed since last sent" summary on re-send (PR 4b): **yes**.
 - Move "Add a crop program" up to PR 2: **yes**.
+
+## Kept from the action plan and the crop program contract (removed 2026-12-23)
+
+- **Measured speed, December 7, desktop, 42 lines:** about 0.2 seconds per keystroke on average and 0.6 to 0.7 seconds at worst. Tablets were not measured; expect them to be slower. Compare faster typing (PR 11) with these numbers.
+- F4 (copy a pass to several fields) needs a rule for acres per field first. F8 (templates on existing quotes) needs a database plan first. E7 was dropped: the code cuts off numbers at 1024 px on purpose, and the audit had it backwards.
+- Mason, 2026-12-10: crop program row notes are for staff only. Product notes print, and the Notes checkbox is enough.
+- Never use the Jobs unit conversion for quote lines. It converts twice, which makes amounts 16 or 128 times too big.

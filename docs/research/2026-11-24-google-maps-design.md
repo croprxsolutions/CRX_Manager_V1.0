@@ -303,3 +303,11 @@ and 3. Most HIGH/MED items are folded in above. **Not adopted, for Mason to conf
 - A server proxy for tiles (only if step 0.1 fails).
 Sent to the paperwork lane: overview acre labels are mirrored north–south in today's prints
 (verified), plus the obstacle-drop, missing-field and serial-timeout risks.
+
+## Kept from the options review (removed 2026-12-23)
+
+- **Google pictures:** the terms, read 2026-11-24, do not allow tracing new content from them (section 3.2.3(c)) or storing them offline. Printing them in app-made documents is a grey area. Mason accepted that risk on 2026-11-24.
+- **USDA NAIP pictures:** public domain. Drawing, printing and offline use are all allowed with a credit line and the capture year.
+- **Mapbox:** the right to print its maps commercially was never confirmed for our account, and neither were tracing rights. The licence check is still not done.
+- **Why not Leaflet:** its engine would mean rebuilding the tuned boundary-drawing tool, and it brings no pictures, search or printing of its own.
+- **Why not Google's own engine:** Google retired its drawing tools, so the drawing tool and every map screen would be rebuilt.

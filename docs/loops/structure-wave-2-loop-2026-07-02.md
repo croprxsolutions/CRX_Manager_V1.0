@@ -12,7 +12,7 @@ reviewer. Do **NOT** run in `C:\CRX_StructureFix` — that worktree/branch is in
 - **Category remap:** YES — do the two-axis model (functional `category` + optional `use_timing` tag).
   The 2 genuinely-ambiguous buckets ("Foliar Nutrition & Liquid Fertilizer" → one of Foliar/Liquid Fertilizer;
   "Utility" → Charge/Service or Other) and the **6 empty-category products** → PARK a proposed classification for
-  Mason to confirm (propose, don't guess-and-apply). Everything else maps per Packet 2 in `owner-decisions-2026-07.md`.
+  Mason to confirm (propose, don't guess-and-apply). Everything else maps per Packet 2 in `owner-decisions-2026-07.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/loops/owner-decisions-2026-07.md)).
 - **Dead-code retire:** YES — retire the unused legacy structures (legacy `payments` table [booby-trap 2nd payment
   path], `order_line_allocations`, `rate_limit_log`, `document_processing_log`, `jobs.tags`/`jobs.batch_id`,
   `receipt_pdf_url`, `create_prepay_credit`). Verify 0 rows / 0 readers live before dropping each.
@@ -44,7 +44,7 @@ push branch → update this loop's ledger.
 ## PHASE 2 worklist (do first — medium builds)
 | # | Item | Ships as | Spec source |
 |---|---|---|---|
-| P2-1 | Category two-axis remap (add `use_timing`, remap 19 values, backfill BEFORE any enforcement) + park the ambiguous-2 + 6-blank proposal for Mason | parked mig + frontend (ProductDetail/BulkImport category selects) | Packet 2, `owner-decisions-2026-07.md` |
+| P2-1 | Category two-axis remap (add `use_timing`, remap 19 values, backfill BEFORE any enforcement) + park the ambiguous-2 + 6-blank proposal for Mason | parked mig + frontend (ProductDetail/BulkImport category selects) | Packet 2, `owner-decisions-2026-07.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/loops/owner-decisions-2026-07.md)) |
 | P2-2 | Retire dead tables/columns (verify 0 rows/readers each, then DROP) | parked mig | Packet 5 dead-tables row |
 | P2-3 | Ingredient-map (brand↔generic) management page | frontend (+ mig only if a write RPC is needed) | Packet 5 |
 | P2-4 | Crop Programs → "Apply Program" into jobs (make CropPrograms/ProgramTracker consumed) | frontend + parked mig | Packet 5; deep-dive Phase 4.2 |

@@ -51,7 +51,7 @@ code change, *recommend* running it in the report — don't run it inline.
 - Live DB: Supabase MCP (project `rhyzpcqhnizqbxphqdkr`) — `execute_sql` (SELECT only),
   `list_migrations`, `list_edge_functions`, `get_edge_function`, `get_advisors`
 - Repo: `supabase/migrations/`, `supabase/functions/`, `src/`, `src/types/index.ts`
-- Ledger: `CLAUDE.md` Snapshot + "Open owner items" line, `TODO.md`, `docs/audits/*` (plus archived `docs/archive/2026-spring/claude-md-session-log-pre-2026-06-15.md` for older deferrals)
+- Ledger: `CLAUDE.md` Snapshot + "Open owner items" line, open GitHub issues, `docs/audits/*` (plus archived `docs/archive/2026-spring/claude-md-session-log-pre-2026-06-15.md` for older deferrals)
 - Registry: `.claude/schema-registry.json`
 
 ## 3. Phase 0 — Recon & risk-weighting (orchestrator, no subagents)
@@ -65,7 +65,7 @@ Build the target list before spawning anything:
    baseline in CLAUDE.md Schema Gotchas (53 anon-SECDEF (live count 2026-06-15 — re-confirm against CLAUDE.md Schema Gotchas at run time; the count drifts) grant-debt is accepted).
 3. `list_migrations` count vs `ls supabase/migrations/*.sql | wc -l` — first drift signal.
 4. `list_edge_functions` versions vs the versions recorded in CLAUDE.md.
-5. Skim CLAUDE.md "## Snapshot" + "Open owner items" + TODO.md Deferred section for the deferred
+5. Skim CLAUDE.md "## Snapshot" + "Open owner items" + the open GitHub issues for the deferred
    ledger to hand to Agent D.
 
 Output of Phase 0: a short worklist per layer (A-F) with risk weights, plus the exact
@@ -126,7 +126,7 @@ REPO-AHEAD = MED.
 
 ### Agent D — Deferred-ledger reconciliation (`general-purpose`)
 Take the Phase-0 deferred-claim list (CLAUDE.md Snapshot + Open owner items,
-TODO.md Deferred, recent `docs/audits/*` "deferred/follow-up" sections). For each claim,
+open GitHub issues, recent `docs/audits/*` "deferred/follow-up" sections). For each claim,
 verify its CURRENT truth against live/repo/git: still open? silently fixed? worse
 than recorded? Output a reconciled ledger table: `claim | recorded status | verified
 status | evidence`. Severity: a "deferred-as-LOW" item that verification shows is

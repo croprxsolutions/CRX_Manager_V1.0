@@ -1,6 +1,6 @@
 # New Order: one sale per draft, even when the reply is lost (#2826) - behavior contract
 
-Written 2026-12-13 against `origin/staging` `7ac90f6a77`. Status: REVISED after the Astra challenge (settlement in section 9); waiting for Mason on D1-D4 (section 8) and Taha's go-ahead. Frontend only unless Mason picks the database option in D3: no migration, no database change. Known issue: `docs/manual/known-issues.d/2026-12-01-new-order-lost-reply-edit-second-sale.md` (ACCEPTED by Taha 1 Dec; owner Taha).
+Written 2026-12-13 against `origin/staging` `7ac90f6a77`. Status: REVISED after the Astra challenge (settlement in section 9); waiting for Mason on D1-D4 (section 8) and Taha's go-ahead. Frontend only unless Mason picks the database option in D3: no migration, no database change. Known issue: `docs/manual/known-issues.d/2026-12-01-new-order-lost-reply-edit-second-sale.md` (removed 2026-12-23, fixed, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-01-new-order-lost-reply-edit-second-sale.md)) (ACCEPTED by Taha 1 Dec; owner Taha).
 
 ## 1. Outcome and authority
 

@@ -211,7 +211,7 @@ ungated raw arm reported `actor_safe_refusal_forward` — closing the false nega
 positive. A correct fix needs the raw scan restricted to the pre-refusal region of the *raw* source,
 which the lexer's offsets do not currently carry across.
 
-**HIGH — "deletes approved money-risk tracking" is a FALSE POSITIVE.** `TODO.md` and
+**HIGH — "deletes approved money-risk tracking" is a FALSE POSITIVE.** `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) and
 `docs/changelog.d/2026-09-02-todo-pricing-preseason-test-deadline.md` were **added to `main` by
 PR #566 after this branch's last sync**; this branch never touched either file
 (`git log HEAD..origin/main` showed exactly that one commit). The stale base has since been merged

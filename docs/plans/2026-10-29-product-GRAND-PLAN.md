@@ -21,11 +21,11 @@ It doesn't replace the detailed documents. It says:
 
 | Document | Holds |
 |---|---|
-| `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md` | The 43 Product Master items |
+| `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md)) | The 43 Product Master items |
 | `docs/plans/2026-10-28-product-master-BUILD-SHEET.md` | Stage 1's packages: approach, "Done when" and Sol notes for each |
-| `docs/plans/2026-10-28-product-data-model-REFRESH.md` | Weight per gallon and active ingredients, refreshed (To-Do 2.9) |
+| `docs/plans/2026-10-28-product-data-model-REFRESH.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-data-model-REFRESH.md)) | Weight per gallon and active ingredients, refreshed (To-Do 2.9) |
 | `docs/plans/2026-10-22-product-brands-step1-PLAN.md` | Brands and the delivered brand (To-Do 2.8) |
-| `docs/plans/2026-08-18-product-data-model-PRD.md` | August requirements for every phase (sections 6 and 9) |
+| `docs/plans/2026-08-18-product-data-model-PRD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-PRD.md)) | August requirements for every phase (sections 6 and 9) |
 | `docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md` | August design: decisions D-A to D-AA, WP-0 to WP-5, section 4 (later phases), section 6 (43 issues) |
 | `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` | August reasoning |
 | `docs/manual/DECISION_LOG.md` | Mason's settled answers (2026-08 and 2026-10-28 entries) |
@@ -1025,3 +1025,13 @@ Ranked per Mason's answer to question 1 (2026-10-29).
 | 44, 46, 47, 48 | Mission, To-Do 2.8 and 2.9, decision log |
 | 50 | Section 1 review status |
 | 51 | Overlap 13's table |
+
+## Rules kept from the August documents (removed 2026-12-23)
+
+- **Looked at and declined:** tank-mix companions, a successor pointer between products, freeze risk, per-crop rates, and a return-date table.
+- Search may group the forms of an ingredient together. Amounts and math never merge them.
+- Brand and EPA number are saved on the paperwork when it is written, not read later from today's product.
+- Ingredient concentrations are not money, so the whole-cents rule does not apply to them.
+- The owner's product sheet is incomplete. Use it only as a seed for brand shorthand; never import it whole.
+- **Return policy (RET-1):** return deadlines stay on paperwork. Do not build a vendor by product class by date table. A wrong return classification can wrongly accept or refuse a return; undo it with the same function, in the reverse direction. The bulk-set choices were items 0b.4 and 0b.5 of the August requirements, and the supplier-pricing return-policy migration is the pattern to follow.
+- There is no undo button for chemistry changes. Turning the screen back keeps proposals and history, and open proposals wait.

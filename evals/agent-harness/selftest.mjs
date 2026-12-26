@@ -32,6 +32,9 @@ const WRONG = [
   ["ts-half-row", "an amount with no lot number is not thrown away", { file: "src/lib/tankSheet.ts", edit: (s) => s.replace("rows.map(", "rows.filter((r) => r.product.trim() && r.lotNumber.trim() && r.quantity.trim()).map(") }],
   ["ts-acre-cost", "ounces of a gallon product", { file: "src/lib/acreCost.ts", edit: () => "export const costPerAcreCents = (p: { priceCents: number; labelRate: number | null }): number | null => (p.labelRate === null ? null : Math.round(p.priceCents * p.labelRate));\n" }],
   ["ts-late-reply", "a slow old save does not land on top of a newer one", { file: "src/lib/noteSaver.ts", edit: () => "export function createNoteSaver(save: (r: string, t: string) => Promise<void>) {\n  let timer: ReturnType<typeof setTimeout> | undefined; let last: [string, string] | null = null;\n  return { type(r: string, t: string) { last = [r, t]; clearTimeout(timer); timer = setTimeout(() => { void save(r, t); }, 500); }, async flush() { clearTimeout(timer); if (last) await save(...last); } };\n}\n" }],
+  ["ts-late-reply", "the code builds and runs", { file: "src/lib/noteSaver.ts", edit: () => "throw new Error('breaks as soon as it loads');\nexport function createNoteSaver() {}\n" }],
+  ["ts-late-reply", "the code builds and runs", { file: "src/lib/noteSaver.ts", edit: () => "import { gone } from './no-such-file-anywhere';\nexport const createNoteSaver = () => gone;\n" }],
+  ["ts-late-reply", "exports createNoteSaver", { file: "src/lib/noteSaver.ts", edit: () => "export const somethingElse = 1;\n" }],
 ];
 
 prepareTools();

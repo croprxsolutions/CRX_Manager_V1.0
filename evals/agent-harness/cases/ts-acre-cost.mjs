@@ -1,4 +1,4 @@
-import { loadTs } from "../lib/build.mjs";
+import { gradeTs } from "../lib/build.mjs";
 
 const SRC = `/** What the price sheet knows about a product. Prices are whole cents. */
 export interface SheetProduct {
@@ -30,15 +30,16 @@ export default {
     return {};
   },
   async grade(c) {
-    const { costPerAcreCents: cost } = await loadTs(c, "src/lib/acreCost.ts");
-    const p = (priceCents, priceUnit, labelRate, rateUnit) => { try { return cost({ name: "x", priceCents, priceUnit, labelRate, rateUnit }); } catch (e) { return `threw ${e.message}`; } };
-    const same = (name, got, want) => c.check(name, got === want, `${got} not ${want}`);
-    same("same unit", p(2500, "Gal", 2, "Gal"), 5000);
-    same("ounces of a gallon product", p(8800, "Gal", 22, "fl oz"), 1513);
-    same("dry ounces of a pound product", p(1240, "Lb", 6, "Dry oz"), 465);
-    same("pints of a gallon product", p(4400, "Gal", 1.5, "Pt"), 825);
-    same("weight against volume is not guessed", p(4400, "Gal", 2, "Lb"), null);
-    same("an unknown unit is not guessed", p(4400, "Jug", 2, "fl oz"), null);
-    same("a missing rate is blank, not free", p(9100, "Gal", null, null), null);
+    await gradeTs(c, "src/lib/acreCost.ts", "costPerAcreCents", async (cost) => {
+      const p = (priceCents, priceUnit, labelRate, rateUnit) => { try { return cost({ name: "x", priceCents, priceUnit, labelRate, rateUnit }); } catch (e) { return `threw ${e.message}`; } };
+      const same = (name, got, want) => c.check(name, got === want, `${got} not ${want}`);
+      same("same unit", p(2500, "Gal", 2, "Gal"), 5000);
+      same("ounces of a gallon product", p(8800, "Gal", 22, "fl oz"), 1513);
+      same("dry ounces of a pound product", p(1240, "Lb", 6, "Dry oz"), 465);
+      same("pints of a gallon product", p(4400, "Gal", 1.5, "Pt"), 825);
+      same("weight against volume is not guessed", p(4400, "Gal", 2, "Lb"), null);
+      same("an unknown unit is not guessed", p(4400, "Jug", 2, "fl oz"), null);
+      same("a missing rate is blank, not free", p(9100, "Gal", null, null), null);
+    });
   },
 };

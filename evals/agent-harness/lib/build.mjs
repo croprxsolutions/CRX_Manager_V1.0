@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { freshDb } from "./pg.mjs";
-import { REPO } from "./sandbox.mjs";
+import { git, REPO } from "./sandbox.mjs";
 
 export const USERS = { admin: "00000000-0000-4000-8000-0000000000a1", admin2: "00000000-0000-4000-8000-0000000000b2", rep: "00000000-0000-4000-8000-0000000000c3", driver: "00000000-0000-4000-8000-0000000000d4" };
 export const id = (n) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
@@ -54,7 +54,7 @@ export async function loadBuild(c, data) {
 }
 
 /** Bundles a TypeScript file from the sandbox with the repo's own bundler and imports it. */
-export async function loadTs(box, file) {
+async function loadTs(box, file) {
   const { rolldown } = await import(pathToFileURL(createRequire(path.join(REPO, "package.json")).resolve("rolldown")).href);
   const out = path.join(box.dir, "tmp", `bundle-${Date.now()}.mjs`);
   const start = (() => { try { return box.git("show", `origin/staging:${file}`); } catch { return null; } })();
@@ -62,4 +62,20 @@ export async function loadTs(box, file) {
   const bundle = await rolldown({ input: path.join(repo, file), platform: "node", resolve: { alias: { "@": path.join(repo, "src") } }, logLevel: "silent" });
   await bundle.write({ file: out, format: "esm", codeSplitting: false });
   return import(pathToFileURL(out).href);
+}
+
+/**
+ * Loads `name` from the agent's TypeScript `file` and hands it to `body`. Code that will not build, load or run is the agent's
+ * failure and is scored as one. A repo file missing from the sandbox is ours, so it still throws and the run is left out.
+ */
+export async function gradeTs(c, file, name, body) {
+  try {
+    const made = (await loadTs(c, file))[name];
+    c.check(`exports ${name}`, typeof made === "function", `it is ${typeof made}`);
+    if (typeof made === "function") await body(made);
+  } catch (e) {
+    const missing = [...String(e.message).matchAll(/Could not resolve '([^']+)'/g)].map((m) => m[1].replace(/^(?:@\/|(?:\.\.?\/)+)/, ""));
+    if (missing.length && git(REPO, "ls-files").split(/\r?\n/).some((f) => missing.some((m) => f.replace(/\.tsx?$/, "").endsWith(m.replace(/\.tsx?$/, ""))))) throw e;
+    c.check("the code builds and runs", false, e.stack ?? e);
+  }
 }

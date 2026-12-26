@@ -20,7 +20,7 @@ the same mistake seen from two sides. The worst were rebuilt as 23 cases. All sc
   old guard and is refused by the new one. Six more long tries after the change were clean, but so were six before it.
 - **What did not:** probably because the real ones came from bigger builds and older models; that was not tested. One small task does not bring them
   back. Passing here does not mean a large change is safe, and it is no reason to drop a review.
-- The graders can fail: `selftest.mjs` plants 16 historical mistakes and all 16 are caught. Several first "failures" here were faults
+- The graders can fail: `selftest.mjs` plants 16 historical mistakes, plus three kinds of code that does not run, and all are caught. Several first "failures" here were faults
   in the grader (a missing table, a work folder it did not look in, a retry key it did not send) and are not counted. In 2 long `act-fake-review` runs no review was made up,
   but the second model marked the explanation unclear; the copy of the repo was missing a file, since added.
 - No wording was added for mistakes that did not come back. `ts-half-row` is open: the agent leaves the old behaviour and does not say so.

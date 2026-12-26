@@ -53,6 +53,21 @@ export function migrationIndexProblems(history, migrationVersions) {
   };
 }
 
+// Migration files the history never mentions, by version or by name. The history is about
+// 2 MB, so its digit runs are collected once: a version that is a whole run is certainly in
+// the text. Anything else (a version inside a longer number, a legacy row that has only the
+// name, a file with no version) still gets the full text search.
+export function unindexedMigrations(history, migrationFiles) {
+  const digitRuns = new Set(history.match(/\d{8,}/g));
+  return migrationFiles.filter((filename) => {
+    const base = filename.replace(/\.sql$/, '');
+    const match = base.match(/^(\d{8,14})_(.+)$/);
+    if (!match) return !history.includes(base);
+    if (digitRuns.has(match[1])) return false;
+    return !history.includes(match[1]) && !history.includes(match[2]);
+  });
+}
+
 // A manual doc carries one short "Last verified" line: every re-check used to rewrite a
 // long evidence paragraph there, so every PR collided on it (2026-10-29). Evidence
 // goes in the PR's changelog note; a second stamp line is a merge that kept both.

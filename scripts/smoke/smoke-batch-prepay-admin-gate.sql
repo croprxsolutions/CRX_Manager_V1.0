@@ -1,8 +1,11 @@
 -- Rolled-back auth/idempotency guard for the batch prepayment entrypoint.
+-- Who may call it: admin or office (20270405130000_m8_office_role); anyone else
+-- is refused 'Admin access required' (42501).
 DO $smoke$
 DECLARE
   v_admin uuid;
   v_nonadmin uuid;
+  v_office uuid;
   v_result jsonb;
   v_err text;
   v_suffix text := substr(md5(random()::text), 1, 8);
@@ -10,7 +13,7 @@ BEGIN
   SELECT id INTO v_admin FROM profiles
   WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_nonadmin FROM profiles
-  WHERE role <> 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
+  WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL OR v_nonadmin IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: active admin and non-admin required';
   END IF;
@@ -23,8 +26,8 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
     IF v_err LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'ADMIN_REQUIRED%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: expected ADMIN_REQUIRED, got %', v_err;
+    IF v_err IS DISTINCT FROM 'Admin access required' OR SQLSTATE IS DISTINCT FROM '42501' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: expected Admin access required (42501), got % (%)', v_err, SQLSTATE;
     END IF;
   END;
 
@@ -87,6 +90,23 @@ BEGIN
        IS DISTINCT FROM v_result THEN
     RAISE EXCEPTION 'SMOKE_FAIL: batch replay changed result';
   END IF;
+  -- The office role is billing staff too (M8). Skipped only where that role does not exist yet.
+  IF to_regprocedure('public.is_billing_staff()') IS NOT NULL THEN
+    SELECT id INTO v_office FROM profiles
+    WHERE role = 'office' AND is_active = true ORDER BY created_at, id LIMIT 1;
+    IF v_office IS NULL THEN  -- no office login here: the sales rep becomes one, rolled back with the rest
+      UPDATE profiles SET role = 'office' WHERE id = v_nonadmin AND is_active = true RETURNING id INTO v_office;
+      IF v_office IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: active office user required'; END IF;
+    END IF;
+    PERFORM set_config('request.jwt.claims',
+      json_build_object('sub', v_office, 'role', 'authenticated')::text, true);
+    v_result := batch_apply_prepayments('[]'::jsonb, v_office, 'smk-bp-office-' || v_suffix);
+    IF (v_result->>'success')::boolean IS DISTINCT FROM true
+       OR (v_result->>'applied_count')::int <> 0 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: office empty batch returned %', v_result;
+    END IF;
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc
     WHERE oid = 'public.check_idempotency(text,text)'::regprocedure

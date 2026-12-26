@@ -54,7 +54,8 @@
 --   AP Create Invoice in a closed month refuses, so nothing is dated into a closed month (Mason, 2026-11-09)
 --   AQ Create Invoice on a Bill Split delivery is dated the day it runs, as a plain sale's is (Mason, 2026-11-09)
 --
--- HOW TO RUN: execute this whole file as ONE statement (Supabase MCP execute_sql).
+-- HOW TO RUN: execute this whole file as ONE statement, on a disposable database only: it pauses some
+-- triggers to make older rows, which locks those tables until the rollback.
 -- It ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK ...', so every fixture,
 -- order, delivery and invoice is rolled back. Any other error text is a failure.
 -- ============================================================================
@@ -86,6 +87,7 @@ DECLARE
   v_rup boolean;
   v_err text;
   v_rep uuid;
+  v_schema text;  -- newest applied migration by its file stamp (live, version is the apply time), so that older proof schemas keep their own rules
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_main FROM customers WHERE is_active = true ORDER BY created_at LIMIT 1;
@@ -99,6 +101,9 @@ BEGIN
   END IF;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    EXECUTE 'SELECT max(left(name, 14)) FROM supabase_migrations.schema_migrations WHERE name ~ ''^[0-9]{14}_''' INTO v_schema;
+  END IF;
 
   -- A two-line sale, 10 units each, $7.33 above cost, with a scheduled delivery of everything.
   CREATE TEMP TABLE smk_sale (o uuid, l1 uuid, l2 uuid, d uuid) ON COMMIT DROP;
@@ -252,6 +257,8 @@ BEGIN
   END;
   BEGIN
     PERFORM save_invoice(v_header, (SELECT jsonb_agg(l || jsonb_build_object('unit_price_cents', (l->>'unit_price_cents')::bigint - 1,
+        -- what the screen sends with a price change (20270416180000), so that the split's own lock answers
+        'loaded_price_cents', (l->>'unit_price_cents')::bigint, 'price_change_reason', 'smoke',
         'extended_cents', (l->>'extended_cents')::bigint - (l->>'quantity')::numeric)) FROM jsonb_array_elements(v_lines) l),
       'smk-spl-m2-' || v_suffix);
     v_fails := v_fails || ' (M) a payer draft moved off its share (price);';
@@ -575,12 +582,13 @@ BEGIN
     v_fails := v_fails || ' (R) deleting the whole group or redrafting was refused: ' || SQLERRM || ';';
   END;
 
-  -- S: a delivery too small to share. The driver still completes; the office is told, durably.
+  -- S: a delivery too fine to share (more than 4 places; at least 0.01, or completion itself refuses it,
+  -- 20270306230000). The driver still completes; the office is told, durably.
   PERFORM pg_temp.smk_new_sale('s' || v_suffix);
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
   PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
   v_r := complete_delivery(v_d, 'No proof — recorded by office', v_admin,
-    (SELECT jsonb_object_agg(di.id::text, 0.00004) FROM delivery_items di WHERE di.delivery_id = v_d),
+    (SELECT jsonb_object_agg(di.id::text, 0.01004) FROM delivery_items di WHERE di.delivery_id = v_d),
     NULL, NULL, 'smk-spl-s-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; bill split');
   IF EXISTS (SELECT 1 FROM invoices WHERE delivery_id = v_d) THEN
     v_fails := v_fails || ' (S) a delivery too small to share still drafted an invoice;';
@@ -613,8 +621,9 @@ BEGIN
     END IF;
   END;
   v_l2 := v_l1;
-  PERFORM pg_temp.smk_new_sale('t2' || v_suffix);
+  PERFORM pg_temp.smk_new_sale('t2' || v_suffix, false);
   SELECT o, l1, d INTO v_o, v_l1, v_d FROM smk_sale;
+  DELETE FROM delivery_items WHERE order_item_id = v_l1;  -- a line on a delivery can't move for that reason alone
   INSERT INTO order_item_field_allocations (order_item_id, field_id, acres) VALUES (v_l1, v_inv2, 5);
   BEGIN
     UPDATE order_item_field_allocations SET order_item_id = v_l2 WHERE order_item_id = v_l1;
@@ -632,7 +641,8 @@ BEGIN
     IF SQLERRM NOT LIKE 'BILL_SPLIT_FROZEN:%' THEN v_fails := v_fails || ' (T) wrong refusal on a line move: ' || SQLERRM || ';'; END IF;
   END;
 
-  -- U: a completion with no quantity drafts nothing, and Create Invoice says so.
+  -- U: a completion with nothing delivered is refused (20270306230000). A delivery already completed with
+  -- nothing (history from before that rule) has no drafts, and Create Invoice says so.
   PERFORM pg_temp.smk_new_sale('u' || v_suffix);
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
   PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
@@ -644,9 +654,22 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
   END;
-  IF v_err IS NOT NULL THEN
-    v_fails := v_fails || ' (U) a completion with no quantity was refused: ' || v_err || ';';
+  IF v_schema < '20270306230000' THEN  -- older proof schemas still accept it
+    IF v_err IS NOT NULL THEN v_fails := v_fails || ' (U) a completion with no quantity was refused: ' || v_err || ';'; END IF;
   ELSE
+    IF v_err IS NULL OR v_err NOT LIKE 'DELIVERY_NOTHING_DELIVERED:%' THEN
+      v_fails := v_fails || ' (U) a completion with nothing delivered was not refused: ' || COALESCE(v_err, 'accepted') || ';';
+    END IF;
+    IF v_err IS NOT NULL THEN
+      -- the historical shape, recorded the way complete_delivery marks its own write
+      PERFORM set_config('crx.delivery_completion_evidence', v_d::text, true);
+      UPDATE delivery_items SET quantity_delivered = 0 WHERE delivery_id = v_d;
+      UPDATE deliveries SET status = 'in_progress' WHERE id = v_d AND status <> 'in_progress';
+      UPDATE deliveries SET status = 'completed', completed_at = now(), signed_by = '[SMOKE] history' WHERE id = v_d;
+      PERFORM set_config('crx.delivery_completion_evidence', '', true);
+    END IF;
+  END IF;
+  IF v_fails NOT LIKE '%(U)%' THEN
     IF EXISTS (SELECT 1 FROM activity_feed WHERE event_type = 'split_invoices_auto_created' AND related_entity_id = v_o) THEN
       v_fails := v_fails || ' (U) a record says invoices were drafted when none were;';
     END IF;
@@ -810,7 +833,29 @@ BEGIN
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
   UPDATE order_items SET unit_size = NULL WHERE id = v_l1;
   UPDATE delivery_items SET unit_size = NULL WHERE delivery_id = v_d AND order_item_id = v_l1;
+  -- A delivery line may no longer be written in another unit (20270121110000); one written before that rule
+  -- still bills in the order line's unit, so assert the refusal and then make the older row.
+  IF v_schema IS NULL OR v_schema >= '20270121110000' THEN
+    BEGIN
+      UPDATE delivery_items SET unit_size = 'bag' WHERE delivery_id = v_d AND order_item_id = v_l2;
+      v_fails := v_fails || ' (AA) a delivery line was written in another unit;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'LINE_UNIT_NOT_STOCK_UNIT:%' THEN v_fails := v_fails || ' (AA) wrong unit refusal: ' || SQLERRM || ';'; END IF;
+    END;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a1_line_unit_is_stock_unit' AND tgrelid = 'public.delivery_items'::regclass) THEN
+    ALTER TABLE delivery_items DISABLE TRIGGER a1_line_unit_is_stock_unit;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a2_delivery_line_matches_order_line' AND tgrelid = 'public.delivery_items'::regclass) THEN
+    ALTER TABLE delivery_items DISABLE TRIGGER a2_delivery_line_matches_order_line;
+  END IF;
   UPDATE delivery_items SET unit_size = 'bag' WHERE delivery_id = v_d AND order_item_id = v_l2;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a1_line_unit_is_stock_unit' AND tgrelid = 'public.delivery_items'::regclass) THEN
+    ALTER TABLE delivery_items ENABLE TRIGGER a1_line_unit_is_stock_unit;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a2_delivery_line_matches_order_line' AND tgrelid = 'public.delivery_items'::regclass) THEN
+    ALTER TABLE delivery_items ENABLE TRIGGER a2_delivery_line_matches_order_line;
+  END IF;
   PERFORM confirm_delivery(v_d, v_admin, 'smk-spl-confirm-aa' || v_suffix);
   PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
   PERFORM pg_temp.smk_done(v_d, 'aa' || v_suffix);
@@ -847,7 +892,22 @@ BEGIN
     v_fails := v_fails || ' (AB) a 2.125 delivery did not bill like a plain sale: ' || v_r::text || ';';
   END IF;
 
-  -- AK: the same tiny line on a restricted-use product refuses, since the register reads invoice lines
+  -- A line under 0.01 counts as nothing delivered (20270309180000): it completes at zero and is not billed.
+  IF v_schema IS NULL OR v_schema >= '20270309180000' THEN
+    PERFORM pg_temp.smk_new_sale('tiny' || v_suffix);
+    SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
+    PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
+    PERFORM complete_delivery(v_d, 'No proof — recorded by office', v_admin,
+      (SELECT jsonb_object_agg(di.id::text, CASE WHEN di.order_item_id = v_l1 THEN 0.00004 ELSE 5 END) FROM delivery_items di WHERE di.delivery_id = v_d),
+      NULL, NULL, 'smk-spl-tiny-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; bill split');
+    IF (SELECT quantity_delivered FROM delivery_items WHERE delivery_id = v_d AND order_item_id = v_l1) IS DISTINCT FROM 0
+       OR EXISTS (SELECT 1 FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id WHERE i.delivery_id = v_d AND ii.order_item_id = v_l1)
+       OR (SELECT count(*) FROM invoices WHERE delivery_id = v_d AND status = 'draft') <> 2 THEN
+      v_fails := v_fails || ' (AK) a line under 0.01 did not count as zero;';
+    END IF;
+  END IF;
+
+  -- AK: the same too-fine line on a restricted-use product refuses, since the register reads invoice lines
   -- (Mason, 2026-11-06). The delivery still completes and the office is told.
   PERFORM pg_temp.smk_new_sale('ak' || v_suffix);
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
@@ -855,7 +915,7 @@ BEGIN
   UPDATE products SET is_rup = true WHERE id = (SELECT product_id FROM order_items WHERE id = v_l1);
   PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
   v_r := complete_delivery(v_d, 'No proof — recorded by office', v_admin,
-    (SELECT jsonb_object_agg(di.id::text, CASE WHEN di.order_item_id = v_l1 THEN 0.00001 ELSE 5 END) FROM delivery_items di WHERE di.delivery_id = v_d),
+    (SELECT jsonb_object_agg(di.id::text, CASE WHEN di.order_item_id = v_l1 THEN 0.01001 ELSE 5 END) FROM delivery_items di WHERE di.delivery_id = v_d),
     NULL, NULL, 'smk-spl-ak-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; bill split');
   IF COALESCE((v_r->>'bill_split_failed')::boolean, false) IS NOT TRUE
      OR (SELECT status FROM deliveries WHERE id = v_d) IS DISTINCT FROM 'completed'
@@ -864,13 +924,13 @@ BEGIN
   END IF;
   UPDATE products SET is_rup = v_rup WHERE id = (SELECT product_id FROM order_items WHERE id = v_l1);
 
-  -- AC: a line too small for an invoice line but worth cents still refuses, so no billed money is dropped.
+  -- AC: a line too fine for an invoice line but worth cents still refuses, so no billed money is dropped.
   PERFORM pg_temp.smk_new_sale('ac' || v_suffix);
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
   UPDATE order_items SET price_per_unit = 1000000, total_price = 10000000 WHERE id = v_l1;
   PERFORM pg_temp.smk_card(v_o, v_payer2, 40);
   v_r := complete_delivery(v_d, 'No proof — recorded by office', v_admin,
-    (SELECT jsonb_object_agg(di.id::text, CASE WHEN di.order_item_id = v_l1 THEN 0.00004 ELSE 5 END) FROM delivery_items di WHERE di.delivery_id = v_d),
+    (SELECT jsonb_object_agg(di.id::text, CASE WHEN di.order_item_id = v_l1 THEN 0.01004 ELSE 5 END) FROM delivery_items di WHERE di.delivery_id = v_d),
     NULL, NULL, 'smk-spl-ac-' || v_suffix, NULL, 'no_proof', 'Rolled-back smoke; bill split');
   IF COALESCE((v_r->>'bill_split_failed')::boolean, false) IS NOT TRUE
      OR EXISTS (SELECT 1 FROM invoices WHERE delivery_id = v_d) THEN
@@ -922,6 +982,11 @@ BEGIN
   UPDATE order_items SET pricing_pending = true WHERE id = v_l1;
   PERFORM pg_temp.smk_done(v_d, 'ap' || v_suffix);
   UPDATE order_items SET pricing_pending = false WHERE id = v_l1;
+  -- The close itself now refuses a month holding drafts, and a closed month can't be deleted; neither is
+  -- what (AP) checks, and this month holds the drafts above, so the period guard is paused around it.
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zzzz_m7_period_close_guard') THEN
+    ALTER TABLE accounting_periods DISABLE TRIGGER zzzz_m7_period_close_guard;
+  END IF;
   INSERT INTO accounting_periods (period_start, period_end, status, closed_at, notes)
   VALUES (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date,
           (date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) + interval '1 month - 1 day')::date,
@@ -936,6 +1001,9 @@ BEGIN
     v_fails := v_fails || ' (AP) a payer invoice was left in a closed month;';
   END IF;
   DELETE FROM accounting_periods WHERE notes = 'Rolled-back smoke; bill split AP';
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zzzz_m7_period_close_guard') THEN
+    ALTER TABLE accounting_periods ENABLE TRIGGER zzzz_m7_period_close_guard;
+  END IF;
 
   -- AQ: Create Invoice on a Bill Split delivery is dated the day it runs, as a plain sale's is (Mason, 2026-11-09),
   -- not the delivery day: a rush sale billed after pricing lands in the month it was billed.
@@ -1052,8 +1120,9 @@ BEGIN
   END;
 
   -- AI: a line with its own shares can't move to another sale.
-  PERFORM pg_temp.smk_new_sale('ai' || v_suffix);
+  PERFORM pg_temp.smk_new_sale('ai' || v_suffix, false);
   SELECT o, l1 INTO v_o, v_l1 FROM smk_sale;
+  DELETE FROM delivery_items WHERE order_item_id = v_l1;  -- a line on a delivery can't move for that reason alone
   INSERT INTO order_item_shares (order_item_id, customer_id, split_percentage) VALUES (v_l1, v_payer2, 30);
   PERFORM pg_temp.smk_new_sale('ai2' || v_suffix);
   BEGIN
@@ -1126,9 +1195,27 @@ BEGIN
   PERFORM pg_temp.smk_new_sale('ovp' || v_suffix, false);
   SELECT o, l1, l2, d INTO v_o, v_l1, v_l2, v_d FROM smk_sale;
   PERFORM pg_temp.smk_card(v_o, v_payer2, 50);
+  -- A line may no longer be cut below its open deliveries (20270224100000); one that already stands below
+  -- still bills this way, so assert the refusal and then make and complete the older shape.
+  IF v_schema IS NULL OR v_schema >= '20270224100000' THEN
+    BEGIN
+      UPDATE order_items SET total_units_needed = total_units_needed * 0.8, total_price = ROUND(total_price * 0.8, 2) WHERE id = v_l1;
+      v_fails := v_fails || ' (AL) a line was cut below its open delivery;';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'ORDER_LINE_BELOW_DELIVERIES:%' THEN v_fails := v_fails || ' (AL) wrong refusal on the cut: ' || SQLERRM || ';'; END IF;
+    END;
+  END IF;
+  SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;  -- ALTER TABLE refuses pending deferred checks
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_order_line_within_deliveries') THEN
+    ALTER TABLE order_items DISABLE TRIGGER zz_order_line_within_deliveries;
+  END IF;
   UPDATE order_items SET total_units_needed = total_units_needed * 0.8, total_price = ROUND(total_price * 0.8, 2) WHERE id = v_l1;
   PERFORM confirm_delivery(v_d, v_admin, 'smk-spl-confirm-ovp' || v_suffix);
   PERFORM pg_temp.smk_done(v_d, 'ovp' || v_suffix);
+  SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;  -- ALTER TABLE refuses pending deferred checks
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_order_line_within_deliveries') THEN
+    ALTER TABLE order_items ENABLE TRIGGER zz_order_line_within_deliveries;
+  END IF;
   IF (SELECT max(ii.extended_cents) - min(ii.extended_cents) FROM invoice_items ii WHERE ii.order_item_id = v_l1) > 1
      OR (SELECT sum(ii.extended_cents) FROM invoice_items ii WHERE ii.order_item_id = v_l1)
         IS DISTINCT FROM (SELECT ROUND(oi.total_price * 100)::bigint FROM order_items oi WHERE oi.id = v_l1) THEN

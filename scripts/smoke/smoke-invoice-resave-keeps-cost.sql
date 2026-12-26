@@ -9,7 +9,7 @@
 --   B  Saving it with the price lowered to $5.00 (below the $6.00 order-time cost) is still
 --      refused by the below-cost check
 --   C  Sending the saved line twice is refused below cost (the invoiced cost is kept once)
---   D  Lowering the line to 3 gal keeps its cost; raising it to 4 gal later is refused below cost
+--   D  Lowering the line to 3 gal keeps its cost; a rep raising it to 4 gal later is refused below cost
 --   E  Repricing the line to $9.00 with a reason is accepted; putting it back to the booked $7.33 is accepted on the
 --      kept $6.00 cost (decisions 8 + 15, Taha 2026-12-01 Q1: a draft line is judged against its kept cost)
 --   F  At $9.00 again, P's cost rises to $10.00: a note-only re-save keeps $9.00 and $6.00; $9.50 with a reason is
@@ -192,6 +192,9 @@ BEGIN
   IF (SELECT cost_cents FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1) IS DISTINCT FROM 600 THEN
     v_fails := v_fails || ' (D) the 3 gal line did not keep the $6.00 invoiced cost;';
   END IF;
+  -- The rep does this one: an admin may sell below cost, so only a rep's raise can show the refusal.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-raise-' || v_suffix);
     SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
@@ -206,6 +209,9 @@ BEGIN
       v_fails := v_fails || ' (D) refused with the wrong error: ' || left(SQLERRM, 80) || ';';
     END IF;
   END;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
 
   -- --------------------------------------------------------------------
   -- E: a line repriced to $9.00 with a reason is accepted; putting it back to the booked $7.33 is accepted on the kept

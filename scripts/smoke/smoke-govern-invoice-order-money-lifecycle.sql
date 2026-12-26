@@ -6,8 +6,13 @@
 -- does not return, leaving gaps in the customer-visible series, and briefly holds the
 -- invoice-number lock; prefer the disposable container
 -- (scripts/smoke/prove-order-invoice-type-gate-real-schema.mjs) or run it off-hours.
+-- Since it pauses a delivery-line trigger and turns the commission payout switch on inside its own
+-- rolled-back run, it is now for a disposable database only.
 DO $smoke$
 DECLARE
+  v_dup_detail text;
+  v_dup_token text;
+  v_schema text;  -- newest applied migration by its file stamp (live, version is the apply time), so that older proof schemas keep their own wording
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_admin uuid := gen_random_uuid();
   v_customer uuid;
@@ -88,6 +93,9 @@ DECLARE
   -- replays only up to its own candidate, so every post below calls the signature the database has.
   v_versioned boolean := to_regprocedure('public.post_invoice(uuid,text,text)') IS NOT NULL;
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    EXECUTE 'SELECT max(left(name, 14)) FROM supabase_migrations.schema_migrations WHERE name ~ ''^[0-9]{14}_''' INTO v_schema;
+  END IF;
   -- Disposable-database mode has no users. Live mode reuses an active admin.
   SELECT id INTO v_admin
     FROM public.profiles
@@ -707,7 +715,9 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_err := SQLERRM;
       IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-      IF v_err NOT LIKE 'DELIVERY_ITEM_LINEAGE_INVALID:%' THEN
+      -- 20270126110000 (KI-161) refuses it first, at the line; older proof schemas keep the lock's message.
+      IF v_err NOT LIKE (CASE WHEN v_schema < '20270126110000' THEN 'DELIVERY_ITEM_LINEAGE_INVALID:%'
+                             ELSE 'DELIVERY_LINE_NOT_ON_ORDER:%' END) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong scheduled cross-order line error: %', v_err;
       END IF;
     END;
@@ -719,17 +729,25 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_err := SQLERRM;
       IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-      IF v_err NOT LIKE 'DELIVERY_ITEM_LINEAGE_INVALID:%' THEN
+      IF v_err NOT LIKE (CASE WHEN v_schema < '20270126110000' THEN 'DELIVERY_ITEM_LINEAGE_INVALID:%'
+                             ELSE 'DELIVERY_LINE_PRODUCT_MISMATCH:%' END) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong scheduled product-lineage error: %', v_err;
       END IF;
     END;
     -- Seed one historical corrupt row through the narrowly bracketed internal
     -- override so the short-close helper's defense-in-depth check is exercised.
+    -- The write-time line check (20270126110000) has no override: such a row can only predate it.
+    IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a2_delivery_line_matches_order_line') THEN
+      ALTER TABLE public.delivery_items DISABLE TRIGGER a2_delivery_line_matches_order_line;
+    END IF;
     PERFORM set_config('app.admin_override', 'true', true);
     INSERT INTO public.delivery_items (
       delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size
     ) VALUES (v_corrupt_delivery, v_foreign_item, v_product, 1, 0, 'Gal');
     PERFORM set_config('app.admin_override', 'false', true);
+    IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a2_delivery_line_matches_order_line') THEN
+      ALTER TABLE public.delivery_items ENABLE TRIGGER a2_delivery_line_matches_order_line;
+    END IF;
     UPDATE public.deliveries SET status = 'in_progress' WHERE id = v_corrupt_delivery;
     -- Historical completed-delivery fixture: the completion marker records it the way
     -- complete_delivery does (the smoke-backfill-refuse-split-billing.sql pattern).
@@ -1000,6 +1018,12 @@ BEGIN
   UPDATE public.commissions
      SET status = 'pending'
    WHERE id = v_commission;
+  -- Payouts are off until M16 (20270309010000). The switch goes on for this rolled-back run only, so
+  -- the short-close's batched-commission refusal is still exercised. Disposable database only.
+  IF to_regprocedure('public._commission_payouts_enabled()') IS NOT NULL THEN
+    EXECUTE 'CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE '
+      || 'SET search_path TO pg_catalog, pg_temp AS ''SELECT true''';
+  END IF;
   INSERT INTO public.commission_payments (
     payment_number, recipient_id, total_amount, status, created_by, payment_date
   ) VALUES (
@@ -1423,20 +1447,65 @@ BEGIN
   );
   v_review_set_a := (v_result->>'allocation_set_id')::uuid;
 
-  v_result := public.allocate_payment(
-    p_customer_id := v_review_customer,
-    p_total_cents := 300,
-    p_payment_method := 'check',
-    p_reference_number := v_review_ref,
-    p_check_number := NULL,
-    p_payment_date := v_today,
-    p_notes := '[E2E] deterministic transaction review set B',
-    p_allocations := jsonb_build_array(
-      jsonb_build_object('invoice_id', v_review_invoice_c, 'amount_cents', 300)
-    ),
-    p_performed_by := v_admin,
-    p_idempotency_key := 'e2e-life-review-b-' || v_suffix
-  );
+  -- One check, one receipt (20270427170000): a second receipt with the same number and amount is refused
+  -- until the caller confirms it with the refusal's token (Record Anyway). Older proof schemas have no token.
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'allocate_payment' AND pronamespace = 'public'::regnamespace
+              AND 'p_confirm_duplicate_token' = ANY (proargnames)) THEN
+    BEGIN
+      v_result := public.allocate_payment(
+        p_customer_id := v_review_customer,
+        p_total_cents := 300,
+        p_payment_method := 'check',
+        p_reference_number := v_review_ref,
+        p_check_number := NULL,
+        p_payment_date := v_today,
+        p_notes := '[E2E] deterministic transaction review set B',
+        p_allocations := jsonb_build_array(
+          jsonb_build_object('invoice_id', v_review_invoice_c, 'amount_cents', 300)
+        ),
+        p_performed_by := v_admin,
+        p_idempotency_key := 'e2e-life-review-b-' || v_suffix
+      );
+      RAISE EXCEPTION 'SMOKE_FAIL: a second receipt for the same check and amount saved unconfirmed';
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS v_dup_detail = PG_EXCEPTION_DETAIL;
+      IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+      v_dup_token := v_dup_detail::jsonb ->> 'match_token';
+    END;
+    IF NULLIF(v_dup_token, '') IS NULL THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the duplicate receipt refusal carried no token';
+    END IF;
+    v_result := public.allocate_payment(
+      p_customer_id := v_review_customer,
+      p_total_cents := 300,
+      p_payment_method := 'check',
+      p_reference_number := v_review_ref,
+      p_check_number := NULL,
+      p_payment_date := v_today,
+      p_notes := '[E2E] deterministic transaction review set B',
+      p_allocations := jsonb_build_array(
+        jsonb_build_object('invoice_id', v_review_invoice_c, 'amount_cents', 300)
+      ),
+      p_performed_by := v_admin,
+      p_idempotency_key := 'e2e-life-review-b-' || v_suffix,
+      p_confirm_duplicate_token := v_dup_token
+    );
+  ELSE
+    v_result := public.allocate_payment(
+      p_customer_id := v_review_customer,
+      p_total_cents := 300,
+      p_payment_method := 'check',
+      p_reference_number := v_review_ref,
+      p_check_number := NULL,
+      p_payment_date := v_today,
+      p_notes := '[E2E] deterministic transaction review set B',
+      p_allocations := jsonb_build_array(
+        jsonb_build_object('invoice_id', v_review_invoice_c, 'amount_cents', 300)
+      ),
+      p_performed_by := v_admin,
+      p_idempotency_key := 'e2e-life-review-b-' || v_suffix
+    );
+  END IF;
   v_review_set_b := (v_result->>'allocation_set_id')::uuid;
 
   SELECT jsonb_agg(

@@ -2,9 +2,12 @@
 -- ROLLED-BACK smoke test for commission_payment_for_update_fix
 -- (create_commission_payment: 0A000 FOR UPDATE + DISTINCT fix)
 -- ----------------------------------------------------------------------------
--- HOW TO RUN: execute this whole file as a SINGLE statement (Supabase MCP
--- execute_sql, or psql -1) as postgres/service_role AFTER the migration is
--- applied. The block ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK',
+-- THROWAWAY DATABASE ONLY for now: payouts are switched off until M16
+-- (20270309010000), so this turns the switch on inside its rolled-back
+-- transaction.
+--
+-- HOW TO RUN: execute this whole file as a SINGLE statement (psql -1) as
+-- postgres/service_role AFTER the migration is applied. The block ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK',
 -- so every fixture row created here is rolled back — nothing persists (the
 -- only side effect is an advisory xact lock + payment numbers computed by
 -- next_commission_payment_number, both transaction-scoped). ANY other
@@ -102,7 +105,14 @@ DECLARE
   v_body_fn     text;
   v_err         text;
   v_idem_key    text;
+  v_today       date := (now() AT TIME ZONE 'America/Chicago')::date;
 BEGIN
+  -- Payouts on for this rolled-back run only.
+  IF to_regprocedure('public._commission_payouts_enabled()') IS NOT NULL THEN
+    EXECUTE $sw$CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+      SET search_path TO 'pg_catalog', 'pg_temp' AS $on$ SELECT true $on$$sw$;
+  END IF;
+
   -- --------------------------------------------------------------------
   -- 0. Auth as a real active admin
   -- --------------------------------------------------------------------
@@ -129,21 +139,21 @@ BEGIN
   RETURNING id INTO v_order_id;
 
   INSERT INTO commissions (order_id, customer_id, recipient, split_percentage,
-                           commission_amount, order_profit, status, recipient_user_id)
+                           commission_amount, order_profit, status, recipient_user_id, order_date)
   VALUES (v_order_id, v_customer_id, '[SMOKE] CPFU Recipient', 50,
-          123.45, 246.90, 'pending', v_admin)
+          123.45, 246.90, 'pending', v_admin, v_today)
   RETURNING id INTO v_c1;
 
   INSERT INTO commissions (order_id, customer_id, recipient, split_percentage,
-                           commission_amount, order_profit, status, recipient_user_id)
+                           commission_amount, order_profit, status, recipient_user_id, order_date)
   VALUES (v_order_id, v_customer_id, '[SMOKE] CPFU Recipient', 50,
-          76.55, 153.10, 'pending', v_admin)
+          76.55, 153.10, 'pending', v_admin, v_today)
   RETURNING id INTO v_c2;
 
   INSERT INTO commissions (order_id, customer_id, recipient, split_percentage,
-                           commission_amount, order_profit, status, recipient_user_id)
+                           commission_amount, order_profit, status, recipient_user_id, order_date)
   VALUES (v_order_id, v_customer_id, '[SMOKE] CPFU Recipient', 50,
-          50.00, 100.00, 'pending', v_admin)
+          50.00, 100.00, 'pending', v_admin, v_today)
   RETURNING id INTO v_c3;
 
   -- --------------------------------------------------------------------
@@ -156,7 +166,7 @@ BEGIN
   -- never an accidental replay of a previous scenario's receipt.
   v_payment_id := create_commission_payment(
     ARRAY[v_c1, v_c2], 'check', '[SMOKE] ref ' || v_suffix,
-    CURRENT_DATE, '[SMOKE] cpfu notes', v_admin, '[SMOKE]-cpfu-a-' || v_suffix);
+    v_today, '[SMOKE] cpfu notes', v_admin, '[SMOKE]-cpfu-a-' || v_suffix);
 
   IF v_payment_id IS NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL(a): create_commission_payment returned NULL';
@@ -175,11 +185,11 @@ BEGIN
   IF v_recipient IS DISTINCT FROM v_admin OR v_created_by IS DISTINCT FROM v_admin THEN
     RAISE EXCEPTION 'SMOKE_FAIL(a): recipient_id/created_by mismatch (% / %)', v_recipient, v_created_by;
   END IF;
-  IF v_pay_date IS DISTINCT FROM CURRENT_DATE THEN
+  IF v_pay_date IS DISTINCT FROM v_today THEN
     RAISE EXCEPTION 'SMOKE_FAIL(a): payment_date = %, expected today', v_pay_date;
   END IF;
-  IF v_season IS DISTINCT FROM compute_season(CURRENT_DATE) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL(a): season = %, expected %', v_season, compute_season(CURRENT_DATE);
+  IF v_season IS DISTINCT FROM compute_season(v_today) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL(a): season = %, expected %', v_season, compute_season(v_today);
   END IF;
   IF v_pay_num IS NULL OR v_pay_num NOT LIKE 'CP-%' THEN
     RAISE EXCEPTION 'SMOKE_FAIL(a): payment_number = %, expected CP-...', v_pay_num;
@@ -217,7 +227,7 @@ BEGIN
   BEGIN
     PERFORM create_commission_payment(
       ARRAY[v_c1, v_c2], 'check', '[SMOKE] dup ' || v_suffix,
-      CURRENT_DATE, '[SMOKE] dup attempt', v_admin, '[SMOKE]-cpfu-b-' || v_suffix);
+      v_today, '[SMOKE] dup attempt', v_admin, '[SMOKE]-cpfu-b-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
   END;
@@ -233,10 +243,10 @@ BEGIN
   v_idem_key := '[SMOKE]-cpfu-' || v_suffix;
   v_p2 := create_commission_payment(
     ARRAY[v_c3], 'check', '[SMOKE] idem ' || v_suffix,
-    CURRENT_DATE, '[SMOKE] idem', v_admin, v_idem_key);
+    v_today, '[SMOKE] idem', v_admin, v_idem_key);
   v_p2_replay := create_commission_payment(
     ARRAY[v_c3], 'check', '[SMOKE] idem ' || v_suffix,
-    CURRENT_DATE, '[SMOKE] idem', v_admin, v_idem_key);
+    v_today, '[SMOKE] idem', v_admin, v_idem_key);
   IF v_p2 IS NULL OR v_p2 IS DISTINCT FROM v_p2_replay THEN
     RAISE EXCEPTION 'SMOKE_FAIL(c): idempotent replay returned % vs %', v_p2, v_p2_replay;
   END IF;

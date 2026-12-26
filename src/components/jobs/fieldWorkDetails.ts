@@ -33,8 +33,8 @@ export interface FieldWorkDetails {
 const unique = (values: string[]) => [...new Set(values)];
 /** The API returns at most this many rows per read (Supabase default max-rows). */
 const TANK_INPUT_READ_CAP = 1000;
-/** Tanks per read: about 100 ids in one address made the gateway answer 502, losing every tank (#3858). */
-const TANK_READ_BATCH = 50;
+/** Ids per read: about 100 in one address made the gateway answer 502, losing every tank (#3858). */
+export const READ_BATCH = 50;
 const amount = (value: number) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface FieldTagRow {
@@ -224,8 +224,8 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const asked = new Set<string>();
   for (let want = ids; want.length > 0 && asked.size <= CARRY_DEPTH * ids.length;) {
     want.forEach((id) => asked.add(id));
-    for (let at = 0; at < want.length; at += TANK_READ_BATCH) {
-      const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want.slice(at, at + TANK_READ_BATCH));
+    for (let at = 0; at < want.length; at += READ_BATCH) {
+      const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want.slice(at, at + READ_BATCH));
       if (read.error) throw read.error;
       for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
     }
@@ -236,8 +236,8 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
   // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.
   const inputRows: InputRow[] = [];
-  for (let at = 0; at < revisions.length; at += TANK_READ_BATCH) {
-    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + TANK_READ_BATCH), (chunk, from, to) =>
+  for (let at = 0; at < revisions.length; at += READ_BATCH) {
+    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + READ_BATCH), (chunk, from, to) =>
       supabaseUntyped.from('field_load_inputs')
         .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
         .in('revision_id', chunk).order('id').range(from, to));

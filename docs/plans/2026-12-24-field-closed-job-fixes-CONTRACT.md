@@ -72,7 +72,7 @@ correct.
 - **Lost reply, edit.** The form stays with what was typed. The same edit sent again returns the first result if it was
   saved, or saves it if not. The form always sends the version it was opened on, so it can never replace a newer one.
 - **Lost reply, add.** One retry key serves the pass being added until an add succeeds; another save, closing the form or
-  leaving the job does not drop it (reloading the browser does; the list then shows the pass). The same pass sent again returns the
+  leaving the job does not drop it, nor does reloading the page in the same tab for 10 minutes. The same pass sent again returns the
   first one, whatever order its crew and answers were entered in. A changed pass sent after the first one did save is refused
   with a message to check the list, never added beside it unseen; saving again adds it only once the list was read again.
 - **Two users.** The second save of one pass is refused; the form keeps what was typed and says the pass changed. A
@@ -81,7 +81,14 @@ correct.
   asks again when those amounts move while its confirmation is open. A correction finished meanwhile refuses it (`FIELD_WORK_JOB_CLOSED`), also when
   another one was opened since (`FIELD_PASS_CHANGED`).
 - **Same field and day.** An added pass is marked a possible duplicate, and Finish waits for Keep or Remove, as today.
-- **Finish refusals** are the database's own words, unchanged. The tank mismatch list is read again after each save, so a
+- **Lost reply, label note or no-charge confirmation.** The same, 10 minutes after a reload included, so the same words are not
+  saved twice.
+- **Finish.** While a correction is open the page lists what Finish is sure to refuse, and the button waits: a planned field with no
+  sprayed acres that is not closed in full, acres its last pass reported left, and an undecided possible duplicate. Not when
+  no sprayed acres are left on the job: it then ends as unsprayed. Every other refusal shows after pressing Finish, in the
+  database's own words, unchanged.
+- **Lots to enter again.** The list is read in full or says it could not be checked.
+- The tank mismatch list is read again after each save, so a
   mismatch an edit causes can be fixed or accepted there; Accept waits for that read.
 
 ## Order and undo

@@ -78,6 +78,7 @@ const COMPONENT_FILES = [
   'inventory/TransactionLedgerModal.tsx',
   'invoices/FinanceChargePreviewModal.tsx',
   'jobs/fieldWorkDetails.ts',
+  'jobs/useFieldWork.ts',
   'orders/BulkOrderImport.tsx',
   'products/NameBrandCheckSection.tsx',
   'products/ProductVendorsSection.tsx',

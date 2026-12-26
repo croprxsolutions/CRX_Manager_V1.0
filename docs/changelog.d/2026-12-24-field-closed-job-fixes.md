@@ -13,6 +13,10 @@ Job page, while a correction is open:
   the pass stays exactly as saved, crew names and restricted-use questions included. Shown to the people who may already remove that pass.
 - **Add a missed pass** adds a pass the crew never logged, on a field and tank of the job. Former
   applicators and ground crew can be named, marked as no longer active.
+- **Finish correction** waits, and says why, when a planned field has neither sprayed acres nor all its acres closed, when
+  acres reported left are open, or when a possible duplicate is undecided.
+- The list of spray records that need their lots entered again is complete on a large job, or says it could not be checked.
+- A label note, a no-charge confirmation or an added pass whose answer was lost is not saved twice after a page reload.
 - The tank mismatch list is read again after a pass is saved, and can be tried again when it could not load.
 - Each edit of a pass now leaves a receipt: who, when, and which version.
 - The office can edit a pass whose applicator has another role now, keeping that applicator.

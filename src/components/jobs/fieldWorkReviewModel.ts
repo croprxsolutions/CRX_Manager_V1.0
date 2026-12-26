@@ -83,6 +83,23 @@ export function fieldWorkErrorMessage(error: unknown): string {
 }
 
 /**
+ * What Finish correction is sure to refuse, from what is already read: the reader lists no blockers on a closed job. Same
+ * rules as _field_job_close_checks (20270502010000). Its other checks need the database, whose own refusal then shows.
+ * A job left with no sprayed acres ends as unsprayed instead, and none of these are checked.
+ */
+export function finishBlockers(work: FieldJobWork, nameOf: (field: FieldWorkField) => string): string[] {
+  if ((work.status !== 'completed' && work.status !== 'invoiced') || Number(work.applied_acres) <= 0) return [];
+  const blockers = work.fields.flatMap((field) => [
+    ...(field.sprayed_acres <= 0 && field.closed_acres < field.planned_acres
+      ? [`${nameOf(field)} has no sprayed acres. Add its pass, or close all ${acres(field.planned_acres)} of it as not sprayed.`] : []),
+    ...(field.reported_acres_left > field.closed_acres
+      ? [`The last pass on ${nameOf(field)} reports ${acres(field.reported_acres_left)} left. Close them as not sprayed, or correct that pass.`] : []),
+  ]);
+  if (work.passes.some((pass) => pass.duplicate)) blockers.push('A pass may duplicate another on the same field and day. Keep or remove it first.');
+  return [...new Set(blockers)];
+}
+
+/**
  * The acres a closure should start from. The entry replaces the closed total, so an existing closure starts from what is
  * already closed (never less than the crew reported left); a first closure from the crew's report, else what the plan shows.
  */

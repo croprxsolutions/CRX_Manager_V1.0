@@ -42,7 +42,7 @@ import { generateIdempotencyKey } from '../lib/idempotency';
 // in memory with the same window.
 const PERSIST_PREFIX = 'crx:idem:v1:';
 export const PERSIST_WINDOW_MS = 10 * 60 * 1000;
-function readStored(slot: string): { available: boolean; key: string | null; mintedAt: number } {
+export function readStored(slot: string): { available: boolean; key: string | null; mintedAt: number } {
   try {
     const raw = window.sessionStorage.getItem(PERSIST_PREFIX + slot);
     if (!raw) return { available: true, key: null, mintedAt: 0 };
@@ -54,10 +54,10 @@ function readStored(slot: string): { available: boolean; key: string | null; min
     return { available: false, key: null, mintedAt: 0 };
   }
 }
-function writeStored(slot: string, key: string, mintedAt: number): boolean {
+export function writeStored(slot: string, key: string, mintedAt: number): boolean {
   try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${mintedAt}`); return true; } catch { return false; }
 }
-function removeStored(slot: string): void {
+export function removeStored(slot: string): void {
   try { window.sessionStorage.removeItem(PERSIST_PREFIX + slot); } catch { /* nothing stored */ }
 }
 

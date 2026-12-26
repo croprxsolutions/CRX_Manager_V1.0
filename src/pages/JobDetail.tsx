@@ -169,7 +169,7 @@ import {
   buildPostNotificationEmailPayload,
   countSentPostNotifications,
   describePostNotificationSend,
-  NO_SPRAYED_CUSTOMER_MESSAGE,
+  postNoticeRefusal,
 } from '../lib/postNotification';
 
 // Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
@@ -196,6 +196,7 @@ interface JobDbRow {
   recipe_id?: string | null;
   /** U3 (#52): drives the per-acre service fee on transfer_job_to_invoice. */
   application_service_id?: string | null;
+  field_ended_unsprayed_at?: string | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN]?: boolean | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN]?: string | null;
   application_service?: { name: string } | null;
@@ -1004,6 +1005,8 @@ export default function JobDetail() {
   // The day the job was started (Central), which its spray record is filed under; jobDate is only the day it was planned for.
   // An older record can have another day, so the notice after spraying reads the record itself (readFiledSprayDay).
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
+  // Field work closed with nothing sprayed: there is nobody to tell. A correction that adds acres takes the mark off.
+  const [endedUnsprayed, setEndedUnsprayed] = useState(false);
   // Never earlier than the planned day: a job sprayed over several days is filed under its first.
   const harvestWaitFrom = sprayedDay && sprayedDay > jobDate ? sprayedDay : jobDate;
   const [scheduledTime, setScheduledTime] = useState('');
@@ -1507,17 +1510,13 @@ export default function JobDetail() {
       await loadJobNotifications();
     } catch (err) {
       // Keep the key so a retry de-dupes the recorded log on the same intent.
-      let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
+      const refusal = postNoticeRefusal(err);
+      let msg = refusal?.message ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
-      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) {
-        msg = NO_SPRAYED_CUSTOMER_MESSAGE;
-        // A definite answer: nothing was sent. A new key, so a later try after a correction is not held to the first try's list.
-        resetPostNoticeKey();
-      }
+      if (refusal?.newKey) resetPostNoticeKey();
       toast('error', msg);
-      // Nobody sprayed is a normal answer, not a fault.
-      if (!hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) Sentry.captureException(toSentryError(err), { extra: { context: 'send_post_notification', jobId: id } });
+      if (!refusal) Sentry.captureException(toSentryError(err), { extra: { context: 'send_post_notification', jobId: id } });
     } finally {
       setSendingPostNotice(false);
     }
@@ -2328,6 +2327,7 @@ export default function JobDetail() {
   const completionWeather = useCompletionWeather(
     id, completionAcres.sprayedOn, completionAcres.review ? completionField?.fieldId ?? null : undefined, setAppliedInfo);
   const { fetching: fetchingWeather, forget: forgetFetchedWeather } = completionWeather;
+  const entriesKept = completeDraftKept || completionAcres.draft === 'kept';
 
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
 
@@ -2374,15 +2374,15 @@ export default function JobDetail() {
        fieldRows, chemRows, shareRows]);
 
   // §5: load the earliest planned harvest date across the job's fields, SCOPED to the
-  // job-date's season (field_crop_history holds one row per field/season, so without the
+  // season of the day the harvest wait counts from (field_crop_history holds one row per field/season, so without the
   // season filter an old prior-season harvest would falsely trip the PHI window). Re-runs
-  // when the field set OR the job date changes. No harvest row => no warning (graceful).
+  // when the field set OR that day changes. No harvest row => no warning (graceful).
   const jobFieldKey = fieldRows.map((f) => f.field_id).filter(Boolean).sort().join(',');
   useEffect(() => {
     let cancelled = false;
     const fieldIds = jobFieldKey ? jobFieldKey.split(',') : [];
     if (fieldIds.length === 0) { setJobEarliestHarvestDate(null); return; }
-    const season = computeSeason(jobDate || undefined);
+    const season = computeSeason(harvestWaitFrom || undefined);
     (async () => {
       const { data, error } = await supabase
         .from('field_crop_history')
@@ -2397,7 +2397,7 @@ export default function JobDetail() {
       setJobEarliestHarvestDate((data as Array<{ harvest_date: string | null }> | null)?.[0]?.harvest_date ?? null);
     })();
     return () => { cancelled = true; };
-  }, [jobFieldKey, jobDate]);
+  }, [jobFieldKey, harvestWaitFrom]);
 
   // §5 (Codex P2): fetch the label max for THIS job's chemical products by id (no is_active
   // filter) so an inactive product still has its max for the rate-vs-max guardrail. Re-runs
@@ -2976,6 +2976,7 @@ export default function JobDetail() {
       loadFailed: billingColumnsLoadFailed,
     });
     setStatus(j.status);
+    setEndedUnsprayed(j.field_ended_unsprayed_at != null);
     setDeletedAt(j.deleted_at ?? null);
     setCustomerId(j.customer_id);
     setJobDate(j.job_date);
@@ -6213,9 +6214,9 @@ export default function JobDetail() {
                 </Button>
               )}
               {/* #41: a POST-application notice only on an APPLIED job (completed /
-                  invoiced); hidden on scheduled / in_progress / cancelled. Same
+                  invoiced); hidden on scheduled / in_progress / cancelled / ended unsprayed. Same
                   fail-closed gating + re-send safety as the pre control above. */}
-              {officeCanChange && !isNew && id && (status === 'completed' || status === 'invoiced') && (
+              {officeCanChange && !isNew && id && (status === 'completed' || status === 'invoiced') && !endedUnsprayed && (
                 <Button icon={<Bell className="w-4 h-4" />}
                   size="sm"
                   variant={postSendCopy.isResend ? 'secondary' : 'primary'}
@@ -6356,9 +6357,9 @@ export default function JobDetail() {
             </p>
           )}
           <fieldset disabled={unansweredCompletion !== null} className="space-y-4 min-w-0">
-          {!unansweredCompletion && (completeDraftKept || completionAcres.draft === 'kept') && (
-            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
-              <span>These are the entries from your last try. Check them before completing.</span>
+          {!unansweredCompletion && (entriesKept || completionAcres.edited || Object.values(appliedInfo).some(Boolean)) && (
+            <div className={`flex flex-wrap items-center gap-2 text-xs text-nav-dark ${entriesKept ? 'justify-between p-2.5 rounded-lg bg-amber-50' : 'justify-end'}`}>
+              {entriesKept && <span>These are the entries from your last try. Check them before completing.</span>}
               {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
               <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
                 setAppliedInfo(NO_APPLIED_INFO);

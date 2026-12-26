@@ -249,6 +249,7 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   still send midday of today until it is reloaded. The offline queue refuses `sprayed_on`, as any item it does not know.
 - **Release order: migration first, then the page.** A new page on an older server completes the job, but the server ignores the
   day and files under the day the job was started. To undo, take the page back before the migration.
+  Round 9 asked for a check on the page as well: not added, because the release applies its migrations before the page goes out.
 - Proof: `prove-complete-job-takes-the-day-sprayed-real-schema.mjs`.
 
 **Review findings on the date box, against this rule.**

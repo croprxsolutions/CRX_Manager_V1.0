@@ -767,6 +767,50 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(await daySegment(await reopen(dialog))).toHaveTextContent('19');
   });
 
+  it('closing with half a date goes back to the last whole one chosen, also on a first opening', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    const day = await daySegment(dialog);
+    const month = await within(dialog).findByRole('spinbutton', { name: /^month/i });
+    act(() => day.focus());
+    fireEvent.keyDown(day, { key: 'ArrowDown' });
+    fireEvent.keyDown(day, { key: 'ArrowDown' });
+    expect(await daySegment(dialog)).toHaveTextContent('17');
+    act(() => month.focus());
+    fireEvent.keyDown(month, { key: 'Backspace' });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(within(dialog).getByText('Enter the whole date sprayed.')).toBeInTheDocument();
+    const again = await reopen(dialog);
+    expect(await daySegment(again)).toHaveTextContent('17');
+    await submitAndConfirm(again);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().sprayed_on).toBe('2026-08-17');
+  });
+
+  it.each([
+    ['the acres', async (dialog: HTMLElement) => { fireEvent.change(await box(dialog), { target: { value: '25' } }); }],
+    ['the date', async (dialog: HTMLElement) => { fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' }); }],
+    ['part of the date', async (dialog: HTMLElement) => { fireEvent.keyDown(await daySegment(dialog), { key: 'Backspace' }); fireEvent.keyDown(await daySegment(dialog), { key: 'Backspace' }); }],
+    ['the notes', async (dialog: HTMLElement) => { fireEvent.change(dialog.querySelector('textarea')!, { target: { value: 'x' } }); }],
+  ])('a form opened for the first time offers Clear entries once %s changed', async (_what, change) => {
+    answer(done);
+    dbStatus = 'scheduled';
+    serveJob(thirtyOfEighty({ job_applied_records: [] }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    const dialog = await openDialog();
+    expect(await box(dialog)).toHaveValue('80');
+    const clear = () => within(dialog).queryByRole('button', { name: 'Clear entries' });
+    expect(clear()).toBeNull();
+    await change(dialog);
+    await waitFor(() => expect(clear()).toBeInTheDocument());
+    expect(within(dialog).queryByText(/entries from your last try/)).toBeNull();
+    await act(async () => { fireEvent.click(clear()!); });
+    expect(clear()).toBeNull();
+    expect(await box(dialog)).toHaveValue('80');
+    expect(await daySegment(dialog)).toHaveTextContent('19');
+  });
+
   it('Clear entries after a half-typed date fills the date in again, and Complete goes on', async () => {
     answer(done);
     const dialog = await openOn(thirtyOfEighty(), 'scheduled');
@@ -833,6 +877,18 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       expect(shown(dialog)).toEqual(['3', 'E', '72', '54']);
       await dayBefore(dialog);
       await waitFor(() => expect(shown(dialog)).toEqual(['3', 'E', '', '']));
+    });
+
+    it('belongs to the day it was looked up, also when the page stays open overnight', async () => {
+      const { dialog, lookUp } = await pendingLookup();
+      await lookUp();
+      await reply();
+      who.today = '2026-08-20';
+      type(dialog, boxes.slice(0, 1));
+      expect(shown(dialog)).toEqual(['3', 'SSW', '72', '54']); // still the 19th, whose weather it is
+      fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowUp' });
+      expect(await daySegment(dialog)).toHaveTextContent('20');
+      await waitFor(() => expect(shown(dialog)).toEqual(['', '', '', '']));
     });
 
     it('keeps a reading typed back to what it was before the lookup', async () => {
@@ -1049,6 +1105,34 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
     });
 
+    it('the harvest warning reads the season of the day sprayed', async () => {
+      who.role = 'sales_rep';
+      dbStatus = 'completed';
+      serveJob({ ...finished('2026-10-02T15:00:00Z'), job_date: '2026-09-30' });
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        if (table !== 'field_crop_history') return serve(table);
+        const found = (season: number | null) => {
+          const chain = buildChain({ data: season === 2027 ? [{ harvest_date: '2026-10-10' }] : [], error: null });
+          chain.eq = (_column: string, value: number) => found(value);
+          for (const m of ['select', 'in']) chain[m] = () => chain;
+          return chain;
+        };
+        return found(null);
+      });
+      mountAt('/jobs/job-x');
+      expect(await screen.findByText(/Harvest 2026-10-10 is inside the 14-day PHI window/)).toBeInTheDocument();
+    });
+
+    it('a job ended unsprayed offers no notice', async () => {
+      who.role = 'sales_rep';
+      dbStatus = 'completed';
+      serveJob({ ...finished(null), field_ended_unsprayed_at: '2026-08-03T15:00:00Z' });
+      mountAt('/jobs/job-x');
+      expect(await screen.findByText('Customer Notifications')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Post-Notification/ })).toBeNull();
+    });
+
     const sendNotice = async () => {
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
@@ -1089,9 +1173,12 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     });
 
     it.each([
-      ['NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.', 'Nothing was sent. No customer on this job had acres sprayed on its spray record.', false],
-      ['connection lost', 'Failed to send post-notification', true],
-    ])('a notice refused with "%s" says so; only a real failure is reported', async (message, says, reported) => {
+      ['NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.', 'No customer on this job had acres sprayed on its spray record. Nothing was sent.', false, 1],
+      ['NO_RECIPIENTS: none of the growers in the first try has sprayed acres any more, so nothing more was sent. Send the notice again to tell any grower who does.',
+        'None of the growers in the first try has sprayed acres any more, so nothing more was sent. Send the notice again to tell any grower who does.', false, 1],
+      ['APPLICATION_RECORD_BEING_CORRECTED: this job\'s spray record is being corrected.', "Nothing was sent. This job's spray record is being corrected. Finish the correction, then send the notice.", false, 0],
+      ['connection lost', 'Failed to send post-notification', true, 0],
+    ])('a notice refused with "%s" says so; only a real failure is reported', async (message, says, reported, newKeys) => {
       await show('2026-08-03T15:00:00Z');
       const { Sentry } = await import('../lib/sentry');
       vi.mocked(Sentry.captureException).mockClear();
@@ -1104,8 +1191,8 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', says));
       const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
       expect(contexts.some((hint) => hint?.includes('"send_post_notification"'))).toBe(reported);
-      // Nobody to tell is a definite answer, so the next try has a new key. A try that failed keeps its key.
-      expect(keyResets.record_job_post_notifications).toHaveBeenCalledTimes(reported ? 0 : 1);
+      // Nobody to tell is a definite answer, so the next try has a new key. A try that failed, or has to wait, keeps its key.
+      expect(keyResets.record_job_post_notifications).toHaveBeenCalledTimes(newKeys);
     });
   });
 });

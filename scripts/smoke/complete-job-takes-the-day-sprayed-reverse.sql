@@ -16,10 +16,11 @@ BEGIN
        IS DISTINCT FROM 'fc29d8a22aa377459ac0dc40802a5ff5' THEN
     RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_REVERSE_PREFLIGHT: complete_job is not the body this file reverses';
   END IF;
-  -- PostgreSQL does not track calls inside a function body, so the drop below would leave a later caller broken.
+  -- PostgreSQL does not track calls inside a function body, so the drop below would leave a later caller broken. A call may be
+  -- written in any letter case.
   SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) INTO v_users
     FROM pg_proc p
-   WHERE p.prosrc LIKE '%\_sprayed\_day\_start\_20270503%'
+   WHERE p.prosrc ILIKE '%\_sprayed\_day\_start\_20270503%'
      AND p.oid <> to_regprocedure('public.complete_job(uuid,jsonb,uuid,text)');
   IF v_users IS NOT NULL THEN
     RAISE EXCEPTION 'COMPLETE_JOB_DAY_SPRAYED_REVERSE_PREFLIGHT: still used by %', v_users;

@@ -7,6 +7,7 @@ import {
   buildPostNotificationEmailPayload,
   countSentPostNotifications,
   describePostNotificationSend,
+  ZERO_ACRES_LEFT_OUT,
   type PostNotificationTokens,
   type PostNotificationEmailInput,
 } from './postNotification';
@@ -170,6 +171,7 @@ describe('describePostNotificationSend', () => {
     // the warning must state how many and that they'll be notified again
     expect(c.confirmMessage).toContain('3 customers');
     expect(c.confirmMessage).toMatch(/second time/i);
+    expect(c.confirmMessage).toContain(ZERO_ACRES_LEFT_OUT);
   });
 
   it('singularizes the customer count in the warning', () => {

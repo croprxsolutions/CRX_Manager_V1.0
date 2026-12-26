@@ -46,9 +46,18 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   const [dateBoxKey, setDateBoxKey] = useState(0);
   // Once this form's own confirmed Start went out the job says "started today", so the confirmed date is held.
   const heldDateRef = useRef<string | undefined>(undefined);
+  // The last whole date chosen: closing the form with part of the date blank goes back to it. A date counts as chosen when the
+  // person leaves that part of the box, because typing or erasing 19 also passes through the 1st.
+  const wholeDateRef = useRef<string | undefined>(undefined);
+  const typedDateRef = useRef<string | null>(null);
+  const goBackTo = (day: string | undefined) => {
+    wholeDateRef.current = day;
+    typedDateRef.current = null;
+  };
+  const keepDate = () => goBackTo(typedDateRef.current ?? wholeDateRef.current);
   // Clear entries goes back to this: the first day the open form suggested. Kept from when it is shown until the form is closed;
   // only `load` sets it, so a Start here or by someone else does not move it.
-  const firstSuggestionRef = useRef<string | undefined>(undefined);
+  const [firstSuggestion, setFirstSuggestion] = useState<string | undefined>(undefined);
   const sprayedOn = pickedDate === undefined ? review?.suggestedDate ?? null : pickedDate;
   /** On reopening: the acres typed before are still here, or the job changed and they were replaced. */
   const [draft, setDraft] = useState<'kept' | 'replaced' | null>(null);
@@ -66,7 +75,9 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     startUnansweredRef.current = false;
     touchedRef.current = false;
     heldDateRef.current = undefined;
-    firstSuggestionRef.current = undefined;
+    wholeDateRef.current = undefined;
+    typedDateRef.current = null;
+    setFirstSuggestion(undefined);
     setReview(null);
     setTyped({});
     setFailure(null);
@@ -102,7 +113,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       if (readRef.current !== read) return;
       const touched = touchedRef.current;
       const kept = install(next);
-      firstSuggestionRef.current ??= next.suggestedDate;
+      setFirstSuggestion((first) => first ?? next.suggestedDate);
       setDraft(touched ? (kept ? 'kept' : 'replaced') : null);
     } catch (err) {
       if (readRef.current !== read) return;
@@ -160,6 +171,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     const holdDate = (held: string | undefined, picked: string | null | undefined) => {
       if (!here()) return;
       heldDateRef.current = held;
+      goBackTo(picked ?? undefined);
       setPickedDate(picked);
     };
     holdDate(confirmedDate, confirmedDate);
@@ -195,22 +207,31 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     notes: review ? acresNotes(review, typed) : {},
     errors: showErrors && checked ? checked.errors : {},
     ready: review !== null,
+    /** The date or acres are not what Clear entries would put there. */
+    edited: review !== null && (dateIncomplete || sprayedOn !== firstSuggestion
+      || Object.entries(suggestAcres(review)).some(([fieldId, acres]) => typed[fieldId] !== acres)),
     /** The form was closed: a read still on its way no longer counts. */
     close: () => {
       readRef.current++;
+      keepDate();
       // A half-typed date is not a choice.
-      if (dateIncomplete) setPickedDate(heldDateRef.current);
+      if (dateIncomplete) setPickedDate(wholeDateRef.current);
       setDateIncomplete(false);
-      firstSuggestionRef.current = undefined;
+      setFirstSuggestion(undefined);
     },
     sprayedOn, dateBoxKey,
     dateError: showErrors ? dateError : '',
     dateNote: review ? dateSprayedNote(review, sprayedOn) : '',
     setSprayedOn: (day: string | null) => {
       touchedRef.current = true;
+      typedDateRef.current = day;
       setPickedDate(day);
     },
-    setDateIncomplete,
+    setDateIncomplete: (incomplete: boolean) => {
+      if (incomplete) typedDateRef.current = null;
+      setDateIncomplete(incomplete);
+    },
+    keepDate,
     setAcres: (fieldId: string, value: string) => {
       touchedRef.current = true;
       setTyped((prev) => ({ ...prev, [fieldId]: value }));
@@ -227,10 +248,10 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       return checked !== null && Object.keys(checked.errors).length === 0 && !dateError;
     },
     clear: () => {
-      const first = firstSuggestionRef.current;
       heldDateRef.current = undefined;
       // Unpicked while the job still suggests that day, so the box keeps following the job.
-      setPickedDate(first === review?.suggestedDate ? undefined : first);
+      goBackTo(firstSuggestion === review?.suggestedDate ? undefined : firstSuggestion);
+      setPickedDate(wholeDateRef.current);
       setDateIncomplete(false);
       setDateBoxKey((n) => n + 1);
       if (review) setTyped(suggestAcres(review));

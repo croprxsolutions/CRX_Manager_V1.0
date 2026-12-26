@@ -68,6 +68,7 @@ vi.mock('../lib/db', () => ({
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
     FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
     NO_RECIPIENTS: 'NO_RECIPIENTS',
+    APPLICATION_RECORD_BEING_CORRECTED: 'APPLICATION_RECORD_BEING_CORRECTED',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
@@ -902,10 +903,11 @@ describe('FieldApplicationInvoice — proof preview', () => {
     const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
     const preview = within(dialog);
     const send = preview.getByRole('button', { name: 'Send Proof' });
+    expect(dialog).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
     fireEvent.click(send);
     if (outcome === 'nobody sprayed' || outcome === 'refused') {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', outcome === 'refused' ? 'Failed to send post-notification'
-        : 'Nothing was sent. No customer on this job had acres sprayed on its spray record.'));
+        : 'No customer on this job had acres sprayed on its spray record. Nothing was sent.'));
       expect(sendEmail).not.toHaveBeenCalled();
       // A normal answer is not reported as a fault; a real failure still is.
       const { Sentry } = await import('../lib/sentry');

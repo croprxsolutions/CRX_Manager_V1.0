@@ -378,10 +378,13 @@ try {
 
   // ── Reverse ───────────────────────────────────────────────────────────────
   const kept = check('answered before the undo', { started: "now() - interval '3 days'" }, { sprayed_on: today }, 'now');
-  psql(`CREATE FUNCTION public.proof_later_caller(d date) RETURNS timestamptz LANGUAGE plpgsql AS $$ BEGIN RETURN ${RULE}(d, NULL, now()); END $$;`);
-  const used = applyFile(REVERSE, 'reverse-used.sql');
-  assert.match(used.out, /REVERSE_PREFLIGHT: still used by (public\.)?proof_later_caller\(date\)/);
-  assert.equal(md5(SIG), newBody);
+  // PostgreSQL reads an unquoted name in any letter case.
+  for (const rule of [RULE, RULE.toUpperCase()]) {
+    psql(`CREATE OR REPLACE FUNCTION public.proof_later_caller(d date) RETURNS timestamptz LANGUAGE plpgsql AS $$ BEGIN RETURN ${rule}(d, NULL, now()); END $$;`);
+    const used = applyFile(REVERSE, 'reverse-used.sql');
+    assert.match(used.out, /REVERSE_PREFLIGHT: still used by (public\.)?proof_later_caller\(date\)/, rule);
+    assert.equal(md5(SIG), newBody);
+  }
   psql('DROP FUNCTION public.proof_later_caller(date);');
   console.log('[reverse] refused by name while another function calls the rule');
   const rev = applyFile(REVERSE, 'reverse.sql');

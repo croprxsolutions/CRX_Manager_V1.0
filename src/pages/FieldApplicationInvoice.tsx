@@ -67,7 +67,8 @@ import { sendEmail, buildInvoiceEmailPayload, invoiceEmailSnapshot, isInvoiceEma
 import {
   countSentPostNotifications,
   describePostNotificationSend,
-  NO_SPRAYED_CUSTOMER_MESSAGE,
+  ZERO_ACRES_LEFT_OUT,
+  postNoticeRefusal,
 } from '../lib/postNotification';
 // §6: "Your Field Was Sprayed" rich proof — assembled from get_job_proof_data and
 // sent through the SAME record/confirm post-notification RPCs (office one-tap, not auto).
@@ -3114,17 +3115,13 @@ export default function FieldApplicationInvoice() {
       }
       await loadJobNotifications();
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
+      const refusal = postNoticeRefusal(err);
+      let msg = refusal?.message ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
-      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) {
-        msg = NO_SPRAYED_CUSTOMER_MESSAGE;
-        // A definite answer: nothing was sent. A new key, so a later try after a correction is not held to the first try's list.
-        postNoticeIdem.resetKey();
-      }
+      if (refusal?.newKey) postNoticeIdem.resetKey();
       toast('error', msg);
-      // Nobody sprayed is a normal answer, not a fault.
-      if (!hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
+      if (!refusal) Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
     } finally {
       setSendingPostNotice(false);
     }
@@ -4344,7 +4341,7 @@ export default function FieldApplicationInvoice() {
 
             <div className="text-xs text-gray-500 border-t pt-3">
               This proof is emailed to the job&apos;s billed customer(s). Customers with no email on file are
-              logged but not emailed. Each send is recorded in the notification log below.
+              logged but not emailed. {!postSendCopy.isResend && `${ZERO_ACRES_LEFT_OUT} `}Each send is recorded in the notification log below.
             </div>
 
             <div className="flex justify-end gap-2 pt-1">

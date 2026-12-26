@@ -20,8 +20,11 @@
 --   A job with no fields keeps its customer as before, because it has no acres per field, unless it was ended unsprayed or
 --   its spray records do list fields (fields taken off the job later, or added in the field): then those records decide.
 --   It only removes customers: nobody is told who was not told before.
+--   While a correction is open on the job's spray record (being_corrected, set from its Start to its Finish) nobody is told and
+--   nothing is saved: the acres may be the ones being corrected. The spray report refuses the same way.
 --   A retry with a key already used returns the first answer without the customers who do not qualify now; it logs nothing.
---   When nobody is left it raises NO_RECIPIENTS, as it already did for a job with no customer, and saves nothing.
+--   When nobody is left it raises NO_RECIPIENTS, as it already did for a job with no customer, and saves nothing. On a retry it
+--   says that of the customers in the first answer, because others may qualify now.
 --   The activity line names the job's customer only when that customer is among those told.
 --
 -- NOT CHANGED: signature, grants, role and actor checks, the status check, the retry key and its receipt, the returned
@@ -130,6 +133,11 @@ BEGIN
   -- stale "application complete" notice on a job that is no longer completed/invoiced.
   IF v_job_status NOT IN ('completed', 'invoiced') THEN
     RAISE EXCEPTION 'JOB_NOT_POST_NOTIFIABLE: job % is % (post-notice requires completed or invoiced)', p_job_id, v_job_status;
+  END IF;
+
+  -- The filed acres may be the ones being corrected, so nobody is told until the correction is finished.
+  IF EXISTS (SELECT 1 FROM application_records ar WHERE ar.source_type = 'job' AND ar.source_id = p_job_id AND ar.being_corrected) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_BEING_CORRECTED: this job''s spray record is being corrected. Finish the correction, then send the notice. Nothing was sent.';
   END IF;
 
   -- idempotency: a key that already ran for THIS op gets its cached result, less any customer
@@ -264,6 +272,9 @@ BEGIN
      WHERE (x.r->>'customer_id')::uuid = ANY (v_qualifies);
   END IF;
 
+  IF jsonb_array_length(v_recipients) = 0 AND v_existing IS NOT NULL THEN
+    RAISE EXCEPTION 'NO_RECIPIENTS: none of the growers in the first try has sprayed acres any more, so nothing more was sent. Send the notice again to tell any grower who does.';
+  END IF;
   IF jsonb_array_length(v_recipients) = 0 THEN
     RAISE EXCEPTION 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.';
   END IF;
@@ -306,7 +317,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)')
-         AND md5(replace(p.prosrc, chr(13), '')) = 'a5a62ec1f6370b12596d951dfccd361d'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'd5de2b9d8dae15d66eb634f84497141c'
          AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
          AND p.proacl::text = '{postgres=X/postgres}') THEN

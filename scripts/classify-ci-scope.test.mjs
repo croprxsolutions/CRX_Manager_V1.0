@@ -547,7 +547,9 @@ equal(
       '  echo "$2 finished"',
       '  : > "$RUNNER_TEMP/$2.done"',
       '  local code="$TYPES_EXIT"; [ "$2" != lint ] || code="$LINT_EXIT"',
-      '  [ "$code" != 137 ] || kill -KILL "$BASHPID"',
+      // A fresh Bash takes over this background process and kills its own PID ($$).
+      // $BASHPID would do, but the Bash 3.2 that macOS ships does not have it.
+      `  [ "$code" != 137 ] || exec "$BASH" -c 'kill -KILL "$$"'`,
       '  return "$code"',
       '}',
     ].join('\n');

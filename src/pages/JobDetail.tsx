@@ -905,8 +905,15 @@ async function rereadJobDetailWhenVersionChanges(args: {
   return { loaded, loadedVersion };
 }
 
-/** Shown to admins while the job can still be edited: the invoice will refuse this line. Never blocks the save. */
-function ChemicalCostNotice({ isAdmin, status, row, product }: { isAdmin: boolean; status: JobStatus; row: ChemRow; product: Product | undefined }) {
+const BELOW_COST_NOTICE = {
+  ordinary: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost, so the job cannot be invoiced. Correct the price before the job is finished.</>,
+  // Field billing (CONTRACT-field-billing R2, R9): $0 on the job is no price at all, and a low price needs a reason.
+  tankNoPrice: <><strong>No price on this job.</strong> At $0, billing starts from the product&apos;s list price for the first day sprayed. Type a price here to bill a different one.</>,
+  tankLowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It can be billed, but whoever bills the job must type a reason.</>,
+};
+
+/** Shown to admins while the job can still be edited: what billing will do with this line's price. Never blocks the save. */
+function ChemicalCostNotice({ isAdmin, status, row, product, isBatchJob }: { isAdmin: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; isBatchJob: boolean }) {
   const notice = isAdmin && (status === 'scheduled' || status === 'in_progress') ? chemLineCostNotice(row, product) : null;
   if (!notice) return null;
   return (
@@ -914,7 +921,7 @@ function ChemicalCostNotice({ isAdmin, status, row, product }: { isAdmin: boolea
       <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
       <span>
         {notice === 'below_cost'
-          ? <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost, so the job cannot be invoiced. Correct the price before the job is finished.</>
+          ? BELOW_COST_NOTICE[!isBatchJob ? 'ordinary' : Number(row.price_per_unit_cents) === 0 ? 'tankNoPrice' : 'tankLowPrice']
           : <><strong>No usable cost on file.</strong> The job cannot be invoiced until an admin sets this product&apos;s cost.</>}
       </span>
     </div>
@@ -5941,7 +5948,7 @@ export default function JobDetail() {
                 return (
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
-                    <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} />
+                    <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} isBatchJob={isBatchJob} />
                     <JobChemicalPriceNotice seesPrices={!isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} form={previewForm} tier={customerPricingTier} />
                     <OwnerSplitNotice editable={canEditUnlessStarting} rowDefect={rowDefect} row={billedChemRows[i]} stockUnit={previewStockUnit} form={previewForm} ownerAcres={ownerAcres} />
                     <div className="grid grid-cols-12 gap-2 items-end">

@@ -137,7 +137,7 @@ total that differs from them is not shown.
 
 Database first: the page needs the new answer, and fails with a plain "could not be loaded" against the old one, never a
 wrong total. The app live today calls only the blend report, whose shape does not change. Rollback: a reviewed forward
-migration re-creating both functions from `20270423140000` and `20270419180000`; no data to undo.
+migration re-creating both functions from `20270423140000` and `20270419180000`; no data to undo. In a practice database, `scripts/smoke/field-season-acres-reverse.sql`.
 
 Page: the held branch's screen (`790a9f2376`) on the current page, using this answer. `src/lib/fieldSeasonAcresChecks.ts`
 does not come back.

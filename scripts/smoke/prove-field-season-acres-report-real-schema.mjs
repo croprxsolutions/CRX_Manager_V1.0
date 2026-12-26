@@ -6,7 +6,9 @@
  * Builds the schema from the checked-in baseline plus every earlier migration (no remote database, no network), seeds
  * invented fixtures, runs every case BEFORE the candidate (each rule must fail there, the regression cases must pass),
  * applies the candidate as one message, and runs every case again (all must pass). Expected acres are worked by hand
- * from the contract and written beside each case.
+ * from the contract and written beside each case. Then the undo (field-season-acres-reverse.sql): it refuses, changing
+ * nothing, while a body was changed or a later migration is listed; it puts back the state from before and runs once; and
+ * the candidate applies again.
  *
  *   node scripts/smoke/prove-field-season-acres-report-real-schema.mjs
  *
@@ -494,11 +496,57 @@ function prepare() {
   if (KEEP) onTemplate(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres'; CREATE DATABASE season_base TEMPLATE postgres; COMMENT ON DATABASE season_base IS '${fingerprint()}';`);
 }
 
+/** Both reports as stored (body, settings, owner, exact grants), the ledger, and every row count and content hash of the tables they read. */
+const state = () => JSON.parse(scalar(`SELECT jsonb_build_object(
+  'functions', (SELECT jsonb_object_agg(p.oid::regprocedure::text, jsonb_build_array(md5(p.prosrc), md5(pg_get_functiondef(p.oid)), p.proowner::regrole::text,
+      (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(p.proacl) a), obj_description(p.oid, 'pg_proc')))
+    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('get_field_season_acres_report', 'get_field_blend_report')),
+  'ledger', (SELECT md5(string_agg(m::text, '|' ORDER BY m.version, m.name)) FROM supabase_migrations.schema_migrations m),
+  'data', jsonb_build_object(${['jobs', 'job_fields', 'job_field_shares', 'job_applied_records', 'job_applied_record_fields', 'job_applied_record_segments', 'application_records',
+    'application_record_fields', 'blend_tickets', 'field_loads', 'field_load_jobs', 'field_load_inputs', 'products', 'vendors', 'customers', 'fields']
+    .map((table) => `'${table}', (SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(x::text), '' ORDER BY md5(x::text))), '') FROM public.${table} x)`).join(', ')}));`));
+
+function proveUndo(file, earlier) {
+  const text = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'field-season-acres-reverse.sql'), 'utf8').replaceAll('\r\n', '\n');
+  const undo = () => psql(text, { allowFailure: true });
+  const refused = (why, setup, back, message) => {
+    psql(setup);
+    const held = state(); const out = undo();
+    assert.ok(out.status !== 0 && out.stderr.includes(message), `the undo must refuse ${why}: ${out.status} ${out.stderr.slice(0, 400)}`);
+    assert.deepEqual(state(), held, `a refused undo must change nothing (${why})`);
+    psql(back);
+    console.log(`[undo] PASS refuses ${why}, nothing changed`);
+  };
+  const applied = state();
+  assert.notDeepEqual(applied.functions, earlier.functions);
+  for (const [name, args] of [['get_field_season_acres_report', 'integer, uuid'], ['get_field_blend_report', 'integer, date, date']]) {
+    const body = scalar(`SELECT encode(convert_to(pg_get_functiondef('public.${name}(${args})'::regprocedure), 'UTF8'), 'hex');`);
+    const now = Buffer.from(body, 'hex').toString('utf8');
+    refused(`a changed ${name}`, `${now.replace("RAISE EXCEPTION 'SEASON_REQUIRED'", "RAISE EXCEPTION 'SEASON_NEEDED'")};`, `${now};`, `a function is not the body 20270503050000 wrote: public.${name}`);
+  }
+  const later = '20270503070000_a_later_migration';
+  refused('while a later migration is listed', `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20270503070000', '${later}');`,
+    `DELETE FROM supabase_migrations.schema_migrations WHERE name = '${later}';`, `later migrations are applied: ${later}`);
+  assert.deepEqual(state(), applied, 'the refusal cases must leave the applied state');
+  const done = undo();
+  assert.equal(done.status, 0, `the undo failed: ${done.stderr.slice(0, 600)}`);
+  assert.deepEqual(state(), earlier, 'the undo must put back both functions, their grants and the ledger, and touch no data');
+  console.log(`[undo] PASS both reports, their grants, the ledger and the data are as before the migration: ${JSON.stringify(earlier.functions)}`);
+  const twice = undo();
+  assert.ok(twice.status !== 0 && twice.stderr.includes('20270503050000 is not in the ledger'), `a second undo must be refused: ${twice.stderr.slice(0, 300)}`);
+  assert.deepEqual(state(), earlier, 'a refused second undo must change nothing');
+  console.log('[undo] PASS a second undo is refused, nothing changed');
+  applyAsOneMessage(file);
+  assert.deepEqual({ ...state(), ledger: null }, { ...applied, ledger: null }, 'applying again must give the same functions and grants');
+  runCases('applied again').forEach((r, i) => assert.ok(r.passed, `${CASES[i].name} must pass after applying again: ${r.out}`));
+}
+
 try {
   prepare();
   assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '${path.basename(CANDIDATE, '.sql')}';`), '0', 'the candidate must not be applied yet');
   seedFixtures();
   const before = runCases('before');
+  const earlier = state();
   const file = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
   applyAsOneMessage(file);
   const after = runCases('after');
@@ -508,7 +556,8 @@ try {
   });
   const again = applyAsOneMessage(file, { allowFailure: true });
   assert.ok(again.status !== 0 && again.stderr.includes('SEASON_ACRES_SETTLED_PREFLIGHT'), 'a second apply must stop at the preflight');
-  console.log(`FIELD_SEASON_ACRES_REPORT_PROOF_PASS (${CASES.length} cases, fail-before for ${CASES.filter((c) => !c.regression).length}; a second apply is refused)`);
+  proveUndo(file, earlier);
+  console.log(`FIELD_SEASON_ACRES_REPORT_PROOF_PASS (${CASES.length} cases, fail-before for ${CASES.filter((c) => !c.regression).length}; a second apply is refused; undone, the same as before, applied again)`);
 } finally {
   if (!KEEP) removeContainer();
 }

@@ -39,7 +39,9 @@ type View =
  */
 export default function MixerTablet() {
   const { profile } = useAuth();
-  return <OperatorMixer key={profile?.id} profileId={profile?.id} />;
+  const [params] = useSearchParams();
+  // Another login, or a link to another tank, starts a new screen: nothing still on its way for the old one can act on it.
+  return <OperatorMixer key={`${profile?.id}:${idFrom(params.get('load')) ?? ''}`} profileId={profile?.id} />;
 }
 
 const messageOf = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '');
@@ -86,6 +88,12 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
   const [linkedLoad, linkedJob] = [idFrom(params.get('load')), idFrom(params.get('job'))];
   const linkOpened = useRef(false);
+  // What is on screen now; null once the mixer has left this page.
+  const onScreen = useRef<View | null>(null);
+  useEffect(() => {
+    onScreen.current = view;
+    return () => { onScreen.current = null; };
+  }, [view]);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
 
   function toggle(jobId: string) {
@@ -102,6 +110,8 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       setJobLoads(null);
       setView((now) => answer(load, { opens: now === view })(now));
     } catch (error) {
+      // A late failure says and moves nothing once the mixer is on another screen.
+      if (onScreen.current !== view) return;
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
       // The office came here for this one tank: without it, go back to the job.
       if (loadId === linkedLoad && linkedJob) navigate(`/jobs/${linkedJob}`);

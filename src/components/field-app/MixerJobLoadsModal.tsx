@@ -17,12 +17,13 @@ interface MixerJobLoadsModalProps {
 function LoadFacts({ load }: { load: FieldLoad }) {
   const added = currentInputs(load).filter((input) => Number(input.amount) > 0);
   const carried = load.carried_in_mix.filter((input) => Number(input.amount) > 0);
-  const list = (mix: typeof added) => mix.map((input) => `${input.product_name} ${readable(Number(input.amount))} ${input.unit}`).join(', ');
+  // What was recorded reads as it was saved; only the carried-in estimate is rounded.
+  const list = (mix: typeof added, amount: (value: number) => string) => mix.map((input) => `${input.product_name} ${amount(Number(input.amount))} ${input.unit}`).join(', ');
   return (
     <div className="space-y-1 text-sm">
       <p>{load.vehicle_name} · mixed by {load.mixed_by_name} · {load.finished_gallons} gal{load.carried_in_gallons > 0 ? ` + ${load.carried_in_gallons} gal carried in` : ''}</p>
-      <p>{added.length > 0 ? list(added) : 'No product added'}</p>
-      {carried.length > 0 && <p>Carried-in mix (estimate): {list(carried)}</p>}
+      <p>{added.length > 0 ? list(added, String) : 'No product added'}</p>
+      {carried.length > 0 && <p>Carried-in mix (estimate): {list(carried, readable)}</p>}
       {load.leftover_disposition
         ? <p>Leftover: {LEFTOVER_LABELS[load.leftover_disposition]}{load.leftover_gallons ? `, ${load.leftover_gallons} gal` : ''}</p>
         : <Badge variant="warning" normalCase>Leftover not recorded</Badge>}

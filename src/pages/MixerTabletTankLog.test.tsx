@@ -1,5 +1,5 @@
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FieldLoad, MixInput, MixableJob } from '../components/field-app/mixerTabletApi';
 
@@ -48,6 +48,82 @@ beforeEach(() => {
 });
 
 describe('MixerTablet tank log', () => {
+  it('shows a recorded amount as it was saved, and rounds only the carried-in estimate', async () => {
+    api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }]);
+    api.loadFieldLoad.mockResolvedValue(load({ carried_in_gallons: 50, carried_in_mix: [{ ...input, amount: 1.23456 }],
+      revisions: [{ ...load().revisions[0], inputs: [{ ...input, amount: 12.345 }] }] }));
+    open('/mixer');
+    fireEvent.click(await screen.findByRole('button', { name: 'All loads' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Weedout 12.345 gal')).toBeInTheDocument();
+    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout 1.235 gal')).toBeInTheDocument();
+  });
+
+  const otherTank = 'bbbbbb12-0000-4000-8000-000000000000';
+  /** The mixer on a linked tank whose read is still on its way, with links to elsewhere beside it. */
+  async function openPending() {
+    const reads: Record<string, { answer: (value: FieldLoad) => void; fail: (error: Error) => void }> = {};
+    api.loadFieldLoad.mockImplementation((which: string) => new Promise((answer, fail) => { reads[which] = { answer, fail }; }));
+    render(
+      <MemoryRouter initialEntries={[`/mixer?load=${id}&job=${jobId}`]}>
+        <Link to="/orders">Orders</Link><Link to={`/mixer?load=${otherTank}&job=${jobId}`}>Other tank</Link>
+        <Routes>
+          <Route path="/mixer" element={<MixerTablet />} /><Route path="/jobs/:id" element={<p>Job page</p>} /><Route path="/orders" element={<p>Orders page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(reads[id]).toBeDefined());
+    return reads;
+  }
+
+  it('a tank read that fails after the mixer went to another page does not take them back to the job', async () => {
+    const reads = await openPending();
+    fireEvent.click(screen.getByRole('link', { name: 'Orders' }));
+    expect(await screen.findByText('Orders page')).toBeInTheDocument();
+    await act(async () => { reads[id].fail(new Error('FIELD_LOAD_ALREADY_INVOICED')); });
+    expect(screen.getByText('Orders page')).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', (read: { fail: (error: Error) => void }) => read.fail(new Error('FIELD_LOAD_ALREADY_INVOICED'))],
+    ['answers', (read: { answer: (value: FieldLoad) => void }) => read.answer(load())],
+  ])('a link to another tank opens that one, also when the first read %s late', async (_name, settle) => {
+    const reads = await openPending();
+    fireEvent.click(screen.getByRole('link', { name: 'Other tank' }));
+    await waitFor(() => expect(reads[otherTank]).toBeDefined());
+    await act(async () => { settle(reads[id]); });
+    await act(async () => { reads[otherTank].answer(load({ load_id: otherTank })); });
+    expect(await screen.findByText(/Mark the tank “Tank BBBBBB”/)).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('a link to another tank replaces the tank on screen', async () => {
+    const reads = await openPending();
+    await act(async () => { reads[id].answer(load()); });
+    expect(await screen.findByText(/Mark the tank “Tank ABCDEF”/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Other tank' }));
+    await waitFor(() => expect(reads[otherTank]).toBeDefined());
+    await act(async () => { reads[otherTank].answer(load({ load_id: otherTank })); });
+    expect(await screen.findByText(/Mark the tank “Tank BBBBBB”/)).toBeInTheDocument();
+  });
+
+  it('other gallons after a lost answer: the tank shows the leftover the first try saved', async () => {
+    api.loadFieldLoad.mockResolvedValueOnce(load()).mockResolvedValue(load({ leftover_disposition: 'to_tote', leftover_gallons: 10 }));
+    rpc.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' } });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'To a tote' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been saved/)));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('info', 'The leftover for this mix was already recorded, so nothing was changed.'));
+    expect(screen.getByText(/^Leftover:/)).toHaveTextContent(/10 gal/);
+    expect(screen.queryByRole('button', { name: 'Save leftover' })).not.toBeInTheDocument();
+    expect(rpc.mock.calls.map(([, sent]) => [sent.p_leftover_gallons, sent.p_disposition])).toEqual([[10, 'to_tote'], [0, 'ran_dry']]);
+  });
+
   it("shows what is in each of a job's tanks, and still opens one that could not be read", async () => {
     const other = 'bbbbbb12-0000-4000-8000-000000000000';
     api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }, { load_id: other, confirmed_at: load().confirmed_at }]);

@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateSimilarity,
   resolveExactProductIdentity,
   resolveFuzzyProductIdentity,
 } from './productIdentityResolver';
+
+describe('calculateSimilarity', () => {
+  it.each([
+    { left: '', right: '', expected: 1 },
+    { left: '', right: 'x', expected: 0 },
+    { left: 'abc', right: 'abc', expected: 1 },
+    { left: 'abc', right: 'xabc', expected: 0.85 },
+    { left: 'a', right: 'b', expected: 0 },
+    { left: 'ab', right: 'ac', expected: 0.5 },
+    { left: 'abc', right: 'axc', expected: 1 - 1 / 3 },
+    { left: 'abcd', right: 'abxd', expected: 0.75 },
+    { left: 'kitten', right: 'sitting', expected: 4 / 7 },
+    { left: 'ab', right: 'ba', expected: 0 },
+    { left: 'abc', right: 'bca', expected: 1 - 2 / 3 },
+    { left: '🧪a', right: '🧫b', expected: 1 - 2 / 3 },
+  ])('scores $left and $right', ({ left, right, expected }) => {
+    expect(calculateSimilarity(left, right)).toBe(expected);
+  });
+});
 
 const products = [
   { id: 'a', product_name: 'Same Name', sku: 'SKU-A', is_active: true },

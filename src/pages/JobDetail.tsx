@@ -2257,7 +2257,7 @@ export default function JobDetail() {
   const [guardrailModeLoaded, setGuardrailModeLoaded] = useState(false);
   // The product-id set whose by-id label fetch has settled; see jobLabelsLoaded below.
   const [jobLabelsLoadedKey, setJobLabelsLoadedKey] = useState<string | null>(null);
-  const [jobEarliestHarvestDate, setJobEarliestHarvestDate] = useState<string | null>(null);
+  const [harvestFound, setHarvestFound] = useState<{ lookup: string; date: string | null }>({ lookup: '', date: null });
   const [showOverrideModal, setShowOverrideModal] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   // §5 (Codex follow-up): carries the confirmed over-label override reason ACROSS the
@@ -2374,30 +2374,31 @@ export default function JobDetail() {
        fieldRows, chemRows, shareRows]);
 
   // §5: load the earliest planned harvest date across the job's fields, SCOPED to the
-  // season of the day the harvest wait counts from (field_crop_history holds one row per field/season, so without the
+  // seasons of the planned day and the day sprayed (field_crop_history holds one row per field/season, so without the
   // season filter an old prior-season harvest would falsely trip the PHI window). Re-runs
-  // when the field set OR that day changes. No harvest row => no warning (graceful).
+  // when the field set OR a season changes, and an answer counts only for the lookup it was read for.
+  // No harvest row => no warning (graceful).
   const jobFieldKey = fieldRows.map((f) => f.field_id).filter(Boolean).sort().join(',');
+  const harvestLookup = JSON.stringify([jobFieldKey, [...new Set([jobDate, sprayedDay || jobDate].map((day) => computeSeason(day || undefined)))]]);
+  const jobEarliestHarvestDate = harvestFound.lookup === harvestLookup ? harvestFound.date : null;
   useEffect(() => {
     let cancelled = false;
-    const fieldIds = jobFieldKey ? jobFieldKey.split(',') : [];
-    if (fieldIds.length === 0) { setJobEarliestHarvestDate(null); return; }
-    const season = computeSeason(harvestWaitFrom || undefined);
+    const [fieldKey, seasons] = JSON.parse(harvestLookup) as [string, number[]];
+    if (!fieldKey) return;
     (async () => {
       const { data, error } = await supabase
         .from('field_crop_history')
         .select('harvest_date')
-        .in('field_id', fieldIds)
-        .eq('season', season)
+        .in('field_id', fieldKey.split(','))
+        .in('season', seasons)
         .not('harvest_date', 'is', null)
         .order('harvest_date', { ascending: true })
         .limit(1);
       if (cancelled) return;
-      if (error) { setJobEarliestHarvestDate(null); return; }
-      setJobEarliestHarvestDate((data as Array<{ harvest_date: string | null }> | null)?.[0]?.harvest_date ?? null);
+      setHarvestFound({ lookup: harvestLookup, date: error ? null : (data as Array<{ harvest_date: string | null }> | null)?.[0]?.harvest_date ?? null });
     })();
     return () => { cancelled = true; };
-  }, [jobFieldKey, harvestWaitFrom]);
+  }, [harvestLookup]);
 
   // §5 (Codex P2): fetch the label max for THIS job's chemical products by id (no is_active
   // filter) so an inactive product still has its max for the rate-vs-max guardrail. Re-runs

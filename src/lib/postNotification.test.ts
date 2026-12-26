@@ -168,9 +168,9 @@ describe('describePostNotificationSend', () => {
     expect(c.buttonLabel).toBe('Re-send Post-Notification');
     expect(c.confirmTitle).toBe('Re-send Post-Notification');
     expect(c.confirmLabel).toBe('Re-send Anyway');
-    // the warning must state how many and that they'll be notified again
+    // the warning must state how many, who gets it now, and that an earlier one can get it again
     expect(c.confirmMessage).toContain('3 customers');
-    expect(c.confirmMessage).toMatch(/second time/i);
+    expect(c.confirmMessage).toMatch(/goes to the customers this job bills now, and one who already got the notice gets it a second time/);
     expect(c.confirmMessage).toContain(ZERO_ACRES_LEFT_OUT);
   });
 

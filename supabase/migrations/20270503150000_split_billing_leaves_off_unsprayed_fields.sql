@@ -26,7 +26,7 @@
 --
 -- REFUSES TO APPLY while a split that is not voided or cancelled holds a field its job's record has at 0 acres, and says how many: a
 --   saved draft can be posted, and a posted split unposted and posted again, without being saved again. Also when the trigger of
---   20270502210000 is missing or off. How to find and clear the splits, and when to count again: docs/reference/migrations.d/20270503150000_split_billing_leaves_off_unsprayed_fields.md. A save already running
+--   20270502210000 is missing, off or changed. How to find and clear the splits, and when to count again: docs/reference/migrations.d/20270503150000_split_billing_leaves_off_unsprayed_fields.md. A save already running
 --   under the earlier body can still finish after the check, so count again once those saves have finished.
 --
 -- ORDERING: after 20270502120000 (Cancel draft) and 20270502210000 (date sprayed). Both check the earlier body when they are
@@ -70,12 +70,12 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: % is not the reviewed function', v_fn.signature;
     END IF;
   END LOOP;
-  -- tgtype 23 = BEFORE, FOR EACH ROW, INSERT OR UPDATE.
+  -- The whole definition, its WHEN included. The schema names are taken out because search_path decides which ones are printed.
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t
-                  WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgname = 'ab_field_invoice_date_sprayed'
-                    AND t.tgenabled = 'O' AND t.tgtype = 23 AND t.tgqual IS NOT NULL
-                    AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure) THEN
-    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing or off';
+                  WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgenabled = 'O'
+                    AND t.tgfoid = 'public._field_invoice_date_sprayed_20270502()'::regprocedure
+                    AND replace(pg_get_triggerdef(t.oid), 'public.', '') = 'CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON invoices FOR EACH ROW WHEN (((new.invoice_type = ''field_application''::text) AND (new.job_id IS NOT NULL) AND (new.status = ANY (ARRAY[''draft''::text, ''unposted''::text])))) EXECUTE FUNCTION _field_invoice_date_sprayed_20270502()') THEN
+    RAISE EXCEPTION 'SPLIT_UNSPRAYED_PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing, off or not the reviewed one';
   END IF;
   -- No split may be written between this count and the new body.
   LOCK TABLE public.field_app_locations IN SHARE MODE;

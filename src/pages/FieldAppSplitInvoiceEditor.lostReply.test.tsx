@@ -59,6 +59,11 @@ async function open(job?: string) {
   fireEvent.change(screen.getByLabelText('Amount ($)'), { target: { value: '100.01' } });
   return router;
 }
+/** The split belongs to its source job: after a change of job it has to be resolved again. */
+const resolveAgain = async () => {
+  fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
+  await screen.findByText('Billing Members (default split)');
+};
 beforeEach(() => { H.user = 'user-1'; H.toast.mockReset(); H.save.mockReset(); H.reads = null; });
 
 it('shows the note on the page, keeps it after a refusal, and says it once when the page is left for another split', async () => {
@@ -113,12 +118,14 @@ it('goes back to the first job with focus on the heading, and still names the fo
   await pressSave();
   fireEvent.click(screen.getByRole('button', { name: 'Clear source job' }));
   await pick('Source job', 'JOB', /JOB-2/);
+  await resolveAgain();
   await pressSave();
   const back = screen.getByRole('button', { name: /^Go back to JOB-1/ });
   back.focus();
   fireEvent.click(back);
   expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('JOB-1 (2026-06-01) - Seed Farm');
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Split Billing — New' })).toHaveFocus());
+  await resolveAgain();
   await pressSave();
   expect(screen.getByRole('alert')).toHaveTextContent(/INV-1.*Fix the problem/);
 });

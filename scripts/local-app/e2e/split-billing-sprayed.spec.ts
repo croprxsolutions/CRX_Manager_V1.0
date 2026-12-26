@@ -136,7 +136,7 @@ test('a rep leaves off the field recorded at 0 acres', async ({ page }) => {
   await page.getByRole('button', { name: 'Remove field' }).nth(1).click();
   await expect(page.getByText(`This was typed before Creek ${tag} (Jones ${tag} (invented)) was removed. The growers left now pay all of it.`)).toBeVisible();
   await expect(page.getByText(`70 acres were typed here before Creek ${tag} (Jones ${tag} (invented)) was removed. Enter the acres again.`)).toBeVisible();
-  await expect(page.getByText('The fields or acres changed, so the default split is out of date. Press Resolve default split again.')).toBeVisible();
+  await expect(page.getByText('The source job, fields or acres changed, so the default split is out of date. Press Resolve default split again.')).toBeVisible();
   await expect(warning(page)).toHaveCount(0);
   await shot(page, 'split-removed');
   await resolveSplit(page);

@@ -162,8 +162,11 @@ try {
     assert.ok(MIGRATION.includes(from), from);
     assert.match(applyFile(MIGRATION.replace(from, to), 'drift.sql').out, why);
   }
-  for (const change of ['ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;', 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;']) {
-    assert.match(applyFile(`${change}\n${MIGRATION}`, 'trigger.sql').out, /PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing or off/, change);
+  const DROP_TRIGGER = 'DROP TRIGGER ab_field_invoice_date_sprayed ON public.invoices;';
+  const neverFires = `${DROP_TRIGGER} CREATE TRIGGER ab_field_invoice_date_sprayed BEFORE INSERT OR UPDATE OF application_date, job_id ON public.invoices
+    FOR EACH ROW WHEN (false) EXECUTE FUNCTION public._field_invoice_date_sprayed_20270502();`;
+  for (const change of ['ALTER TABLE public.invoices DISABLE TRIGGER ab_field_invoice_date_sprayed;', DROP_TRIGGER, neverFires]) {
+    assert.match(applyFile(`${change}\n${MIGRATION}`, 'trigger.sql').out, /PREFLIGHT: the trigger that dates an invoice by the day sprayed is missing, off or not the reviewed one/, change);
   }
   // The undo is a transaction of its own: refused, it changes nothing, also when psql goes on after an error.
   for (const carryOn of [false, true]) assert.match(undo(REVERSE, carryOn).out, /SPLIT_UNSPRAYED_REVERSE_PREFLIGHT/);
@@ -172,7 +175,7 @@ try {
   assert.equal(body(), AFTER);
   assert.equal(access(), wasAccess);
   assert.match(applyFile(MIGRATION, 'again.sql').out, /PREFLIGHT/);
-  console.log('[apply] applied once, owner, grants and settings unchanged; statement by statement, a changed body, no Cancel draft, the date trigger off or gone, a second apply and an early undo are refused');
+  console.log('[apply] applied once, owner, grants and settings unchanged; statement by statement, a changed body, no Cancel draft, the date trigger off, gone or with another condition, a second apply and an early undo are refused');
 
   // ── After ─────────────────────────────────────────────────────────────────
   assert.equal(runSmoke(SMOKE), 'SMOKE_PASS_ROLLBACK');

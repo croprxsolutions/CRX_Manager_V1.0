@@ -63,7 +63,10 @@ describe('a different number', () => {
     H.rows = Array.from({ length: 1000 }, (_, i) => ({ field_id: `f${i}`, acres: '1' }));
     const cut = await readSprayedOnJob('j');
     expect(cut?.total).toBeNull();
-    expect(sprayedDifferences(cut, typed({ services: [{ name: 'Ground', acres: '1001' }] }))).toEqual([]);
+    // 1,000 rows: a field that did not come back is not passed over in silence, and the ones that did are still compared.
+    const TOO_LONG = "The job's spray record has too many fields to read whole, so the sprayed acres of some fields cannot be compared here.";
+    expect(sprayedDifferences(cut, typed({ fields: [{ field_id: 'f1001', name: 'Late', applied_acres: '40' }, { field_id: 'f1', name: 'Home', applied_acres: '2' }], services: [{ name: 'Ground', acres: '1001' }] })))
+      .toEqual([TOO_LONG, 'Home: 2 acres typed, 1 sprayed.']);
   });
   it('is said for a field at 0 acres whatever is typed, not for one the record does not hold', () => {
     const say = (applied_acres: string) => sprayedDifferences(job, typed({ fields: [{ field_id: 'f2', name: 'Creek', applied_acres }, { field_id: 'f3', name: 'New', applied_acres: '5' }] }));

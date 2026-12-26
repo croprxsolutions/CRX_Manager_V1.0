@@ -159,3 +159,11 @@ it('another job shows its own numbers, never the first one\'s late answer', asyn
   await waitFor(() => expect(H.record).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('Sprayed: 30 acres')).not.toBeInTheDocument();
 });
+
+it('a record too long to read whole says so, and does not say it can simply be saved', async () => {
+  H.record.mockResolvedValue({ data: { product_data: [], application_record_fields: Array.from({ length: 1000 }, (_, i) => ({ field_id: `far-${i}`, acres: '1' })) }, error: null });
+  await open();
+  type(acres()[0], '40');
+  expect(await screen.findByText('Check this against what was sprayed.')).toBeInTheDocument();
+  expect(screen.getByRole('listitem')).toHaveTextContent('too many fields to read whole');
+});

@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 // #3269: a job covers two fields and Creek field was filed at 0 acres. What each way of entering it says, up to the save.
-const H = vi.hoisted(() => ({ toast: vi.fn(), save: vi.fn(), resolve: vi.fn() }));
+const H = vi.hoisted(() => ({ toast: vi.fn(), save: vi.fn(), resolve: vi.fn(), names: vi.fn() }));
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const from = (table: string) => {
@@ -11,14 +11,14 @@ vi.mock('../lib/db', async () => {
       fields: [{ id: 'field-1', field_name: 'Home quarter' }, { id: 'field-2', field_name: 'Creek field' }, { id: 'field-3', field_name: 'Third field' },
         { id: 'field-4', field_name: 'Twin', customer: { farm_name: 'Smith Farms' } }, { id: 'field-5', field_name: 'Twin', customer: { farm_name: 'Jones Farms' } }],
       customers: [{ id: 'c1', farm_name: 'Smith' }, { id: 'c2', farm_name: 'Jones' }, { id: 'c3', farm_name: 'Third' }],
-      jobs: [{ id: 'job-1', job_number: 'JOB-1', job_date: '2026-06-01', status: 'completed', customer: { farm_name: 'Seed Farm' } }],
+      jobs: ['1', '2'].map((n) => ({ id: `job-${n}`, job_number: `JOB-${n}`, job_date: '2026-06-01', status: 'completed', customer: { farm_name: 'Seed Farm' } })),
       application_services: [{ id: 'svc-1', name: 'Ground' }],
       field_app_billing_lines: [{ created_at: 't' }],
       invoices_postable: [{ id: 'i1', invoice_number: 'INV-1', customer_id: 'c1', status: 'draft', deleted_at: null, updated_at: 't', invoice_group_id: 'g1' }],
     };
     const rows = all[table] ?? [];
     const q: Record<string, unknown> = {
-      then: async (ok: (v: unknown) => unknown) => ok({ data: rows, error: null }),
+      then: async (ok: (v: unknown) => unknown) => ok({ data: (table === 'customers' && (await H.names())) || rows, error: null }),
       maybeSingle: () => Promise.resolve({ data: { setting_value: 'true' }, error: null }),
     };
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit', 'ilike', 'range', 'abortSignal']) q[name] = () => q;
@@ -56,8 +56,8 @@ const vector = ({ p_field_ids: ids, p_applied_acres_map: map }: { p_field_ids: s
   return { data: ids.map((id) => ({ customer_id: OWNER[id], micro_pct: Math.round((map[id] / total) * 100_000_000) })), error: null };
 };
 const resolveSplit = () => fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
-const OUT_OF_DATE = 'The fields or acres changed, so the default split is out of date. Press Resolve default split again.';
-const KEPT = 'This line keeps percents from before this split. Check them against the default split above.';
+const OUT_OF_DATE = 'The source job, fields or acres changed, so the default split is out of date. Press Resolve default split again.';
+const NOT_DEFAULT = 'The percents on this line are not the default split above.';
 const setUp = async () => {
   render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
   await pick('Source job', 'JOB', /JOB-1/);
@@ -71,6 +71,10 @@ const setUp = async () => {
   await screen.findByText('Billing Members (default split)');
   await waitFor(() => expect(screen.getAllByText('Jones')).not.toHaveLength(0));
 };
+const pickJob2 = async () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Clear source job' }));
+  await pick('Source job', 'JOB', /JOB-2/);
+};
 const removeCreek = () => fireEvent.click(screen.getAllByRole('button', { name: 'Remove field' })[1]);
 const flatFee = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Flat fee' }));
@@ -80,7 +84,7 @@ const flatFee = () => {
 const percents = () => screen.getAllByRole('spinbutton').filter((b) => b.getAttribute('max') === '100') as HTMLInputElement[];
 
 beforeEach(() => {
-  H.toast.mockReset(); H.save.mockReset(); H.resolve.mockReset();
+  H.toast.mockReset(); H.save.mockReset(); H.resolve.mockReset(); H.names.mockReset();
   H.resolve.mockImplementation(async (args: Parameters<typeof vector>[0]) => vector(args));
 });
 
@@ -141,23 +145,32 @@ it('the grower left keeps a price typed for them, and what is sent holds only th
   expect(H.save.mock.calls[0][0].p_lines[0].shares).toEqual([{ customer_id: 'c1', micro_pct: 100_000_000, split_mode: 'custom', price_mode: 'override', override_unit_price_cents: 725 }]);
 });
 
-it('growers swapped under a line split by hand are said, also when its percents still make 100', async () => {
-  H.resolve.mockResolvedValueOnce({ data: [{ customer_id: 'c1', micro_pct: 60_000_000 }, { customer_id: 'c2', micro_pct: 40_000_000 }], error: null });
+it('a line says so whenever its percents are not the default split, whatever left them there', async () => {
+  const answer = (...split: Array<[string, number]>) => H.resolve.mockResolvedValueOnce({ data: split.map(([customer_id, pct]) => ({ customer_id, micro_pct: pct * 1_000_000 })), error: null });
+  answer(['c1', 60], ['c2', 40]);
   await setUp();
-  flatFee();
-  for (const value of ['50', '60']) fireEvent.change(percents()[0], { target: { value } });
-  const note = () => screen.queryByText(KEPT);
-  fireEvent.change(acres()[1], { target: { value: '20' } });
-  H.resolve.mockResolvedValueOnce({ data: [{ customer_id: 'c1', micro_pct: 60_000_000 }, { customer_id: 'c2', micro_pct: 40_000_000 }], error: null });
-  resolveSplit();
-  await waitFor(() => expect(percents()).toHaveLength(2));
-  expect(note()).not.toBeInTheDocument(); // the same growers
-  fireEvent.change(acres()[1], { target: { value: '21' } });
-  H.resolve.mockResolvedValueOnce({ data: [{ customer_id: 'c1', micro_pct: 60_000_000 }, { customer_id: 'c3', micro_pct: 40_000_000 }], error: null });
-  resolveSplit();
-  await waitFor(() => expect(note()).toBeInTheDocument());
-  expect(screen.getByText('Percent total: 100.00%')).toBeInTheDocument();
-  fireEvent.change(percents()[1], { target: { value: '39' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Service' }));
+  const note = () => screen.queryByText(NOT_DEFAULT);
+  expect(note()).not.toBeInTheDocument();
+  fireEvent.change(percents()[0], { target: { value: '50' } });
+  expect(note()).toBeInTheDocument();
+  fireEvent.change(percents()[0], { target: { value: '60' } });
+  expect(note()).not.toBeInTheDocument();
+  const again = async (...split: Array<[string, number]>) => {
+    fireEvent.change(acres()[1], { target: { value: String(split[0][1]) } });
+    answer(...split);
+    resolveSplit();
+    await screen.findByText(`${split[0][1]}.0000%`);
+  };
+  await again(['c1', 75], ['c2', 25]);
+  expect(percents().map((b) => b.value)).toEqual(['60', '40']); // typed ones stay
+  expect(note()).toBeInTheDocument();
+  fireEvent.click(screen.getAllByLabelText('price override')[0]); // a price changes no percent
+  expect(note()).toBeInTheDocument();
+  await again(['c1', 65], ['c3', 35]); // Jones left, and Third came in at the default
+  expect(percents().map((b) => b.value)).toEqual(['60', '35']);
+  expect(note()).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }));
   expect(note()).not.toBeInTheDocument();
 });
 
@@ -209,6 +222,8 @@ it('a fee or quantity typed for all the fields stays, and says the growers left 
 const CHANGES: Array<[string, () => void | Promise<void>]> = [
   ['a field is taken off', () => removeCreek()],
   ['acres change', () => { fireEvent.change(acres()[1], { target: { value: '41' } }); }],
+  ['another source job is picked', () => pickJob2()],
+  ['the source job is taken off', () => { fireEvent.click(screen.getByRole('button', { name: 'Clear source job' })); }],
   ['a field is added', async () => {
     await pick('Add a field', 'Third', /Third field/);
     fireEvent.click(screen.getByRole('button', { name: /^Add$/ }));
@@ -250,19 +265,48 @@ it('acres changed and changed back need Resolve again', async () => {
   expect(H.save).not.toHaveBeenCalled();
 });
 
-it('a line whose percents are only left over, because a price was typed on it, says so after the next split', async () => {
-  await setUp(); // 30 and 40 acres
+it('another job picked while its split is awaited: with a price typed, only the split of the new job is sent', async () => {
+  const shares = (c1: number) => ({ data: [{ customer_id: 'c1', micro_pct: c1 * 1_000_000 }, { customer_id: 'c2', micro_pct: (100 - c1) * 1_000_000 }], error: null });
+  let late: (v: unknown) => void = () => undefined;
+  H.resolve.mockResolvedValueOnce(shares(70));
+  await setUp();
   fireEvent.click(screen.getByRole('button', { name: 'Service' }));
+  fireEvent.change(screen.getByLabelText('Application service'), { target: { value: 'svc-1' } });
   fireEvent.click(screen.getAllByLabelText('price override')[0]);
-  const note = () => screen.queryByText(KEPT);
+  fireEvent.change(screen.getByPlaceholderText('$ / unit'), { target: { value: '7.25' } });
+  H.resolve.mockImplementationOnce(() => new Promise((ok) => { late = ok; }));
   resolveSplit();
-  await screen.findByText('Billing Members (default split)');
-  expect(note()).not.toBeInTheDocument(); // the same percents
-  fireEvent.change(acres()[1], { target: { value: '10' } });
+  await pickJob2();
+  await act(async () => { late(shares(70)); });
+  await pressSave();
+  expect(H.toast).toHaveBeenLastCalledWith('error', 'Resolve the default split before saving.');
+  expect(H.save).not.toHaveBeenCalled();
+  H.resolve.mockResolvedValueOnce(shares(50));
   resolveSplit();
-  await screen.findByText('75.0000%');
-  expect(percents()[0].value).toBe('42.857143');
-  expect(note()).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByText('50.0000%')).toHaveLength(2));
+  expect(H.resolve.mock.lastCall![0]).toMatchObject({ p_source_job_id: 'job-2' });
+  expect(screen.queryByText(NOT_DEFAULT)).not.toBeInTheDocument();
+  H.save.mockResolvedValueOnce(SAVED);
+  await pressSave();
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(1));
+  expect(H.save.mock.calls[0][0]).toMatchObject({ p_source_job_id: 'job-2' });
+  expect(H.save.mock.calls[0][0].p_lines[0].shares).toEqual([
+    { customer_id: 'c1', micro_pct: 50_000_000, split_mode: 'custom', price_mode: 'override', override_unit_price_cents: 725 },
+    { customer_id: 'c2', micro_pct: 50_000_000, split_mode: 'custom', price_mode: 'default' },
+  ]);
+});
+
+it('names read for an earlier press of Resolve do not replace newer ones', async () => {
+  await setUp();
+  let old: (v: unknown) => void = () => undefined;
+  H.names.mockImplementationOnce(() => new Promise((ok) => { old = ok; }));
+  resolveSplit();
+  await waitFor(() => expect(H.names).toHaveBeenCalledTimes(2));
+  H.names.mockResolvedValueOnce([{ id: 'c1', farm_name: 'Smith' }, { id: 'c2', farm_name: 'Jones and Sons' }]);
+  resolveSplit();
+  await screen.findByText('Jones and Sons');
+  await act(async () => { old([{ id: 'c1', farm_name: 'Smith' }, { id: 'c2', farm_name: 'Jones' }]); });
+  expect(screen.getByText('Jones and Sons')).toBeInTheDocument();
 });
 
 it('two fields of the same name are told apart by their farm', async () => {

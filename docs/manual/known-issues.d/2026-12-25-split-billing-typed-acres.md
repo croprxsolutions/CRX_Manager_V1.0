@@ -13,9 +13,7 @@
 4. **To add if a saved split ever becomes editable: a version sent with the save.** Today a saved split opens read-only.
 5. **To decide: how a split without a source job relates to a finished job.**
 6. **To align with Transfer to Invoice: the check for a deleted job.**
-7. **Percents made by hand stay when a grower loses one of several fields.** The page says when the growers on such a line change, not when
-   only their acres do.
-8. **Picking another source job does not put the shown split out of date.** Changing the fields or acres does. A job can carry its own
-   grower shares; the save always works the split out from the job picked.
-9. **Acres with more than about 15 digits are saved to the nearest number the page can hold.** Older behavior; the difference is far below
-   a cent.
+7. **Acres with more than about 15 digits are saved to the nearest number the page can hold.** Older behavior. It can move a line by a
+   cent when the exact amount lies right at half a cent: 1.00499999999999999 acres at $1.00 is saved as 1.005.
+8. **Two fields of the same name whose customers have no farm name still look alike on Split Billing and in its refusals.** The save works
+   on the field itself, so nothing is billed wrong; the person has to go by the acres.

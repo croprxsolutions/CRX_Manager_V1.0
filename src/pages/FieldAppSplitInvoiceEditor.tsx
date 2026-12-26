@@ -85,7 +85,7 @@ interface LineDraft {
   customized: boolean; // when true, send an explicit COMPLETE shares vector
   splitReason: string; // #L: optional "why" for a customized split
   shares: ShareDraft[];
-  keptNote?: boolean; // a resolved split left percents of an earlier one on this line: said until one is edited or the line is reset
+  ownPercents?: boolean; // a percent was typed on this line: a new split leaves its percents alone. A typed price alone does not
 }
 
 interface FieldPick {
@@ -149,16 +149,18 @@ function defaultSharesFromMembers(members: Member[]): ShareDraft[] {
   }));
 }
 
-/** Puts a line on the growers of a newly resolved split. One split by hand keeps what was typed for the growers still on it; one left
- *  off goes, and a new one comes in at its default percent. The line says so when its growers changed or its percents are not the new
- *  default. With a single grower left there is no split to keep, only their price. */
+/** Puts a line on the growers of a newly resolved split. Percents nobody typed are always the new default ones; typed prices stay, and
+ *  so do the percents of a line where one was typed. A grower left off goes, a new one comes in at the default percent. With a single
+ *  grower left there is no split to keep, only their price. */
 function lineForMembers(l: LineDraft, members: Member[]): LineDraft {
   const defaults = defaultSharesFromMembers(members);
   if (!l.customized) return { ...l, shares: defaults };
-  const shares = defaults.map((d) => l.shares.find((s) => s.customer_id === d.customer_id) ?? d);
-  if (shares.length === 1) return { ...l, shares: [{ ...shares[0], pct: '100' }], customized: shares[0].override, splitReason: '', keptNote: false };
-  const sameGrowers = shares.length === l.shares.length && shares.every((s) => l.shares.includes(s));
-  return { ...l, shares, keptNote: !sameGrowers || shares.some((s, i) => !sameExactDecimal(s.pct, defaults[i].pct)) };
+  const shares = defaults.map((d) => {
+    const before = l.shares.find((s) => s.customer_id === d.customer_id);
+    return before ? { ...before, pct: l.ownPercents ? before.pct : d.pct } : d;
+  });
+  if (shares.length === 1) return { ...l, shares: [{ ...shares[0], pct: '100' }], customized: shares[0].override, splitReason: '', ownPercents: false };
+  return { ...l, shares };
 }
 
 function dollarsToCents(raw: string): number | null {
@@ -266,15 +268,24 @@ function FieldAppSplitInvoiceEditor() {
   const [addFieldPick, setAddFieldPick] = useState<FieldSearchResult | null>(null);
 
   // Resolved default split + customer names
-  // The one rule for the default split: every change to the fields or their acres, and every press of Resolve, takes the next number.
+  // The one rule for the default split: every change to the source job, the fields or their acres, and every press of Resolve, takes
+  // the next number.
   // Only the answer to the current number counts, and only until the next one is taken, also when the old numbers are typed back.
   const splitNumberRef = useRef(0);
   const [split, setSplit] = useState<{ members: Member[]; state: 'none' | 'asking' | 'shown' | 'old' }>({ members: [], state: 'none' });
   const members = split.members;
-  const changeFields = (update: (prev: FieldPick[]) => FieldPick[]) => {
+  const outdateSplit = () => {
     splitNumberRef.current += 1;
-    setFields(update);
     setSplit((prev) => ({ members: [], state: prev.state === 'none' ? 'none' : 'old' }));
+  };
+  const changeFields = (update: (prev: FieldPick[]) => FieldPick[]) => {
+    outdateSplit();
+    setFields(update);
+  };
+  const pickSourceJob = (id: string, label: string) => {
+    outdateSplit();
+    setSourceJobId(id);
+    setSourceJobLabel(label);
   };
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
   // Read by loadResults without depending on it, so names arriving (or missing) never start the split's read again.
@@ -482,7 +493,7 @@ function FieldAppSplitInvoiceEditor() {
         const { data: custs } = await supabase.from('customers').select('id, farm_name').in('id', ids);
         const map: Record<string, string> = {};
         ((custs as Array<{ id: string; farm_name: string | null }> | null) ?? []).forEach((c) => { map[c.id] = c.farm_name || ''; });
-        setCustomerNames((prev) => ({ ...prev, ...map }));
+        if (current()) setCustomerNames((prev) => ({ ...prev, ...map }));
       }
       if (current()) toast('success', `Default split resolved for ${nextMembers.length} customer${nextMembers.length === 1 ? '' : 's'}.`);
     } catch (err) {
@@ -529,14 +540,14 @@ function FieldAppSplitInvoiceEditor() {
         return {
           ...l,
           customized: true,
-          keptNote: false,
+          ownPercents: l.ownPercents || patch.pct !== undefined,
           shares: shares.map((s) => (s.customer_id === customerId ? { ...s, ...patch } : s)),
         };
       }),
     );
 
   const resetLineToDefault = (uid: string) =>
-    patchLine(uid, { customized: false, splitReason: '', keptNote: false, shares: defaultSharesFromMembers(members) });
+    patchLine(uid, { customized: false, splitReason: '', ownPercents: false, shares: defaultSharesFromMembers(members) });
 
   // Pre-save SOURCE estimate for a line (flat only). NOT authoritative.
   // Chemical prices are resolved server-side (quote → tier) with a rate→sold-unit
@@ -550,7 +561,12 @@ function FieldAppSplitInvoiceEditor() {
   const shareSumPct = (l: LineDraft): number =>
     l.shares.reduce((sum, s) => sum + (parseFloat(s.pct) || 0), 0);
 
-  const anyAtZero = fields.some((f) => recordedAtZero(sprayed, f.field_id));
+  /** Worked out each time, so it holds for whatever left the percents there. */
+  const notTheDefault = (l: LineDraft): boolean =>
+    defaultSharesFromMembers(members).some((d) => l.shares.some((s) => s.customer_id === d.customer_id && !sameExactDecimal(s.pct, d.pct)));
+
+  // A record too long to read whole, or a field at 0 acres, is more than a number that differs.
+  const toCheck = sprayed?.total === null || fields.some((f) => recordedAtZero(sprayed, f.field_id));
   const notAsSprayed = sprayedDifferences(sprayed, {
     fields: fields.map((f) => ({ field_id: f.field_id, name: fieldLabel(f), applied_acres: f.applied_acres })),
     services: lines.filter((l) => l.line_kind === 'service').map((l) => ({ name: serviceOptions.find((s) => s.id === l.application_service_id)?.name || 'Service line', acres: l.serviceAcres })),
@@ -1110,8 +1126,7 @@ function FieldAppSplitInvoiceEditor() {
               type="button"
               className="mt-2 font-medium underline"
               onClick={() => {
-                setSourceJobId(saveStop.backToJob!.id);
-                setSourceJobLabel(saveStop.backToJob!.label);
+                pickSourceJob(saveStop.backToJob!.id, saveStop.backToJob!.label);
                 setSaveStop(null);
                 focusHeadingAfterReload(); // this button goes away
               }}
@@ -1130,7 +1145,7 @@ function FieldAppSplitInvoiceEditor() {
 
       {notAsSprayed.length > 0 && (
         <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
-          <p className="font-medium">{anyAtZero ? 'Check this against what was sprayed.' : 'Not the same as what was sprayed. You can still save.'}</p>
+          <p className="font-medium">{toCheck ? 'Check this against what was sprayed.' : 'Not the same as what was sprayed. You can still save.'}</p>
           <ul className="mt-1 list-disc pl-5">
             {notAsSprayed.map((said, i) => <li key={i}>{said}</li>)}
           </ul>
@@ -1180,10 +1195,7 @@ function FieldAppSplitInvoiceEditor() {
             <JobSearchPicker
               value={sourceJobId}
               selectedLabel={sourceJobLabel}
-              onSelect={(job) => {
-                setSourceJobId(job?.id ?? '');
-                setSourceJobLabel(job ? jobSearchLabel(job) : '');
-              }}
+              onSelect={(job) => pickSourceJob(job?.id ?? '', job ? jobSearchLabel(job) : '')}
               statuses={['completed']}
               placeholder="No source job. Search completed jobs..."
               ariaLabel="Source job"
@@ -1288,7 +1300,7 @@ function FieldAppSplitInvoiceEditor() {
           }
         />
         {members.length === 0 && (
-          <p className="text-sm text-amber-700 mb-3">{split.state === 'old' ? 'The fields or acres changed, so the default split is out of date. Press Resolve default split again.'
+          <p className="text-sm text-amber-700 mb-3">{split.state === 'old' ? 'The source job, fields or acres changed, so the default split is out of date. Press Resolve default split again.'
             : split.state === 'asking' ? 'Working out the default split.' : 'Resolve the default split first so each line has members to split across.'}</p>
         )}
         {lines.length === 0 ? (
@@ -1447,7 +1459,7 @@ function FieldAppSplitInvoiceEditor() {
                           </button>
                         )}
                       </div>
-                      {l.keptNote && <p role="status" className="mb-2 text-xs text-amber-700">This line keeps percents from before this split. Check them against the default split above.</p>}
+                      {notTheDefault(l) && <p role="status" className="mb-2 text-xs text-amber-700">The percents on this line are not the default split above.</p>}
                       <div className="space-y-2">
                         {l.shares.map((s) => (
                           <div key={s.customer_id} className="flex flex-wrap items-center gap-2">

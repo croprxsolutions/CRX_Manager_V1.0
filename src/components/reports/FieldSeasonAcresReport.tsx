@@ -6,7 +6,7 @@ import { useLoad } from '../../hooks/useLoad';
 import { entriesOf, leftOutCsv, leftOutGroups, type LeftOutGroup } from '../../lib/fieldSeasonLeftOut';
 import { loadSeasonAcresReport, NO_TOTALS, type SeasonAcresRow, type ServiceOf } from '../../lib/fieldSeasonReportsApi';
 import {
-  acresText, exactAcres, fieldText, groupAcres, nameText, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
+  acresText, exactAcres, fieldText, groupAcres, nameText, reportDate, RECORD_PRODUCT_LABEL, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
   type AcresTotal,
 } from '../../lib/fieldSeasonReportFormatting';
 import FieldReportFrame from './FieldReportFrame';
@@ -21,6 +21,7 @@ const NOTES = [
   '"Billed by CRX" is the setting saved on the job. It does not say an invoice was made.',
   'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
+  'Product amounts are the ones on the spray record, which can differ from the tank amounts on the job when the gallons per acre do not match the tank.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
   'Acres show two decimals, so shares of a split field can look 0.01 off the total. The spreadsheet has the exact acres.',
   'Cancelled jobs, acres closed without spraying, and entries the office removed are left out.',
@@ -94,7 +95,7 @@ const phoneRow = (row: SeasonAcresRow): ReactNode => (
     <p className="break-words text-nav-dark">{fieldText(row)}</p>
     <p className="text-secondary">{reportDate(row.application_date)} · {row.job_number}</p>
     <p className="break-words text-secondary">{serviceText(row)} · {row.billed_by_crx ? 'Billed by CRX' : 'Not billed by CRX'}</p>
-    <p className="break-words text-secondary">Tank (whole pass): {tankProductsText(row)}</p>
+    <p className="break-words text-secondary">{RECORD_PRODUCT_LABEL}: {tankProductsText(row)}</p>
   </div>
 );
 

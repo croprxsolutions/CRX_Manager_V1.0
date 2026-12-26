@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FieldSeasonReports from './FieldSeasonReports';
 import { computeSeason } from '../utils/season';
 
-const { rpc, exportToCSV } = vi.hoisted(() => ({ rpc: vi.fn(), exportToCSV: vi.fn() }));
+const { rpc, exportToCSV, phone } = vi.hoisted(() => ({ rpc: vi.fn(), exportToCSV: vi.fn(), phone: { on: false } }));
 vi.mock('../lib/db', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/db')>()), supabaseUntyped: { rpc } }));
 vi.mock('../lib/csvExport', () => ({ exportToCSV }));
+vi.mock('../hooks/useIsPhone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../hooks/useIsPhone')>()), useIsPhone: () => phone.on }));
 
 const blend = (over = {}) => ({
   load_id: 'l1', load_date: '2026-10-05', vehicle_name: 'Rig 1', jobs: [{ job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One' }],
@@ -47,7 +48,7 @@ const answerAcres = (rows: AcresLine[], notIn: { held?: unknown[]; blend_only?: 
 const openBlend = () => { render(<FieldSeasonReports />); fireEvent.click(screen.getByRole('tab', { name: 'Blend report' })); };
 const SUMMARY = '1 product line from 1 load; 1 load has no spraying logged';
 
-beforeEach(() => { rpc.mockReset(); exportToCSV.mockReset(); });
+beforeEach(() => { rpc.mockReset(); exportToCSV.mockReset(); phone.on = false; });
 
 describe('season acres', () => {
   it('totals acres by service and grower, filters by service, and exports exactly what is shown', async () => {
@@ -123,6 +124,29 @@ describe('season acres', () => {
       { date: 'Service total', service: 'Ground', total: '57' }, { date: 'Grower total', grower: 'Grower One', total: '40' },
       { date: 'In no grower total', field: 'Crew-added field: check who pays', total: '17' }, { date: 'Report total', total: '57' },
     ]);
+  });
+
+  it('says the product amounts are the spray record\'s, on screen, on a phone, in print and in the CSV', async () => {
+    const note = 'Product amounts are the ones on the spray record, which can differ from the tank amounts on the job when the gallons per acre do not match the tank.';
+    const label = 'Product on the spray record (whole pass)';
+    answerAcres([{ ...acres(), products: [{ product_name: 'Herbicide A', quantity: 5.2, unit: 'gal', customer_supplied: false }] } as AcresLine]);
+    phone.on = true;
+    const { unmount } = render(<FieldSeasonReports />);
+    expect(await screen.findByText(`${label}: Herbicide A 5.2 gal`)).toBeInTheDocument();
+    unmount();
+    phone.on = false;
+    render(<FieldSeasonReports />);
+    expect(await screen.findByRole('columnheader', { name: label })).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    fireEvent(window, new Event('beforeprint'));
+    const print = document.querySelector('.crx-print-report');
+    expect(print).toHaveTextContent(label);
+    expect(print).toHaveTextContent(note);
+    fireEvent(window, new Event('afterprint'));
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    const [lines, columns] = exportToCSV.mock.calls[0];
+    expect(columns).toContainEqual({ key: 'products', header: label });
+    expect(lines).toContainEqual({ date: note });
   });
 
   it('prints the database totals, never its own sum of the rows', async () => {

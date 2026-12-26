@@ -128,6 +128,8 @@ total that differs from them is not shown.
 
 ## Left as they are
 
+- Product amounts are the spray record's (`_field_work_pass_products`), not the job page's tank amounts; the page says so.
+  Follow-up: `docs/manual/known-issues.d/2026-12-26-spray-record-and-tank-amounts.md`.
 - Acres per individual sprayer: not returned, and the page says totals are by service.
 - Changing the service on an open job moves its acres; those acres are now held out until the job closes.
 - A field with no saved split on the job follows Field Setup's split of today, as Create Invoice does.

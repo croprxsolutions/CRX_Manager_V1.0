@@ -109,6 +109,9 @@ export interface ReportColumn<T> {
   csvOnly?: boolean;
 }
 
+/** The amounts are the spray record's (rate from the pass's gallons per acre), not the job page's tank amounts. */
+export const RECORD_PRODUCT_LABEL = 'Product on the spray record (whole pass)';
+
 export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'date', header: 'Date', text: (r) => reportDate(r.application_date) },
   { key: 'job', header: 'Job', text: (r) => r.job_number },
@@ -116,7 +119,7 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'field', header: 'Field', text: fieldText },
   { key: 'acres', header: 'Acres', text: (r) => acresText(r.acres), csv: (r) => exactAcres(r.acres), right: true },
   { key: 'pass', header: 'Pass or record', text: (r) => r.record_number ?? shortId(r.record_id), csvOnly: true },
-  { key: 'products', header: 'Products in tank (whole pass)', text: tankProductsText },
+  { key: 'products', header: RECORD_PRODUCT_LABEL, text: tankProductsText },
   { key: 'service', header: 'Service', text: serviceText },
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },
   // Filled only under the lines, so adding up a column never mixes lines with totals or with acres that were not counted.

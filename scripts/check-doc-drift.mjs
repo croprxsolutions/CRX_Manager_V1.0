@@ -18,6 +18,7 @@ import {
   migrationIndexProblems,
   recordFileProblems,
   STRICT_INDEX_FROM,
+  unindexedMigrations,
 } from "./check-doc-drift-lib.mjs";
 import {
   MIGRATION_HISTORY_FILE,
@@ -88,11 +89,7 @@ row("migration records match migration files by name", 0, recordFiles.orphans.le
     recordFiles.unrecorded.length ? `no record file: ${recordFiles.unrecorded.join(", ")}` : ""]
     .filter(Boolean).join("; "));
 
-const missingMigrations = migrations.filter((filename) => {
-  const base = filename.replace(/\.sql$/, "");
-  const match = base.match(/^(\d{8,14})_(.+)$/);
-  return match ? !history.includes(match[1]) && !history.includes(match[2]) : !history.includes(base);
-});
+const missingMigrations = unindexedMigrations(history, migrations);
 row("all migrations indexed", migrations.length, migrations.length - missingMigrations.length,
   missingMigrations.length === 0 ? "PASS" : "FAIL",
   missingMigrations.length ? `missing: ${missingMigrations.slice(0, 15).join(", ")}` : "");

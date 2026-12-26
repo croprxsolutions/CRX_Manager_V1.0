@@ -82,13 +82,18 @@ const fee = async (page: Page, text: string, dollars: string) => {
   await page.getByLabel('Description', { exact: true }).fill(text);
   await page.getByLabel('Amount ($)').fill(dollars);
 };
+/** The split belongs to its source job: after another job is chosen, or none, it has to be resolved again. */
+async function resolveSplit(page: Page) {
+  await page.getByRole('button', { name: 'Resolve default split' }).click();
+  await expect(page.getByText(/Default split resolved for 2 customers/).first()).toBeVisible();
+  await expect(page.getByText(/the default split is out of date/)).toHaveCount(0);
+}
 async function pickField(page: Page, name: string) {
   await page.getByRole('combobox', { name: 'Add a field' }).fill(name);
   await page.getByRole('option', { name: new RegExp(name) }).click();
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByLabel('Applied acres').fill('100');
-  await page.getByRole('button', { name: 'Resolve default split' }).click();
-  await expect(page.getByText(/Default split resolved for 2 customers/).first()).toBeVisible();
+  await resolveSplit(page);
 }
 async function pickJob(page: Page, number: string) {
   await page.getByRole('combobox', { name: 'Source job' }).fill(number);
@@ -177,6 +182,7 @@ test('no job, then changed lines, other customers, or a job: never overwritten; 
   await page.getByRole('button', { name: 'Remove field' }).click();
   await pickField(page, `${tag}a`);
   await pickJob(page, `J-${tag}`);
+  await resolveSplit(page);
   await pressAndStop(page, /Do not post it/);
   expect(books(tag)).toEqual(before);
 
@@ -365,13 +371,16 @@ test('a different job: nothing is written, the first job can be chosen again, an
   await lostSave(page);
   const before = books(tag);
   await pickJob(page, `J2-${tag}`);
+  await resolveSplit(page);
   await pressAndStop(page, new RegExp(`go back to J1-${tag}.*To bill J2-${tag}.*Don.t cancel the first split.*could never go on a split again`));
   await shot(page, 'other-job');
   await page.getByRole('button', { name: 'Clear source job' }).click();
+  await resolveSplit(page);
   await pressAndStop(page, /To bill work without a job/);
   expect(books(tag)).toEqual(before);
   await page.getByRole('button', { name: new RegExp(`Go back to J1-${tag}`) }).click();
   await expect(page.getByRole('combobox', { name: 'Source job' })).toHaveValue(new RegExp(`J1-${tag}`));
+  await resolveSplit(page);
   await fee(page, 'Right for J1', '120.02');
   await save(page).click();
   await expect(savedToast(page)).toBeVisible();

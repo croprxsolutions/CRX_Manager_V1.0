@@ -10,11 +10,11 @@ Your job, for each package:
 
 **Status: READY, NOT STARTED.** Mason, 2026-10-28, after it was set up: "let's not actually start the build yet", and then "save all of this … so can pick this back up later to start work". **The run starts only when Mason starts it.** His message starting the session is the go. Before the first package, re-check that the build sheet and the code still match: `main` keeps moving.
 
-How to start it: `docs/plans/2026-10-29-product-master-START-HERE.md`.
+The older start instructions were in `docs/plans/2026-10-29-product-master-START-HERE.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-29-product-master-START-HERE.md)).
 
 **Nothing merges and nothing touches the live database during the run.** "Tonight" below means the run, whenever it happens.
 
-**The contract.** This document, plus the plan it executes: `docs/plans/2026-10-28-product-master-BUILD-SHEET.md`. The build sheet's per-package "Approach", "Done when" and "Sol:" notes are the scope. Section 4 of it is the order. Mason's decisions are in `docs/manual/DECISION_LOG.md`: every product entry from 2026-10-28 through 2026-10-30, and the 2026-10-30 and 2026-11-01 harness and run-setup entries. When two conflict, the newer one wins. `docs/plans/2026-10-29-product-GRAND-PLAN.md` overlaps and section 5 are part of each package's scope. Item numbers (#1–#43) point to `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md`.
+**The contract.** This document, plus the plan it executes: `docs/plans/2026-10-28-product-master-BUILD-SHEET.md`. The build sheet's per-package "Approach", "Done when" and "Sol:" notes are the scope. Section 4 of it is the order. Mason's decisions are in `docs/manual/DECISION_LOG.md`: every product entry from 2026-10-28 through 2026-10-30, and the 2026-10-30 and 2026-11-01 harness and run-setup entries. When two conflict, the newer one wins. `docs/plans/2026-10-29-product-GRAND-PLAN.md` overlaps and section 5 are part of each package's scope. Item numbers (#1–#43) point to `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md)).
 
 **Owner authorization (Mason, in chat, 2026-10-28).**
 - "I'm wanting to start work on this tonight while I go to sleep … do it all locally and test it all tonight", not merging.
@@ -268,7 +268,7 @@ Landing between waves follows `ship.md` in a normal session after Mason's word. 
 
 ## 7. Morning report (what Mason wakes up to)
 
-Write `docs/loops/product-master-morning-report.md` on the loop branch, push it, and also give a plain-English chat summary. Lead with **status, then ONE recommended next step**. Include:
+Write a new `docs/loops/product-master-morning-report.md` on the loop branch (the last one was removed 2026-12-23), push it, and also give a plain-English chat summary. Lead with **status, then ONE recommended next step**. Include:
 - **Each DRAFTED package:** its PR link; a one-line proof; what is still owed (including real app proof and the applicable Sol gate); CodeRabbit only when labeled; migration routine or Mason-gated.
 - **Each PARKED package:** why, and the exact next step. PM-6a's back-fill will be here, with the mismatch count and the private folder from §2. Never put the mismatch rows in this report.
 - **A suggested merge order,** with stacking noted. Every package PR targets `main`, so after a prerequisite lands, its dependent PR's diff must be refreshed and re-checked before landing.

@@ -1,6 +1,6 @@
 # Behavior contract: crew cannot read the activity feed (known-issue item 10)
 
-Read at commit `bdcb98c57` (staging). Source: `docs/manual/known-issues.d/2026-11-27-applicator-crew-lockdown-review-notes.md` item 10; Mason 2026-12-01 "yes to all", item 10 first.
+Read at commit `bdcb98c57` (staging). Source: `docs/manual/known-issues.d/2026-11-27-applicator-crew-lockdown-review-notes.md` (removed 2026-12-23, now in KNOWN_ISSUES.md, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-27-applicator-crew-lockdown-review-notes.md)) item 10; Mason 2026-12-01 "yes to all", item 10 first.
 
 ## Outcome and authority
 - Business result: an applicator, a driver, an entity recipient or any other role outside admin, sales rep and office (which includes a dispatched crew member of those roles) can no longer read `activity_feed` rows. Invoice-post, returned-check, payment, refund and write-off rows carry dollar amounts and customer names in free text `description` (for example `Posted INV-1 for $123.45`, `Returned check 1001 $50`); the feed has no amount column to hide, and the writers are many and still growing, so hiding by event type or by "contains $" would miss the next writer.

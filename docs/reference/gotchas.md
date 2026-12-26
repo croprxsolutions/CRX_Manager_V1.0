@@ -140,6 +140,10 @@ Customers over credit limit no longer block quick deliveries. Per Q4 (Option C):
 
 ---
 
+## Cost and price history is never invented
+
+Rebuild older supplier or cost history only from the original supplier invoice or price sheet, and only with separate approval. (Kept from a document removed 2026-12-23: the 2026-08-04 pricing audit.)
+
 ## Tables WITHOUT `updated_at`
 
 Setting `updated_at = now()` in an UPDATE on a table without the column will crash the RPC. The authoritative list is `.claude/schema-registry.json` → `tables_without_updated_at`, which the `sql-safety` PreToolUse hook reads; the pre-commit `scripts/validate-sql.sh` carries its own older, shorter list (as of 2026-03-16). The list below is only a sample of common ones — check the registry, not this list:

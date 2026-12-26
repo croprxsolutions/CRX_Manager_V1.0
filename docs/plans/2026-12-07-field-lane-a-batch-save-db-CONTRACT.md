@@ -81,10 +81,10 @@ Decisions passed to the orchestrator: 35 (customer lock) — Mason chose no lock
 
 ## Sol round 3 (gpt-6.2-sol high, head b13ac02e4, CLEAN, after Mason's no-lock answer) — MED and LOW dispositions
 
-- MED 1, 2 (catalogue fallback in a unit it cannot convert; a sub-cent unit cost rounding to $0): deferred, as Sol round 2 MED 1, 2. Logged in `docs/manual/known-issues.d/2026-11-29-field-loads-2-1-followups.md` (Field lane A section).
-- MED 3, 4 (a repeat tank proposes the previous tank's rate or warehouse after an office edit to the same line): deferred to the mixer follow-up. Before this change every office save renamed the lines, so a repeat tank failed outright; the repeat form's hints are 2.1 mixer design. Logged in the same known-issues section.
-- MED 5 (an open first-tank draft confirms after the office changes the customer): accepted under Mason's 2026-12-07 no-lock decision (decision log `2026-12-07-field-job-customer-change-after-tank.md`); the draft-bound-to-recipe-version follow-up covers refreshing an open draft. Logged in the same section.
-- MED 6 (a top-up after an office warehouse edit leaves a tank whose correction is ambiguous): deferred to the mixer follow-up; warehouse is not part of a line's identity by design (a warehouse move is not a new chemical or source). Logged in the same section.
+- MED 1, 2 (catalogue fallback in a unit it cannot convert; a sub-cent unit cost rounding to $0): deferred, as Sol round 2 MED 1, 2. Mason keeps the follow-up list.
+- MED 3, 4 (a repeat tank proposes the previous tank's rate or warehouse after an office edit to the same line): deferred to the mixer follow-up. Before this change every office save renamed the lines, so a repeat tank failed outright; the repeat form's hints are 2.1 mixer design. On the same list.
+- MED 5 (an open first-tank draft confirms after the office changes the customer): accepted under Mason's 2026-12-07 no-lock decision (decision log `2026-12-07-field-job-customer-change-after-tank.md`); the draft-bound-to-recipe-version follow-up covers refreshing an open draft. On the same list.
+- MED 6 (a top-up after an office warehouse edit leaves a tank whose correction is ambiguous): deferred to the mixer follow-up; warehouse is not part of a line's identity by design (a warehouse move is not a new chemical or source). On the same list.
 - MED 7, 8 (one saved id on two payload rows: cost reader vs writer, retry fingerprint order): declined, as Sol round 2 MED 5, 6; the office screen sends each loaded row's own id once.
 - LOW 1 (contract said "first occurrence"): fixed above ("first eligible occurrence").
 - LOW 2 (a copied comment says authenticated users can execute the private helper): declined. The comment is copied verbatim from `20270413210000`'s body (the preflight pins that body), and the REVOKE and postflight grant check right after it are authoritative.

@@ -1,6 +1,6 @@
 # Quote Page Upgrades: run ledger
 
-> Scope and order: [master list v3](../plans/2026-12-07-quote-page-master-list.md) (the only authority). Per-item conditions: [action plan](../plans/2026-12-07-quote-builder-action-plan.md). Live `origin/staging`, merged PRs and the code win over any row here.
+> Scope and order: [master list v3](../plans/2026-12-07-quote-page-master-list.md) (the only authority). Rules still needed from the older action plan are at the end of the master list; its other per-item conditions are in the old copy: [action plan](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-12-07-quote-builder-action-plan.md) (removed 2026-12-23). Live `origin/staging`, merged PRs and the code win over any row here.
 
 **Orchestrator:** Opus. **Started:** 2026-12-10. **Mason's setup (2026-12-10):** Sol 6.2 builds; Opus plans, reviews section by section, and runs compliance, proof and other checks in subagents.
 **Ledger checkout:** the orchestrator session's own app worktree (the app's file guard refuses Opus writes in `C:\CRX_wt\quote-orchestrator`; that folder is left unused). Pushed as `claude/quote-upgrades-orchestrator` when the first PR opens.

@@ -91,7 +91,7 @@ Declined, technical (not for Mason):
 - 16: the source read also delays opening an ordinary job, as every other load read does.
 - 30: rollback is "switch off". This build still edits existing batch jobs. Batch jobs exist only on staging until the production switch-on blockers clear.
 - 32: adopted in part (R1–R3).
-- 24 (price restoration): settled 2026-12-02 (`docs/plans/2026-12-02-field-billing-vendor-decides-CONTRACT.md`). Switching back before Save restores the typed amounts. After a save as Customer and reopening, switching back fills the catalog price (`amountsWhenBillableAgain`; test "fills a $20/gal catalog price").
+- 24 (price restoration): settled 2026-12-02 (`docs/plans/2026-12-02-field-billing-vendor-decides-CONTRACT.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-12-02-field-billing-vendor-decides-CONTRACT.md))). Switching back before Save restores the typed amounts. After a save as Customer and reopening, switching back fills the catalog price (`amountsWhenBillableAgain`; test "fills a $20/gal catalog price").
 - 29: release note plus a release check: an ordinary job save on the new screen after the live apply.
 
 Added proof cases:

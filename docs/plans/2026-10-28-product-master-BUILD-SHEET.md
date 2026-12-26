@@ -7,8 +7,8 @@
 **Revised 2026-10-29 by the product grand plan** (`docs/plans/2026-10-29-product-GRAND-PLAN.md`, Sol-reviewed). That plan makes this sheet Stage 1 of the full product work. It adds four packages (WP-PM-14, WP-PM-16, DM-0 and WP-PM-15, section 2a below), changes seven packages (section 2a) and replaces the order in section 4. Where this sheet and the grand plan disagree, the grand plan wins.
 
 **Sources this sheet turns into work:**
-- `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md`: the 43 items, numbered; this sheet uses the same numbers.
-- `docs/plans/2026-10-28-product-data-model-REFRESH.md`: weight per gallon and active ingredients, To-Do row 2.9.
+- `docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-master-setup-edits-BACKLOG.md)): the 43 items, numbered; this sheet uses the same numbers.
+- `docs/plans/2026-10-28-product-data-model-REFRESH.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-data-model-REFRESH.md)): weight per gallon and active ingredients, To-Do row 2.9.
 - `docs/manual/DECISION_LOG.md`, 2026-10-28: Mason's answers. Keep the generic "Post-Emergence". New products open for pricing (not turned off). Open orders block deactivation; quotes warn. Tier 1 has the lowest margin. The return-policy editor waits.
 
 **Code facts** come from read-only reviews of `main` on 2026-10-28 (`5b0246530` and `c4889c386`). Re-check each one at build time.
@@ -543,7 +543,7 @@
 
 ## 3. After the Product Master work: weight per gallon, then active ingredients (To-Do 2.9)
 
-These follow `docs/plans/2026-10-28-product-data-model-REFRESH.md` and are summarized here so the full order is in one place. Each is its own PR with its own "done when" in that plan.
+These follow `docs/plans/2026-10-28-product-data-model-REFRESH.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-data-model-REFRESH.md)) and are summarized here so the full order is in one place. Each is its own PR with its own "done when" in that plan.
 
 1. **DM-0 Data hygiene.** *Moved into Stage 1 (section 2a and section 4, order 10).*
 2. **DM-2 Weight per gallon.**

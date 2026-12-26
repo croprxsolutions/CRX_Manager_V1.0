@@ -16,7 +16,7 @@ no Edge Function deploys. Codex's ChatGPT connectors stay off (they reach produc
   guard-file Approve (`tahaLaneGate`), CHANGES_REQUESTED, `--match-head-commit` pin, `--auto`, green
   pipeline, Sol proof where the Sol list needs one, Codex App/CodeRabbit/teammate comments (advisory step,
   fail-closed CodeRabbit), landing claims. A kill switch in front of it refuses every Codex merge
-  (`codexMayMerge`, line 720-728), added 2026-12-01 (known-issues.d/2026-11-24-codex-delivery-automation.md).
+  (`codexMayMerge`, line 720-728), added 2026-12-01 (known-issues.d/2026-11-24-codex-delivery-automation.md (removed 2026-12-23, fixed, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-24-codex-delivery-automation.md))).
 - **Gap vs Claude:** Claude's gate refuses a `[HOLD FOR MASON]` title (`ownerHoldProblem`,
   `pr-merge-guard.mjs:531`); Codex's gate does not read the title at all.
 - **Stricter than Claude (kept):** Codex looks for the Sol proof only in the checkout it merges from (Claude

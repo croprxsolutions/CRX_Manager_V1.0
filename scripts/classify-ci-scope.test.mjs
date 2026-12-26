@@ -546,7 +546,9 @@ equal(
       '  until [ -e "$RUNNER_TEMP/$other.$mark" ]; do tries=$((tries + 1)); [ "$tries" -lt 500 ] || return 99; sleep 0.01; done',
       '  echo "$2 finished"',
       '  : > "$RUNNER_TEMP/$2.done"',
-      '  if [ "$2" = lint ]; then return "$LINT_EXIT"; else return "$TYPES_EXIT"; fi',
+      '  local code="$TYPES_EXIT"; [ "$2" != lint ] || code="$LINT_EXIT"',
+      '  [ "$code" != 137 ] || kill -KILL "$BASHPID"',
+      '  return "$code"',
       '}',
     ].join('\n');
     const runChecks = (lintExit, typesExit, slow, makeTemp = true) => {
@@ -571,7 +573,7 @@ equal(
       [0, 2, 'lint', false], // type check fails first, lint still running
       [0, 2, 'typecheck', false],
       [1, 2, 'lint', false],
-      [137, 0, 'lint', false], // killed, for example out of memory
+      [137, 0, 'lint', false], // really killed (SIGKILL), as when out of memory
       [0, 137, 'typecheck', false],
     ]) {
       const label = `lint exit ${lintExit}, type check exit ${typesExit}, slow ${slow}`;

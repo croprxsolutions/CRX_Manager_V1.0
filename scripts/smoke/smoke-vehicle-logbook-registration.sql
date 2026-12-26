@@ -1,5 +1,9 @@
 -- Invented screen-walk database only. Roll back fixtures and column grants.
 BEGIN;
+-- The screen-walk database seeds this login; anywhere else the chain makes it (rolled back).
+INSERT INTO auth.users (id, email, raw_user_meta_data)
+SELECT gen_random_uuid(), 'admin@crx-local-app.test', '{"full_name":"[SMOKE] Logbook Admin","role":"admin"}'::jsonb
+WHERE NOT EXISTS (SELECT 1 FROM public.profiles WHERE email = 'admin@crx-local-app.test');
 SELECT id AS actor, gen_random_uuid() AS farm, gen_random_uuid() AS field
 FROM public.profiles
 WHERE email = 'admin@crx-local-app.test' AND role = 'admin' AND is_active
@@ -20,7 +24,8 @@ FROM logbook_fixture WHERE label = 'active aircraft';
 GRANT SELECT ON logbook_fixture TO authenticated;
 
 SET LOCAL session_replication_role = replica;
-INSERT INTO public.customers (id, farm_name) VALUES (:'farm', 'Invented Logbook Smoke Farm');
+-- Its own account number: the default draws a real one, which a rollback does not give back.
+INSERT INTO public.customers (id, farm_name, account_number) VALUES (:'farm', 'Invented Logbook Smoke Farm', '[SMOKE]-' || left(gen_random_uuid()::text, 13));
 INSERT INTO public.fields (id, field_name, customer_id) VALUES (:'field', 'Invented Logbook Smoke Field', :'farm');
 INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status, registration)
 SELECT vehicle_id, 'Invented Logbook ' || label, kind, state, registration

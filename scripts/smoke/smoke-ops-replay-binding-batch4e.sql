@@ -35,7 +35,19 @@ DECLARE
   val jsonb;
   fp text;
   target_arg text;
+  -- 20270429011900 prefixed start_job's actor error; provers that replay an older schema still see the bare text.
+  start_job_prefix text := '';
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270429011900_job_actor_mismatch') THEN
+      start_job_prefix := 'ACTOR_MISMATCH: ';
+    END IF;
+  END IF;
+  -- The prover seeds these three; anywhere else the chain makes them (rolled back with the rest).
+  INSERT INTO auth.users (id,email,raw_user_meta_data)
+  SELECT u.id, 'smoke-batch4e-'||u.n||'@example.invalid', jsonb_build_object('full_name','[SMOKE] batch4e '||u.n,'role',u.role)
+    FROM (VALUES (a,'admin-a','admin'),(b,'admin-b','admin'),(c,'applicator','applicator')) AS u(id,n,role)
+   WHERE NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id=u.id);
   IF (SELECT count(*) FROM public.profiles WHERE id IN (a,b) AND role='admin' AND is_active)<>2
      OR NOT EXISTS (SELECT 1 FROM public.profiles WHERE id=c AND role='applicator' AND is_active)
   THEN RAISE EXCEPTION 'SMOKE_SETUP: invented profiles missing'; END IF;
@@ -208,7 +220,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
       IF op IN ('start_job','update_field_app_applied_info') THEN
-        IF SQLERRM NOT LIKE 'p_performed_by does not match%' THEN RAISE EXCEPTION 'SMOKE_FAIL: % B precheck gave %',op,SQLERRM; END IF;
+        IF SQLERRM NOT LIKE (CASE WHEN op='start_job' THEN start_job_prefix ELSE '' END)||'p_performed_by does not match%' THEN RAISE EXCEPTION 'SMOKE_FAIL: % B precheck gave %',op,SQLERRM; END IF;
       ELSIF SQLERRM NOT LIKE 'IDEMPOTENCY_ACTOR_MISMATCH%' THEN
         RAISE EXCEPTION 'SMOKE_FAIL: % B gave %',op,SQLERRM;
       END IF;

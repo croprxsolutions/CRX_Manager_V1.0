@@ -2,7 +2,8 @@
 -- One DO block; always ends in SMOKE_PASS_ROLLBACK, so every product and log row it writes is rolled
 -- back. Proves, as a real signed-in browser session (role authenticated with each live profile's
 -- claims) and as a signed-out visitor (role anon), on an invented product:
---   * the installed bodies are exactly 20261107080000's (apply_product_setup's update body renamed
+--   * (20270417100000, optional MSRP, rebuilt the fingerprint, the download and the update body; those three
+--     are pinned to its bodies once the ledger has it) the installed bodies are exactly 20261107080000's (apply_product_setup's update body renamed
 --     _apply_product_setup_update by 20261107130000, which owns apply_product_setup; the fingerprint helper is 20261108120000's, which adds a grouped size's parent); anon cannot execute
 --     any of the five functions and a signed-in user cannot call the fingerprint helper or the update body;
 --   * an admin downloads the product, previews a rate change for it, saves a setup change with
@@ -24,12 +25,24 @@ DECLARE
   v_again jsonb;
   v_sig text;
   v_md5 text;
+  v_msrp boolean := false;
+  v_md5_fingerprint text := 'ff3660ba6a4d3f7b1528a22f75985cdb';
+  v_md5_workbook text := '219acbf55ec555a29af3fe96250784a7';
+  v_md5_update text := '9c1385aa3c9ce2c40f48415195db79b5';
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    v_msrp := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270417100000_product_msrp');
+  END IF;
+  IF v_msrp THEN
+    v_md5_fingerprint := '3b4b273d0ed25125ead3ecd131df021e';
+    v_md5_workbook := '64cc7cb3724feb8c3e437745e7de6a33';
+    v_md5_update := 'ed75fb01dca090516d57e1227d4257ef';
+  END IF;
   FOR v_sig, v_md5 IN SELECT * FROM (VALUES
-    ('public._product_setup_fingerprint(public.products)', 'ff3660ba6a4d3f7b1528a22f75985cdb'),
-    ('public.get_product_setup_workbook()', '219acbf55ec555a29af3fe96250784a7'),
+    ('public._product_setup_fingerprint(public.products)', v_md5_fingerprint),
+    ('public.get_product_setup_workbook()', v_md5_workbook),
     ('public.preview_product_rates(jsonb)', '001a9d34bb4125c43daa4c22742415ab'),
-    ('public._apply_product_setup_update(jsonb,uuid,text)', '9c1385aa3c9ce2c40f48415195db79b5'),
+    ('public._apply_product_setup_update(jsonb,uuid,text)', v_md5_update),
     ('public.apply_product_setup(jsonb,uuid,text)', '3d1f5d5d1fc8c8d046a388a23ee3f408')) AS pins(sig, body_md5) LOOP
     IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_sig::regprocedure) IS DISTINCT FROM v_md5 THEN
       RAISE EXCEPTION 'SMOKE_FAIL: % is not the pinned body', v_sig;

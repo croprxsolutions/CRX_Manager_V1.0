@@ -7,15 +7,15 @@
 -- The rules under test (the four LOW leftovers of 20261021070000):
 --   1. a per-unit line's amount and cost, and the invoice totals, come from the quantity the line
 --      stores (4 places), not the unrounded quantity;
---   2. an "included in grower share" line's cost in the invoice total comes from that same stored
---      quantity;
+--   2. retired with per-acre pricing (20270224110000): what is left of it is that no field split can
+--      carry a per-acre price, so there is no "included in grower share" line to cost;
 --   3. an approved $0 quoted line records the catalog cost the approval showed, not the ticket
 --      line's editable cost copy; a priced quoted line on the same ticket keeps its copy;
 --   4. with the dead key test gone, the replay lookup and the receipt still work: the same key
 --      returns the same invoices, and the key reused on another ticket is refused;
 --   5. a positive quantity that rounds to 0 at the stored 4 places is refused
---      (BLEND_INVOICE_QUANTITY_ROUNDS_TO_ZERO), per-unit and grower share, leaving no invoice and
---      drawing no invoice number (a drawn number is never given back).
+--      (BLEND_INVOICE_QUANTITY_ROUNDS_TO_ZERO), leaving no invoice and drawing no invoice number
+--      (a drawn number is never given back).
 -- (The preflight pins are proven by the prover, not this chain.)
 --
 -- One product costs $900.00 (tier 2 $1,400.00); a line at 0.123456 gal/ac on 10 acres is
@@ -34,6 +34,7 @@ DECLARE
   v_customer uuid;
   v_field uuid;
   v_field_share uuid;
+  v_field_job uuid;
   v_quote uuid;
   v_section uuid;
   v_job uuid;
@@ -41,7 +42,6 @@ DECLARE
   v_t_share uuid;
   v_t_zero uuid;
   v_t_tiny uuid;
-  v_t_tiny_share uuid;
   v_line_zero uuid;
   v_invoice uuid;
   v_res jsonb;
@@ -87,37 +87,43 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: the expensive fixture product has unexpected cost or prices';
   END IF;
 
-  -- A tier-2 customer with a plain 10-acre field and a 10-acre field billed at a flat $25.00/acre
-  -- that includes the chemicals.
+  -- A tier-2 customer with a plain 10-acre field, the job's own field (the one the job quote's
+  -- section names, 20270129140000) and a field to try a per-acre price on.
   INSERT INTO public.customers (farm_name, assigned_tier)
   VALUES ('[E2E] BIL Farm ' || v_suffix, 2) RETURNING id INTO v_customer;
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BIL Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field;
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BIL Share Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_share;
-  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents, pricing_note)
-  VALUES (v_field_share, v_customer, 100, true, 2500, 'package');
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_customer, '[E2E] BIL Job Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_job;
 
   -- The job's quote: the expensive product at $0 (a free sample), the ordinary one at 6.00. On
   -- live a new $0 quote line needs the below-cost approval when the quote is saved (save_quote);
   -- this recreates the $0 row directly as the table owner with the quote_items triggers off for
-  -- this one statement (container only; rolled back).
+  -- this one statement (container only; rolled back). The quote is then sent through the real
+  -- function, so the invoice has the sent version it reads prices against (20270125163000); the
+  -- first-send price check (20270427160400) is off for that, as these are not today's list prices.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
-  VALUES ('[E2E] BIL-Q-' || v_suffix, v_customer, v_admin, 'sent', true) RETURNING id INTO v_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_quote, '[E2E] BIL Section', 0) RETURNING id INTO v_section;
+  VALUES ('[E2E] BIL-Q-' || v_suffix, v_customer, v_admin, 'draft', true) RETURNING id INTO v_quote;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
+  VALUES (v_quote, '[E2E] BIL Section', 0, v_field_job) RETURNING id INTO v_section;
   EXECUTE 'ALTER TABLE public.quote_items DISABLE TRIGGER USER';
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_big, 0, 0, 20, 10, 2, 'gal/acre');
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_big, 0, 0, 20, 10, 2, 'gal', 'Gal');
   EXECUTE 'ALTER TABLE public.quote_items ENABLE TRIGGER USER';
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_q, 1, 6.00, 20, 10, 2, 'gal/acre');
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_q, 1, 6.00, 20, 10, 2, 'gal', 'Gal');
+  EXECUTE 'ALTER TABLE public.quote_versions DISABLE TRIGGER USER';
+  PERFORM public.create_quote_version(q.id, v_admin, 'presented', 'e2e-bil-send-' || q.id, q.row_version)
+    FROM public.quotes q WHERE q.id = v_quote;
+  EXECUTE 'ALTER TABLE public.quote_versions ENABLE TRIGGER USER';
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BIL-J-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section, 10) RETURNING id INTO v_job;
 
-  -- Three approved, unbilled tickets: per-unit (plain field), grower share (share field), and $0
-  -- quoted (plain field, on the job).
-  FOR v_count IN 1..5 LOOP
+  -- Four approved, unbilled tickets: per-unit, a second per-unit (to reuse a key on), $0 quoted (on
+  -- the job and its field) and tiny.
+  FOR v_count IN 1..4 LOOP
     INSERT INTO public.blend_tickets (
       ticket_number, uploaded_by, customer_id, status, review_status,
       payment_status, order_link_status, season, total_acres, source, job_id
@@ -127,21 +133,19 @@ BEGIN
       CASE WHEN v_count = 3 THEN v_job END
     ) RETURNING id INTO v_invoice;
     INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres)
-    VALUES (v_invoice, CASE WHEN v_count IN (2, 5) THEN v_field_share ELSE v_field END, v_customer, 10);
+    VALUES (v_invoice, CASE WHEN v_count = 3 THEN v_field_job ELSE v_field END, v_customer, 10);
     CASE v_count
       WHEN 1 THEN v_t_unit := v_invoice;
       WHEN 2 THEN v_t_share := v_invoice;
       WHEN 3 THEN v_t_zero := v_invoice;
-      WHEN 4 THEN v_t_tiny := v_invoice;
-      ELSE v_t_tiny_share := v_invoice;
+      ELSE v_t_tiny := v_invoice;
     END CASE;
   END LOOP;
   INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order)
   VALUES (v_t_unit, v_p_big, '[E2E] BIL per-unit', 1.23456, 'Gal', 0.123456, 'gal/ac', 1),
-         (v_t_share, v_p_big, '[E2E] BIL in grower share', 1.23456, 'Gal', 0.123456, 'gal/ac', 1),
+         (v_t_share, v_p_big, '[E2E] BIL second per-unit', 1.23456, 'Gal', 0.123456, 'gal/ac', 1),
          -- 0.000004 gal/ac on 10 acres is 0.00004 gal, which stores as 0.0000.
-         (v_t_tiny, v_p_big, '[E2E] BIL tiny per-unit', 0.00004, 'Gal', 0.000004, 'gal/ac', 1),
-         (v_t_tiny_share, v_p_big, '[E2E] BIL tiny in grower share', 0.00004, 'Gal', 0.000004, 'gal/ac', 1);
+         (v_t_tiny, v_p_big, '[E2E] BIL tiny per-unit', 0.00004, 'Gal', 0.000004, 'gal/ac', 1);
   INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order, unit_cost_cents)
   VALUES (v_t_zero, v_p_big, '[E2E] BIL zero quoted', 20, 'Gal', 2, 'gal/ac', 1, 100) RETURNING id INTO v_line_zero;
   INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order, unit_cost_cents)
@@ -218,34 +222,17 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused key left an invoice behind';
   END IF;
 
-  -- 2. Grower-share line (Mode A): asks for the approval, then its cost in the invoice total comes
-  --    from the stored quantity.
+  -- 2. No field split can carry a per-acre price (20270224110000).
   BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t_share, v_admin, 'e2e-bil-invoice-2a-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: the grower-share ticket billed with no approval: %', v_res;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BELOW_COST_REASON_REQUIRED:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong grower-share approval request: %', v_err;
+    INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents, pricing_note)
+    VALUES (v_field_share, v_customer, 100, true, 2500, 'package');
+    RAISE EXCEPTION 'SMOKE_FAIL: a field split took a per-acre price';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS v_err = CONSTRAINT_NAME;
+    IF v_err IS DISTINCT FROM 'field_billing_defaults_no_per_acre_price' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong per-acre refusal: %', v_err;
     END IF;
   END;
-  v_detail := substr(v_err, length('BELOW_COST_REASON_REQUIRED:') + 1)::jsonb;
-  v_res := public.create_invoice_from_blend_ticket(v_t_share, v_admin, 'e2e-bil-invoice-2b-' || v_suffix, 'package price', v_detail->'zero_lines');
-  v_invoice := (v_res->'invoice_ids'->>0)::uuid;
-  SELECT ii.quantity, ii.extended_cents, ii.cost_cents INTO v_row
-    FROM public.invoice_items ii
-   WHERE ii.invoice_id = v_invoice AND ii.product_id = v_p_big AND ii.description LIKE '% — included in grower share';
-  IF v_row.quantity IS DISTINCT FROM 1.2346 OR v_row.extended_cents IS DISTINCT FROM 0::bigint
-     OR v_row.cost_cents IS DISTINCT FROM 90000::bigint
-     OR (SELECT total_amount_cents FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM 25000::bigint THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: the grower-share invoice is not 1.2346 at $0 under a $250.00 share: %',
-      (SELECT jsonb_agg(to_jsonb(ii)) FROM public.invoice_items ii WHERE ii.invoice_id = v_invoice);
-  END IF;
-  IF (SELECT total_cost_cents FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM 111114::bigint THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the included chemical''s cost in the invoice is not its stored quantity x cost (111114): %',
-      (SELECT total_cost_cents FROM public.invoices WHERE id = v_invoice);
-  END IF;
 
   -- 3. $0 quoted line: records the catalog cost the approval showed (90000), not the ticket
   --    line's editable copy (100); the 6.00 quoted line on the same ticket keeps its copy.
@@ -305,31 +292,8 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong per-unit zero-quantity refusal: %', v_err;
     END IF;
   END;
-  -- The grower-share ticket asks for its $0 approval first; approved, it is still refused.
-  BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t_tiny_share, v_admin, 'e2e-bil-invoice-5b-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: the tiny grower-share ticket billed with no approval: %', v_res;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BELOW_COST_REASON_REQUIRED:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong tiny grower-share approval request: %', v_err;
-    END IF;
-  END;
-  v_detail := substr(v_err, length('BELOW_COST_REASON_REQUIRED:') + 1)::jsonb;
-  BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t_tiny_share, v_admin, 'e2e-bil-invoice-5c-' || v_suffix, 'package price', v_detail->'zero_lines');
-    RAISE EXCEPTION 'SMOKE_FAIL: a quantity that rounds to 0 at 4 places was billed (grower share): %',
-      (SELECT jsonb_agg(to_jsonb(ii)) FROM public.invoice_items ii WHERE ii.invoice_id = (v_res->'invoice_ids'->>0)::uuid);
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BLEND_INVOICE_QUANTITY_ROUNDS_TO_ZERO:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong grower-share zero-quantity refusal: %', v_err;
-    END IF;
-  END;
-  IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id IN (v_t_tiny, v_t_tiny_share))
-     OR (SELECT count(*) FROM public.blend_tickets WHERE id IN (v_t_tiny, v_t_tiny_share) AND payment_status = 'unbilled') <> 2 THEN
+  IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id = v_t_tiny)
+     OR (SELECT payment_status FROM public.blend_tickets WHERE id = v_t_tiny) IS DISTINCT FROM 'unbilled' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused zero-quantity ticket left an invoice or was marked billed';
   END IF;
   IF pg_sequence_last_value('public.invoice_number_seq') IS DISTINCT FROM v_seq THEN

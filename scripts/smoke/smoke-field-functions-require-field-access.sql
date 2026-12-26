@@ -13,7 +13,8 @@
 --      get_field_geojson (row 11.4 part B, Mason 2026-10-25: someone sent to a job sees the whole job;
 --      rewritten for #2168, it used to expect only the dispatched field);
 --   b. a driver is refused by get_field_dashboard, get_fields_with_geojson and get_customer_summary
---      (Permission denied: requires admin or sales_rep role);
+--      (Permission denied: requires admin or sales_rep role; get_customer_summary also admits the
+--      office role since 20270405130000, so its refusal names it);
 --   c. global_search returns nothing to the driver and the [SMOKE] customer to an active admin;
 --   d. a note on the job: the dispatched applicator and the admin read it, the driver does not;
 --   e. the admin still gets all three fields and the field dashboard.
@@ -92,7 +93,10 @@ BEGIN
       END IF;
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
     END;
-    IF v_err IS NULL OR v_err NOT LIKE 'Permission denied: requires admin or sales_rep role%' THEN
+    IF v_err IS NULL OR v_err NOT LIKE (CASE
+         WHEN v_case = 'summary' AND to_regprocedure('public.require_admin_sales_rep_or_office()') IS NOT NULL
+         THEN 'Permission denied: requires admin, sales_rep or office role'
+         ELSE 'Permission denied: requires admin or sales_rep role' END) || '%' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: b. the driver was not refused by % (%)', v_case, COALESCE(v_err, 'no error');
     END IF;
   END LOOP;

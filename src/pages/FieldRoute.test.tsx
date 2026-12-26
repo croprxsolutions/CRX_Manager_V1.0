@@ -99,17 +99,33 @@ describe('FieldRoute — stops list renders (F1 regression guard)', () => {
     expect(screen.queryByText('1 waiting to sync')).not.toBeInTheDocument();
   });
 
-  it('refreshes its offline-work summary after the background banner can sync', async () => {
+  it('updates the queue message without formatting unchanged stop dates again', async () => {
     vi.useFakeTimers();
+    const dateFormat = vi.spyOn(Date.prototype, 'toLocaleDateString');
     try {
       render(<MemoryRouter><FieldRoute /></MemoryRouter>);
       await act(async () => { await Promise.resolve(); });
+      const formatsBeforePoll = dateFormat.mock.calls.length;
+      expect(formatsBeforePoll).toBeGreaterThan(0);
       const callsBeforeInterval = getQueueSummaryMock.mock.calls.length;
       expect(callsBeforeInterval).toBeGreaterThan(0);
 
+      getQueueSummaryMock.mockResolvedValue({
+        ownedTotal: 1,
+        ownedAutoSyncable: 1,
+        ownedNeedsAttention: 0,
+        ownedOfficeResolved: 0,
+        otherUserTotal: 0,
+        ownerUnknownTotal: 0,
+        nextAutoSyncAt: null,
+      });
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
       expect(getQueueSummaryMock.mock.calls.length).toBeGreaterThan(callsBeforeInterval);
+      expect(screen.getByText('1 waiting to sync')).toBeInTheDocument();
+      expect(dateFormat).toHaveBeenCalledTimes(formatsBeforePoll);
     } finally {
+      dateFormat.mockRestore();
       vi.useRealTimers();
     }
   });

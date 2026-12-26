@@ -10,7 +10,7 @@
  * Additive surface — never edits DeliveryDetail.tsx. Tapping a stop opens the
  * per-stop runner (/my-route/:id).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Truck, Wifi, WifiOff, ChevronRight, RefreshCw, PackageCheck, AlertTriangle } from 'lucide-react';
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
@@ -84,6 +84,48 @@ function formatStopDate(dateStr: string | null): string {
   if (!d) return '';
   return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
+
+const RouteStopList = memo(function RouteStopList({ stops }: { stops: StopRow[] }) {
+  const navigate = useNavigate();
+
+  return (
+    <ul className="space-y-2">
+      {stops.map((stop) => {
+        const dateLabel = formatStopDate(stop.scheduled_date);
+        return (
+          <li key={stop.id}>
+            <button
+              type="button"
+              onClick={() => navigate(`/my-route/${stop.id}`)}
+              className="w-full text-left bg-white border border-gray-200 rounded-xl px-4 py-3 min-h-[80px] flex items-center gap-3 hover:border-crx-green active:scale-[0.99] transition"
+            >
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-900 truncate">
+                    {stop.customer?.farm_name || 'Unknown customer'}
+                  </span>
+                  <Badge variant={statusToBadgeVariant[stop.status] || 'default'}>
+                    {stop.status === 'in_progress' ? 'In progress' : 'Not started'}
+                  </Badge>
+                </div>
+                <div className="text-xs text-gray-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+                  {stop.delivery_number && <span>{stop.delivery_number}</span>}
+                  {dateLabel && <span>{dateLabel}</span>}
+                  {stop.scheduled_time && <span>{stop.scheduled_time}</span>}
+                  {!stop.assigned_driver && <span className="text-amber-600">Unassigned</span>}
+                </div>
+                {stop.delivery_notes && (
+                  <p className="text-base text-gray-900 mt-1 whitespace-pre-wrap break-words">{stop.delivery_notes}</p>
+                )}
+              </div>
+              <ChevronRight className="w-5 h-5 text-gray-400 shrink-0" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+});
 
 export default function FieldRoute() {
   const navigate = useNavigate();
@@ -261,43 +303,7 @@ export default function FieldRoute() {
             Go to all deliveries
           </button>
         </div>
-      ) : (
-        <ul className="space-y-2">
-          {stops.map((stop) => {
-            const dateLabel = formatStopDate(stop.scheduled_date);
-            return (
-              <li key={stop.id}>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/my-route/${stop.id}`)}
-                  className="w-full text-left bg-white border border-gray-200 rounded-xl px-4 py-3 min-h-[80px] flex items-center gap-3 hover:border-crx-green active:scale-[0.99] transition"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-gray-900 truncate">
-                        {stop.customer?.farm_name || 'Unknown customer'}
-                      </span>
-                      <Badge variant={statusToBadgeVariant[stop.status] || 'default'}>
-                        {stop.status === 'in_progress' ? 'In progress' : 'Not started'}
-                      </Badge>
-                    </div>
-                    <div className="text-xs text-gray-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
-                      {stop.delivery_number && <span>{stop.delivery_number}</span>}
-                      {dateLabel && <span>{dateLabel}</span>}
-                      {stop.scheduled_time && <span>{stop.scheduled_time}</span>}
-                      {!stop.assigned_driver && <span className="text-amber-600">Unassigned</span>}
-                    </div>
-                    {stop.delivery_notes && (
-                      <p className="text-base text-gray-900 mt-1 whitespace-pre-wrap break-words">{stop.delivery_notes}</p>
-                    )}
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-gray-400 shrink-0" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      ) : <RouteStopList stops={stops} />}
 
       <DoneTodayList isDriver={isDriver} />
     </div>

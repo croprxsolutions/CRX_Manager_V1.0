@@ -309,6 +309,7 @@ describe('nearCostProducts', () => {
     ]);
     expect(nearCostProducts([row('A', 500n, 511n)])).toEqual([]);
     expect(nearCostProducts([row('A', 500n, 499n)])).toEqual([]);
+    expect(nearCostProducts([row('A', 500n, 500n)])[0].tiers[0].price_cents).toBe(500n); // exactly at cost
   });
 
   it('lists a product once even if a sheet repeats it', () => {

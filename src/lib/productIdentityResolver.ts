@@ -47,6 +47,13 @@ export function calculateSimilarity(left: string, right: string): number {
   if (!left || !right) return 0;
   if (left.includes(right) || right.includes(left)) return 0.85;
 
+  // Edit distance is symmetric. Keep the two working rows as short as possible.
+  if (left.length < right.length) {
+    const shorter = left;
+    left = right;
+    right = shorter;
+  }
+
   let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
   let current = new Array<number>(right.length + 1);
   for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {

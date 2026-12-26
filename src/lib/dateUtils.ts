@@ -94,6 +94,8 @@ export function businessDayStartIso(dateStr: string): string {
 
 export const BUSINESS_TIMEZONE = 'America/Chicago';
 
+let businessTodayFormat: Intl.DateTimeFormat | undefined;
+
 /**
  * Today's date as YYYY-MM-DD in BUSINESS_TIMEZONE, regardless of the viewer's own clock.
  *
@@ -101,12 +103,13 @@ export const BUSINESS_TIMEZONE = 'America/Chicago';
  * device set to another timezone (or UTC) never lands on tomorrow's date in the evening.
  */
 export function todayInBusinessTz(now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
+  businessTodayFormat ??= new Intl.DateTimeFormat('en-CA', {
     timeZone: BUSINESS_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(now);
+  });
+  const parts = businessTodayFormat.formatToParts(now);
 
   const year = parts.find((part) => part.type === 'year')?.value ?? '';
   const month = parts.find((part) => part.type === 'month')?.value ?? '';

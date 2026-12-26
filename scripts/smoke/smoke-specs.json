@@ -478,6 +478,35 @@
         "regression"
       ]
     },
+    "manual_stock_add_limits": {
+      "chain": "smoke-manual-stock-add-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Adding stock by hand starts a product's stock row with exactly what was typed, once, and only an admin may. Terminal rollback.",
+      "covers": [
+        "manual_inventory_add"
+      ],
+      "area": [
+        "inventory",
+        "security",
+        "regression"
+      ]
+    },
+    "job_stock_reserve_limits": {
+      "chain": "smoke-job-stock-reserve-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "A spray job holds exactly the stock it needs, however often it is asked to, and says what is short. Terminal rollback.",
+      "covers": [
+        "reserve_job_inventory",
+        "create_inventory_hold"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "regression"
+      ]
+    },
     "delivery_return_limits": {
       "chain": "smoke-delivery-return-limits.sql",
       "container_only": true,

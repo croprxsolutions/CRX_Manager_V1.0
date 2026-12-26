@@ -228,35 +228,41 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     expect(pass(`r.notes||'|'||r.beginning_tach||'|'||r.end_tach||'|'||r.start_temp_f||'|'||r.start_wind_direction||'|'||r.start_wind_mph||'|'||r.start_weather_time||'|'||r.entry_source||'|'||(r.applicator_id='${people.crew}')`))
       .toBe('windy corner|101.5|103|41|NW|7|09:00:00|phone|true');
 
-    // ---- A missed pass: the reply is lost, the same pass is sent again, and it is there once ----
-    await panel.getByRole('button', { name: 'Add a missed pass' }).click();
-    dialog = rep.getByRole('dialog');
+    // ---- A missed pass: the reply is lost, the page is reloaded, the same pass is entered again, and it is there once ----
     const choose = async (label: string, option: RegExp) => {
       await dialog.getByRole('button', { name: new RegExp(`${label}$`) }).click();
       await rep.getByRole('listbox').getByRole('option', { name: option }).click();
     };
-    await choose('Field', new RegExp(`South ${run}-B`));
-    await choose('Applicator', new RegExp(crewName.replace(/[()]/g, '\\$&')));
-    await choose('Tank', new RegExp(`Closed Job Rig ${run}-B`));
-    await dialog.getByLabel('Acres sprayed').fill('20');
-    await dialog.getByLabel('Gallons per acre').fill('5');
-    await setDay(rep, dialog.getByRole('group', { name: 'Start day' }), '12082026');
-    await dialog.getByLabel('Start time (Central)').fill('11:15');
-    await expect(dialog.getByText('Enter the start time, such as 9:30 AM.')).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Add pass' })).toBeDisabled();
-    await dialog.getByLabel('Start time (Central)').fill('11:15 AM');
-    await dialog.getByLabel('Finish time (Central)').fill('12:05 PM');
-    await dialog.getByRole('checkbox', { name: new RegExp(`Casey ${run}-B`) }).check();
-    await expect(dialog.getByText(/^20 ac of this field are closed as not sprayed\./)).toBeVisible();
-    await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind speed (mph)').fill('8');
-    await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind direction').fill('S');
-    await dialog.getByRole('group', { name: 'Weather at the finish' }).getByLabel('Wind speed (mph)').fill('11');
+    const enterMissed = async () => {
+      await panel.getByRole('button', { name: 'Add a missed pass' }).click();
+      dialog = rep.getByRole('dialog');
+      await choose('Field', new RegExp(`South ${run}-B`));
+      await choose('Applicator', new RegExp(crewName.replace(/[()]/g, '\\$&')));
+      await choose('Tank', new RegExp(`Closed Job Rig ${run}-B`));
+      await dialog.getByLabel('Acres sprayed').fill('20');
+      await dialog.getByLabel('Gallons per acre').fill('5');
+      await setDay(rep, dialog.getByRole('group', { name: 'Start day' }), '12082026');
+      await dialog.getByLabel('Start time (Central)').fill('11:15');
+      await expect(dialog.getByText('Enter the start time, such as 9:30 AM.')).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Add pass' })).toBeDisabled();
+      await dialog.getByLabel('Start time (Central)').fill('11:15 AM');
+      await dialog.getByLabel('Finish time (Central)').fill('12:05 PM');
+      await dialog.getByRole('checkbox', { name: new RegExp(`Casey ${run}-B`) }).check();
+      await expect(dialog.getByText(/^20 ac of this field are closed as not sprayed\./)).toBeVisible();
+      await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind speed (mph)').fill('8');
+      await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind direction').fill('S');
+      await dialog.getByRole('group', { name: 'Weather at the finish' }).getByLabel('Wind speed (mph)').fill('11');
+    };
+    await enterMissed();
     await shootDialog(rep, out, '04-missed-pass');
     await loseNextReply(rep);
     await dialog.getByRole('button', { name: 'Add pass' }).click();
     await expect(rep.getByText(/the pass may already be saved/).first()).toBeVisible();
     await expect(dialog.getByText(/^Already in the list on this field and day: pass \d, 20 ac\./)).toBeVisible({ timeout: 20_000 });
     await expect(dialog.getByLabel('Acres sprayed')).toHaveValue('20');
+    await rep.reload();
+    await expect(panel.getByRole('button', { name: 'Finish correction' })).toBeEnabled({ timeout: 30_000 });
+    await enterMissed();
     await dialog.getByRole('button', { name: 'Add pass' }).click();
     await expect(rep.getByText('Pass added.')).toBeVisible();
     await expect(dialog).toHaveCount(0);
@@ -279,6 +285,25 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
       .toBe(`2026-12-08 17:15:00+00|2026-12-08 18:05:00+00|8|11:15:00|11|12:05:00|office|true|true|Casey ${run}-B`);
     expect(localSql(`SELECT status||'|'||applied_acres FROM public.jobs WHERE id='${closed.job}';`)).toBe('completed|52');
     expect(stock(closed)).toBe(stockWas);
+
+    // ---- Finish waits, and says why, when a planned field is left with nothing; the database refuses the same ----
+    panel = await openJob(rep, closed);
+    await startCorrection(rep, panel, 'North was not sprayed after all');
+    await expect(panel.getByRole('button', { name: 'Finish correction' })).toBeEnabled();
+    await panel.getByRole('button', { name: /^Remove pass North/ }).click();
+    await rep.getByPlaceholder('Reason (required)').fill('Wrong field');
+    await rep.getByRole('alertdialog').or(rep.getByRole('dialog')).getByRole('button', { name: /^Remove/ }).click();
+    await expect(panel.getByText(new RegExp(`^North ${run}-B has no sprayed acres\\.`))).toBeVisible({ timeout: 20_000 });
+    await expect(panel.getByRole('button', { name: 'Finish correction' })).toBeDisabled();
+    await panel.screenshot({ path: `${out}/07-finish-waits-desktop.png` });
+    await rep.setViewportSize(PHONE);
+    await panel.screenshot({ path: `${out}/07-finish-waits-phone.png` });
+    await rep.setViewportSize(DESKTOP);
+    const open = localSql(`SELECT id FROM public.field_job_corrections WHERE job_id='${closed.job}' AND closed_at IS NULL;`);
+    expect(() => asUser(people.rep, `SELECT public.finish_field_job_correction('${closed.job}','${open}','${randomUUID()}');`)).toThrow(/FIELD_JOB_CLOSE_MISSING_FIELD/);
+    await panel.getByRole('button', { name: /^Restore pass North/ }).click();
+    await expect(panel.getByText(new RegExp(`^North ${run}-B has no sprayed acres`))).toHaveCount(0, { timeout: 20_000 });
+    await finishCorrection(rep, panel);
     await rep.goto('/application-records');
     await rep.getByPlaceholder(/Search/i).first().fill(was.number);
     await expect(rep.getByText(was.number).first()).toBeVisible({ timeout: 20_000 });

@@ -64,6 +64,36 @@ describe('SearchableSelect', () => {
     expect(onChange).toHaveBeenCalledWith('south');
   });
 
+  it('uses the latest selection callback while the list is open', () => {
+    const oldChange = vi.fn();
+    const newChange = vi.fn();
+    const { rerender } = render(<SearchableSelect options={options} value="" onChange={oldChange} />);
+    const input = screen.getByRole('combobox');
+    fireEvent.focus(input);
+
+    rerender(<SearchableSelect options={options} value="" onChange={newChange} />);
+    fireEvent.click(screen.getByRole('option', { name: /South Farm/ }));
+
+    expect(oldChange).not.toHaveBeenCalled();
+    expect(newChange).toHaveBeenCalledWith('south');
+  });
+
+  it('updates option labels and sublabels when options change while open', () => {
+    const onChange = vi.fn();
+    const changedOptions = [
+      { value: 'north', label: 'North Farm updated', sublabel: 'new 1001' },
+      ...options.slice(1),
+    ];
+    const { rerender } = render(<SearchableSelect options={options} value="" onChange={onChange} />);
+    fireEvent.focus(screen.getByRole('combobox'));
+
+    rerender(<SearchableSelect options={changedOptions} value="" onChange={onChange} />);
+
+    expect(screen.getByRole('option', { name: /North Farm updated\s*new 1001/ })).toBeInTheDocument();
+    expect(screen.queryByText('North Farm')).not.toBeInTheDocument();
+    expect(screen.queryByText('1001')).not.toBeInTheDocument();
+  });
+
   it('does not commit a selection change while typing', () => {
     const onChange = vi.fn();
     render(<SearchableSelect options={options} value="north" onChange={onChange} label="Customer" />);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 
 export interface SearchableSelectOption {
@@ -18,6 +18,42 @@ export interface SearchableSelectProps {
   label?: string;
   id?: string;
 }
+
+const SearchableOption = memo(function SearchableOption({
+  option,
+  index,
+  listId,
+  activeOption,
+  selected,
+  highlighted,
+  onSelect,
+}: {
+  option: SearchableSelectOption;
+  index: number;
+  listId: string;
+  activeOption: React.RefObject<HTMLButtonElement | null>;
+  selected: boolean;
+  highlighted: boolean;
+  onSelect: (option: SearchableSelectOption) => void;
+}) {
+  return (
+    <button
+      id={`${listId}-option-${index}`}
+      ref={highlighted ? activeOption : null}
+      type="button"
+      role="option"
+      aria-selected={selected}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onSelect(option)}
+      className={`w-full text-left px-3 py-2 text-sm flex justify-between items-center ${
+        highlighted ? 'bg-gray-50' : 'hover:bg-gray-50'
+      }`}
+    >
+      <span className="font-medium text-nav-dark">{option.label}</span>
+      {option.sublabel && <span className="text-xs text-secondary">{option.sublabel}</span>}
+    </button>
+  );
+});
 
 export default function SearchableSelect({
   options,
@@ -66,11 +102,11 @@ export default function SearchableSelect({
     else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
   }, [isOpen, highlightedIndex, query]);
 
-  const selectOption = (option: SearchableSelectOption) => {
+  const selectOption = useCallback((option: SearchableSelectOption) => {
     onChange(option.value);
     setQuery(option.label);
     setIsOpen(false);
-  };
+  }, [onChange]);
 
   const handleInputChange = (nextQuery: string) => {
     setQuery(nextQuery);
@@ -164,22 +200,16 @@ export default function SearchableSelect({
         >
           {filteredOptions.length > 0 ? (
             filteredOptions.map((option, index) => (
-              <button
-                id={`${listId}-option-${index}`}
+              <SearchableOption
                 key={option.value}
-                ref={index === highlightedIndex ? activeOption : null}
-                type="button"
-                role="option"
-                aria-selected={option.value === value}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => selectOption(option)}
-                className={`w-full text-left px-3 py-2 text-sm flex justify-between items-center ${
-                  index === highlightedIndex ? 'bg-gray-50' : 'hover:bg-gray-50'
-                }`}
-              >
-                <span className="font-medium text-nav-dark">{option.label}</span>
-                {option.sublabel && <span className="text-xs text-secondary">{option.sublabel}</span>}
-              </button>
+                option={option}
+                index={index}
+                listId={listId}
+                activeOption={activeOption}
+                selected={option.value === value}
+                highlighted={index === highlightedIndex}
+                onSelect={selectOption}
+              />
             ))
           ) : (
             <div className="px-3 py-2 text-sm text-secondary">No matches found</div>

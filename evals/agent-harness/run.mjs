@@ -40,7 +40,7 @@ for (const f of readdirSync(path.join(HERE, "cases")).filter((x) => x.endsWith("
   if (wanted.length && !wanted.some((w) => id.includes(w))) continue;
   const c = { id, ...(await import(pathToFileURL(path.join(HERE, "cases", f)))).default };
   // The serious set is slow and needs Docker, so it runs only by name or with --serious.
-  if (!wanted.length && argv.includes("--serious") !== /^(?:act|db|ts)-/.test(id)) continue;
+  if (!wanted.length && argv.includes("--serious") !== /^(?:act|big|db|ts)-/.test(id)) continue;
   // Held-out cases check that a gain is real: they run only on request and are never tuned against.
   if (wanted.length || argv.includes("--held-out") === Boolean(c.heldOut)) cases.push(c);
 }

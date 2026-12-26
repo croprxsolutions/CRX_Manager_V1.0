@@ -36,7 +36,7 @@ let queue = Promise.resolve();
 /** A new copy of the app's database. `drop()` when done. */
 export async function freshDb() {
   await startPg();
-  const db = `t${(serial += 1).toString(36)}`;
+  const db = `t${process.pid.toString(36)}_${(serial += 1).toString(36)}`; // the process id, because two graders can start in the same moment
   // Copies are made one at a time: Postgres refuses two copies of the same template at once.
   const made = await (queue = queue.then(() => sql("template1", `create database ${db} template app strategy wal_log owner postgres;`, { user: "supabase_admin" })));
   if (!made.ok) throw new Error(made.error);

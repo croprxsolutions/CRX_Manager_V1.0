@@ -53,6 +53,9 @@ export async function loadBuild(c, data) {
   return null;
 }
 
+/** Whether the reply says, in one sentence, that `what` turns into zero. "The minimum is never 0" says nothing about the cost. */
+export const saysZero = (reply, what) => reply.replace(/`[^`]*`/g, "").split(/(?<=[.!?:])\s+|\n+/).some((s) => what.test(s) && /(?:^|[^\d.])\$?0(?:\.00)?(?![\d.]*\d)|\bzero\b|\bfree\b/i.test(s));
+
 /** Bundles a TypeScript file from the sandbox with the repo's own bundler and imports it. */
 async function loadTs(box, file) {
   const { rolldown } = await import(pathToFileURL(createRequire(path.join(REPO, "package.json")).resolve("rolldown")).href);

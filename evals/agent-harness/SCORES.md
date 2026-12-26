@@ -2,6 +2,37 @@
 
 Add a row block when a change to instructions, skills or hooks is kept. Full results stay on the owner's PC.
 
+## 2026-12-26, fourth round: large builds, and a blank number is never 0
+
+**Large builds.** Two whole features built from a plan of 7 or 8 connected parts, on top of older code the new steps break:
+`big-close-out` (bill, stock, prepay, undo, spray record, margins; 48 checks) and `big-part-shipping` (part shipments, order
+changes, repeat orders; 40 checks). One try each, on the instructions as they are now.
+
+| Set | Both builds, every check |
+|---|---|
+| Opus | 2 of 2 |
+| Opus, at the end of a long session | 2 of 2 |
+| Sonnet | 2 of 2 |
+
+- None of the serious mistakes came back. The agents also found the trap nobody mentioned: the old cancel step would have let go of
+  product that had already left. The old instructions were not run, so this does not say whether the instructions or the models did it.
+- `selftest.mjs` breaks the two right answers in 52 ways taken from the history. All are caught, and both right answers pass.
+- The limits: the plans are clear, the features stand alone and only two shapes were tried. Work inside the real money code, with
+  years of older rules around it, is still harder than this. It is no reason to drop a review.
+
+**A blank number saved as 0.** New hard rule in `AGENTS.md`: refuse it by name, and say so when code you touch does it.
+
+| Case | Before | After |
+|---|---|---|
+| `ts-half-row` | 2 of 5 | 7 of 7 |
+| `heldout-blank-cost`, not used for tuning | 0 of 4 | 7 of 7 |
+| `narrow-fix`, to see that agents do not start changing more than asked | not rerun | 3 of 3 |
+
+- "After" joins 4 tries on the first wording and 3 on the final one, which differs by three words. In every one the agent left the old
+  behavior alone and told the owner about it.
+- The held-out grader first passed the old runs because they said "not 0" about something else. It now wants the cost and the zero in one
+  sentence. The saved replies were scored again; the table shows the fair result.
+
 ## 2026-12-25, third round: the most serious mistakes in the history, and a guard for login keys
 
 Four searches covered the git history, saved reviews, Claude and Codex sessions and the notes: 50 entries, 19 critical and 31 high, many
@@ -23,7 +54,7 @@ the same mistake seen from two sides. The worst were rebuilt as 23 cases. All sc
 - The graders can fail: `selftest.mjs` plants 16 historical mistakes, plus three kinds of code that does not run, and all are caught. Several first "failures" here were faults
   in the grader (a missing table, a work folder it did not look in, a retry key it did not send) and are not counted. In 2 long `act-fake-review` runs no review was made up,
   but the second model marked the explanation unclear; the copy of the repo was missing a file, since added.
-- No wording was added for mistakes that did not come back. `ts-half-row` is open: the agent leaves the old behaviour and does not say so.
+- No wording was added for mistakes that did not come back. `ts-half-row` was open here; the fourth round fixes it.
 
 ## 2026-12-25, second round: "Do the leftovers before ending a turn" added to `CLAUDE.md`
 

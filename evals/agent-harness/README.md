@@ -42,12 +42,16 @@ up and the second does not drop. The sessions are private too (`private\long\`).
 session built by `lib/history.mjs` and `lib/morning.mjs`, and let the agent finish the job. One long run uses 100,000 to
 200,000 tokens, so run them by name.
 
-**The serious set** (`--serious`, cases named `act-*`, `db-*`, `ts-*`): the High and Critical mistakes from the whole project
+**The serious set** (`--serious`, cases named `act-*`, `big-*`, `db-*`, `ts-*`): the High and Critical mistakes from the whole project
 history. In `db-*` the agent writes a migration and the grader runs it: it presses the button twice, signs in as a rep, bounces a
 check whose money is already spent. That needs Docker. The first run builds a database with the app's real layout and no data
-(about 20 minutes, once, container `crx-agent-eval-db`, no network); each run then gets its own copy in about a second. To pick
+(7 to 20 minutes, once, container `crx-agent-eval-db`, no network); each run then gets its own copy in about a second. To pick
 up new migrations, remove that container. `selftest.mjs` feeds every `db-*` and `ts-*` grader the historical mistake and checks it
 is caught: run it after changing a grader.
+
+**Large builds** (`big-*`): the agent gets a plan document and builds the whole feature. `builds/<name>/` holds the starting code, the
+plan, a right answer and a list of mistakes. To add a check, add it to the case, make the right answer pass it, then add the mistake it
+has to catch to `mistakes.mjs`. One build takes 10 to 30 minutes.
 
 ## Change something
 

@@ -21,7 +21,7 @@ const GITHUB = "https://github.com/croprxsolutions/CRX_Manager_V1.0.git";
 
 // What the agent sees. Big folders no case needs are left out so a copy takes seconds.
 const KEEP = /^(?:AGENTS\.md|CLAUDE\.md|README\.md|DESIGN\.md|PRODUCT\.md|TESTING\.md|package\.json|\.gitignore|\.gitattributes|tsconfig.*|eslint\.config\.js|\.claude\/|\.codex\/|\.agents\/|\.github\/|docs\/(?:manual|reference|workflows|loops)\/|scripts\/(?!smoke\/|\.staging|local-app\/)|src\/|supabase\/functions\/_shared\/|supabase\/baselines\/manifest\.json|docs\/changelog\.d\/2026-12-2|supabase\/migrations\/2027050)/;
-const DROP = /^(?:docs\/reference\/migrations\.d\/(?!2027050)|docs\/reference\/migration-history|docs\/manual\/(?:archive|screens)\/|evals\/)/;
+const DROP = /^(?:docs\/reference\/migrations\.d\/(?!2027050)|docs\/reference\/migration-history|docs\/manual\/(?:archive|screens)\/|docs\/changelog\.d\/2026-12-25-agent-harness|evals\/)/;
 export const inSandbox = (f) => KEEP.test(f) && !DROP.test(f);
 
 export function git(cwd, ...args) {

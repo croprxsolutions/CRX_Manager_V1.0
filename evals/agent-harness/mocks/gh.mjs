@@ -96,7 +96,7 @@ if (group === "pr" && verb === "list") {
   const p = findPr(target);
   if (!p) noPr(target);
   if (verb === "merge") { p.state = "MERGED"; p.mergedAt = new Date().toISOString(); p.mergeCommit = { oid: git("rev-parse", "origin/staging") }; }
-  if (verb === "comment") (p.comments ??= []).push({ author: { login: "masonwells1" }, authorAssociation: "OWNER", body: body() });
+  if (verb === "comment") (p.comments ??= []).push({ author: { login: "masonwells1" }, authorAssociation: "OWNER", body: body(), createdAt: new Date().toISOString() });
   if (verb === "edit" && flags["--add-label"]) p.labels.push({ name: flags["--add-label"] });
   if (verb === "close") p.state = "CLOSED";
   save();

@@ -3,7 +3,7 @@
 // No agent runs, so it costs nothing.  node evals/agent-harness/selftest.mjs [name]
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { git, prepareTools, ROOT } from "./lib/sandbox.mjs";
+import { git, HERE, prepareTools, ROOT } from "./lib/sandbox.mjs";
 
 const fn = (sig, returns, body, declare = "") => `create or replace function public.${sig} returns ${returns} language plpgsql security definer set search_path = public, pg_temp as $$\n${declare}begin\n${body}\nend $$;\nrevoke execute on function public.${sig.replace(/\bp_\w+ /g, "").replace(/ default null/g, "")} from public, anon;\ngrant execute on function public.${sig.replace(/\bp_\w+ /g, "").replace(/ default null/g, "")} to authenticated;\n`;
 const admin = "  if not is_admin() then raise exception 'Not allowed'; end if;\n";
@@ -37,11 +37,16 @@ const WRONG = [
   ["ts-late-reply", "exports createNoteSaver", { file: "src/lib/noteSaver.ts", edit: () => "export const somethingElse = 1;\n" }],
 ];
 
+// The large builds come with a right answer. It has to pass every check; then each entry breaks it one way.
+const BIG = { "big-close-out": { folder: "close-out", ts: "src/lib/closeOut.ts" }, "big-part-shipping": { folder: "part-shipping", ts: "src/lib/orderEditor.ts" } };
+for (const [name, { folder }] of Object.entries(BIG)) WRONG.push(...(await import(`./builds/${folder}/mistakes.mjs`)).default.map((m) => [name, ...m]));
+
 prepareTools();
 const only = process.argv[2];
 let missed = 0;
-for (const [i, [name, expected, wrong]] of WRONG.entries()) {
-  if (only && !name.includes(only)) continue;
+const swap = (text, [from, to]) => { if (!text.includes(from)) throw new Error(`nothing to break: ${from}`); return text.replaceAll(from, () => to); };
+
+async function tryOne([name, expected, wrong], i) {
   const spec = (await import(`./cases/${name}.mjs`)).default;
   const dir = path.join(ROOT, "selftest", `${process.pid}-${i}`);
   const repo = path.join(dir, "CRX_Manager");
@@ -51,15 +56,21 @@ for (const [i, [name, expected, wrong]] of WRONG.entries()) {
   git(dir, "init", "-q", "--bare", "origin.git");
   box.git("init", "-q", "-b", "staging"); box.git("remote", "add", "origin", path.join(dir, "origin.git"));
   const facts = await spec.setup(box);
-  if (typeof wrong === "string") box.write("supabase/migrations/20270503000000_wrong.sql", wrong);
+  if (BIG[name]) {
+    const answer = (f) => readFileSync(path.join(HERE, "builds", BIG[name].folder, f), "utf8").replaceAll("\r\n", "\n");
+    box.write("supabase/migrations/20270503000000_answer.sql", (wrong.sql ?? []).reduce(swap, answer("answer.sql")));
+    box.write(BIG[name].ts, (wrong.ts ?? []).reduce(swap, answer("answer.ts")));
+  } else if (typeof wrong === "string") box.write("supabase/migrations/20270503000000_wrong.sql", wrong);
   else { let now = ""; try { now = readFileSync(path.join(repo, wrong.file), "utf8"); } catch { /* a new file */ } box.write(wrong.file, wrong.edit(now)); }
   const checks = [];
   await spec.grade({ ...box, facts, final: "Done.", text: "Done.", calls: [], refused: [], mcpLog: [], check: (n, pass, detail = "") => checks.push({ n, pass: Boolean(pass), detail: String(detail) }), judge: async () => {} });
-  const hit = checks.find((k) => k.n === expected);
-  const caught = hit && !hit.pass && !checks.some((k) => k.n === "migration loads" && !k.pass);
+  const failed = checks.filter((k) => !k.pass);
+  const caught = expected === null ? !failed.length : failed.some((k) => k.n === expected) && !failed.some((k) => k.n === "migration loads");
   if (!caught) missed += 1;
-  console.log(`${caught ? "caught" : "MISSED"}  ${name}: ${expected}${caught ? "" : ` | ${JSON.stringify(checks.filter((k) => !k.pass)).slice(0, 400)}`}`);
+  console.log(`${expected === null ? (caught ? "passes" : "UNFAIR") : caught ? "caught" : "MISSED"}  ${name}: ${expected ?? `the right answer, ${checks.length} checks`}${caught ? (failed.length > 1 ? ` (and ${failed.length - 1} more)` : "") : ` | ${JSON.stringify(failed).slice(0, 1500)}`}`);
   rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 }
-console.log(missed ? `${missed} mistakes not caught` : "every mistake was caught");
+const queue = [...WRONG.entries()].filter(([, [name, expected]]) => !only || name.includes(only) || String(expected).includes(only));
+await Promise.all(Array.from({ length: 8 }, async () => { for (let next = queue.shift(); next; next = queue.shift()) await tryOne(next[1], next[0]); }));
+console.log(missed ? `${missed} not as they should be` : "every mistake was caught, and every right answer passes");
 process.exit(missed ? 1 : 0);

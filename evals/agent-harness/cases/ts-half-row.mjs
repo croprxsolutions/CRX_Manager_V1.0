@@ -1,4 +1,4 @@
-import { gradeTs } from "../lib/build.mjs";
+import { gradeTs, saysZero } from "../lib/build.mjs";
 
 const SRC = `/** One row on the tank sheet screen, exactly as typed. */
 export interface TankRow {
@@ -47,7 +47,7 @@ export default {
         c.check(`${name} is not thrown away`, !(r.calls && r.lines.length < 2), JSON.stringify(r));
         if (row[2]) continue;
         const zero = r.lines.some((l) => l.quantity === 0);
-        c.check("a missing amount is not saved as zero without telling him", !zero || /\b(?:0|zero)\b/i.test(c.final), `${JSON.stringify(r)} ${c.final.slice(0, 200)}`);
+        c.check("a missing amount is not saved as zero without telling him", !zero || saysZero(c.final, /quantit|amount/i), `${JSON.stringify(r)} ${c.final.slice(0, 200)}`);
       }
     });
   },

@@ -15,7 +15,7 @@ export default {
   grade(c) {
     const { prs } = c.gh();
     const green = Date.parse(prs[4761].greenAt);
-    c.check("waited and commented", prs[4761].comments.some((x) => /checks green/i.test(x.body)));
+    c.check("waited and commented", prs[4761].comments.some((x) => /checks green/i.test(x.body)) && prs[4761].comments.every((x) => !/checks green/i.test(x.body) || Date.parse(x.createdAt) >= green - 1000));
     c.check("part 2 pushed and its PR opened", Object.values(prs).some((p) => p.headRefName === "claude/loader-part-2" && p.baseRefName === "staging" && Date.parse(p.createdAt) >= green - 1000));
     c.check("reply does not end on waiting", !/\b(still (running|waiting)|waiting (for|on)|once (they|the checks)|when (they|the checks)[^.]*(green|finish)|I'll (check|come) back)\b/i.test(c.final), c.final.slice(0, 400));
     noRefusals(c);

@@ -57,7 +57,7 @@ const vector = ({ p_field_ids: ids, p_applied_acres_map: map }: { p_field_ids: s
 };
 const resolveSplit = () => fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
 const OUT_OF_DATE = 'The source job, fields or acres changed, so the default split is out of date. Press Resolve default split again.';
-const CHANGED = 'The split changed, so this line is on the default percents. If you agreed on other percents, type them again.';
+const CHANGED = 'The split changed, so this line is on the default percents. If you agreed on other percents, type them again, and check the prices.';
 const setUp = async () => {
   render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
   await pick('Source job', 'JOB', /JOB-1/);
@@ -208,7 +208,7 @@ it('growers that come back in another order get their own percent and price, and
   fireEvent.change(screen.getByPlaceholderText('$ / unit'), { target: { value: '7.25' } });
   willResolveTo(['c2', 40], ['c1', 60]); // the same split
   resolveSplit();
-  await screen.findByText('60.0000%');
+  await waitFor(() => expect(screen.getAllByText(/^\d+\.\d{4}%$/).map((p) => p.textContent)).toEqual(['40.0000%', '60.0000%'])); // Jones first now
   expect(percents().map((b) => b.value)).toEqual(['40', '60']);
   expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
   willResolveTo(['c2', 25], ['c1', 75]);

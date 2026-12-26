@@ -1455,7 +1455,7 @@ function FieldAppSplitInvoiceEditor() {
                           </button>
                         )}
                       </div>
-                      {l.splitChanged && <p role="status" className="mb-2 text-xs text-amber-700">The split changed, so this line is on the default percents. If you agreed on other percents, type them again.</p>}
+                      {l.splitChanged && <p role="status" className="mb-2 text-xs text-amber-700">The split changed, so this line is on the default percents. If you agreed on other percents, type them again, and check the prices.</p>}
                       <div className="space-y-2">
                         {l.shares.map((s) => (
                           <div key={s.customer_id} className="flex flex-wrap items-center gap-2">

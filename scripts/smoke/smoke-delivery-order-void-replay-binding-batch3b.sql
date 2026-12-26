@@ -130,8 +130,16 @@ BEGIN
   -- Complete C, D and the two full-order deliveries (each under its own key).
   FOR v_i IN 4..7 LOOP
     UPDATE public.deliveries SET status = 'in_progress' WHERE id = v_del[v_i];
-    v_res := public.complete_delivery(v_del[v_i], '[SMOKE] Receiver', v_admin, NULL, NULL, NULL,
-                                      v_prefix || 'complete-' || v_i, NULL);
+    -- 20261022075000: a completion names its proof; this chain records that there is none. The prover stops at
+    -- 20261019235000, which has no proof arguments.
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'deliveries' AND column_name = 'completion_evidence') THEN
+      v_res := public.complete_delivery(v_del[v_i], 'No proof — recorded by office', v_admin, NULL, NULL, NULL,
+                                        v_prefix || 'complete-' || v_i, NULL, 'no_proof', '[SMOKE] fixture delivery, no proof kept');
+    ELSE
+      v_res := public.complete_delivery(v_del[v_i], '[SMOKE] Receiver', v_admin, NULL, NULL, NULL,
+                                        v_prefix || 'complete-' || v_i, NULL);
+    END IF;
     IF v_res->>'status' IS DISTINCT FROM 'completed' THEN
       RAISE EXCEPTION 'SMOKE_SETUP: complete_delivery fixture failed for delivery %: %', v_i, v_res;
     END IF;

@@ -122,10 +122,24 @@ BEGIN
       -- Completion names its proof (Goal 5 evidence rule): a signed paper ticket photo of this delivery.
       INSERT INTO storage.objects(bucket_id,name,owner_id,metadata)
       VALUES('delivery-photos','delivery-photos/'||v_delivery||'/ticket.jpg',auth.uid()::text,'{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
-      INSERT INTO public.delivery_photos(delivery_id,storage_path,image_url,uploaded_by,caption,sort_order)
-      VALUES(v_delivery,'delivery-photos/'||v_delivery||'/ticket.jpg','x',auth.uid(),'Signed paper delivery ticket',1)
-      RETURNING id INTO v_photo;
+      -- 20270315083100: the photo carries the lines the screen showed. Older proof schemas lack the column.
+      IF EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='delivery_photos' AND column_name='lines_seen') THEN
+        INSERT INTO public.delivery_photos(delivery_id,storage_path,image_url,uploaded_by,caption,sort_order,lines_seen)
+        VALUES(v_delivery,'delivery-photos/'||v_delivery||'/ticket.jpg','x',auth.uid(),'Signed paper delivery ticket',1,
+          (SELECT jsonb_agg(jsonb_build_object('order_item_id',di.order_item_id,'product_id',di.product_id,
+                  'quantity',di.quantity,'delivered',di.quantity))
+             FROM public.delivery_items di WHERE di.delivery_id=v_delivery))
+        RETURNING id INTO v_photo;
+      ELSE
+        INSERT INTO public.delivery_photos(delivery_id,storage_path,image_url,uploaded_by,caption,sort_order)
+        VALUES(v_delivery,'delivery-photos/'||v_delivery||'/ticket.jpg','x',auth.uid(),'Signed paper delivery ticket',1)
+        RETURNING id INTO v_photo;
+      END IF;
       PERFORM public.complete_delivery(v_delivery,'[SMOKE] Phase3 receiver',auth.uid(),NULL,NULL,NULL,'smk-p3-complete-'||p_key,now(),'paper_ticket',v_photo::text);
+      -- A sales rep returns only what a posted invoice billed (20270409110000), so post the delivery's draft.
+      PERFORM public.post_invoice(i.id,public._invoice_post_version(i.id),'smk-p3-post-'||p_key)
+        FROM public.invoices i WHERE i.delivery_id=v_delivery AND i.status='draft' AND i.deleted_at IS NULL;
       IF (SELECT status FROM public.deliveries WHERE id=v_delivery) IS DISTINCT FROM 'completed'
          OR NOT EXISTS (SELECT 1 FROM public.order_items WHERE id=p_item AND quantity_delivered=v_oi.total_units_needed AND quantity_remaining=0) THEN
         RAISE EXCEPTION 'SMOKE_SETUP: canonical complete_delivery did not complete %',p_key;
@@ -134,7 +148,7 @@ BEGIN
     $fn$
   $sql$;
 
-  INSERT INTO public.orders(order_number,customer_id,salesman_id) VALUES ('SMK-P3-'||v_suffix,v_customer,v_admin) RETURNING id INTO v_order;
+  INSERT INTO public.orders(order_number,customer_id,salesman_id) VALUES ('SMK-P3-'||v_suffix,v_customer,v_sales) RETURNING id INTO v_order;
   INSERT INTO public.order_items(order_id,product_id,product_name,price_per_unit,total_units_needed,unit_size,total_price,quantity_delivered,quantity_remaining)
   VALUES(v_order,v_unknown,'[SMOKE] unknown',10,4,'Gal',40,0,4) RETURNING id INTO v_item;
   PERFORM pg_temp.smk_p3_delivered(v_item,v_suffix||'-unknown');
@@ -269,7 +283,8 @@ BEGIN
   -- Policy does not interfere with retire-only reversal wrappers.
   INSERT INTO public.orders(order_number,customer_id,salesman_id) VALUES ('SMK-P3-REJ-'||v_suffix,v_customer,v_sales) RETURNING id INTO v_reject_order;
   INSERT INTO public.order_items(order_id,product_id,product_name,price_per_unit,total_units_needed,unit_size,total_price,quantity_delivered,quantity_remaining)
-  VALUES(v_reject_order,v_other,'[SMOKE] reject',10,4,'Gal',40,4,0) RETURNING id INTO v_reject_item;
+  VALUES(v_reject_order,v_other,'[SMOKE] reject',10,4,'Gal',40,0,4) RETURNING id INTO v_reject_item;
+  PERFORM pg_temp.smk_p3_delivered(v_reject_item,v_suffix||'-reject');
   v_result:=public.create_return(jsonb_build_object('customer_id',v_customer,'order_id',v_reject_order,'reason','overstock'),jsonb_build_array(jsonb_build_object('order_item_id',v_reject_item,'quantity',1,'condition','unopened','restock',false)),'smk-p3-'||v_suffix||'-reject-create');
   v_reject_return:=(v_result->>'return_id')::uuid;
   v_result:=public.reject_return(v_reject_return,v_sales,'smk-p3-'||v_suffix||'-reject');
@@ -346,7 +361,8 @@ BEGIN
   -- leave its requested return and idempotency ledger untouched.
   INSERT INTO public.orders(order_number,customer_id,salesman_id) VALUES ('SMK-P3-FORCE-REJ-'||v_suffix,v_customer,v_sales) RETURNING id INTO v_force_order;
   INSERT INTO public.order_items(order_id,product_id,product_name,price_per_unit,total_units_needed,unit_size,total_price,quantity_delivered,quantity_remaining)
-  VALUES(v_force_order,v_other,'[SMOKE] forced reject',10,4,'Gal',40,4,0) RETURNING id INTO v_force_item;
+  VALUES(v_force_order,v_other,'[SMOKE] forced reject',10,4,'Gal',40,0,4) RETURNING id INTO v_force_item;
+  PERFORM pg_temp.smk_p3_delivered(v_force_item,v_suffix||'-force-reject');
   v_result:=public.create_return(jsonb_build_object('customer_id',v_customer,'order_id',v_force_order,'reason','overstock'),jsonb_build_array(jsonb_build_object('order_item_id',v_force_item,'quantity',1,'condition','unopened','restock',false)),'smk-p3-'||v_suffix||'-force-reject-create');
   v_reject_return:=(v_result->>'return_id')::uuid;
   SELECT count(*) INTO v_before_count FROM public.activity_feed WHERE related_entity_id=v_reject_return;

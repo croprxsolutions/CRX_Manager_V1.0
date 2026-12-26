@@ -43,9 +43,8 @@ BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_customer FROM customers WHERE is_active = true ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_payer FROM customers WHERE is_active = true AND id <> v_customer ORDER BY created_at, id LIMIT 1;
-  SELECT * INTO v_product FROM products WHERE sku = 'UNIT-CAP' AND is_active = true;
-  IF v_admin IS NULL OR v_customer IS NULL OR v_payer IS NULL OR v_product.id IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, two active customers and an active product costing under $30';
+  IF v_admin IS NULL OR v_customer IS NULL OR v_payer IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin and two active customers';
   END IF;
 
   EXECUTE $f$
@@ -163,6 +162,30 @@ BEGIN
 
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+
+  -- The chain's own product: $24 cost (U7's figure), $30 every tier, priced the governed way, with stock.
+  INSERT INTO products (product_name, product_form, inventory_unit, unit_size)
+    VALUES ('[SMOKE] Unit Herbicide ' || v_suffix, 'liquid', 'Gal', 'Gal') RETURNING * INTO v_product;
+  DECLARE v_pricing jsonb;
+  BEGIN
+    v_pricing := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
+      'product_id', v_product.id, 'row_version', v_product.pricing_version, 'pricing_mode', 'price_driven',
+      'new_cost', '24.00', 'tier1_price', '30.00', 'tier2_price', '30.00', 'tier3_price', '30.00')),
+      v_admin, 'smk-unit-preview-' || v_suffix);
+    IF v_pricing->>'status' IS DISTINCT FROM 'previewed'
+       OR (v_pricing->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'SMOKE_SETUP: governed cost preview refused: %', v_pricing;
+    END IF;
+    PERFORM apply_product_pricing_change_set((v_pricing->>'change_set_id')::uuid, v_pricing->>'request_fingerprint',
+      v_admin, 'smk-unit-apply-' || v_suffix);
+  END;
+  SELECT * INTO v_product FROM products WHERE id = v_product.id;
+  IF v_product.current_cost IS DISTINCT FROM 24::numeric THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: governed cost fixture was not applied';
+  END IF;
+  INSERT INTO inventory (product_id, location, unit_size, quantity_available)
+    VALUES (v_product.id, 'Main Warehouse', 'Gal', 100000);
+
   UPDATE customers SET standing_discount_pct = 0 WHERE id IN (v_customer, v_payer);
 
   -- U1 + U2: order line 'Gal', delivered and billed as 'gal' at $46.80; the order price has since moved to $48.80.

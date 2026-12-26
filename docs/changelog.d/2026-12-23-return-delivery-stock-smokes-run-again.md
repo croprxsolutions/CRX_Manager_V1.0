@@ -1,0 +1,3 @@
+## 2026-12-23 - Nineteen return, delivery and stock smoke chains reach their check again
+
+They stopped early because later migrations changed what they set up or call: a return comes off delivered, invoiced units, a completion sends the lines the driver saw, one count is open per warehouse, and a delivery date can no longer be changed directly. The shared test database now gives signed-in users the same access to stored files as the real platform, where row security decides. Each was seen to fail when its real rule was broken in a throwaway database. Tests only: no app or database change. Part of #4500.

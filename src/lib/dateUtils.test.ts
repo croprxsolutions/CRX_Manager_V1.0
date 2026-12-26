@@ -40,6 +40,7 @@ describe('todayInBusinessTz', () => {
       // 04:59:59Z is 23:59:59 CDT on 09-30; one second later is 00:00:00 CDT on 10-01.
       expect(todayInBusinessTz(new Date('2026-10-01T04:59:59Z'))).toBe('2026-09-30');
       expect(todayInBusinessTz(new Date('2026-10-01T05:00:00Z'))).toBe('2026-10-01');
+      expect(todayInBusinessTz(new Date('2026-10-01T04:59:59Z'))).toBe('2026-09-30');
     });
   });
 

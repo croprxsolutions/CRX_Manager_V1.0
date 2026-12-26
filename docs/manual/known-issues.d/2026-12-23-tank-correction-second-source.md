@@ -25,7 +25,8 @@ read the tank again after a repeated confirmation, as a correction does. Older t
 **Severity:** MED. **Area:** field application, mixer tablet. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** #4649.
 
-A corrected tank on an open job, opened again, says to record its leftover again, also when that was done after the correction.
+A corrected tank on an open job, opened again, says to record its leftover again, also when that was done after the correction
+or the correction kept the recorded leftover.
 The database's answer does not say which version of the tank the leftover belongs to. Recording it again is refused and changes
 nothing; the tablet then says it was already recorded. Fix: have `get_field_load` show it. Older than #4649.
 

@@ -575,7 +575,7 @@ describe('MixerTablet correction save', () => {
   it.each([
     ['of an earlier revision is not used', twelve, saved('r-1', [input]), /^12 gal/, /not recorded yet/],
     ['of the same revision, asked for earlier, is not used', leftIn(twelve), twelve, /^12 gal/, /5 gal/],
-    ['of a later revision is used, though asked for earlier', saved('r-1', [input]), twelve, /^12 gal/, /not recorded yet/],
+    ['of a later revision, asked for earlier, is not used', saved('r-1', [input]), twelve, /^10 gal/, /not recorded yet/],
   ])('a late read %s over the tank on screen (Luna MED)', async (_name, newer, late, amount, leftover) => {
     api.loadMixableJobs.mockResolvedValue([{ ...job('j-1', 40), rig_last_load: { load_id: loadId } }]);
     api.loadFieldLoad.mockReset().mockResolvedValueOnce(saved('r-1', [{ ...input, input_id: undefined }]));

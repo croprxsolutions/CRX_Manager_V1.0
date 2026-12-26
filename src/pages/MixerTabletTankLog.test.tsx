@@ -98,6 +98,39 @@ describe('MixerTablet tank log', () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['fails', (read: { fail: (error: Error) => void }) => read.fail(new Error('FIELD_LOAD_ALREADY_INVOICED'))],
+    ['answers', (read: { answer: (value: FieldLoad) => void }) => read.answer(load())],
+  ])('two tanks tapped one after the other: the last one opens, also when the first read %s before it', async (_name, settle) => {
+    const reads: Record<string, { answer: (value: FieldLoad) => void; fail: (error: Error) => void }> = {};
+    api.loadFieldLoad.mockImplementation((which: string) => new Promise((answer, fail) => { reads[which] = { answer, fail }; }));
+    api.loadMixableJobs.mockResolvedValue([{ ...job, rig_last_load: load() }, { ...job, job_id: otherTank, job_number: 'J-2', rig_last_load: load({ load_id: otherTank }) }]);
+    open('/mixer');
+    const [first, second] = await screen.findAllByRole('button', { name: 'Latest load' });
+    // Both taps land before the screen is drawn again.
+    act(() => { first.click(); second.click(); });
+    await act(async () => { settle(reads[id]); });
+    expect(screen.queryByText(/Mark the tank/)).not.toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+    await act(async () => { reads[otherTank].answer(load({ load_id: otherTank })); });
+    expect(await screen.findByText(/Mark the tank “Tank BBBBBB”/)).toBeInTheDocument();
+  });
+
+  it('a leftover saved as the mixer goes back is still told, and the list stays', async () => {
+    api.loadFieldLoad.mockResolvedValue(load());
+    let answer: (reply: object) => void = () => {};
+    rpc.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    open(`/mixer?load=${id}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ran dry' }));
+    const save = screen.getByRole('button', { name: 'Save leftover' });
+    const back = screen.getByRole('button', { name: 'Back to jobs' });
+    act(() => { save.click(); back.click(); });
+    await act(async () => { answer({ data: { success: true }, error: null }); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
+    expect(screen.getByRole('button', { name: 'All loads' })).toBeEnabled();
+    expect(screen.queryByText(/Mark the tank/)).not.toBeInTheDocument();
+  });
+
   it('a link to another tank replaces the tank on screen', async () => {
     const reads = await openPending();
     await act(async () => { reads[id].answer(load()); });

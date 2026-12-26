@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
@@ -28,8 +28,8 @@ import {
 type View =
   | { kind: 'list' }
   | { kind: 'mix'; loadId: string; jobs: MixableJob[]; rows: DraftInput[]; recipe: RecipeLine[] | null; note: string | null }
-  /** `read` is the number of the read it came from; `turn` goes up when an open correction must close, though the tank reads the same. */
-  | { kind: 'load'; load: FieldLoad; read: number; turn?: number };
+  /** `turn` goes up when an open correction must close, though the tank reads the same. */
+  | { kind: 'load'; load: FieldLoad; turn?: number };
 
 /**
  * Mixer tablet (field app slice 2): pick open jobs, confirm what went into the tank (stock leaves once, here),
@@ -56,23 +56,42 @@ const refusedByDatabase = (error: unknown) => isDefinitiveRpcRejection(error)
 /** A correction belongs to one tank as it was read. */
 const scopeOf = (load: FieldLoad) => `${load.load_id}:${load.current_revision_id}`;
 
-const revisionNumber = (load: FieldLoad) => load.revisions.find((r) => r.revision_id === load.current_revision_id)?.revision_number ?? 0;
-
-let reads = 0;
 /**
- * Call this as a read of a tank starts; it gives the one way its answer reaches the screen, null when it could not be read (the list).
- * An answer is used only while that tank is on screen, unless it `opens` it, and never over a newer one: a later revision, or the
- * same revision from a read started later.
+ * What is on screen, and the one rule for who may change it: going to another screen, and starting a tank read or a save, each take
+ * the next number. An answer may touch the screen only while its number is still the last one and the mixer is on this page.
  */
-const startRead = (loadId: string) => {
-  const read = ++reads;
-  return (load: FieldLoad | null, { opens = false, close = false } = {}) => (view: View): View => {
-    if (view.kind !== 'load' || view.load.load_id !== loadId) return opens && load ? { kind: 'load', load, read } : view;
-    const age = load ? revisionNumber(load) - revisionNumber(view.load) : 0;
-    if (age < 0 || (age === 0 && read < view.read)) return view;
-    return load ? { kind: 'load', load, read, turn: (view.turn ?? 0) + (close ? 1 : 0) } : { kind: 'list' };
-  };
-};
+function useScreen() {
+  const [view, setView] = useState<View>({ kind: 'list' });
+  const last = useRef(0);
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
+
+  /** The mixer goes to another screen. */
+  function go(next: View) {
+    last.current += 1;
+    setView(next);
+  }
+
+  /** Call this as a tank read or a save starts. A save keeps its number for the read that follows it. */
+  function start() {
+    const mine = ++last.current;
+    const owns = () => !left.current && last.current === mine;
+    return {
+      owns,
+      /** Shows the tank, or the list when it could not be read. */
+      show(load: FieldLoad | null, close = false) {
+        if (!owns()) return;
+        setView((now) => (load ? { kind: 'load', load, turn: ((now.kind === 'load' && now.turn) || 0) + (close ? 1 : 0) } : { kind: 'list' }));
+      },
+    };
+  }
+
+  return { view, go, start };
+}
+type Ticket = ReturnType<ReturnType<typeof useScreen>['start']>;
 
 /** Only a real id from the link may be looked up or become part of the way back. */
 const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
@@ -81,19 +100,14 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
-  const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
-  const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped } = useTankChanges(profileId, { setView, setSaving, refresh });
+  const { screen, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
+  const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped } = useTankChanges(profileId, { start: screen.start, setSaving, refresh });
+  const { view } = screen;
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
   const [linkedLoad, linkedJob] = [idFrom(params.get('load')), idFrom(params.get('job'))];
   const linkOpened = useRef(false);
-  // What is on screen now; null once the mixer has left this page.
-  const onScreen = useRef<View | null>(null);
-  useEffect(() => {
-    onScreen.current = view;
-    return () => { onScreen.current = null; };
-  }, [view]);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
 
   function toggle(jobId: string) {
@@ -104,14 +118,14 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
 
   async function openLoad(loadId: string) {
     setSaving(true);
-    const answer = startRead(loadId);
+    const ticket = screen.start();
     try {
       const load = await loadFieldLoad(loadId);
+      if (!ticket.owns()) return;
       setJobLoads(null);
-      setView((now) => answer(load, { opens: now === view })(now));
+      ticket.show(load);
     } catch (error) {
-      // A late failure says and moves nothing once the mixer is on another screen.
-      if (onScreen.current !== view) return;
+      if (!ticket.owns()) return;
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
       // The office came here for this one tank: without it, go back to the job.
       if (loadId === linkedLoad && linkedJob) navigate(`/jobs/${linkedJob}`);
@@ -169,7 +183,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          onCancel={() => setView({ kind: 'list' })}
+          onCancel={() => screen.go({ kind: 'list' })}
           onConfirm={(request) => void confirm(request)}
         />
       )}
@@ -255,8 +269,8 @@ function isLoad(value: unknown): value is FieldLoad {
 }
 
 /** The two changes a mixer may make to a saved tank: a correction and its leftover. */
-function useTankChanges(profileId: string | undefined, { setView, setSaving, refresh }: {
-  setView: Dispatch<SetStateAction<View>>; setSaving: (saving: boolean) => void; refresh: ReturnType<typeof useMixerJobs>['refresh'];
+function useTankChanges(profileId: string | undefined, { start, setSaving, refresh }: {
+  start: () => Ticket; setSaving: (saving: boolean) => void; refresh: ReturnType<typeof useMixerJobs>['refresh'];
 }) {
   const { toast } = useToast();
   const actor = profileId ?? 'signed-out';
@@ -272,10 +286,9 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
   // The revision whose leftover was saved here, so the tablet does not ask for it again.
   const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);
 
-  async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {
+  async function afterLoadChange(ticket: Ticket, loadId: string, fallback: FieldLoad | null, message: string) {
     toast('success', message);
-    const answer = startRead(loadId);
-    setView(answer(await loadFieldLoad(loadId).catch(() => fallback)));
+    ticket.show(await loadFieldLoad(loadId).catch(() => fallback));
     void refresh();
   }
 
@@ -288,19 +301,21 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       return;
     }
     setSaving(true);
-    const answer = startRead(load.load_id);
+    const ticket = start();
     try {
       const now = await loadFieldLoad(load.load_id);
+      if (!ticket.owns()) return;
       if (!complete(now)) {
         toast('error', 'This tank cannot be corrected with this version of the app. Reload the app, then open the tank again.');
         return;
       }
-      setView(answer(now));
+      ticket.show(now);
       const same = scopeOf(now) === scopeOf(load);
       if (same && doubt === 'old') toast('error', 'This tank has changed, but the change could not be read yet. Try again.');
       else if (same && now.leftover_disposition === load.leftover_disposition) open();
       else toast('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.');
     } catch (error) {
+      if (!ticket.owns()) return;
       toast('error', mixerErrorMessage(error, 'Could not read this tank again, so it is not open for a correction yet. Try again.', false));
     } finally {
       setSaving(false);
@@ -312,6 +327,7 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
   async function correct(load: FieldLoad, mine: TypedCorrection, inputs: LoadInputRequest[]) {
     const scope = scopeOf(load);
     setSaving(true);
+    const ticket = start();
     try {
       const result = await correctLoad(load.load_id, load.current_revision_id, mine.reason, inputs, correctKeys.getKeyFor(scope));
       correctKeys.resetKeyFor(scope);
@@ -319,7 +335,7 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       const current = isLoad(result) && !doubts.current.has(scope) ? result : null;
       doubts.current.delete(scope);
       dismissTyped(load.load_id);
-      await afterLoadChange(load.load_id, current, 'Load corrected. Stock was adjusted to match.');
+      await afterLoadChange(ticket, load.load_id, current, 'Load corrected. Stock was adjusted to match.');
     } catch (error) {
       const old = MISMATCH.test(messageOf(error)) || CHANGED.test(messageOf(error));
       if (!refusedByDatabase(error)) {
@@ -327,8 +343,8 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
         toast('error', 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.');
       } else if (old) {
         doubts.current.set(scope, 'old');
-        await checkTank(load, mine, 'This tank has changed since you opened it.');
-      } else if (doubts.current.has(scope)) await checkTank(load, mine, mixerErrorMessage(error, 'This try was refused.', false));
+        toast('error', await checkTank(ticket, load, mine, 'This tank has changed since you opened it.'));
+      } else if (doubts.current.has(scope)) toast('error', await checkTank(ticket, load, mine, mixerErrorMessage(error, 'This try was refused.', false)));
       else toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
     } finally {
       setSaving(false);
@@ -338,31 +354,33 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
   /**
    * A correction that may or may not be on the tank: the form closes, the tank is read again, and what was typed is shown beside
    * it. The mixer compares the two; the tablet never says what became of an earlier try. The retry key of this revision stays, so
-   * a late save and a new one cannot both count.
+   * a late save and a new one cannot both count. Gives the words to tell the mixer.
    */
-  async function checkTank(load: FieldLoad, mine: TypedCorrection, says: string) {
+  async function checkTank(ticket: Ticket, load: FieldLoad, mine: TypedCorrection, says: string): Promise<string> {
     setTyped(({ [load.load_id]: before = [], ...others }) => ({
       ...others, [load.load_id]: [...before.filter((other) => JSON.stringify(other) !== JSON.stringify(mine)), mine],
     }));
-    const answer = startRead(load.load_id);
     const now = await loadFieldLoad(load.load_id).catch(() => null);
-    setView(answer(now ?? load, { close: true }));
+    ticket.show(now ?? load, true);
     const unread = !now || (scopeOf(now) === scopeOf(load) && doubts.current.get(scopeOf(load)) === 'old');
-    toast('error', unread ? `${says} It could not be read again just now, so it is shown as it was. Correct load reads it first.` : `${says} Check it against what you typed.`);
     void refresh();
+    return unread ? `${says} It could not be read again just now, so it is shown as it was. Correct load reads it first.` : `${says} Check it against what you typed.`;
   }
 
   /** Leaving the form drops what was typed, unless the tank is in doubt. What was kept earlier stays either way. */
   async function cancelCorrection(load: FieldLoad, mine: TypedCorrection | null) {
     if (!mine || !doubts.current.has(scopeOf(load))) return;
     setSaving(true);
-    await checkTank(load, mine, 'This tank may have changed.');
+    const ticket = start();
+    const told = await checkTank(ticket, load, mine, 'This tank may have changed.');
+    if (ticket.owns()) toast('error', told);
     setSaving(false);
   }
 
   async function leftover(load: FieldLoad, disposition: LeftoverDisposition, gallons: number) {
     const scope = scopeOf(load);
     setSaving(true);
+    const ticket = start();
     try {
       const { data, error } = await supabaseUntyped.rpc('record_field_load_leftover', {
         p_load_id: load.load_id,
@@ -375,7 +393,7 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       assertRpcResult(data, 'record_field_load_leftover');
       leftoverKeys.resetKeyFor(scope);
       setLeftoverSavedFor(load.current_revision_id);
-      await afterLoadChange(load.load_id, null, 'Leftover saved.');
+      await afterLoadChange(ticket, load.load_id, null, 'Leftover saved.');
     } catch (error) {
       const answered = refusedByDatabase(error);
       const earlierTry = leftoverUnanswered.current.has(scope);
@@ -384,11 +402,10 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
       // A key refused for other amounts says the same. For any other refusal the tank cannot tell: after a correction it still shows
       // the leftover recorded before it.
       const mismatch = answered && MISMATCH.test(messageOf(error));
-      const answer = startRead(load.load_id);
       const now = mismatch || (answered && CHANGED.test(messageOf(error))) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
       if (now?.leftover_disposition && now.current_revision_id === load.current_revision_id) {
         setLeftoverSavedFor(now.current_revision_id);
-        setView(answer(now));
+        ticket.show(now);
         toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
       } else if (!answered) toast('error', 'The leftover may not have been saved. Tap Save leftover again; it will not be counted twice.');
       else if (earlierTry && !mismatch) toast('error', `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether your earlier try was saved, so ask the office to check this tank.`);
@@ -401,13 +418,11 @@ function useTankChanges(profileId: string | undefined, { setView, setSaving, ref
   return { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped };
 }
 
-/** A tank found on the server, and the way it reaches the screen. */
-type FoundTank = SavedTank & { answer: ReturnType<typeof startRead> };
-
 function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof useMixerJobs>) {
   const { toast } = useToast();
   const { jobs, choices, selected, setSelected, refresh } = mixer;
-  const [view, setView] = useState<View>({ kind: 'list' });
+  const screen = useScreen();
+  const { view } = screen;
   const [saving, setSaving] = useState(false);
   const { withTank, acknowledge } = useUnsettledLoadId(profileId);
   const [savedTanks, setSavedTanks] = useState<SavedTank[]>([]);
@@ -417,7 +432,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   // A receipt counts as seen when the operator leaves it, not when it arrives: a sleeping tablet may drop the tab first.
   function leaveLoad(loadId: string) {
     acknowledge(loadId);
-    setView({ kind: 'list' });
+    screen.go({ kind: 'list' });
   }
 
   function closeSavedTanks(checked: boolean) {
@@ -430,8 +445,9 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     const ticked = jobs.filter((job) => selected.has(job.job_id));
     if (ticked.length === 0) return;
     setSaving(true);
+    const ticket = screen.start();
     try {
-      await withTank((tank) => prepareTank(tank, ticked));
+      await withTank((tank) => prepareTank(ticket, tank, ticked));
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
       if (isJobNotMixable(error)) void refresh();
@@ -440,11 +456,11 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     }
   }
 
-  async function prepareTank(tank: PendingTank, ticked: MixableJob[]) {
+  async function prepareTank(ticket: Ticket, tank: PendingTank, ticked: MixableJob[]) {
     if (!choices) return;
     const unsettledLoadId = tank.read();
     // Everything this login opened since this tab last looked, oldest first, before a new ID can exist.
-    const saved: FoundTank[] = [];
+    const saved: SavedTank[] = [];
     const unchecked = tank.unchecked();
     // An erased shared ID must not strand its tank: with nothing pending, the last tank opened is still the one to
     // finish. The same ID and retry key keep a late save from counting twice.
@@ -458,7 +474,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       }
     }
     if (saved.length > 0) {
-      showSaved(saved);
+      showSaved(ticket, saved);
       return;
     }
     const picked = await readTicked(ticked);
@@ -476,14 +492,14 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     const note = (pendingId ? 'If you already tapped Confirm, check saved loads first and retry only that same tank. If you backed out before confirming, continue here. ' : '')
       + 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
       + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
+    if (!ticket.owns()) return;
     const tankId = pendingId ?? crypto.randomUUID();
     tank.keep(tankId, unsettledLoadId);
-    setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
+    screen.go({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
   }
 
   /** The saved tank, or null when the server has none (reuse the same retry ID). Throws when unknown. */
-  async function findSaved(tank: PendingTank, id: string): Promise<FoundTank | null> {
-    const answer = startRead(id);
+  async function findSaved(tank: PendingTank, id: string): Promise<SavedTank | null> {
     let load: FieldLoad | null = null;
     try {
       load = await loadFieldLoad(id);
@@ -493,15 +509,16 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       if (!message.startsWith('FIELD_LOAD_ALREADY_INVOICED') && !message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) throw error;
     }
     tank.clear(id);
-    return { id, load, answer };
+    return { id, load };
   }
 
-  function showSaved(saved: FoundTank[]) {
-    const [{ load, answer }] = saved;
+  function showSaved(ticket: Ticket, saved: SavedTank[]) {
+    const [{ load }] = saved;
     if (view.kind !== 'mix') setSelected(new Set());
-    if (saved.length === 1 && load && view.kind !== 'mix') {
+    // From a screen the mixer has left, the tank is told in the dialog, never put over the one they are on.
+    if (saved.length === 1 && load && view.kind !== 'mix' && ticket.owns()) {
       toast('info', 'This tank was already recorded. Check the amounts before starting another.');
-      setView(answer(load, { opens: true }));
+      ticket.show(load);
     } else {
       setSavedTanks(saved);
     }
@@ -509,16 +526,17 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   }
 
   /** Shows this tank if it was already saved. */
-  async function showIfSaved(tank: PendingTank, id: string): Promise<boolean> {
+  async function showIfSaved(ticket: Ticket, tank: PendingTank, id: string): Promise<boolean> {
     const saved = await findSaved(tank, id);
-    if (saved) showSaved([saved]);
+    if (saved) showSaved(ticket, [saved]);
     return !!saved;
   }
 
   async function confirm(request: ConfirmLoadRequest) {
     setSaving(true);
+    const ticket = screen.start();
     try {
-      await withTank((tank) => submitTank(tank, request));
+      await withTank((tank) => submitTank(ticket, tank, request));
     } catch (error) {
       toast('error', mixerErrorMessage(error, NOT_KNOWN));
     } finally {
@@ -526,12 +544,12 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     }
   }
 
-  async function submitTank(tank: PendingTank, request: ConfirmLoadRequest) {
+  async function submitTank(ticket: Ticket, tank: PendingTank, request: ConfirmLoadRequest) {
     const id = request.loadId;
     const planChanged = await planChangedWhileOpen();
     const stale = tank.read() !== id;
     if (stale || planChanged) {
-      if (await showIfSaved(tank, id)) return;
+      if (await showIfSaved(ticket, tank, id)) return;
       if (planChanged) void refresh();
       toast('error', stale
         ? 'The pending tank changed. Check saved loads with the office before starting again.'
@@ -539,7 +557,6 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       return;
     }
     tank.keep(id, id);
-    const answer = startRead(id);
     let load: FieldLoad;
     try {
       load = await confirmLoad(request, tankConfirmKey(id));
@@ -551,7 +568,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
         return;
       }
       // An earlier try, here or in another tab, may have been saved with its reply lost. The tank itself says so.
-      const saved = await showIfSaved(tank, id).catch(() => null);
+      const saved = await showIfSaved(ticket, tank, id).catch(() => null);
       if (saved) return;
       toast('error', saved === false ? mixerErrorMessage(error, NOT_KNOWN, !unanswered.current.has(id))
         : `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether an earlier try was saved. Check the saved loads before trying again.`);
@@ -561,7 +578,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     // The server answers a replay exactly like a first save, so never imply this tap took stock again.
     toast('success', `${tankCode(id)} is recorded. Stock was taken once for this tank.`);
     setSelected(new Set());
-    setView(answer(load, { opens: true }));
+    ticket.show(load);
     void refresh();
   }
 
@@ -575,5 +592,5 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
   }
 
-  return { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad };
+  return { screen, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad };
 }

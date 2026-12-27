@@ -1,8 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { batchDecision, epaNameMatches, errorText } from './epaBatchFill';
+import { batchDecision, epaNameMatches, errorText, fetchBatchCandidates } from './epaBatchFill';
 import type { EpaProposalItem } from '../types';
+
+const mocks = vi.hoisted(() => ({ tables: {} as Record<string, unknown[]>, from: vi.fn() }));
+
+vi.mock('./db', () => ({ assertRpcResult: vi.fn(), supabase: {}, supabaseUntyped: { from: mocks.from } }));
+
+function mockCandidateTables(tables: Record<string, unknown[]>) {
+  mocks.tables = tables;
+  mocks.from.mockImplementation((table: string) => {
+    const rows = mocks.tables[table] ?? [];
+    const query = {
+      select: vi.fn(() => query), eq: vi.fn(() => query), in: vi.fn(() => query),
+      order: vi.fn(() => query),
+      range: vi.fn((from: number, to: number) => Promise.resolve({ data: rows.slice(from, to + 1), count: rows.length, error: null })),
+    };
+    return query;
+  });
+}
 
 const ing = (key: string, pct: number | null, cas: string | null = '1912-24-9', cls: EpaProposalItem['class'] = 'add'): EpaProposalItem => ({
   item_id: `ing:${key}`, kind: 'ingredient', class: cls, epa: { name: key, cas, strength: pct }, current: null, accept_default: true,
@@ -92,6 +109,67 @@ describe('fetchBatchCandidates reads', () => {
       for (const col of cols) expect(registry[table], `${table}.${col}`).toContain(col);
       expect(cols, `${table} order`).toContain(order);
     }
+  });
+
+  it('preserves candidate names, numbers and skip reasons with interleaved brands', async () => {
+    mockCandidateTables({
+      product_parents: [
+        { id: 'eligible', name: 'Eligible', generic_epa_registration: ' 800-1 ' },
+        { id: 'ambiguous', name: 'Ambiguous', generic_epa_registration: null },
+        { id: 'busy', name: 'Busy', generic_epa_registration: '400-4' },
+        { id: 'rejected', name: 'Rejected', generic_epa_registration: '500-5' },
+        { id: 'failed', name: 'Failed', generic_epa_registration: '600-6' },
+        { id: 'missing', name: 'Missing registration', generic_epa_registration: '999-9' },
+        { id: 'none', name: 'No EPA', generic_epa_registration: null },
+        { id: 'filled', name: 'Already filled', generic_epa_registration: '700-7' },
+      ],
+      product_parent_ingredients: [{ id: 'ingredient', parent_id: 'filled' }],
+      product_parent_members: [
+        { product_id: 'a-size', parent_id: 'eligible' },
+        { product_id: 'b-size', parent_id: 'eligible' },
+        { product_id: 'm-ambiguous-a', parent_id: 'ambiguous' },
+        { product_id: 'm-ambiguous-b', parent_id: 'ambiguous' },
+        { product_id: 'orphan-size', parent_id: 'eligible' },
+      ],
+      products: [
+        { id: 'a-size', product_name: 'Size A', epa_registration: '800-1' },
+        { id: 'b-size', product_name: 'Size B', epa_registration: '800-1' },
+        { id: 'm-ambiguous-a', product_name: 'Ambiguous size', epa_registration: '100-1' },
+        { id: 'm-ambiguous-b', product_name: 'Other size', epa_registration: null },
+      ],
+      product_parent_brands: [
+        { id: 'parent-a', parent_id: 'eligible', brand_name: 'Parent brand', epa_registration: '800-1' },
+        { id: 'parent-z', parent_id: 'ambiguous', brand_name: 'Parent ambiguity', epa_registration: '300-3' },
+      ],
+      product_brands: [
+        { id: '01', product_id: 'm-ambiguous-a', brand_name: 'Legacy ambiguity A', epa_registration: '200-2' },
+        { id: '02', product_id: 'a-size', brand_name: 'Legacy eligible A', epa_registration: '800-1' },
+        { id: '03', product_id: 'm-ambiguous-b', brand_name: 'Legacy ambiguity B', epa_registration: null },
+        { id: '04', product_id: 'orphan-size', brand_name: 'Legacy orphan size', epa_registration: '800-1' },
+        { id: '05', product_id: 'm-ambiguous-a', brand_name: 'Legacy ambiguity C', epa_registration: '100-1' },
+        { id: '06', product_id: 'unowned-size', brand_name: 'Unowned legacy brand', epa_registration: '900-9' },
+      ],
+      epa_lookups: [{ id: 'lookup', parent_id: 'busy', epa_registration: '400-4', status: 'pending', requested_at: '2026-01-01T00:00:00Z' }],
+      epa_chemistry_proposals: [{ id: 'proposal', parent_id: 'rejected', epa_registration: '500-5', status: 'rejected' }],
+      epa_lookup_failures: [{ id: 'failure', parent_id: 'failed', epa_registration: '600-6' }],
+      epa_registrations: ['800-1', '100-1', '200-2', '300-3', '400-4', '500-5', '600-6', '700-7']
+        .map((epa_registration) => ({ epa_registration })),
+    });
+
+    await expect(fetchBatchCandidates(Date.parse('2026-01-01T00:00:10Z'))).resolves.toEqual([
+      { parentId: 'ambiguous', name: 'Ambiguous', epaNumber: null, appNames: [
+        'Ambiguous', 'Ambiguous size', 'Other size', 'Parent ambiguity', 'Legacy ambiguity A', 'Legacy ambiguity B', 'Legacy ambiguity C',
+      ], skip: 'Several EPA numbers (100-1, 300-3, 200-2)' },
+      { parentId: 'busy', name: 'Busy', epaNumber: '400-4', appNames: ['Busy'], skip: 'A lookup is running' },
+      { parentId: 'eligible', name: 'Eligible', epaNumber: '800-1', appNames: [
+        'Eligible', 'Size A', 'Size B', 'Parent brand', 'Legacy eligible A', 'Legacy orphan size',
+      ], skip: null },
+      { parentId: 'failed', name: 'Failed', epaNumber: '600-6', appNames: ['Failed'], skip: 'A lookup failed before' },
+      { parentId: 'missing', name: 'Missing registration', epaNumber: '999-9', appNames: ['Missing registration'],
+        skip: 'EPA number not set up on the EPA Registration screen' },
+      { parentId: 'none', name: 'No EPA', epaNumber: null, appNames: ['No EPA'], skip: 'No EPA number' },
+      { parentId: 'rejected', name: 'Rejected', epaNumber: '500-5', appNames: ['Rejected'], skip: 'A proposal was rejected before' },
+    ]);
   });
 });
 

@@ -34,6 +34,18 @@ async function readAll<T>(table: string, columns: string, order: string, filter:
   return data ?? [];
 }
 
+function groupRowsBy<T>(rows: T[], key: (row: T) => string | undefined): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const value = key(row);
+    if (value === undefined) continue;
+    const group = groups.get(value);
+    if (group) group.push(row);
+    else groups.set(value, [row]);
+  }
+  return groups;
+}
+
 /** Parents with an active brand, and products with a legacy brand, that carry an EPA number (for the setup badge). */
 export async function fetchBrandEpaOwners(): Promise<{ parentIds: Set<string>; productIds: Set<string> }> {
   type Num = { epa_registration: string | null };
@@ -70,13 +82,19 @@ export async function fetchBatchCandidates(now = Date.now()): Promise<BatchCandi
   const registered = new Set(registrations.map((r) => r.epa_registration));
   const filled = new Set(ingredients.map((i) => i.parent_id));
   const productById = new Map(products.map((p) => [p.id, p]));
+  const membersByParent = groupRowsBy(members, (member) => member.parent_id);
+  const brandsByParent = groupRowsBy(parentBrands, (brand) => brand.parent_id);
+  // product_id is the primary key, so a product belongs to at most one parent.
+  const parentByProduct = new Map(members.map((m) => [m.product_id, m.parent_id]));
+  // Grouping preserves the legacy brands' query order within each parent.
+  const legacyBrandsByParent = groupRowsBy(legacyBrands, (brand) => parentByProduct.get(brand.product_id));
   const out: BatchCandidate[] = [];
   for (const parent of parents) {
     if (filled.has(parent.id)) continue;
-    const productIds = members.filter((m) => m.parent_id === parent.id).map((m) => m.product_id);
+    const productIds = (membersByParent.get(parent.id) ?? []).map((member) => member.product_id);
     const sizes = productIds.map((id) => productById.get(id)).filter((p) => p !== undefined);
-    const brands = parentBrands.filter((b) => b.parent_id === parent.id);
-    const legacy = legacyBrands.filter((b) => productIds.includes(b.product_id));
+    const brands = brandsByParent.get(parent.id) ?? [];
+    const legacy = legacyBrandsByParent.get(parent.id) ?? [];
     // The same four places fetchParentEpaNumbers and start_epa_lookup read.
     const numbers = [...new Set([parent.generic_epa_registration, ...sizes.map((s) => s.epa_registration),
       ...brands.map((b) => b.epa_registration), ...legacy.map((b) => b.epa_registration)]

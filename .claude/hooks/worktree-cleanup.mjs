@@ -31,7 +31,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseWorktreePorcelain, mergedPrHeadsFromCache, MERGED_PR_CACHE_FILE, MERGED_PR_CACHE_MAX_AGE_MS } from "./worktree-awareness-lib.mjs";
 import {
-  planCleanup, meaningfulDirt, ledgerKeepsWorktree, preciousIgnored, classifyHusk, normPath, IGNORABLE_DIRT_PATH,
+  planCleanup, meaningfulDirt, ledgerKeepsWorktree, preciousIgnored, classifyHusk, normPath, IGNORABLE_DIRT_PATH, ACTIVE_WINDOW_MS,
 } from "./worktree-cleanup-lib.mjs";
 
 const argv = process.argv.slice(2);
@@ -290,6 +290,8 @@ try {
       // git does not refuse over ignored files, so re-count them now: one made
       // since the scan (a new .env, a backup) keeps the worktree.
       if (preciousIgnoredCount(w.path) !== 0) continue;
+      // Its session may have woken up while an earlier folder was being removed.
+      if (Date.now() - lastActivityMs(w.path) < ACTIVE_WINDOW_MS) continue;
       // Plain `remove` (no --force): git itself refuses if the tree became dirty
       // or locked in a race — a second safety net under the classifier.
       let rm = gitTry(["worktree", "remove", w.path], undefined, REMOVE_TIMEOUT_MS);

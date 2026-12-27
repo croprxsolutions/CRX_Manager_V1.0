@@ -135,8 +135,10 @@ function saveInvoice(uid, inv, key, patch = {}) {
 const editLine = (order, line, p, price, key, qty = 2, unit = 'gal') => as(ADMIN, `SELECT public.update_order_items('${order}', ${lit([{ id: line,
   product_id: p, product_name: '[T14] edited', unit_size: unit, cost_per_unit: 5, price_per_unit: price, total_units_needed: qty }])},
   '${ADMIN}', 't14-edit-${key}-${RUN}', (SELECT row_version FROM public.orders WHERE id = '${order}'));`);
-/** The kept quote price of an order line, in cents, or null. */
-const kept = (line) => { const v = scalar(`SELECT quoted_price_cents FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`); return v === '' ? null : Number(v); };
+/** The kept quote price of an order line, in cents; null when no quote answered; undefined when the line has no row. */
+const kept = (line) => { const v = scalar(`SELECT COALESCE(quoted_price_cents::text, 'none') FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
+  if (v === '') return undefined;
+  return v === 'none' ? null : Number(v); };
 const invoiceLine = (inv, p) => scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv}' AND product_id = '${p}';`);
 const post = (inv, key) => as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 't14-post-${key}-${RUN}');`);
 /** The report's row for one invoice line, read as `uid`, or null. */
@@ -159,7 +161,10 @@ const catalog = () => scalar(`SELECT md5(concat_ws('|',
   (SELECT string_agg(c.relname || COALESCE(c.relacl::text, ''), ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
   (SELECT string_agg(a.attrelid::regclass::text || a.attname || COALESCE(a.attacl::text, ''), ',' ORDER BY a.attrelid::regclass::text, a.attname) FROM pg_attribute a
     WHERE a.attrelid = 'public.order_items'::regclass AND NOT a.attisdropped AND a.attnum > 0),
-  (SELECT string_agg(pol.polname || pol.polrelid::regclass::text, ',' ORDER BY pol.polname, pol.polrelid::regclass::text) FROM pg_policy pol)));`);
+  (SELECT string_agg(c.conrelid::regclass::text || c.conname || pg_get_constraintdef(c.oid), ',' ORDER BY c.conrelid::regclass::text, c.conname) FROM pg_constraint c
+    WHERE c.connamespace = 'public'::regnamespace),
+  (SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relrowsecurity),
+  (SELECT string_agg(pol.polname || pol.polrelid::regclass::text || COALESCE(pg_get_expr(pol.polqual, pol.polrelid), ''), ',' ORDER BY pol.polname, pol.polrelid::regclass::text) FROM pg_policy pol)));`);
 
 let failures = 0;
 function check(label, fn) {
@@ -184,6 +189,9 @@ function seed() {
 function main() {
   buildContainer({ stopBefore: CANDIDATE });
   seed();
+  const P0 = product('p0');
+  quote('q0', P0, 8.5);
+  const early = direct(REP, P0, 7.25, 'p0');
   const before = catalog();
   let after = before;
   if (!RED) {
@@ -284,12 +292,13 @@ function main() {
   check('6c no login, signed-out caller or service key can read or write the kept prices; the order line does not carry them', () => {
     const T = 'public.order_item_quote_prices';
     const tries = [`SELECT * FROM ${T}`, `INSERT INTO ${T} (order_item_id) VALUES ('${o4.line}')`, `UPDATE ${T} SET quoted_price_cents = 1`, `DELETE FROM ${T}`];
-    for (const [role, uid] of [...[ADMIN, OFFICE, REP, DRIVER, APPLICATOR].map((u) => ['authenticated', u]), ['anon', null], ['service_role', null], ['metabase_ro', null]]) {
+    for (const [role, uid] of [...[ADMIN, OFFICE, REP, DRIVER, APPLICATOR].map((u) => ['authenticated', u]), ['anon', null], ['service_role', null]]) {
       for (const sql of tries) {
         const r = psql(`BEGIN; ${uid ? claims(uid) : ''} SET LOCAL ROLE ${role}; ${sql}; ROLLBACK;`, { allowFailure: true });
         assert.match(r.stderr, /permission denied for table order_item_quote_prices/, `${role} ${uid}: ${sql}`);
       }
     }
+    assert.equal(scalar(`SELECT has_table_privilege('metabase_ro', '${T}', 'SELECT, INSERT, UPDATE, DELETE') OR has_any_column_privilege('metabase_ro', '${T}', 'SELECT, INSERT, UPDATE');`), 'f', 'the reporting login');
     assert.deepEqual([kept(o4.line), by(o4.line)], [850, REP]);
     assert.equal(scalar(`SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.order_items'::regclass AND NOT attisdropped
       AND attname IN ('quoted_price_cents', 'quoted_quote_id', 'priced_by');`), '0');
@@ -304,7 +313,8 @@ function main() {
     quote('q6-gone', p, 8.5);
     const o = direct(REP, p, 7.25, 'p6-gone');
     assert.equal(kept(o.line), 850);
-    ok(as(ADMIN, `DELETE FROM public.order_items WHERE id = '${o.line}';`), 'delete the line');
+    // The order page sends the lines it keeps; the one left out is deleted.
+    ok(editLine(o.order, null, p, 7.25, 'p6-gone'), 'replace the line');
     assert.equal(scalar(`SELECT (SELECT count(*) FROM public.order_items WHERE id = '${o.line}') + (SELECT count(*) FROM public.order_item_quote_prices WHERE order_item_id = '${o.line}');`), '0');
   });
 
@@ -358,6 +368,15 @@ function main() {
     assert.match(readAs(DRIVER, `(SELECT count(*) FROM public.order_items)`), /^0$/, 'a driver reads no order line');
   });
 
+  // A line saved before the apply has no row until it is priced again.
+  if (!RED) check('8b a line saved before the apply: a quantity edit adds nothing, a price edit keeps the quote in force', () => {
+    assert.equal(kept(early.line), undefined);
+    ok(editLine(early.order, early.line, P0, 7.25, 'p0-qty', 3), 'quantity edit');
+    assert.equal(kept(early.line), undefined);
+    ok(editLine(early.order, early.line, P0, 7, 'p0-price', 3), 'price edit');
+    assert.deepEqual([kept(early.line), by(early.line)], [850, ADMIN]);
+  });
+
   // 9. Never blocks a sale.
   const P9 = product('p9');
   quote('q9', P9, 8.5);
@@ -369,6 +388,21 @@ function main() {
     assert.ok(blocked.order, `the sale must save: ${blocked.error}`);
     assert.match(blocked.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
     assert.equal(kept(blocked.line), null);
+  });
+
+  if (!RED) check('9b the kept-price table locked by another session: the order saves at once with a warning', () => {
+    const p = product('p9b');
+    quote('q9b', p, 8.5);
+    docker(['exec', '-d', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-c',
+      'BEGIN; LOCK TABLE public.order_item_quote_prices IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(60); COMMIT;']);
+    const holder = `FROM pg_locks WHERE relation = 'public.order_item_quote_prices'::regclass AND mode = 'AccessExclusiveLock' AND granted`;
+    for (let i = 0; scalar(`SELECT count(*) ${holder};`) === '0'; i += 1) { assert.ok(i < 50, 'the lock was never taken'); scalar('SELECT pg_sleep(0.1);'); }
+    const o = direct(REP, p, 7.25, 'p9b');
+    assert.equal(scalar(`SELECT count(*) ${holder};`), '1', 'the lock was still held when the order saved');
+    scalar(`SELECT pg_terminate_backend(pid) ${holder};`);
+    assert.ok(o.order, `the sale must save: ${o.error}`);
+    assert.match(o.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
+    assert.equal(kept(o.line), undefined);
   });
 
   if (RED) { console.log(`RED: ${failures} case(s) failing`); process.exitCode = 1; return; }

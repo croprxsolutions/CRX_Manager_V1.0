@@ -18,7 +18,7 @@
 --        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from.
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
 --      Any change of price, product, unit or quote line makes the caller the line's priced_by.
---      NEVER BLOCKS A SALE: a failed lookup is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
+--      NEVER BLOCKS A SALE: a failed lookup or write is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
 --      such a failure and not a wait.
 --   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents}], performed_by, key): the optional reason for
 --      an ORDER line, written to financial_audit_log (admin reads only; kind quote_price_reason) with the price and the
@@ -30,7 +30,8 @@
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
 --   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
---   invoice line with no order line, or for another product than its order line, is not compared.
+--   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
+--   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again.
 --
 -- NOT CHANGED: every existing function, trigger, policy and grant. No rows change; nothing is backfilled.
 --
@@ -120,6 +121,7 @@ BEGIN
     END;
   END IF;
   BEGIN
+    LOCK TABLE public.order_item_quote_prices IN ROW EXCLUSIVE MODE NOWAIT;
     INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, priced_by)
     VALUES (NEW.id, v_price, v_quote_id, auth.uid())
     ON CONFLICT (order_item_id) DO UPDATE SET priced_by = EXCLUDED.priced_by,

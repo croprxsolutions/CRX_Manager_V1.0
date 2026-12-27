@@ -3,14 +3,12 @@ import { relative } from 'node:path';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 
 /**
- * Seconds each slow test file takes on a CI runner, the median of four CI
+ * Seconds each slow test file takes on a CI runner, normally the median of four CI
  * runs on 2026-12-25. Only used to share files out evenly, so rough numbers are fine and
  * a stale one costs balance, never a test. Everything else is estimated by size.
  */
 const SLOW_FILE_SECONDS: Record<string, number> = {
   'src/pages/QuoteBuilder.test.tsx': 242,
-  'src/lib/productSetupWorkbook.test.ts': 79,
-  'src/lib/rateReviewWorkbook.test.ts': 73,
   'src/pages/PaymentAllocation.test.tsx': 57,
   'src/pages/BrandVsGeneric.test.tsx': 46,
   'src/components/field-invoices/FieldInvoices.paging.test.tsx': 37,
@@ -38,6 +36,9 @@ const SLOW_FILE_SECONDS: Record<string, number> = {
   'src/pages/PurchasingInventory.loadFailed.test.tsx': 12,
   'src/pages/PaymentHistory.returnedChecks.test.tsx': 12,
   'src/lib/rpcFixtureLiveDiff.test.ts': 12,
+  // With fastSheetProtection, measured in CI runs 51751549288 and 51757364150.
+  'src/lib/productSetupWorkbook.test.ts': 11,
+  'src/lib/rateReviewWorkbook.test.ts': 13,
   'src/pages/DeliveryDetail.completion.test.tsx': 11,
   'src/pages/InvoiceDetail.priceMismatch.test.tsx': 11,
   'src/components/quotes/AddCropProgramDialog.test.tsx': 11,

@@ -21,6 +21,7 @@ import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
 import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
+import PriceMismatchReport from '../components/reports/PriceMismatchReport';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
@@ -52,7 +53,7 @@ import { toSentryError } from '../lib/sentryError';
 type Category = 'profitability' | 'logbook' | 'financial' | 'operational' | 'year_end';
 type ProfitTab = 'customer' | 'product' | 'commission' | 'revenue';
 type FinancialTab = 'pnl' | 'gross_sales' | 'customer_balance' | 'commission_balance';
-type OperationalTab = 'chemical_history' | 'inventory_cost' | 'stale_costs' | 'near_cost' | 'posted_applications' | 'price_list';
+type OperationalTab = 'chemical_history' | 'inventory_cost' | 'stale_costs' | 'near_cost' | 'price_mismatches' | 'posted_applications' | 'price_list';
 type CustomerBalanceDatabaseRow = Database['public']['Functions']['get_customer_balance_listing']['Returns'][number];
 
 // Cost and margin are admin-only (Mason, 2026-10-15). The server refuses these
@@ -165,12 +166,22 @@ export default function Reports() {
   const { role, profile, deniedPages } = useAuth();
   const { toast } = useToast();
   const isAdmin = role === 'admin';
+  // T1.4: the Price Mismatches report is for admin and Office (the database refuses a sales rep).
+  const canSeeMismatches = isAdmin || role === 'office';
+  // The Operational strip scrolls sideways below 1024: keep the chosen tab in view (only the strip scrolls, never the page).
+  const operationalStripRef = useRef<HTMLDivElement>(null);
 
   // ─── Category / sub-tab state ───────────────────────────────
   const [category, setCategory] = useState<Category>('profitability');
   const [profitTab, setProfitTab] = useState<ProfitTab>(() => (isAdmin ? 'customer' : 'commission'));
   const [financialTab, setFinancialTab] = useState<FinancialTab>(() => (isAdmin ? 'pnl' : 'customer_balance'));
   const [operationalTab, setOperationalTab] = useState<OperationalTab>(() => (isAdmin ? 'inventory_cost' : 'chemical_history'));
+  useEffect(() => {
+    const strip = operationalStripRef.current;
+    const active = strip?.querySelector<HTMLElement>('[data-active]');
+    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
+    strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+  }, [operationalTab, category]);
 
   // ─── Date range ─────────────────────────────────────────────
   const [startDate, setStartDate] = useState('');
@@ -292,12 +303,13 @@ export default function Reports() {
   }, [isAdmin, profitTab]);
   // Leave the admin-only Inventory Cost tab if this session is (or becomes) a non-admin.
   useEffect(() => {
-    if (isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab)) return;
+    const allowed = operationalTab === 'price_mismatches' ? canSeeMismatches : isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab);
+    if (allowed) return;
     setOperationalTab('chemical_history');
     setInventoryCostData([]);
     setStaleCostProducts([]);
     setNearCostData([]);
-  }, [isAdmin, operationalTab]);
+  }, [isAdmin, canSeeMismatches, operationalTab]);
   const [priceListData, setPriceListData] = useState<Record<string, unknown>[]>([]);
   const [priceListError, setPriceListError] = useState(false);
   const [priceListLoaded, setPriceListLoaded] = useState(false);
@@ -1601,10 +1613,12 @@ export default function Reports() {
     { key: 'inventory_cost', label: 'Inventory Cost' },
     { key: 'stale_costs', label: 'Stale Costs' },
     { key: 'near_cost', label: 'Near-Cost Prices' },
+    { key: 'price_mismatches', label: 'Price Mismatches' },
     { key: 'chemical_history', label: 'Chemical History' },
     { key: 'posted_applications', label: 'Posted Applications' },
     { key: 'price_list', label: 'Price List' },
-  ] as { key: OperationalTab; label: string }[]).filter((t) => isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(t.key));
+  ] as { key: OperationalTab; label: string }[]).filter((t) => (t.key === 'price_mismatches' ? canSeeMismatches
+    : isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(t.key)));
 
   // ─── Date filter bar (shared across profitability/financial/operational)
   const dateFilterBar = (onCSV: () => void, csvDisabled = false) => (
@@ -1864,12 +1878,17 @@ export default function Reports() {
       {/* ═══ OPERATIONAL ═══ */}
       {category === 'operational' && (
         <>
-          <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
-            {operationalTabs.map((t) => (
-              <button key={t.key} onClick={() => setOperationalTab(t.key)} className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${operationalTab === t.key ? 'bg-white text-nav-dark shadow-sm' : 'text-secondary hover:text-nav-dark'}`}>
-                {t.label}
-              </button>
-            ))}
+          {/* Below 1024 the seven tabs scroll sideways under an edge veil; from 1024 the strip is as before. */}
+          <div className="relative lg:w-fit">
+            <div ref={operationalStripRef} role="group" aria-label="Operational reports" className="flex gap-1 overflow-x-auto bg-gray-100 p-1 rounded-lg lg:overflow-visible">
+              {operationalTabs.map((t) => (
+                <button key={t.key} data-active={operationalTab === t.key || undefined} onClick={() => setOperationalTab(t.key)} className={`shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium rounded-md transition-colors ${operationalTab === t.key ? 'bg-white text-nav-dark shadow-sm' : 'text-secondary hover:text-nav-dark'}`}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {/* ponytail: a flat cream veil, not the board's gradient (code health bans gradients). */}
+            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-8 rounded-r-lg bg-[#f9f7f2]/70 lg:hidden" />
           </div>
 
           {operationalTab === 'chemical_history' && (
@@ -1883,7 +1902,8 @@ export default function Reports() {
             </div>
           )}
 
-          {operationalTab === 'chemical_history' && chemView === 'sales' ? (
+          {operationalTab === 'price_mismatches' ? <PriceMismatchReport key={profile?.id ?? 'signed-out'} />
+            : operationalTab === 'chemical_history' && chemView === 'sales' ? (
             // Keyed by the signed-in user: a different user on the same screen starts with nothing of the last one's.
             <ChemicalSaleHistory key={profile?.id ?? 'signed-out'} isAdmin={isAdmin} startDate={startDate} endDate={endDate}
               onDates={(start, end) => { setStartDate(start); setEndDate(end); }} onPreset={applyPreset}

@@ -56,6 +56,10 @@ interface DataTableProps<T> {
   serverSide?: boolean;
   /** false: the page renders its own phone sort control (with controlled sortState), so the table shows no sort select. */
   phoneSort?: boolean;
+  /** A visually hidden table caption (the table's accessible name). */
+  caption?: string;
+  /** Rows for a <tfoot> (e.g. a total row), table layout only. */
+  footer?: ReactNode;
 }
 
 // One layout at a time, so a long list is never rendered twice.
@@ -105,6 +109,9 @@ const searchPlaceholderFor = (phone: boolean, short: string | undefined, full: s
 // false: the page draws its own phone sort control, so the table offers no sort columns.
 const phoneSortColumnsFor = <C,>(phoneSort: boolean, columns: C[]): C[] => (phoneSort ? columns : []);
 
+const HiddenCaption = ({ text }: { text?: string }) => (text ? <caption className="sr-only">{text}</caption> : null);
+const TableFooter = ({ rows }: { rows?: ReactNode }) => (rows ? <tfoot>{rows}</tfoot> : null);
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export default function DataTable<T extends Record<string, any>>({
   data,
@@ -130,6 +137,8 @@ export default function DataTable<T extends Record<string, any>>({
   rowClassName,
   serverSide,
   phoneSort = true,
+  caption,
+  footer,
 }: DataTableProps<T>) {
   const { phoneRow, sortableColumns: phoneSortColumns } = usePhoneLayout(mobileRow, columns);
   const sortableColumns = phoneSortColumnsFor(phoneSort, phoneSortColumns);
@@ -228,6 +237,7 @@ export default function DataTable<T extends Record<string, any>>({
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
+            <HiddenCaption text={caption} />
             <thead>
               <tr className="border-b border-gray-200 bg-cream-dark/50">
                 {columns.map((col) => (
@@ -286,6 +296,7 @@ export default function DataTable<T extends Record<string, any>>({
                 </tr>
               ))}
             </tbody>
+            <TableFooter rows={footer} />
           </table>
         </div>
       )}

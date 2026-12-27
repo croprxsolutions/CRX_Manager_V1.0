@@ -22,6 +22,8 @@ interface ModalProps {
   /** A tinted icon circle before the title. Tint it with iconClassName (e.g. 'bg-red-50 text-red-700'). */
   icon?: LucideIcon;
   iconClassName?: string;
+  /** Alert only: a smaller sheet and title (T1.4's reason prompt: 85% of the screen, 18px title). Defaults unchanged. */
+  compactAlert?: boolean;
 }
 
 /** A button in an alert-layout footer: 48px full width on the phone sheet, 40px inline from md up. */
@@ -55,6 +57,7 @@ export default function Modal({
   size = 'default',
   icon: Icon,
   iconClassName = '',
+  compactAlert = false,
 }: ModalProps) {
   const panelSizeClass = panelSizeClassFor(size, maxWidth);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -164,13 +167,13 @@ export default function Modal({
           ref={dialogRef}
           data-modal-panel
           tabIndex={-1}
-          className={`relative flex max-h-[90dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl motion-safe:transition-[translate,scale,opacity] motion-safe:duration-200 motion-safe:ease-out max-md:starting:translate-y-full md:mx-4 ${maxWidth ?? 'md:max-w-md'} md:rounded-2xl md:border md:border-gray-100 md:starting:scale-95 md:starting:opacity-0`}
+          className={`relative flex ${compactAlert ? 'max-h-[85dvh]' : 'max-h-[90dvh]'} w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl motion-safe:transition-[translate,scale,opacity] motion-safe:duration-200 motion-safe:ease-out max-md:starting:translate-y-full md:mx-4 ${maxWidth ?? 'md:max-w-md'} md:rounded-2xl md:border md:border-gray-100 md:starting:scale-95 md:starting:opacity-0`}
         >
           <span aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-gray-300 md:hidden" />
           <div data-modal-body className="flex min-h-0 gap-3.5 overflow-y-auto overscroll-contain px-5 pb-4 pt-4 md:px-6 md:pb-5 md:pt-6">
             {iconCircle}
             <div className="flex min-w-0 flex-col gap-1.5">
-              <h2 id={titleId} className="font-heading text-[22px] font-semibold leading-tight text-nav-dark">
+              <h2 id={titleId} className={`font-heading ${compactAlert ? 'text-lg' : 'text-[22px]'} font-semibold leading-tight text-nav-dark`}>
                 {title}
                 {accent && <span className="split-heading-accent"> {accent}</span>}
               </h2>

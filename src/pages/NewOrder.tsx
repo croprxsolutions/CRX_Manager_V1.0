@@ -73,7 +73,8 @@ import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import QuotePriceNote from '../components/pricing/QuotePriceNote';
 import { useQuotePrices } from '../hooks/useQuotePrices';
-import { compareToQuote } from '../lib/quotePriceMismatch';
+import PriceMismatchReasonDialog from '../components/pricing/PriceMismatchReasonDialog';
+import { usePriceMismatchPrompt } from '../hooks/usePriceMismatchPrompt';
 import { lineCents } from '../lib/quotePriceScreens';
 
 // The order prices from the chosen customer's tier, so the picker reads it with the row.
@@ -428,16 +429,14 @@ export default function NewOrder() {
     setRepFilledFor(repFillKey);
   }, [picksRep, salesRepsLoad, repFillKey, customerId, selectedCustomer, salesRep]);
   const customerTier = selectedCustomer?.assigned_tier || 1;
-  // T1.4: a priced line that differs from the customer's presented quote gets a note with "Use $X"; nothing is saved
-  // or asked. Admin and sales rep only (the database refuses Office the quote lookup); a rush order is priced later.
+  // T1.4: a priced line that differs from the customer's presented quote gets a note with "Use $X", and one optional
+  // reason is asked at save. Admin and sales rep only (the database refuses Office the quote lookup); a rush order is priced later.
   // A new customer, or the draft restored, starts a new session: every answer is asked again (R74).
   const { quoteFor, recheck: recheckQuote } = useQuotePrices(customerId, items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
     (profile?.role === 'admin' || profile?.role === 'sales_rep') && !priceLater, draftRestored ? 'draft' : 'new');
-  const offQuote = (i: LocalItem) => {
-    const quote = i.product_id && i.quantity > 0 ? quoteFor({ productId: i.product_id, unitSize: i.unit_size }) : undefined;
-    const cents = lineCents(i.price_per_unit);
-    return Boolean(quote && cents !== null && compareToQuote(cents, quote).mismatch);
-  };
+  const mismatchPrompt = usePriceMismatchPrompt(items.filter((i) => i.product_id && i.quantity > 0).map((i) => ({
+    key: i._key, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, chargedCents: lineCents(i.price_per_unit),
+  })), quoteFor);
 
   const handleCustomerChange = useCallback((customer: OrderCustomer | null) => {
     if (!customer) {
@@ -778,8 +777,17 @@ export default function NewOrder() {
     }
   };
 
+  // T1.4: the reasons typed in the save prompt, sent after the order exists and not awaited, so they never slow the sale.
+  const sendPriceReasons = (orderId: string) => {
+    if (!profile) return;
+    void mismatchPrompt.sendReasons(orderId, profile.id).then((ok) => {
+      if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
+    });
+  };
+
   // The order exists once the reply is in: a failure while tidying up is never reported as "may not be saved".
   const finishAfterCreate = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
+    sendPriceReasons(result.order_id);
     try {
       await completeOrder(request, hook, result, sent);
     } catch (error) {
@@ -1039,7 +1047,8 @@ export default function NewOrder() {
     }
   };
 
-  const handleSave = () => { void runPress('create'); };
+  // The price prompt comes first; every check the create runs (credit, below cost) follows unchanged.
+  const handleSave = () => mismatchPrompt.beforeSave(() => { void runPress('create'); });
   const handleFinishPrevious = () => { void runPress('finish'); };
   // A cleared request may already be an order (the server cannot say): its sale never comes back with Create on (Sol r3).
   const forgetClearedSale = () => {
@@ -1095,7 +1104,7 @@ export default function NewOrder() {
 
   // Running total for the bar that stays on screen; field staff see no prices.
   const createBarTotal = isFieldStaff ? null : orderTotal;
-  const mismatchCount = items.filter(offQuote).length;
+  const mismatchCount = mismatchPrompt.mismatches.length;
   const quoteNote = mismatchCount === 0 ? undefined
     : `${mismatchCount} ${mismatchCount === 1 ? 'price differs' : 'prices differ'} from the quote; you can still save`;
 
@@ -1663,6 +1672,8 @@ export default function NewOrder() {
           )}
         </div>
       </Modal>
+
+      <PriceMismatchReasonDialog {...mismatchPrompt.dialogProps} />
 
       {isPhone && previousNotice(false)}
       {isPhone && (

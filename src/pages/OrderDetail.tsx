@@ -69,6 +69,8 @@ import { INVOICE_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODU
 import QuotePriceNote from '../components/pricing/QuotePriceNote';
 import { useQuotePrices } from '../hooks/useQuotePrices';
 import { lineCents as priceCents } from '../lib/quotePriceScreens';
+import PriceMismatchReasonDialog from '../components/pricing/PriceMismatchReasonDialog';
+import { usePriceMismatchPrompt } from '../hooks/usePriceMismatchPrompt';
 import type { Order, OrderItem, OrderShare, OrderItemFieldAllocation, Customer, Invoice, Delivery, Product, LinkedEntityType, InventoryPositionRow } from '../types';
 
 /** Temporary new item (not yet saved to DB — has no real id) */
@@ -218,7 +220,7 @@ export default function OrderDetail() {
   // order to return quantity to the booking, then draw again.
   const canEdit = (role === 'admin' || role === 'sales_rep') && order?.status !== 'fulfilled' && order?.status !== 'cancelled' && order?.status !== 'partially_fulfilled' && !order?.booking_draw && !itemCostsFailed;
   // T1.4: while editing (only then are the prices editable), a line priced off the customer's presented quote gets a
-  // note with "Use $X"; nothing is saved or asked. Admin and sales rep only; booking-draw orders are never checked.
+  // note with "Use $X" and one optional reason at save. Admin and sales rep only; booking-draw orders are never checked.
   // A rush line still pricing_pending is priced by Finalize Pricing, never here. Every Edit order opens a new
   // session: the answers from an earlier edit are thrown away and asked again (R74).
   const [editSession, setEditSession] = useState(0);
@@ -226,6 +228,18 @@ export default function OrderDetail() {
     ...editItems.filter((i) => !i.pricing_pending).map((i) => ({ productId: i.product_id ?? '', unitSize: i.unit_size, quoteItemId: i.quote_item_id })),
     ...newItems.map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
   ], editing && (role === 'admin' || role === 'sales_rep') && !!order && !order.booking_draw, editSession);
+  // The prompt asks only about a line added, or changed (product, unit or price), in this edit and with a quantity.
+  const loadedLines = new Map(items.map((i) => [i.id, i]));
+  const changedInEdit = (i: OrderItem) => {
+    const was = loadedLines.get(i.id);
+    return !was || was.product_id !== i.product_id || was.unit_size !== i.unit_size || priceCents(was.price_per_unit) !== priceCents(i.price_per_unit);
+  };
+  const mismatchPrompt = usePriceMismatchPrompt([
+    ...editItems.filter((i) => !i.pricing_pending && i.total_units_needed > 0 && changedInEdit(i)).map((i) => ({
+      key: i.id, lineId: i.id, productId: i.product_id ?? '', productName: i.product_name, unitSize: i.unit_size, quoteItemId: i.quote_item_id, chargedCents: priceCents(i.price_per_unit) })),
+    ...newItems.filter((i) => i.total_units_needed > 0).map((i) => ({
+      key: i._tempKey, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, chargedCents: priceCents(i.price_per_unit) })),
+  ], quoteFor);
 
   const fetchOrder = useCallback(async (reloadDraft = false): Promise<boolean> => {
     // Stale-route guard (M6): on rapid order-to-order navigation an older in-flight
@@ -781,7 +795,10 @@ export default function OrderDetail() {
       )
     : products;
 
-  const handleSaveEdits = async () => {
+  // The price prompt comes first; the save and its conflict and below-cost checks follow unchanged.
+  const handleSaveEdits = () => mismatchPrompt.beforeSave(() => { void saveEditsNow(); });
+
+  const saveEditsNow = async () => {
     if (!profile) return;
     if (orderConflict || editRowVersion === null) {
       setOrderConflict(true);
@@ -856,6 +873,10 @@ export default function OrderDetail() {
         updateOrderIdem.resetKey();
         const addedCount = newPayload.length;
         toast('success', addedCount > 0 ? `Order updated — ${addedCount} product(s) added` : 'Order updated');
+        // Not awaited: the reasons never hold up the saved order.
+        void mismatchPrompt.sendReasons(savingOrderId!, profile.id, items.map((i) => i.id)).then((ok) => {
+          if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
+        });
         setEditing(false);
         setNewItems([]);
         fetchOrder();
@@ -1571,6 +1592,7 @@ export default function OrderDetail() {
         onKeepEditing={() => setConflictDialogOpen(false)}
         onReload={reloadConflictingOrder}
       />
+      <PriceMismatchReasonDialog {...mismatchPrompt.dialogProps} saveLabel="Save changes" />
       {editing && orderConflict && (
         <Card>
           <p role="status">This order needs a refresh before saving. Your unsaved edits are still shown. Copy anything you want to keep, then reload and reconcile with the saved order.</p>

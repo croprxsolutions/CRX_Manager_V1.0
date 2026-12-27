@@ -1,6 +1,9 @@
 // T1.4: what the sale screens need for the quote-price note (src/lib/quotePriceMismatch.ts). The note is a side note
-// to a sale: lookups throw for the hook to swallow, and nothing here is saved, so it never stops or slows a save
-// (Mason, 20 Dec: flag it, never block it).
+// to a sale: lookups throw for the hook to swallow, and a reason is sent after its order is saved, so it never stops
+// or slows a save (Mason, 20 Dec: flag it, never block it).
+import { Sentry } from './sentry';
+import { toSentryError } from './sentryError';
+import { generateIdempotencyKey } from './idempotency';
 import { assertRpcResult, supabase } from './db';
 import { formatCents, formatCentsMinus } from './money';
 import { parseDollarsToCents } from './parseCents';
@@ -25,7 +28,7 @@ export function lineCents(dollars: number): number | null {
 }
 
 /** "+$15.00" or "−$62.50" (true minus sign). */
-function signedCents(cents: number): string {
+export function signedCents(cents: number): string {
   return cents > 0 ? `+${formatCents(cents)}` : formatCentsMinus(cents);
 }
 
@@ -63,4 +66,62 @@ export async function quoteCheckedOrderItemIds(orderItemIds: string[], customerI
   if (orders.error) throw orders.error;
   const checked = new Set((orders.data ?? []).filter((o) => !o.booking_draw && o.customer_id === customerId).map((o) => o.id));
   return new Set((lines.data ?? []).filter((l) => checked.has(l.order_id)).map((l) => l.id));
+}
+
+/** A reason typed for an order line: an existing line carries its id; a line new in this save has none yet. */
+export interface OrderLineReason {
+  lineId?: string;
+  productId: string;
+  unitSize: string | null;
+  chargedCents: number;
+  reason: string;
+}
+
+/**
+ * Saves the reasons typed for an order's lines (set_price_mismatch_reasons keeps one only on a line this person priced,
+ * still at that price and off its quoted price). A save returns no line ids, so new lines are read back in sort order
+ * and matched by product and price; the unit only breaks ties, because the database may rewrite it to the stock unit.
+ * `existingLineIds` are the lines on the order before this save: a new line's reason never goes to one of them.
+ * True when saved or nothing to save; false, never a throw, when it failed.
+ * ponytail: two new lines identical in product and price share their reasons in sort order; the report reads the same.
+ */
+export async function trySaveOrderLineReasons(
+  orderId: string, reasons: OrderLineReason[], userId: string, existingLineIds: string[] = [],
+): Promise<boolean> {
+  const typed = reasons.map((r) => ({ ...r, reason: r.reason.trim() })).filter((r) => r.reason);
+  if (typed.length === 0) return true;
+  try {
+    let unused: { id: string; product_id: string | null; unit_size: string | null; price_per_unit: number }[] = [];
+    if (typed.some((r) => !r.lineId)) {
+      const { data, error } = await supabase.from('order_items').select('id, product_id, unit_size, price_per_unit')
+        .eq('order_id', orderId).order('sort_order').order('id');
+      if (error) throw error;
+      const known = new Set([...existingLineIds, ...typed.map((r) => r.lineId)]);
+      unused = (data ?? []).filter((l) => !known.has(l.id));
+    }
+    const newLineId = (r: OrderLineReason) => {
+      const fits = unused.filter((l) => l.product_id === r.productId && lineCents(Number(l.price_per_unit)) === r.chargedCents);
+      const unit = (u: string | null) => (u ?? '').trim().toLowerCase();
+      const line = fits.find((l) => unit(l.unit_size) === unit(r.unitSize)) ?? fits[0];
+      unused = unused.filter((l) => l !== line);
+      return line?.id;
+    };
+    const entries = typed.flatMap((r) => {
+      const lineId = r.lineId ?? newLineId(r);
+      return lineId ? [{ line_id: lineId, reason: r.reason, charged_cents: r.chargedCents }] : [];
+    });
+    if (entries.length === 0) return true;
+    const { data, error } = await supabase.rpc('set_price_mismatch_reasons', {
+      p_entries: entries,
+      p_performed_by: userId,
+      // eslint-disable-next-line local-rules/idempotency-key-from-hook -- fresh per call is intended: no retry is made (a failure ends in a toast), and a repeat only writes the same reason again
+      p_idempotency_key: generateIdempotencyKey('set_price_mismatch_reasons', userId),
+    });
+    if (error) throw error;
+    assertRpcResult<number>(data, 'set_price_mismatch_reasons');
+    return true;
+  } catch (error) {
+    Sentry.captureException(toSentryError(error), { extra: { context: 'order_price_reasons' } });
+    return false;
+  }
 }

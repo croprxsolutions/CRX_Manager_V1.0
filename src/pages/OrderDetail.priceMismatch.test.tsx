@@ -1,7 +1,7 @@
 // T1.4 on order edit: the quote-price note and "Use $X" on a line while editing. Advisory only: nothing asked, nothing
 // saved, the save unchanged. Fake data only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({ role: 'sales_rep', lookup: vi.fn() }));
@@ -186,7 +186,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     expect(String(sent)).toBe((cents / 100).toFixed(2).replace(/\.?0+$/, ''));
   });
 
-  it('an edited line off the quote: Save changes saves at once and makes no other call; Use is off while it runs', async () => {
+  it('an edited line off the quote: the reason is asked for that line only, then saved with its price; Use is off while the save runs', async () => {
     let finish: (v: unknown) => void = () => {};
     mockRpc.mockImplementation((name: string) => (name === 'update_order_items'
       ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: null, error: null })));
@@ -196,13 +196,28 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
     await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
     fireEvent.click(pageSave());
+    const box = await screen.findByRole('textbox', { name: /^Reason for/ }, { timeout: 3000 });
+    expect(box).toHaveAccessibleName('Reason for Mesotrione 4SC price');
+    expect(saveCalls()).toHaveLength(0);
+    fireEvent.change(box, { target: { value: 'Price rise' } });
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' })).toBeDisabled();
     expect(saveCalls()[0][1]).toMatchObject({ p_items: [expect.objectContaining({ id: 'line-meso', price_per_unit: 48.5 })] });
     await act(async () => { finish({ data: savedReceipt, error: null }); });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
-    expect(mockRpc.mock.calls.map(([name]) => name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_price_mismatch_reasons', expect.objectContaining({
+      p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850 }] })), { timeout: 3000 });
+  });
+
+  it('only untouched lines off the quote: Save changes asks nothing', async () => {
+    setUp();
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    fireEvent.click(pageSave());
+    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it.each(['fulfilled', 'partially_fulfilled'])('a %s order (prices read only, lines invoiced): no Edit, no lookup, no note, no Use', async (status) => {

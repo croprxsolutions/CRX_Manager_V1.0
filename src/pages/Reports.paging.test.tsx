@@ -274,6 +274,26 @@ describe('Reports past the 1,000-row server cap', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load near-cost prices.');
   });
 
+  it('T1.4: Price Mismatches sits after Near-Cost Prices and reads every row of the report', async () => {
+    H.functions.get_price_mismatch_report = many((i) => ({
+      id: `m-${String(i).padStart(4, '0')}`, created_at: `2026-12-${String(1 + (i % 28)).padStart(2, '0')}T15:00:00Z`, customer_name: 'ZZ Test Farms (fake)',
+      product_name: 'Clethodim 2EC', quote_number: 'Q-1042', quote_price_cents: 850, charged_price_cents: 725, difference_cents: -125,
+      quantity: 1, line_difference_cents: -125, unit_size: 'gal', entity_type: 'order', entity_id: 'o', entity_number: 'ORD-1', reason: null,
+    }));
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    const near = await screen.findByRole('button', { name: 'Near-Cost Prices' });
+    const tab = screen.getByRole('button', { name: 'Price Mismatches' });
+    expect(near.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // I6.7: below 1024 the strip scrolls sideways under a 32 px edge fade that screen readers skip.
+    const strip = screen.getByRole('group', { name: 'Operational reports' });
+    expect(strip).toHaveClass('overflow-x-auto', 'lg:overflow-visible');
+    expect(strip.parentElement!.querySelector('[aria-hidden="true"]')).toHaveClass('w-8', 'lg:hidden');
+    fireEvent.click(tab);
+    expect(await screen.findByLabelText('Summary')).toHaveTextContent(`No reason given: ${TOTAL} of ${TOTAL} lines`);
+    expect(H.rpcCalls.find((c) => c.name === 'get_price_mismatch_report')?.args).toMatchObject({ p_rep_id: undefined });
+  });
+
   it('keeps the stale-cost tab from a sales rep', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
@@ -282,6 +302,7 @@ describe('Reports past the 1,000-row server cap', () => {
     await screen.findByRole('button', { name: 'Chemical History' });
     expect(screen.queryByRole('button', { name: 'Stale Costs' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Near-Cost Prices' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Price Mismatches' })).not.toBeInTheDocument();
     expect(H.reads).not.toContain('products');
   });
 

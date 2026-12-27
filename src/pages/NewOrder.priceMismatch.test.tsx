@@ -36,6 +36,7 @@ const H = vi.hoisted(() => {
     navigate: vi.fn(),
     role: 'admin',
     lookup: vi.fn(),
+    saveReasons: vi.fn(() => Promise.resolve(true)),
   };
 });
 
@@ -57,6 +58,7 @@ vi.mock('../lib/openBookings', () => ({ fetchOpenBookings: () => Promise.resolve
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchQuotePriceForLine: H.lookup,
+  trySaveOrderLineReasons: H.saveReasons,
 }));
 vi.mock('../components/customers/CustomerSearchPicker', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -159,19 +161,49 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(JSON.stringify(creates()[0])).toContain(`"price_per_unit":${String(cents / 100)}`);
   });
 
-  it('a line off the quote: Create runs at once with exactly what it sends today; nothing else is called', async () => {
+  const reasonBox = () => screen.findByRole('textbox', { name: 'Reason for Clethodim 2EC price' }, { timeout: 3000 });
+
+  it('a line off the quote: one optional reason is asked first; Back sends nothing; Save creates exactly what it sends today, then sends the reason', async () => {
     renderWithDraft(7.25);
     await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    await reasonBox();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the order' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(creates()).toHaveLength(0);
+    await pressCreate();
+    fireEvent.change(await reasonBox(), { target: { value: 'Matched a competitor' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(creates()).toHaveLength(1);
     const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
     expect(key).toEqual(expect.any(String));
     const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(7.25)] }, 'u1');
     expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
-    expect(H.calls.map((c) => c.name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
+    expect(H.saveReasons).toHaveBeenCalledWith('ord-1', [{ productId: 'prod-1', unitSize: 'gal', chargedCents: 725, reason: 'Matched a competitor' }], 'u1', []);
     expect(H.toast).toHaveBeenCalledWith('success', 'Order created successfully');
+  });
+
+  it('saved with no reason: the order is created and nothing more is sent', async () => {
+    H.saveReasons.mockClear();
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await pressCreate();
+    await reasonBox();
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    expect(H.saveReasons).not.toHaveBeenCalled();
+  });
+
+  it('a reason that fails to save leaves the order saved and says so once', async () => {
+    H.saveReasons.mockResolvedValueOnce(false);
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await pressCreate();
+    fireEvent.change(await reasonBox(), { target: { value: 'Freight added' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', "Order saved. The price reasons didn't save."), { timeout: 3000 });
+    expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1');
   });
 
   it('a pricing-pending (rush) order looks nothing up and shows no note', async () => {

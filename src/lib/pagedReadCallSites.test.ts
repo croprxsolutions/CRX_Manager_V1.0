@@ -92,6 +92,7 @@ const COMPONENT_FILES = [
   'receiving/ReceivingLogPanel.tsx',
   'reports/ChemicalSaleHistory.tsx',
   'reports/LogbookReport.tsx',
+  'reports/PriceMismatchReport.tsx',
 ];
 const COMPONENTS_DIR = join(__dirname, '..', 'components');
 
@@ -208,6 +209,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/components/receiving/ReceivingLogPanel.tsx': { sites: 1, reason: RPC },
   'src/components/reports/ChemicalSaleHistory.tsx': { sites: 1, reason: RPC },
   'src/components/reports/LogbookReport.tsx': { sites: 4, reason: RPC },
+  'src/components/reports/PriceMismatchReport.tsx': { sites: 1, reason: RPC },
   'src/lib/customerStatement.ts': { sites: 1, reason: RPC },
   'src/lib/epaBatchFill.ts': { sites: 1, reason: 'the table comes from the readAll(table, ...) helper (ten reads); its unit test checks each table and column' },
   'src/lib/fieldsGeojsonCache.ts': { sites: 1, reason: RPC },

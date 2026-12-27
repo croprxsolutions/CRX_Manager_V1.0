@@ -10,7 +10,7 @@ vi.mock('./db', () => ({
 }));
 vi.mock('./sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
 
-import { fetchQuotePriceForLine, lineCents, signedPerUnit, quoteCheckedOrderItemIds } from './quotePriceScreens';
+import { fetchQuotePriceForLine, lineCents, signedPerUnit, quoteCheckedOrderItemIds, trySaveOrderLineReasons } from './quotePriceScreens';
 
 const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 
@@ -123,5 +123,40 @@ describe('quoteCheckedOrderItemIds', () => {
     mocks.from.mockReturnValue(rowsQuery([]));
     await expect(quoteCheckedOrderItemIds(['oi1'], 'c1')).resolves.toEqual(new Set());
     expect(mocks.from.mock.calls.map(([t]) => t)).toEqual(['order_items']);
+  });
+});
+
+describe('trySaveOrderLineReasons', () => {
+  it('nothing typed: no read, no call', async () => {
+    expect(await trySaveOrderLineReasons('o1', [{ productId: 'p1', unitSize: 'gal', chargedCents: 725, reason: '  ' }], 'u1')).toBe(true);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('a known line keeps its id; new lines are matched by product and price, never to a line that was there before', async () => {
+    mocks.from.mockReturnValue(rowsQuery([
+      { id: 'old', product_id: 'p1', unit_size: 'gal', price_per_unit: 7.25 },
+      { id: 'known', product_id: 'p2', unit_size: 'gal', price_per_unit: 5 },
+      { id: 'other-price', product_id: 'p1', unit_size: 'gal', price_per_unit: 8 },
+      { id: 'new-oz', product_id: 'p1', unit_size: 'oz', price_per_unit: 7.25 },
+      { id: 'new-gal', product_id: 'p1', unit_size: 'Gal', price_per_unit: '7.25' },
+    ]));
+    mocks.rpc.mockResolvedValue({ data: 2, error: null });
+    const ok = await trySaveOrderLineReasons('o1', [
+      { lineId: 'known', productId: 'p2', unitSize: 'gal', chargedCents: 500, reason: ' A ' },
+      { productId: 'p1', unitSize: 'gal', chargedCents: 725, reason: 'B' },
+      { productId: 'p9', unitSize: 'gal', chargedCents: 100, reason: 'finds no line' },
+    ], 'u1', ['old', 'known']);
+    expect(ok).toBe(true);
+    const [name, args] = mocks.rpc.mock.calls[0];
+    expect(name).toBe('set_price_mismatch_reasons');
+    expect(args).toMatchObject({ p_performed_by: 'u1', p_entries: [
+      { line_id: 'known', reason: 'A', charged_cents: 500 }, { line_id: 'new-gal', reason: 'B', charged_cents: 725 }] });
+    expect(args.p_idempotency_key).toMatch(/^set_price_mismatch_reasons:u1:/);
+  });
+
+  it('a failed save is false, never a throw', async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'no' } });
+    expect(await trySaveOrderLineReasons('o1', [{ lineId: 'l', productId: 'p', unitSize: null, chargedCents: 1, reason: 'x' }], 'u1')).toBe(false);
   });
 });

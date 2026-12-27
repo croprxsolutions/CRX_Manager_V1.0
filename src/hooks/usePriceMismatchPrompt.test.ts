@@ -1,0 +1,86 @@
+import { act, renderHook } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const quotes = { byProduct: new Map<string, QuotePriceForLine>() };
+
+import type { QuotePriceForLine } from '../lib/quotePriceMismatch';
+import { usePriceMismatchPrompt, type PricedLine } from './usePriceMismatchPrompt';
+
+const Q = (cents: number): QuotePriceForLine => ({ quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi', price_cents: cents, unit_size: 'gal', comparable: true, not_comparable_reason: null });
+const quoteFor = (l: { productId: string }) => quotes.byProduct.get(l.productId);
+const clet: PricedLine = { key: 'k1', productId: 'p1', productName: 'Clethodim 2EC', unitSize: 'gal', chargedCents: 725 };
+const glyp: PricedLine = { key: 'k2', productId: 'p2', productName: 'Glyphosate 5.5', unitSize: 'gal', chargedCents: 410 };
+
+beforeEach(() => {
+  quotes.byProduct = new Map([['p1', Q(850)], ['p2', Q(410)]]);
+});
+
+describe('usePriceMismatchPrompt', () => {
+  it('no mismatch: Save runs at once and no prompt opens', () => {
+    const save = vi.fn();
+    const { result } = renderHook(() => usePriceMismatchPrompt([glyp], quoteFor));
+    act(() => result.current.beforeSave(save));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(result.current.dialogProps.open).toBe(false);
+    expect(result.current.takeReasons()).toEqual([]);
+  });
+
+  it('a mismatch opens the prompt first; its Save closes it, keeps the reasons and runs the save', () => {
+    const save = vi.fn();
+    const { result } = renderHook(() => usePriceMismatchPrompt([clet, glyp], quoteFor));
+    expect(result.current.mismatches.map((m) => m.key)).toEqual(['k1']);
+    act(() => result.current.beforeSave(save));
+    expect(save).not.toHaveBeenCalled();
+    expect(result.current.dialogProps.open).toBe(true);
+    expect(result.current.dialogProps.lines).toEqual([{ key: 'k1', productName: 'Clethodim 2EC', chargedCents: 725, quotedCents: 850, quoteNumber: 'Q-1042', unit: 'gal' }]);
+    act(() => result.current.dialogProps.onReasonChange('k1', 'Matched co-op price'));
+    expect(result.current.dialogProps.reasons).toEqual({ k1: 'Matched co-op price' });
+    act(() => result.current.dialogProps.onSave());
+    expect(result.current.dialogProps.open).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(result.current.takeReasons()).toEqual([{ line: clet, reason: 'Matched co-op price' }]);
+    expect(result.current.takeReasons()).toEqual([]);
+  });
+
+  it('typed reasons survive a save that fails, for the same lines; a success, or a new price, starts blank', () => {
+    let lines = [clet];
+    const { result, rerender } = renderHook(() => usePriceMismatchPrompt(lines, quoteFor));
+    act(() => result.current.beforeSave(vi.fn()));
+    act(() => result.current.dialogProps.onReasonChange('k1', 'Matched co-op price'));
+    act(() => result.current.dialogProps.onSave());
+    // The save was refused: the page never takes the reasons. Saving again shows the same text.
+    act(() => result.current.beforeSave(vi.fn()));
+    expect(result.current.dialogProps.reasons).toEqual({ k1: 'Matched co-op price' });
+    lines = [{ ...clet, chargedCents: 700 }];
+    rerender();
+    expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
+    lines = [clet];
+    rerender();
+    act(() => result.current.dialogProps.onSave());
+    act(() => { result.current.takeReasons(); });
+    act(() => result.current.beforeSave(vi.fn()));
+    expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
+  });
+
+  it('Back closes without saving', () => {
+    const save = vi.fn();
+    const { result } = renderHook(() => usePriceMismatchPrompt([clet], quoteFor));
+    act(() => result.current.beforeSave(save));
+    act(() => result.current.dialogProps.onBack());
+    expect(save).not.toHaveBeenCalled();
+    expect(result.current.dialogProps.open).toBe(false);
+  });
+
+  it('off (Office, booking draw), still loading or an unreadable price: never asks', () => {
+    const save = vi.fn();
+    const off = renderHook(() => usePriceMismatchPrompt([clet], () => undefined));
+    act(() => off.result.current.beforeSave(save));
+    quotes.byProduct = new Map();
+    const loading = renderHook(() => usePriceMismatchPrompt([clet], quoteFor));
+    act(() => loading.result.current.beforeSave(save));
+    quotes.byProduct = new Map([['p1', Q(850)]]);
+    const unreadable = renderHook(() => usePriceMismatchPrompt([{ ...clet, chargedCents: null }], quoteFor));
+    act(() => unreadable.result.current.beforeSave(save));
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+});

@@ -880,10 +880,12 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
 
 // Dev (Mason, 2026-12-27): Claude lands field work there, never Taha's own PR or one with auto-merge armed.
 {
-  eq(devMergeProblem({ author: { login: "crx-mason" }, autoMergeRequest: null }), null, "our own PR may go into Dev");
-  ok(/Taha's own pull request/.test(devMergeProblem({ author: { login: "TahaKhanAbdalli" }, autoMergeRequest: null })), "Taha's own PR is refused, whatever the case of his login");
-  for (const pr of [{}, { author: null }, { author: { login: " " } }, undefined]) ok(/fail closed/.test(devMergeProblem(pr)), "an unreadable author refuses");
-  ok(/auto-merge is armed/.test(devMergeProblem({ author: { login: "crx-mason" }, autoMergeRequest: { enabledAt: "x" } })), "an armed auto-merge refuses");
+  const dev = (pr) => devMergeProblem({ baseRefName: "Dev", ...pr });
+  for (const baseRefName of ["dev", "DEV", undefined]) ok(/not exactly/.test(dev({ baseRefName, author: { login: "crx-mason" } })), "only the exact Dev branch");
+  eq(dev({ author: { login: "crx-mason" }, autoMergeRequest: null }), null, "our own PR may go into Dev");
+  ok(/Taha's own pull request/.test(dev({ author: { login: "TahaKhanAbdalli" }, autoMergeRequest: null })), "Taha's own PR is refused, whatever the case of his login");
+  for (const pr of [{}, { author: null }, { author: { login: " " } }, undefined]) ok(/fail closed/.test(dev(pr)), "an unreadable author refuses");
+  ok(/auto-merge is armed/.test(dev({ author: { login: "crx-mason" }, autoMergeRequest: { enabledAt: "x" } })), "an armed auto-merge refuses");
 }
 
 console.log(`taha-lane-lib tests: ${pass} passed`);

@@ -78,7 +78,7 @@ export default class BalancedSequencer extends BaseSequencer {
         key: `${this.path(spec)} ${spec.project.name}`,
         seconds: this.seconds(spec) / parts.get(spec.moduleId)!,
       }))
-      .sort((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : 1));
+      .sort((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {

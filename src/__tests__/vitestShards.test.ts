@@ -10,6 +10,7 @@ const app = { name: 'app' };
 const files = readdirSync(join(root, 'src'), { recursive: true, encoding: 'utf8' })
   .filter((file) => /\.test\.tsx?$/.test(file))
   .map((file) => ({ moduleId: join(root, 'src', file), project: app }) as TestSpecification);
+files.push({ moduleId: join(root, 'proofs/maps-step0/staging-probe.test.mjs'), project: app } as TestSpecification);
 
 function sequencer(index: number, count: number) {
   const context = { config: { root, shard: { index, count } } };

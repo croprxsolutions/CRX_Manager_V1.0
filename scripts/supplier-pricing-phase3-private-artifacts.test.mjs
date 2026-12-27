@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { chmodSync, closeSync, copyFileSync, existsSync, ftruncateSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, ftruncateSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { assertHarmlessSupabaseStderr, buildPostStageASnapshot, CAPTURE_SQL, capturePostStageASnapshot, parseSupabaseJson, POST_STAGE_A_SNAPSHOT_FORMAT } from './capture-supplier-pricing-phase3-post-stage-a-snapshot.mjs';
@@ -107,7 +107,17 @@ function runPullRequestContainmentShell(root, eventPath, shell) {
   if (!bash) return null;
   return spawnSync(bash, ['-c', shell], { cwd: root, encoding: 'utf8', env: sanitizedFixtureGitEnv({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: eventPath, GITHUB_WORKSPACE: root, RUNNER_TEMP: runnerTemp }) });
 }
-function fixtureRepo(name, inheritedEnv = {}, initArguments = []) {
+// Reuse only the initial commit. Each case gets its own files, index, refs and objects.
+let fixtureTemplate;
+function fixtureRepo(name, inheritedEnv, initArguments) {
+  if (inheritedEnv || initArguments) return initFixtureRepo(name, inheritedEnv, initArguments);
+  fixtureTemplate ??= initFixtureRepo('fixture-template');
+  const root = path.join(temp, name);
+  mkdirSync(root);
+  cpSync(fixtureTemplate, root, { recursive: true, verbatimSymlinks: true });
+  return root;
+}
+function initFixtureRepo(name, inheritedEnv = {}, initArguments = []) {
   const root = path.join(temp, name); mkdirSync(root); git(root, ['init', ...initArguments, '--quiet'], inheritedEnv); git(root, ['config', 'user.email', 'synthetic@example.invalid'], inheritedEnv); git(root, ['config', 'user.name', 'Synthetic'], inheritedEnv);
   writeFileSync(path.join(root, 'README.md'), 'synthetic baseline\n'); git(root, ['add', 'README.md'], inheritedEnv); git(root, ['commit', '--quiet', '-m', 'synthetic baseline'], inheritedEnv);
   return root;
@@ -457,6 +467,14 @@ try {
   assert.equal(gitOutputOptions[0].maxBuffer, GIT_OUTPUT_MAX_BUFFER, 'repository enumeration must use an explicit bounded Git output buffer');
   gitOutput(['status'], fakeRepo, capturedGitOutput, { maxBuffer: 1234 });
   assert.equal(gitOutputOptions[1].maxBuffer, 1234, 'callers must retain an explicit Git output buffer override');
+  const changedFixture = fixtureRepo('fixture-copy-changed');
+  writeFileSync(path.join(changedFixture, 'README.md'), 'changed fixture\n');
+  git(changedFixture, ['commit', '--quiet', '-am', 'fixture change']);
+  const cleanFixture = fixtureRepo('fixture-copy-clean');
+  assert.equal(git(cleanFixture, ['log', '-1', '--format=%s']).trim(), 'synthetic baseline');
+  assert.equal(git(cleanFixture, ['status', '--porcelain']), '');
+  assert.equal(readFileSync(path.join(cleanFixture, 'README.md'), 'utf8'), 'synthetic baseline\n');
+
   const boundedHistoryRepo = fixtureRepo('containment-history-traversal-caps'); const boundedHistoryBase = git(boundedHistoryRepo, ['rev-parse', 'HEAD']).trim(); writeFileSync(path.join(boundedHistoryRepo, 'ordinary-history-change.txt'), 'ordinary bounded history change\n'); git(boundedHistoryRepo, ['add', 'ordinary-history-change.txt']); git(boundedHistoryRepo, ['commit', '--quiet', '-m', 'synthetic bounded history change']); const boundedHistoryHead = git(boundedHistoryRepo, ['rev-parse', 'HEAD']).trim();
   const checkedCommitCapCalls = []; const checkedCommitCapExecute = (command, args, options) => { checkedCommitCapCalls.push(args); return fixtureGitExecute(command, args, options); };
   await assert.rejects(() => checkPrivateArtifactContainment({ root: boundedHistoryRepo, execute: checkedCommitCapExecute, ranges: [`${boundedHistoryBase}..${boundedHistoryHead}`], testLimits: { maxCheckedCommits: 0 } }), /checked-commit cap exceeded/);

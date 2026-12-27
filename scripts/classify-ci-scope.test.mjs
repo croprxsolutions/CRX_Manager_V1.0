@@ -407,6 +407,8 @@ assertions += 1;
   equal([waited.verdict, waited.sleeps].join(), 'true,2', 'an edit waits for the run in progress and reuses its pass');
   equal([...waited.tokens].join(), 'Bearer abc', 'every lookup carries the read-only token');
   equal((await prove({ polls: [[running(100)], [workflowRun(100, { conclusion: 'failure' })]], ...wait })).verdict, false, 'an edit never reuses a run that ends in failure');
+  const hopeless = await prove({ polls: [[running(200), workflowRun(100, { conclusion: 'failure' })]], ...wait });
+  equal([hopeless.verdict, hopeless.sleeps].join(), 'false,0', 'an older failure ends the wait at once');
   equal([...(await prove({ polls: [[workflowRun(100)]] })).tokens].join(), '', 'no token, no authorization header');
   const noWait = await prove({ polls: [[running(100)], [workflowRun(100)]] });
   equal([noWait.verdict, noWait.sleeps].join(), 'false,0', 'without a wait setting an unfinished run means full CI at once');

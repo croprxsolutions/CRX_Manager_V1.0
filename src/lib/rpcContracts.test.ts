@@ -3091,6 +3091,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _keep_quote_price_20270502:
+    'AFTER INSERT/UPDATE row trigger on order_items (20270502310000): keeps one order_item_quote_prices row per order line inside the writing RPC\'s own transaction; an unchanged line writes nothing. Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked.',
   _end_no_cost_eligibility:
     'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
   // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.

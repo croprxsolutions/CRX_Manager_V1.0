@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves 20270502310000_price_mismatch_report on a disposable real-schema PostgreSQL (never production): the quoted
- * price is kept on the order line at its save, and the report lists only what was finally invoiced off that price.
+ * price is kept for the order line at its save, in a table no login can read, and the report lists only what was finally invoiced off that price.
  * Every sale goes through the real RPCs (create_direct_order, draw_down_quote, update_order_items, complete_delivery,
  * save_invoice, post_invoice, unpost_invoice, void_invoice), signed in as the screens are.
  *
@@ -21,7 +21,7 @@ const MIGRATION = `supabase/migrations/${CANDIDATE}`;
 const REVERSE = 'scripts/smoke/price-mismatch-report-reverse.sql';
 const SMOKE = 'scripts/smoke/smoke-price-mismatch-report.sql';
 const RED = process.env.T14_RED === '1';
-const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
+const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('e14');
 const RUN = Date.now().toString(36);
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
@@ -136,7 +136,7 @@ const editLine = (order, line, p, price, key, qty = 2, unit = 'gal') => as(ADMIN
   product_id: p, product_name: '[T14] edited', unit_size: unit, cost_per_unit: 5, price_per_unit: price, total_units_needed: qty }])},
   '${ADMIN}', 't14-edit-${key}-${RUN}', (SELECT row_version FROM public.orders WHERE id = '${order}'));`);
 /** The kept quote price of an order line, in cents, or null. */
-const kept = (line) => { const v = scalar(`SELECT COALESCE(quoted_price_cents::text, '') FROM public.order_items WHERE id = '${line}';`); return v === '' ? null : Number(v); };
+const kept = (line) => { const v = scalar(`SELECT quoted_price_cents FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`); return v === '' ? null : Number(v); };
 const invoiceLine = (inv, p) => scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv}' AND product_id = '${p}';`);
 const post = (inv, key) => as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 't14-post-${key}-${RUN}');`);
 /** The report's row for one invoice line, read as `uid`, or null. */
@@ -265,7 +265,7 @@ function main() {
   const P6 = product('p6');
   const q6 = quote('q6', P6, 8.5);
   const o6 = direct(REP, P6, 7.25, 'p6');
-  const by = (line) => scalar(`SELECT priced_by FROM public.order_items WHERE id = '${line}';`);
+  const by = (line) => scalar(`SELECT priced_by FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
   check('6 quantity edit keeps the kept price and who; a price edit takes the quote in force; after expiry the kept price stays', () => {
     const newer = quote('q6-newer', P6, 9);
     ok(editLine(o6.order, o6.line, P6, 7.25, 'p6-qty', 3), 'quantity edit');
@@ -281,9 +281,31 @@ function main() {
     ok(editLine(o6.order, o6.line, other, 7, 'p6-swap', 3), 'swap');
     assert.equal(kept(o6.line), null);
   });
-  check('6c a value sent for the kept columns is overwritten', () => {
-    psql(`BEGIN; ${claims(ADMIN)} UPDATE public.order_items SET quoted_price_cents = 1, priced_by = '${DRIVER}' WHERE id = '${o4.line}'; COMMIT;`);
+  check('6c no login, signed-out caller or service key can read or write the kept prices; the order line does not carry them', () => {
+    const T = 'public.order_item_quote_prices';
+    const tries = [`SELECT * FROM ${T}`, `INSERT INTO ${T} (order_item_id) VALUES ('${o4.line}')`, `UPDATE ${T} SET quoted_price_cents = 1`, `DELETE FROM ${T}`];
+    for (const [role, uid] of [...[ADMIN, OFFICE, REP, DRIVER, APPLICATOR].map((u) => ['authenticated', u]), ['anon', null], ['service_role', null], ['metabase_ro', null]]) {
+      for (const sql of tries) {
+        const r = psql(`BEGIN; ${uid ? claims(uid) : ''} SET LOCAL ROLE ${role}; ${sql}; ROLLBACK;`, { allowFailure: true });
+        assert.match(r.stderr, /permission denied for table order_item_quote_prices/, `${role} ${uid}: ${sql}`);
+      }
+    }
     assert.deepEqual([kept(o4.line), by(o4.line)], [850, REP]);
+    assert.equal(scalar(`SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.order_items'::regclass AND NOT attisdropped
+      AND attname IN ('quoted_price_cents', 'quoted_quote_id', 'priced_by');`), '0');
+    // Row security is the second lock: with a read granted by mistake, still only an admin sees a row.
+    for (const [uid, sees] of [[ADMIN, true], [OFFICE, false], [REP, false], [DRIVER, false], [APPLICATOR, false]]) {
+      const out = scalar(`BEGIN; GRANT SELECT ON ${T} TO authenticated; ${claims(uid)} SET LOCAL ROLE authenticated; SELECT 'SEES=' || (count(*) > 0) FROM ${T}; ROLLBACK;`);
+      assert.match(out, new RegExp(`SEES=${sees}`), `row security for ${uid}`);
+    }
+  });
+  check('6d a removed line takes its kept price with it', () => {
+    const p = product('p6-gone');
+    quote('q6-gone', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p6-gone');
+    assert.equal(kept(o.line), 850);
+    ok(as(ADMIN, `DELETE FROM public.order_items WHERE id = '${o.line}';`), 'delete the line');
+    assert.equal(scalar(`SELECT (SELECT count(*) FROM public.order_items WHERE id = '${o.line}') + (SELECT count(*) FROM public.order_item_quote_prices WHERE order_item_id = '${o.line}');`), '0');
   });
 
   // 7. A booking draw keeps the version it was drawn from, not a price sent later.
@@ -327,11 +349,12 @@ function main() {
   const o8 = direct(REP, P8, 7.25, 'p8');
   psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET expires_at = CURRENT_DATE - 5 WHERE id = '${q8.q}'; COMMIT;`);
   const inv8 = deliver(o8.order, 'p8');
-  check('8 invoiced after the quote expired: still compared; Office, a rep and a driver are refused the report', () => {
+  check('8 invoiced after the quote expired: still compared; Office, a rep, a driver and an applicator are refused the report', () => {
     ok(post(inv8, 'p8'), 'post');
     const line = invoiceLine(inv8, P8);
     assert.equal(reportRow(line).difference_cents, -125);
-    for (const uid of [OFFICE, REP, DRIVER]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
+    for (const uid of [OFFICE, REP, DRIVER, APPLICATOR]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
+    for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(String(reasons(uid, [{ line_id: o8.line, reason: 'x', charged_cents: 725 }], `p8-${uid}`)), /^ERR NOT_AUTHORIZED/);
     assert.match(readAs(DRIVER, `(SELECT count(*) FROM public.order_items)`), /^0$/, 'a driver reads no order line');
   });
 

@@ -8698,6 +8698,35 @@ export type Database = {
           },
         ]
       }
+      order_item_quote_prices: {
+        Row: {
+          order_item_id: string
+          priced_by: string | null
+          quoted_price_cents: number | null
+          quoted_quote_id: string | null
+        }
+        Insert: {
+          order_item_id: string
+          priced_by?: string | null
+          quoted_price_cents?: number | null
+          quoted_quote_id?: string | null
+        }
+        Update: {
+          order_item_id?: string
+          priced_by?: string | null
+          quoted_price_cents?: number | null
+          quoted_quote_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_item_quote_prices_order_item_id_fkey"
+            columns: ["order_item_id"]
+            isOneToOne: true
+            referencedRelation: "order_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_items: {
         Row: {
           acres: number | null
@@ -8710,7 +8739,6 @@ export type Database = {
           order_id: string
           price_per_unit: number
           price_tier_at_sale: number | null
-          priced_by: string | null
           pricing_pending: boolean
           product_id: string
           product_name: string
@@ -8718,8 +8746,6 @@ export type Database = {
           quantity_delivered: number
           quantity_remaining: number
           quote_item_id: string | null
-          quoted_price_cents: number | null
-          quoted_quote_id: string | null
           rate_unit: string | null
           section_name: string | null
           sort_order: number | null
@@ -8740,7 +8766,6 @@ export type Database = {
           order_id: string
           price_per_unit?: number
           price_tier_at_sale?: number | null
-          priced_by?: string | null
           pricing_pending?: boolean
           product_id: string
           product_name?: string
@@ -8748,8 +8773,6 @@ export type Database = {
           quantity_delivered?: number
           quantity_remaining?: number
           quote_item_id?: string | null
-          quoted_price_cents?: number | null
-          quoted_quote_id?: string | null
           rate_unit?: string | null
           section_name?: string | null
           sort_order?: number | null
@@ -8770,7 +8793,6 @@ export type Database = {
           order_id?: string
           price_per_unit?: number
           price_tier_at_sale?: number | null
-          priced_by?: string | null
           pricing_pending?: boolean
           product_id?: string
           product_name?: string
@@ -8778,8 +8800,6 @@ export type Database = {
           quantity_delivered?: number
           quantity_remaining?: number
           quote_item_id?: string | null
-          quoted_price_cents?: number | null
-          quoted_quote_id?: string | null
           rate_unit?: string | null
           section_name?: string | null
           sort_order?: number | null

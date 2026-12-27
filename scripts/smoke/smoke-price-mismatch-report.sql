@@ -2,7 +2,7 @@
 -- ROLLED-BACK smoke: Price Mismatches report (T1.4)
 -- ----------------------------------------------------------------------------
 -- Migration 20270502310000_price_mismatch_report. Before it is applied the run ends with SMOKE_PREREQ.
---   S1  the three kept columns are readable signed in and not by anon; the trigger is there and enabled
+--   S1  no API role can read or write the kept quote prices, row security is on; the trigger is there and enabled
 --   S2  an admin gets the report for today; an empty reason list fills 0 lines
 --   S3  a signed-out caller is refused by both RPCs
 --   S4  anon and service_role can execute neither RPC; no API role can execute the trigger function
@@ -23,10 +23,11 @@ BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin'; END IF;
 
-  IF EXISTS (SELECT 1 FROM unnest(ARRAY['quoted_price_cents', 'quoted_quote_id', 'priced_by']) c
-              WHERE has_column_privilege('anon', 'public.order_items', c, 'SELECT')
-                 OR NOT has_column_privilege('authenticated', 'public.order_items', c, 'SELECT')) THEN
-    v_fails := v_fails || ' S1: a kept column has the wrong read right;';
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r
+              WHERE has_table_privilege(r, 'public.order_item_quote_prices', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+                 OR has_any_column_privilege(r, 'public.order_item_quote_prices', 'SELECT, INSERT, UPDATE, REFERENCES'))
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.order_item_quote_prices'::regclass) THEN
+    v_fails := v_fails || ' S1: the kept quote prices are open to an API role, or row security is off;';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.order_items'::regclass
                    AND tgname = 'zzzzz_keep_quote_price_20270502' AND tgenabled = 'O') THEN

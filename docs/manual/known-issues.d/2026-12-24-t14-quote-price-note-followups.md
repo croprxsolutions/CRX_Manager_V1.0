@@ -20,13 +20,11 @@ The quote-price note is a hint on the screen. It never blocks a save and never c
 11. **LOW — A failed lookup can log "[object Object]"** instead of the error's message (`useQuotePrices.ts` around line 8). **Fixed** by the T1.4 follow-ups change: the log now carries the error's message and code.
 12. **BUILT, NOT APPLIED (28 Dec 2026): the reason prompt and the Price Mismatches report** (`20270502310000_price_mismatch_report.sql`). It lists only what was finally invoiced, and on a split bill only the invoice to the order's own customer. Only an admin can open it. Known limits:
     - Orders saved before it is applied are not listed, unless a line is added, or its price, product or unit is changed, afterwards.
-    - Only an admin gets the report, but Office logins can still read the stored quoted price with the order line. No screen shows it to them.
     - If a customer takes more than they booked through Draw from booking, the extra goes on its own order, at today's price or the booked price, whichever the rep picks. The report compares it with the customer's newest quote or booking open at that moment, which can be the same booking. So extra units sold at today's price can show up as a mismatch even though nothing is wrong. Nothing is compared if that quote or booking has expired, or carries two prices for the product.
     - A return after billing does not lower the quantity shown.
     - An invoice line with no order behind it, or for a different product than its order line, is not compared.
     - The reason is asked only where the quoted-price note shows. It is not asked on Quick Delivery, on rush orders, in Draw from booking, on a bulk order import, or when Office enters the order, so those lines are listed with no reason. An invoice asks for its own reason.
     - A typed reason is lost if New Order is reloaded before the order finishes saving.
-    - After the apply: when the schema registry is refreshed, add the three new columns to `ORDER_ITEM_COLUMNS` in `src/lib/costFields.ts` in the same change (its test compares the two lists).
 13. **MED — Quotes last sent before 27 Oct 2026 give no note until they are sent again.** Their sent copies do not carry what the lookup needs.
 14. **MED — The note rows are not yet checked on a real screen at phone and iPad widths.** Done on staging after the merge. Layout only; the logic is covered by tests.
 15. **LOW — A screen left open while a quote is re-sent shows the old note** until the next edit starts or the page reloads. Use checks again, so the old price cannot be applied.

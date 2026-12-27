@@ -25,7 +25,8 @@
 --      Not a column: an order_items UPDATE bumps the order's edit version and would refuse an open editor.
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
---      the order line's priced_by and reason. Admin only: it shows quoted prices, and Office reads no quote (R44).
+--      the order line's priced_by and reason. Admin only: Office reads no quote (R44).
+--      This closes the report, not the three columns: they are read with the order line, so Office can read them there.
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
 --   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An

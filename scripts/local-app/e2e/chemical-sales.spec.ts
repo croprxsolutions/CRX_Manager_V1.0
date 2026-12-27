@@ -609,8 +609,10 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
         invoiceId = localSql(`SELECT id::text FROM public.invoices WHERE order_id=${sqlText(orderId)}::uuid AND status='draft' ORDER BY created_at DESC LIMIT 1`);
         await page.goto(`/invoices/${invoiceId}`);
         for (const line of revisedLines) await expect(page.getByText(line.name).first()).toBeVisible();
-        // "Invoice total" shows only when the lines add up to the invoice's total (InvoiceDetail.tsx).
-        await expect(page.getByText('Invoice total', { exact: true }).locator('..')).toContainText(dollars(revisedTotalCents));
+        // "Invoice total" is on the Amount due card and, only when the lines add up to it, under the lines
+        // (InvoiceDetail.tsx). Both must be there and both must equal the revised total.
+        const invoiceTotals = page.getByText('Invoice total', { exact: true }).locator('..');
+        await expect(invoiceTotals).toContainText([dollars(revisedTotalCents), dollars(revisedTotalCents)]);
         const posting = page.waitForResponse((response) => response.url().endsWith('/rpc/post_invoice'));
         await page.getByRole('button', { name: /^Post invoice…$/i }).click();
         await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();

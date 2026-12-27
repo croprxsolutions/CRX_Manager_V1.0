@@ -327,12 +327,11 @@ function main() {
   const o8 = direct(REP, P8, 7.25, 'p8');
   psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET expires_at = CURRENT_DATE - 5 WHERE id = '${q8.q}'; COMMIT;`);
   const inv8 = deliver(o8.order, 'p8');
-  check('8 invoiced after the quote expired: still compared; Office reads it, a rep and a driver are refused', () => {
+  check('8 invoiced after the quote expired: still compared; Office, a rep and a driver are refused the report', () => {
     ok(post(inv8, 'p8'), 'post');
     const line = invoiceLine(inv8, P8);
     assert.equal(reportRow(line).difference_cents, -125);
-    assert.equal(reportRow(line, OFFICE).difference_cents, -125);
-    for (const uid of [REP, DRIVER]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
+    for (const uid of [OFFICE, REP, DRIVER]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
     assert.match(readAs(DRIVER, `(SELECT count(*) FROM public.order_items)`), /^0$/, 'a driver reads no order line');
   });
 

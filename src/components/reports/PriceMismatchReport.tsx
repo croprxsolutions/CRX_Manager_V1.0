@@ -1,5 +1,5 @@
 // T1.4: Reports › Operational › Price Mismatches (board MisReport). Lines of posted chemical-sale invoices billed
-// off the customer's quoted price, from get_price_mismatch_report (admin and Office; the database refuses others).
+// off the customer's quoted price, from get_price_mismatch_report (admin only; the database refuses others).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Download } from 'lucide-react';

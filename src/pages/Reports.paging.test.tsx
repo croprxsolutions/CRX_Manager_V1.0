@@ -15,8 +15,8 @@ type Row = Record<string, unknown>;
 
 const H = vi.hoisted(() => ({
   auth: {
-    role: 'admin' as 'admin' | 'sales_rep',
-    profile: { id: 'admin-1', role: 'admin' as 'admin' | 'sales_rep' },
+    role: 'admin' as 'admin' | 'sales_rep' | 'office',
+    profile: { id: 'admin-1', role: 'admin' as 'admin' | 'sales_rep' | 'office' },
     deniedPages: [] as string[],
   },
   tables: {} as Record<string, Row[]>,
@@ -294,9 +294,9 @@ describe('Reports past the 1,000-row server cap', () => {
     expect(H.rpcCalls.find((c) => c.name === 'get_price_mismatch_report')?.args).toMatchObject({ p_rep_id: undefined });
   });
 
-  it('keeps the stale-cost tab from a sales rep', async () => {
-    H.auth.role = 'sales_rep';
-    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+  it.each(['sales_rep', 'office'] as const)('keeps the stale-cost and price mismatch tabs from %s', async (role) => {
+    H.auth.role = role;
+    H.auth.profile = { id: 'rep-1', role };
     render(<MemoryRouter><Reports /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
     await screen.findByRole('button', { name: 'Chemical History' });

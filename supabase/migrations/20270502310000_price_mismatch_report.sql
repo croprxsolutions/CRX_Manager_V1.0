@@ -25,7 +25,7 @@
 --      Not a column: an order_items UPDATE bumps the order's edit version and would refuse an open editor.
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
---      the order line's priced_by and reason. Admin and Office only.
+--      the order line's priced_by and reason. Admin only: it shows quoted prices, and Office reads no quote (R44).
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
 --   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
@@ -210,8 +210,8 @@ DECLARE
   v_actor uuid := auth.uid();
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active AND pr.role IN ('admin', 'office')) THEN
-    RAISE EXCEPTION 'NOT_AUTHORIZED: only an active admin or Office account can read the price mismatch report' USING ERRCODE = '42501';
+  IF NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active AND pr.role = 'admin') THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED: only an active admin can read the price mismatch report' USING ERRCODE = '42501';
   END IF;
   IF p_from IS NULL OR p_to IS NULL OR p_from > p_to THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_DATES: give a from date on or before the to date' USING ERRCODE = '22023';

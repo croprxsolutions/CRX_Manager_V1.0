@@ -59,7 +59,7 @@ type CustomerBalanceDatabaseRow = Database['public']['Functions']['get_customer_
 // Cost and margin are admin-only (Mason, 2026-10-15). The server refuses these
 // reports to everyone else, so non-admins never see the tabs.
 const ADMIN_ONLY_FINANCIAL_TABS: ReadonlySet<FinancialTab> = new Set(['pnl', 'gross_sales', 'commission_balance']);
-const ADMIN_ONLY_OPERATIONAL_TABS: ReadonlySet<OperationalTab> = new Set(['inventory_cost', 'stale_costs', 'near_cost']);
+const ADMIN_ONLY_OPERATIONAL_TABS: ReadonlySet<OperationalTab> = new Set(['inventory_cost', 'stale_costs', 'near_cost', 'price_mismatches']);
 // KI-133/KI-135: these reports are order-based (booked), not invoice-based like Bottom Line P&L.
 const BOOKED_SALES_NOTE = 'Booked sales: confirmed and fulfilled orders, including lines not yet delivered; credits are not subtracted. '
   + 'Profit and margin use the saved pricing cost, not the supplier bill. Bottom Line P&L uses posted invoices.';
@@ -166,8 +166,6 @@ export default function Reports() {
   const { role, profile, deniedPages } = useAuth();
   const { toast } = useToast();
   const isAdmin = role === 'admin';
-  // T1.4: the Price Mismatches report is for admin and Office (the database refuses a sales rep).
-  const canSeeMismatches = isAdmin || role === 'office';
   // The Operational strip scrolls sideways below 1024: keep the chosen tab in view (only the strip scrolls, never the page).
   const operationalStripRef = useRef<HTMLDivElement>(null);
 
@@ -303,13 +301,12 @@ export default function Reports() {
   }, [isAdmin, profitTab]);
   // Leave the admin-only Inventory Cost tab if this session is (or becomes) a non-admin.
   useEffect(() => {
-    const allowed = operationalTab === 'price_mismatches' ? canSeeMismatches : isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab);
-    if (allowed) return;
+    if (isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab)) return;
     setOperationalTab('chemical_history');
     setInventoryCostData([]);
     setStaleCostProducts([]);
     setNearCostData([]);
-  }, [isAdmin, canSeeMismatches, operationalTab]);
+  }, [isAdmin, operationalTab]);
   const [priceListData, setPriceListData] = useState<Record<string, unknown>[]>([]);
   const [priceListError, setPriceListError] = useState(false);
   const [priceListLoaded, setPriceListLoaded] = useState(false);
@@ -1617,8 +1614,7 @@ export default function Reports() {
     { key: 'chemical_history', label: 'Chemical History' },
     { key: 'posted_applications', label: 'Posted Applications' },
     { key: 'price_list', label: 'Price List' },
-  ] as { key: OperationalTab; label: string }[]).filter((t) => (t.key === 'price_mismatches' ? canSeeMismatches
-    : isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(t.key)));
+  ] as { key: OperationalTab; label: string }[]).filter((t) => isAdmin || !ADMIN_ONLY_OPERATIONAL_TABS.has(t.key));
 
   // ─── Date filter bar (shared across profitability/financial/operational)
   const dateFilterBar = (onCSV: () => void, csvDisabled = false) => (

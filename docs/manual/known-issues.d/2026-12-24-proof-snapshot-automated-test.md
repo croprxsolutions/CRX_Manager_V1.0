@@ -1,10 +1,10 @@
-## 2026-12-24 — No automated test compares a restored proof database with a freshly built one
+## 2026-12-24 — Compare a restored proof database with a freshly built one
 
-**Severity:** LOW. **Area:** developer tooling (database proofs). **Status:** OPEN.
-**Owner:** unassigned.
+**Severity:** LOW. **Area:** developer tooling (database proofs). **Status:** RESOLVED 2026-12-26.
 
-The database proofs can now start from a saved copy of their replayed database. The automated self-test
-(`scripts/smoke/undo-paths/snapshot.selftest.mjs`) covers naming, damage and pruning without Docker. That a
-restored database matches a freshly built one was compared by hand when this shipped, and CI always builds
-fresh, so a later change that broke the copy step would first show on a developer's computer. A Docker test
-that saves, restores and compares would close this. `CRX_PROOF_FRESH=1` rebuilds from scratch in the meantime.
+The snapshot self-test covers naming, damage and pruning without Docker. The local Docker test
+`node scripts/smoke/undo-paths/snapshot.integration.mjs` now builds in an empty temporary folder
+and requires the next container to restore that snapshot. It compares database contents, schema,
+ownership, grants and role definitions without passwords. A fallback rebuild fails the test.
+
+CI still builds fresh. Use `CRX_PROOF_FRESH=1` for any proof cited for a live apply.

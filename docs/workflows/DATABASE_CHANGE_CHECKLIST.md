@@ -193,6 +193,8 @@ The only sanctioned way to apply a migration to the live database:
    Self-test: `node scripts/smoke/undo-paths/apply-as-one-message.selftest.mjs`. Use an `ON COMMIT DROP` marker, not timestamps.
    **The harness reuses its replayed database.** A run with the same migrations before the candidate, baseline,
    harness, image and day starts from a copy of it in its own container, and says so (`from replayed snapshot`).
+   After changes to the builder or its snapshots, run `node scripts/smoke/undo-paths/snapshot.integration.mjs`
+   locally with Docker. It compares a fresh build with an actual restore and fails if the restore falls back to a rebuild.
    `CRX_PROOF_FRESH=1` rebuilds from scratch (CI always does). Set it for a proof you cite as live-apply evidence.
 7. **Plan one follow-up commit if the migration adds or replaces a function.** Three checks
    compare files with the live database, so they pass before the apply and fail only after it

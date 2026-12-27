@@ -142,17 +142,17 @@ export default function Fields() {
     void fetchFields();
   };
 
-  const filtered = fields.filter((f) => {
+  const filtered = useMemo(() => fields.filter((f) => {
     if (cropFilter && f.crop_type !== cropFilter) return false;
     if (countyFilter && f.county !== countyFilter) return false;
     if (customerFilter && f.customer_name !== customerFilter) return false;
     if (statusFilter === 'active' && !f.is_active) return false;
     if (statusFilter === 'inactive' && f.is_active) return false;
     return true;
-  });
+  }), [fields, cropFilter, countyFilter, customerFilter, statusFilter]);
 
   const searchTerm = viewMode === 'list' ? search.trim() : '';
-  const matchingFields = applyTableSearchSort(filtered, FIELD_SEARCH_KEYS, searchTerm, null, 'asc');
+  const matchingFields = useMemo(() => applyTableSearchSort(filtered, FIELD_SEARCH_KEYS, searchTerm, null, 'asc'), [filtered, searchTerm]);
   const totalAcres = matchingFields.reduce((sum, f) => sum + (f.billable_acres ?? f.total_acres ?? 0), 0);
   const withBoundary = matchingFields.filter((f) => f.boundary_geojson).length;
   const hasFilters = Boolean(searchTerm || customerFilter || cropFilter || countyFilter || statusFilter !== 'all');

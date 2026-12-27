@@ -489,6 +489,16 @@ function migrationSql({ repoPath, gh, filename, ref }) {
 }
 
 export const TAHA_LOGIN = "tahakhanabdalli";
+
+// Why an agent may not merge this PR into `Dev`, or null (Mason, 2026-12-27): Taha's own PRs are comment only, and an
+// armed auto-merge would land it later on GitHub's own terms. An unreadable author refuses.
+export function devMergeProblem(pr) {
+  const author = String(pr?.author?.login ?? "").trim().toLowerCase();
+  if (!author) return "GitHub did not return its author, so whether it is Taha's own could not be checked (fail closed)";
+  if (author === TAHA_LOGIN) return "it is Taha's own pull request; agents only comment on his, and a person merges it (AGENTS.md)";
+  if (pr.autoMergeRequest) return "auto-merge is armed on it, and ship.md Step 8 requires it off first";
+  return null;
+}
 // His GitHub account number: a login can be renamed and re-registered by someone else; this cannot.
 export const TAHA_ID = "50602678";
 // Mason, 2026-12-21: Max (kalin-mv) is the second approver beside Taha, so guard files and live applies keep a human

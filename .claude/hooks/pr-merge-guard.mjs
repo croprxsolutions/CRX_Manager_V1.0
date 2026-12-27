@@ -78,7 +78,7 @@ import { claimOrRefuse, claimsFileFor } from "./pr-claim-lib.mjs";
 import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "./coderabbit-skip-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
+import { devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -553,6 +553,8 @@ function gateRequest(request) {
     const frozen = releaseFreezeProblem({ repo: request.repo, gh: hardGateGh });
     if (frozen) deny(`PR MERGE GATE: this merge into staging is refused: ${frozen}.`);
   }
+  const notInDev = base === "dev" ? devMergeProblem(pr) : null;
+  if (notInDev) deny(`PR MERGE GATE: this merge into Dev is refused: ${notInDev}.`);
   // Dev gets the same two owner gates (Mason, 2026-12-27); the back-merge and release-freeze checks are staging's alone.
   if (base === "staging" || base === "dev") {
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid });
@@ -755,6 +757,12 @@ function gateRequest(request) {
     return;
   }
 
+  if (base === "dev") {
+    deny(
+      `PR MERGE GATE: this merge into Dev needs a clean Sol proof because ${risk.reason}, and the proof writer cannot review ` +
+      "against Dev yet, so running it again will not help. Mason, Max or Taha merges this one by hand (ship.md › Staging)."
+    );
+  }
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
     `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +

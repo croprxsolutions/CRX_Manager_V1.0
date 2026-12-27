@@ -45,7 +45,12 @@ function git(args, cwd, timeout = 6000) {
     encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"], cwd: cwd || projectDir,
   });
 }
-function gitTry(args, cwd) { try { return { ok: true, out: git(args, cwd) }; } catch (e) { return { ok: false, out: "", err: e }; } }
+// A removal cut off part-way leaves a half-deleted folder that later sweeps never
+// finish (2026-12-24: an open session's folder). A full node_modules took 17.5 s
+// here on 2026-12-27, past the 6 s other calls get, so give it 10 minutes; the
+// hook runs in the background and holds nothing up.
+const REMOVE_TIMEOUT_MS = 10 * 60 * 1000;
+function gitTry(args, cwd, timeout) { try { return { ok: true, out: git(args, cwd, timeout) }; } catch (e) { return { ok: false, out: "", err: e }; } }
 
 // SessionStart passes a JSON payload on stdin; read & ignore so the pipe closes.
 if (HOOK_MODE) { try { readFileSync(0, "utf8"); } catch { /* fine */ } }
@@ -287,7 +292,7 @@ try {
       if (preciousIgnoredCount(w.path) !== 0) continue;
       // Plain `remove` (no --force): git itself refuses if the tree became dirty
       // or locked in a race — a second safety net under the classifier.
-      let rm = gitTry(["worktree", "remove", w.path]);
+      let rm = gitTry(["worktree", "remove", w.path], undefined, REMOVE_TIMEOUT_MS);
       if (!rm.ok) {
         // git refuses when the ONLY dirt is the ignorable harness file too. In
         // exactly that case (re-checked NOW, not at classification time — the
@@ -307,7 +312,7 @@ try {
           if (existedBefore) { try { savedDirt = readFileSync(dirtAbs); } catch { /* present but unreadable */ } }
           const co = gitTry(["checkout", "HEAD", "--", IGNORABLE_DIRT_PATH], w.path); // tracked → restore index+worktree
           if (!co.ok) { try { rmSync(dirtAbs); } catch { /* untracked/missing */ } }
-          rm = gitTry(["worktree", "remove", w.path]);
+          rm = gitTry(["worktree", "remove", w.path], undefined, REMOVE_TIMEOUT_MS);
           if (!rm.ok) {
             // Retry failed → the worktree survives, so leave it in its ORIGINAL
             // state rather than whatever `checkout HEAD` re-materialized. If the

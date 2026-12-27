@@ -24,7 +24,9 @@ export const PROTECTED_BRANCHES = ["main", "master"];
 // session (which makes no git writes) stays live inside the window. Recoverable
 // either way, but losing an in-use checkout mid-session is disruptive; locking is
 // the belt, this heartbeat is the suspenders for sessions that didn't lock.
-export const ACTIVE_WINDOW_MS = 3 * 60 * 60 * 1000; // 3 hours
+// 24 hours, not 3 (Mason, 2026-12-27): an open session waiting overnight for its
+// next message makes no tool calls, so it looked finished and lost its folder.
+export const ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 // A worktree is treated as harness-managed (safe to auto-remove) only when it
 // lives under `.claude/worktrees/`. Mason's long-lived manual checkouts

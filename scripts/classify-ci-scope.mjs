@@ -160,8 +160,13 @@ async function lookUpPriorProof({
     .sort((left, right) => right.id - left.id);
 
   const passedRunIds = new Set();
+  let stillRunning = false;
   for (const run of earlierRuns) {
-    if (run.status !== 'completed') return STILL_RUNNING;
+    // Keep reading: an older failure rules out reuse now, so there is no point waiting.
+    if (run.status !== 'completed') {
+      stillRunning = true;
+      continue;
+    }
     if (run.conclusion === 'success') {
       passedRunIds.add(run.id);
       continue;
@@ -177,6 +182,7 @@ async function lookUpPriorProof({
     }
     return NOT_PROVEN;
   }
+  if (stillRunning) return STILL_RUNNING;
   if (passedRunIds.size === 0) return NOT_PROVEN;
 
   // A green edit run publishes no proof of its own, so look for the run that did the full work.

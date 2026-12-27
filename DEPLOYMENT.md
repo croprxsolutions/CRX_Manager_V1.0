@@ -200,7 +200,8 @@ The jobs inside `ci.yml` are `phase3-private-artifact-containment`, `ci-scope`,
 `lint-typecheck-test`, `phase3c-containment-windows`, `guard-hooks-windows`, and
 `e2e-smoke`. `ci-scope` classifies each change fail-closed, so a docs-only pull
 request can skip the expensive proof steps while anything touching code, SQL, or
-the agent surface gets the full run.
+the agent surface gets the full run. A title or description edit reuses the
+earlier run on the same commit, waiting up to 20 minutes if it is still going; a failed run is never reused.
 
 Since 2026-10-21 the expensive work runs side by side instead of in one long
 job: `lint-typecheck-build` (audit, lint, type check, Deno, docs, workflow map,

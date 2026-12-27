@@ -111,9 +111,15 @@ jobs:
   ci-scope:
     name: Classify CI scope
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Normally under a minute. A title/body edit may wait up to CI_PROOF_WAIT_SECONDS for the
+    # run already testing this commit; keep this limit well above that wait.
+    timeout-minutes: 30
     needs: phase3-private-artifact-containment
     if: ${{ always() }}
+    # Read-only: the trusted classifier looks up earlier runs of this workflow.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       full_ci: ${{ steps.scope.outputs.full_ci }}
@@ -144,6 +150,10 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          # Read-only token, seen only by the trusted base classifier: lookups without
+          # one share a small hourly limit with every other GitHub-hosted runner.
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_PROOF_WAIT_SECONDS: '1200'
         run: |
           set -euo pipefail
           classifier_rel='scripts/classify-ci-scope.mjs'
@@ -757,6 +767,25 @@ jobs:
         with:
           name: crx-full-ci-proof-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/crx-full-ci-proof.json
+          if-no-files-found: error
+          retention-days: 14
+
+      # A draft run skips Windows, so it gets its own proof name. Only an edit to a PR
+      # that is still a draft may reuse it; marking the PR ready runs everything.
+      - name: Write draft CI proof
+        if: ${{ needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'false' && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          PROOF_PATH: ${{ runner.temp }}/crx-draft-ci-proof.json
+        run: |
+          printf '{"schema":1,"kind":"crx-draft-ci-proof","run_id":"%s"}\n' "$GITHUB_RUN_ID" > "$PROOF_PATH"
+
+      - name: Publish draft CI proof
+        if: ${{ needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'false' && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crx-draft-ci-proof-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/crx-draft-ci-proof.json
           if-no-files-found: error
           retention-days: 14
 

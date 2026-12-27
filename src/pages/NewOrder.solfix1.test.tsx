@@ -162,6 +162,8 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(screen.queryByText(/Order it from the booking/)).toBeNull();
     fireEvent.click(createButton());
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    // Finished, not only sent: a press still settling writes its saved request into the next test's storage.
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(H.open).not.toHaveBeenCalled(); // the page-top banner from another PR keeps its own draw button
   });

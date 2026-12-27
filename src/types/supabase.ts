@@ -8710,6 +8710,7 @@ export type Database = {
           order_id: string
           price_per_unit: number
           price_tier_at_sale: number | null
+          priced_by: string | null
           pricing_pending: boolean
           product_id: string
           product_name: string
@@ -8717,6 +8718,8 @@ export type Database = {
           quantity_delivered: number
           quantity_remaining: number
           quote_item_id: string | null
+          quoted_price_cents: number | null
+          quoted_quote_id: string | null
           rate_unit: string | null
           section_name: string | null
           sort_order: number | null
@@ -8737,6 +8740,7 @@ export type Database = {
           order_id: string
           price_per_unit?: number
           price_tier_at_sale?: number | null
+          priced_by?: string | null
           pricing_pending?: boolean
           product_id: string
           product_name?: string
@@ -8744,6 +8748,8 @@ export type Database = {
           quantity_delivered?: number
           quantity_remaining?: number
           quote_item_id?: string | null
+          quoted_price_cents?: number | null
+          quoted_quote_id?: string | null
           rate_unit?: string | null
           section_name?: string | null
           sort_order?: number | null
@@ -8764,6 +8770,7 @@ export type Database = {
           order_id?: string
           price_per_unit?: number
           price_tier_at_sale?: number | null
+          priced_by?: string | null
           pricing_pending?: boolean
           product_id?: string
           product_name?: string
@@ -8771,6 +8778,8 @@ export type Database = {
           quantity_delivered?: number
           quantity_remaining?: number
           quote_item_id?: string | null
+          quoted_price_cents?: number | null
+          quoted_quote_id?: string | null
           rate_unit?: string | null
           section_name?: string | null
           sort_order?: number | null
@@ -21322,6 +21331,32 @@ export type Database = {
         Args: { p_customer_id?: string }
         Returns: Json
       }
+      get_price_mismatch_report: {
+        Args: { p_from: string; p_rep_id?: string; p_to: string }
+        Returns: {
+          actor_name: string | null
+          actor_user_id: string | null
+          charged_price_cents: number
+          customer_id: string
+          customer_name: string | null
+          difference_cents: number
+          invoice_date: string
+          invoice_id: string
+          invoice_number: string
+          line_difference_cents: number
+          line_id: string
+          product_id: string
+          product_name: string | null
+          quantity: number
+          quote_id: string | null
+          quote_number: string | null
+          quote_price_cents: number
+          reason: string | null
+          sales_rep_id: string | null
+          sales_rep_name: string | null
+          unit_size: string | null
+        }[]
+      }
       get_product_brands: { Args: { p_product_id: string }; Returns: Json }
       get_product_cost_basis_workspace: {
         Args: { p_product_id: string }
@@ -23067,6 +23102,10 @@ export type Database = {
       set_parent_rates: {
         Args: { p_idempotency_key?: string; p_rows: Json }
         Returns: Json
+      }
+      set_price_mismatch_reasons: {
+        Args: { p_entries: Json; p_idempotency_key?: string; p_performed_by?: string }
+        Returns: number
       }
       set_primary_customer_contact: {
         Args: { p_contact_id: string; p_customer_id: string }

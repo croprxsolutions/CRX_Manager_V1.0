@@ -3068,6 +3068,18 @@
         "regression"
       ]
     },
+    "get_price_mismatch_report": {
+      "chain": "smoke-price-mismatch-report.sql",
+      "description": "REQUIRES 20270502310000. T1.4 Price Mismatches report: the kept columns are readable signed in and not by anon, and the trigger is on; an admin gets the report and an empty reason list fills nothing; a signed-out caller is refused by both RPCs; anon and service_role can execute neither. Needs an existing active admin (stops at SMOKE_SETUP without one); seeds nothing, terminal rollback.",
+      "covers": [
+        "get_price_mismatch_report",
+        "set_price_mismatch_reasons"
+      ],
+      "area": [
+        "security",
+        "regression"
+      ]
+    },
     "get_quote_price_for_line": {
       "chain": "smoke-quote-price-lookup.sql",
       "description": "REQUIRES 20270502230000. T1.4 quote price note lookup: an admin is answered (an unknown customer has no quote price, with or without a quote line); a signed-out caller is refused; authenticated only, anon and service_role cannot execute it, and no API role can execute the helper. Needs an existing active admin (stops at SMOKE_SETUP without one); seeds nothing, terminal rollback.",

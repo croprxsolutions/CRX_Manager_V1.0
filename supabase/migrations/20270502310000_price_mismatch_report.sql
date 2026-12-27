@@ -1,0 +1,254 @@
+-- ============================================================================
+-- 20270502310000_price_mismatch_report
+-- T1.4, the report: posted chemical-sale invoice lines billed at a price other than the customer's quoted price.
+-- STATUS: NOT APPLIED. Main restamps at merge time.
+-- ============================================================================
+-- WHY (Mason, 25 Dec): "report only what was finally invoiced"; on split bills "compare only the order's customer".
+--   So the invoice is the sale and is read live: nothing is logged, and un-posting or voiding takes a line off.
+--
+-- WHAT:
+--   1. order_items gets quoted_price_cents, quoted_quote_id and priced_by, written only by the trigger below (a value
+--      sent by a browser is overwritten). The quoted price must be kept at the order save: at billing time the quote may
+--      have expired or been re-sent at another price. Readable like the line's other columns (admin, Office, sales reps).
+--   2. Trigger zzzzz_keep_quote_price_20270502 (last BEFORE trigger, so the unit is already the stock unit):
+--        new line              the price _quote_price_for_line_20270502 answers now, or nothing; priced_by = the caller.
+--        same price, product, unit and quote line (quantity, notes, delivery)   nothing changes.
+--        price changed, typed line       looked up again; when no quote answers, the kept price stays.
+--        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from.
+--        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
+--      Any change of price, product, unit or quote line makes the caller the line's priced_by.
+--      NEVER BLOCKS A SALE: a failed lookup is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
+--      such a failure and not a wait.
+--   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents}], performed_by, key): the optional reason for
+--      an ORDER line, written to financial_audit_log (kind quote_price_reason) with the price and the quoted price it
+--      explains. Only on a line the caller priced, still at that price and off its kept quote price; others count 0.
+--      Not a column: an order_items UPDATE bumps the order's edit version and would refuse an open editor.
+--   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
+--      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
+--      the order line's priced_by and reason. Admin and Office only.
+--
+-- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
+--   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity.
+--
+-- NOT CHANGED: every existing function, trigger, policy and grant. No rows change; nothing is backfilled.
+--
+-- caller-analysis: set_price_mismatch_reasons :: NEW; New Order and order edit, same change
+-- caller-analysis: get_price_mismatch_report :: NEW; Reports > Operational > Price Mismatches, same change
+--
+-- APPLY: as ONE transaction. ADD COLUMN and CREATE TRIGGER take a short lock on order_items (waits up to 5 seconds).
+-- ROLLBACK: scripts/smoke/price-mismatch-report-reverse.sql. Proof: node scripts/smoke/prove-price-mismatch-report-real-schema.mjs.
+-- ============================================================================
+
+SET LOCAL lock_timeout = '5s';
+
+DO $preflight$
+BEGIN
+  IF current_setting('lock_timeout') <> '5s' THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.order_items'::regclass AND NOT attisdropped
+               AND attname IN ('quoted_price_cents', 'quoted_quote_id', 'priced_by'))
+     OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+                  AND proname IN ('_keep_quote_price_20270502', 'set_price_mismatch_reasons', 'get_price_mismatch_report')) THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: already applied, or a name is taken';
+  END IF;
+  IF to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)') IS NULL
+     OR to_regprocedure('public._quote_units_same_20270502(text,text)') IS NULL
+     OR to_regprocedure('public.check_idempotency_intent(text,text,uuid,text)') IS NULL
+     OR to_regprocedure('public.save_idempotency(text,text,jsonb)') IS NULL
+     OR to_regprocedure('public._bind_replay_receipt_20261015(text,text,text)') IS NULL
+     OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: the quote price lookup (20270502230000) or the retry-key helpers are missing';
+  END IF;
+END
+$preflight$;
+
+-- ---------------------------------------------------------------------------
+-- 1. The kept quote price.
+-- ---------------------------------------------------------------------------
+ALTER TABLE public.order_items
+  ADD COLUMN quoted_price_cents bigint,
+  ADD COLUMN quoted_quote_id uuid,  -- no foreign key: it must never stop a quote from being removed
+  ADD COLUMN priced_by uuid;
+COMMENT ON COLUMN public.order_items.quoted_price_cents IS
+  'T1.4: the quoted price in whole cents, per this line''s unit, in force when the line was priced. NULL: no comparable quote. Written only by zzzzz_keep_quote_price_20270502.';
+COMMENT ON COLUMN public.order_items.quoted_quote_id IS 'T1.4: the quote quoted_price_cents comes from. Trigger-written.';
+COMMENT ON COLUMN public.order_items.priced_by IS 'T1.4: who last set this line''s price, product or unit. Trigger-written.';
+-- order_items is read column by column (20261022101000), so every new column needs its own grants.
+GRANT SELECT (quoted_price_cents, quoted_quote_id, priced_by) ON public.order_items TO authenticated;
+GRANT REFERENCES (quoted_price_cents, quoted_quote_id, priced_by) ON public.order_items TO authenticated;
+
+CREATE FUNCTION public._keep_quote_price_20270502()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_same_line boolean := false;
+  v_quote jsonb;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    NEW.quoted_price_cents := OLD.quoted_price_cents;
+    NEW.quoted_quote_id := OLD.quoted_quote_id;
+    NEW.priced_by := OLD.priced_by;
+    v_same_line := NEW.product_id = OLD.product_id AND NEW.quote_item_id IS NOT DISTINCT FROM OLD.quote_item_id
+      AND (NEW.unit_size IS NOT DISTINCT FROM OLD.unit_size OR public._quote_units_same_20270502(NEW.unit_size, OLD.unit_size));
+    IF v_same_line AND NEW.price_per_unit IS NOT DISTINCT FROM OLD.price_per_unit THEN RETURN NEW; END IF;
+  END IF;
+  NEW.priced_by := auth.uid();
+  IF v_same_line AND NEW.quote_item_id IS NOT NULL THEN RETURN NEW; END IF;  -- the version this line was made from
+  IF NOT v_same_line THEN
+    NEW.quoted_price_cents := NULL;
+    NEW.quoted_quote_id := NULL;
+  END IF;
+  BEGIN
+    -- ponytail: one lookup per new or re-priced line; a set-based statement trigger if very long orders get slow.
+    LOCK TABLE public.quotes, public.quote_items, public.quote_versions, public.quote_price_changes, public.products
+      IN ACCESS SHARE MODE NOWAIT;
+    SELECT public._quote_price_for_line_20270502(o.customer_id, NEW.product_id, NEW.unit_size, NEW.quote_item_id)
+      INTO v_quote FROM public.orders o WHERE o.id = NEW.order_id;
+    IF (v_quote ->> 'comparable')::boolean THEN
+      NEW.quoted_price_cents := (v_quote ->> 'price_cents')::bigint;
+      NEW.quoted_quote_id := (v_quote ->> 'quote_id')::uuid;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'QUOTE_PRICE_NOT_KEPT: order line %: %', NEW.id, SQLERRM;
+  END;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._keep_quote_price_20270502() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._keep_quote_price_20270502() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER zzzzz_keep_quote_price_20270502 BEFORE INSERT OR UPDATE ON public.order_items
+  FOR EACH ROW EXECUTE FUNCTION public._keep_quote_price_20270502();
+
+-- ---------------------------------------------------------------------------
+-- 2. The order line's reason.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.set_price_mismatch_reasons(p_entries jsonb, p_performed_by uuid DEFAULT NULL, p_idempotency_key text DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_role text;
+  v_fp text;
+  v_replay jsonb;
+  v_count integer;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  -- A visible character is needed: spaces of every kind and zero-width marks do not count.
+  IF jsonb_typeof(p_entries) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: send a list of {line_id, reason, charged_cents}' USING ERRCODE = '22023';
+  END IF;
+  IF jsonb_array_length(p_entries) > 500 OR EXISTS (
+       SELECT 1 FROM jsonb_array_elements(p_entries) e
+        WHERE jsonb_typeof(e) <> 'object'
+           OR COALESCE(e ->> 'line_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           OR jsonb_typeof(e -> 'charged_cents') IS DISTINCT FROM 'number' OR (e ->> 'charged_cents') !~ '^[0-9]{1,18}$'
+           OR jsonb_typeof(e -> 'reason') IS DISTINCT FROM 'string' OR length(btrim(e ->> 'reason')) > 500
+           OR (e ->> 'reason') !~ '[^[:space:]\u00a0\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\u3164\ufeff]') THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: up to 500 entries {line_id, reason, charged_cents}, each reason 1-500 characters'
+      USING ERRCODE = '22023';
+  END IF;
+
+  v_fp := public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'entries', p_entries));
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_price_mismatch_reasons', v_actor, v_fp);
+  -- Checked once the retry lock is held, so a caller deactivated while waiting writes nothing.
+  SELECT role INTO v_role FROM public.profiles WHERE id = v_actor AND is_active AND role IN ('admin', 'sales_rep', 'office');
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED: only an active admin, sales rep or Office account can give a reason' USING ERRCODE = '42501';
+  END IF;
+  IF v_replay IS NOT NULL THEN RETURN (v_replay -> 'result' ->> 'updated')::integer; END IF;
+
+  INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, actor_role, new_values, description)
+  SELECT 'order_updated', 'order', oi.order_id, v_actor, v_role,
+         jsonb_build_object('kind', 'quote_price_reason', 'order_item_id', oi.id, 'charged_cents', t.charged,
+           'quoted_price_cents', oi.quoted_price_cents, 'reason', t.reason),
+         format('Price off the quote on %s. Reason: %s', oi.product_name, t.reason)
+    FROM (SELECT DISTINCT ON ((e ->> 'line_id')::uuid) (e ->> 'line_id')::uuid AS line_id, btrim(e ->> 'reason') AS reason,
+                 (e ->> 'charged_cents')::bigint AS charged
+            FROM jsonb_array_elements(p_entries) e) t
+    JOIN public.order_items oi ON oi.id = t.line_id
+   WHERE oi.priced_by = v_actor AND round(oi.price_per_unit * 100)::bigint = t.charged AND oi.quoted_price_cents <> t.charged;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM public.save_idempotency(p_idempotency_key, 'set_price_mismatch_reasons', jsonb_build_object('updated', v_count));
+    PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_price_mismatch_reasons', v_fp);
+  END IF;
+  RETURN v_count;
+END;
+$function$;
+ALTER FUNCTION public.set_price_mismatch_reasons(jsonb, uuid, text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.set_price_mismatch_reasons(jsonb, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.set_price_mismatch_reasons(jsonb, uuid, text) TO authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 3. The report (and its CSV).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.get_price_mismatch_report(p_from date, p_to date, p_rep_id uuid DEFAULT NULL)
+RETURNS TABLE (
+  line_id uuid, invoice_id uuid, invoice_number text, invoice_date date, customer_id uuid, customer_name text,
+  product_id uuid, product_name text, quote_id uuid, quote_number text, quote_price_cents bigint, charged_price_cents bigint,
+  difference_cents bigint, quantity numeric, line_difference_cents bigint, unit_size text,
+  sales_rep_id uuid, sales_rep_name text, actor_user_id uuid, actor_name text, reason text
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active AND pr.role IN ('admin', 'office')) THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED: only an active admin or Office account can read the price mismatch report' USING ERRCODE = '42501';
+  END IF;
+  IF p_from IS NULL OR p_to IS NULL OR p_from > p_to THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_DATES: give a from date on or before the to date' USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
+  SELECT ii.id, i.id, i.invoice_number::text, i.invoice_date, i.customer_id, c.farm_name::text,
+         ii.product_id, p.product_name::text, oi.quoted_quote_id, q.quote_number::text, oi.quoted_price_cents, ii.unit_price_cents,
+         ii.unit_price_cents - oi.quoted_price_cents, ii.quantity,
+         round((ii.unit_price_cents - oi.quoted_price_cents) * ii.quantity)::bigint, ii.unit_size::text,
+         i.salesman_id, rep.full_name::text, who.id, who.full_name::text, why.reason
+    FROM public.invoices i
+    JOIN public.invoice_items ii ON ii.invoice_id = i.id
+    JOIN public.order_items oi ON oi.id = ii.order_item_id AND oi.product_id = ii.product_id
+    -- Split bills: only the order's customer is compared (Mason).
+    JOIN public.orders o ON o.id = oi.order_id AND o.customer_id = i.customer_id
+    LEFT JOIN public.customers c ON c.id = i.customer_id
+    LEFT JOIN public.products p ON p.id = ii.product_id
+    LEFT JOIN public.quotes q ON q.id = oi.quoted_quote_id
+    LEFT JOIN public.profiles rep ON rep.id = i.salesman_id
+    CROSS JOIN LATERAL (SELECT ii.unit_price_cents <> round(oi.price_per_unit * 100)::bigint AS on_invoice) set_at
+    LEFT JOIN LATERAL (
+      SELECT a.actor_user_id, a.new_values ->> 'reason' AS reason
+        FROM public.financial_audit_log a
+       WHERE CASE WHEN set_at.on_invoice
+               THEN a.entity_type = 'invoice' AND a.entity_id = i.id AND a.new_values ->> 'kind' = 'price_change'
+                AND a.new_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = ii.unit_price_cents::text
+               ELSE a.entity_type = 'order' AND a.entity_id = o.id AND a.new_values ->> 'kind' = 'quote_price_reason'
+                AND a.new_values ->> 'order_item_id' = oi.id::text AND a.new_values ->> 'charged_cents' = ii.unit_price_cents::text
+                AND a.new_values ->> 'quoted_price_cents' = oi.quoted_price_cents::text AND a.actor_user_id = oi.priced_by END
+       ORDER BY a.created_at DESC, a.id DESC LIMIT 1) why ON true
+    LEFT JOIN public.profiles who ON who.id = CASE WHEN set_at.on_invoice THEN why.actor_user_id ELSE oi.priced_by END
+   WHERE i.invoice_type = 'chemical_sale' AND i.status IN ('posted', 'paid', 'overdue') AND i.deleted_at IS NULL
+     AND i.invoice_date BETWEEN p_from AND p_to
+     AND (p_rep_id IS NULL OR i.salesman_id = p_rep_id)
+     AND ii.charge_type IS NULL AND NOT COALESCE(ii.is_application_fee, false) AND ii.return_credit_source_item_id IS NULL
+     AND ii.unit_price_cents <> oi.quoted_price_cents
+   ORDER BY i.invoice_date DESC, i.invoice_number DESC, ii.sort_order, ii.id;
+END;
+$function$;
+ALTER FUNCTION public.get_price_mismatch_report(date, date, uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.get_price_mismatch_report(date, date, uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_price_mismatch_report(date, date, uuid) TO authenticated;

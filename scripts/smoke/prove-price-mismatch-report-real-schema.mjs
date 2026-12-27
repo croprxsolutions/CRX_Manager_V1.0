@@ -1,0 +1,356 @@
+#!/usr/bin/env node
+/**
+ * Proves 20270502310000_price_mismatch_report on a disposable real-schema PostgreSQL (never production): the quoted
+ * price is kept on the order line at its save, and the report lists only what was finally invoiced off that price.
+ * Every sale goes through the real RPCs (create_direct_order, draw_down_quote, update_order_items, complete_delivery,
+ * save_invoice, post_invoice, unpost_invoice, void_invoice), signed in as the screens are.
+ *
+ * Run: node scripts/smoke/prove-price-mismatch-report-real-schema.mjs (needs Docker). Prints PRICE_MISMATCH_REPORT_PROOF_PASS.
+ *   T14_RED=1  skip the apply and report every case (they must fail).
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  applyAsOneMessage, buildContainer, claims, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS,
+} from './undo-paths/harness.mjs';
+
+const CANDIDATE = '20270502310000_price_mismatch_report.sql';
+const MIGRATION = `supabase/migrations/${CANDIDATE}`;
+const REVERSE = 'scripts/smoke/price-mismatch-report-reverse.sql';
+const SMOKE = 'scripts/smoke/smoke-price-mismatch-report.sql';
+const RED = process.env.T14_RED === '1';
+const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
+const OFFICE = id('e14');
+const RUN = Date.now().toString(36);
+const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
+const lf = (file) => readFileSync(path.join(ROOT, file), 'utf8').replaceAll('\r\n', '\n');
+const applyFile = (file, flags = []) => docker([...PSQL, ...flags, '-f', '-'], { input: lf(file), allowFailure: true });
+
+// Signed in through PostgREST's role, as the screens call these RPCs; committed unless it fails.
+const as = (uid, sql) => psql(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; ${sql} COMMIT;`, { allowFailure: true });
+function ok(r, what) { assert.equal(r.status, 0, `${what}:\n${r.stdout}\n${r.stderr}`); return r.stdout; }
+const err = (r) => (/ERROR:\s+([^\n]*)/.exec(r.stderr)?.[1] ?? '').trim();
+const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
+const asAdmin = (sql) => ok(psql(`BEGIN; ${claims(ADMIN)} ${sql} COMMIT;`, { allowFailure: true }), 'fixture');
+/** One value read as `uid` (role authenticated): the text after `V=`, or the error. */
+function readAs(uid, expr) {
+  const r = psql(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; SELECT 'V=' || COALESCE((${expr})::text, '<null>'); ROLLBACK;`, { allowFailure: true });
+  return r.status === 0 ? /V=([^\n]*)/.exec(r.stdout)[1] : `ERR ${err(r)}`;
+}
+/** Sets a product's cost through the governed pricing path, as the product page does. */
+function setCost(product, cost, tag) {
+  asAdmin(`SELECT public.apply_product_pricing_change_set((r->>'change_set_id')::uuid, r->>'request_fingerprint', '${ADMIN}', 't14-cost-apply-${tag}')
+    FROM (SELECT public.preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
+      'product_id', '${product}', 'row_version', (SELECT pricing_version FROM public.products WHERE id = '${product}'),
+      'pricing_mode', 'margin_driven', 'new_cost', '${cost}', 'tier1_margin_percent', '20', 'tier2_margin_percent', '25',
+      'tier3_margin_percent', '30', 'change_reason', 'T1.4 prover fixture')), '${ADMIN}', 't14-cost-preview-${tag}') AS r) x;`);
+}
+let customer;
+function product(tag, unitSize = 'gal') {
+  const p = randomUUID();
+  asAdmin(`INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit)
+      VALUES ('${p}', '[T14 ${RUN}] ${tag}', '${unitSize}', 'liquid', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      VALUES ('${p}', 'Main Warehouse', 1000, 0, 'Gal');`);
+  setCost(p, '5.00', `${tag}-${RUN}`);
+  return p;
+}
+const version = (q) => scalar(`SELECT row_version FROM public.quotes WHERE id = '${q}';`);
+/** A quote for one product, sent to the customer (create_quote_version 'presented'); returns { q, number }. */
+function quote(tag, p, price, { unit = 'gal', booking = false, qty = 10, cust = customer, priceUnit = null } = {}) {
+  const q = randomUUID();
+  const s = randomUUID();
+  const number = `QT14-${RUN}-${tag}`;
+  asAdmin(`INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status, is_planned, commission_split, expires_at)
+      VALUES ('${q}', '${number}', '${cust}', '${REP}', '${REP}', 'draft', ${booking},
+        jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient', '[UNDO] Rep', 'recipient_user_id', '${REP}', 'percentage', 100))),
+        CURRENT_DATE + 60);
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${s}', '${q}', 'Field A', 0);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+        total_units_needed, unit_size, total_price, calc_mode, price_unit)
+      VALUES ('${q}', '${s}', '${p}', 0, ${price}, ${price}, 5.00, ${qty}, '${unit}', ${price * qty}, 'units_direct',
+        ${priceUnit === null ? 'NULL' : `'${priceUnit}'`});`);
+  ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'presented', 't14-send-${tag}-${RUN}', ${version(q)});`), `send ${tag}`);
+  assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`), 'sent');
+  return { q, number };
+}
+/** Re-saves a sent one-line quote through save_quote (the screen's path) at `price`; `confirmed` = "Grower agreed". */
+function resave(q, p, price, tag, { confirmed = false, header = {} } = {}) {
+  const h = JSON.parse(scalar(`SELECT jsonb_build_object('quote_number', quote_number, 'status', status, 'tier', tier,
+    'commission_split', commission_split, 'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days,
+    'row_version_expected', row_version, 'section_ids_v1', true) FROM public.quotes WHERE id = '${q}';`));
+  const sec = scalar(`SELECT id FROM public.quote_sections WHERE quote_id = '${q}';`);
+  const item = scalar(`SELECT id FROM public.quote_items WHERE quote_id = '${q}';`);
+  const sections = [{ id: sec, section_name: 'Field A', sort_order: 0, client_key: 's-a', items: [{ id: item, product_id: p, sort_order: 0,
+    client_key: 'a-0', calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal', price_override: price,
+    ...(confirmed ? { grower_confirmed: true } : {}) }] }];
+  return as(ADMIN, `SELECT public.save_quote('${q}', ${lit({ ...h, ...header })}, ${lit(sections)}, '${ADMIN}', 't14-resave-${tag}-${RUN}');`);
+}
+/** A New Order direct sale by `uid` of 2 units at `price` dollars; returns { order, line } or { error }. */
+function direct(uid, p, price, tag, unit = 'gal') {
+  const items = [{ product_id: p, product_name: `[T14] ${tag}`, quantity: 2, price_per_unit: price, unit_cost: 5, unit_size: unit }];
+  const r = as(uid, `SELECT 'ORDER=' || (public.create_direct_order(p_customer_id => '${customer}', p_order_date => CURRENT_DATE,
+    p_order_name => '[T14] ${tag}', p_items => ${lit(items)}, p_performed_by => '${uid}', p_idempotency_key => 't14-order-${tag}-${RUN}') ->> 'order_id');`);
+  if (r.status !== 0) return { error: err(r), stderr: r.stderr };
+  const order = /ORDER=([0-9a-f-]{36})/.exec(r.stdout)[1];
+  return { order, line: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`), stderr: r.stderr };
+}
+/** Delivers an order in full and completes it; returns the delivery's draft invoice. */
+function deliver(order, tag) {
+  const d = randomUUID();
+  const lines = JSON.parse(scalar(`SELECT jsonb_agg(jsonb_build_array(id, product_id, quantity_remaining)) FROM public.order_items WHERE order_id = '${order}';`));
+  asAdmin(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, scheduled_date, status, created_by, assigned_driver)
+      VALUES ('${d}', 'DT14-${RUN}-${tag}', '${order}', '${customer}', CURRENT_DATE, 'scheduled', '${ADMIN}', '${DRIVER}');
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size) VALUES
+      ${lines.map(([line, p, q]) => `('${d}', '${line}', '${p}', ${q}, 0, 'Gal')`).join(', ')};`);
+  ok(as(ADMIN, `SELECT public.confirm_delivery('${d}', '${ADMIN}', 't14-start-${tag}-${RUN}');`), 'start load');
+  ok(as(ADMIN, `SELECT public.complete_delivery(p_delivery_id => '${d}', p_signed_by => 'No proof — recorded by office',
+    p_performed_by => '${ADMIN}', p_quantities => NULL, p_idempotency_key => 't14-done-${tag}-${RUN}', p_evidence => 'no_proof',
+    p_evidence_ref => '[T14] fixture');`), 'complete load');
+  return scalar(`SELECT id FROM public.invoices WHERE delivery_id = '${d}' AND deleted_at IS NULL AND status = 'draft';`);
+}
+/** round(cents x quantity) as PostgreSQL's numeric does it (half away from zero), quantity with up to 4 decimals. */
+function exactExtended(cents, quantity) {
+  const [whole, frac = ''] = String(quantity).split('.');
+  const product = BigInt(cents) * BigInt(`${whole}${frac.padEnd(4, '0').slice(0, 4)}`);
+  const sign = product < 0n ? -1n : 1n;
+  return Number(sign * ((sign * product + 5000n) / 10000n));
+}
+/** save_invoice as `uid`: every product line as the draft holds it, `patch` applied to each. */
+function saveInvoice(uid, inv, key, patch = {}) {
+  const items = JSON.parse(scalar(`SELECT COALESCE(jsonb_agg(jsonb_build_object('id', it.id, 'order_item_id', it.order_item_id, 'product_id', it.product_id,
+      'description', it.description, 'quantity', it.quantity, 'unit_price_cents', it.unit_price_cents, 'extended_cents', it.extended_cents,
+      'cost_cents', it.cost_cents, 'sort_order', it.sort_order, 'unit_size', it.unit_size, 'notes', it.notes,
+      'loaded_price_cents', it.unit_price_cents) ORDER BY it.sort_order), '[]')
+    FROM public.invoice_items it WHERE it.invoice_id = '${inv}' AND it.charge_type IS NULL;`))
+    .map((i) => ({ ...i, ...patch, extended_cents: exactExtended(patch.unit_price_cents ?? i.unit_price_cents, i.quantity) }));
+  const hdr = JSON.parse(scalar(`SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type, 'status', i.status,
+      'season', i.season, 'salesman_id', i.salesman_id, 'invoice_date', i.invoice_date, 'payment_terms', i.payment_terms,
+      'header_notes', i.header_notes, 'footer_notes', i.footer_notes) FROM public.invoices i WHERE i.id = '${inv}';`));
+  return as(uid, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items)}, 't14-inv-${key}-${RUN}');`);
+}
+/** update_order_items as admin: one line's price changed, as the order page saves it. */
+const editLine = (order, line, p, price, key, qty = 2, unit = 'gal') => as(ADMIN, `SELECT public.update_order_items('${order}', ${lit([{ id: line,
+  product_id: p, product_name: '[T14] edited', unit_size: unit, cost_per_unit: 5, price_per_unit: price, total_units_needed: qty }])},
+  '${ADMIN}', 't14-edit-${key}-${RUN}', (SELECT row_version FROM public.orders WHERE id = '${order}'));`);
+/** The kept quote price of an order line, in cents, or null. */
+const kept = (line) => { const v = scalar(`SELECT COALESCE(quoted_price_cents::text, '') FROM public.order_items WHERE id = '${line}';`); return v === '' ? null : Number(v); };
+const invoiceLine = (inv, p) => scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv}' AND product_id = '${p}';`);
+const post = (inv, key) => as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 't14-post-${key}-${RUN}');`);
+/** The report's row for one invoice line, read as `uid`, or null. */
+function reportRow(line, uid = ADMIN) {
+  const v = readAs(uid, `(SELECT to_jsonb(r) FROM public.get_price_mismatch_report(CURRENT_DATE - 2, CURRENT_DATE + 1) r WHERE r.line_id = '${line}')`);
+  if (v.startsWith('ERR')) throw new Error(v);
+  return v === '<null>' ? null : JSON.parse(v);
+}
+const reasons = (uid, entries, key) => {
+  const r = as(uid, `SELECT 'N=' || public.set_price_mismatch_reasons(${lit(entries)}, '${uid}', 't14-why-${key}-${RUN}');`);
+  return r.status === 0 ? Number(/N=(\d+)/.exec(r.stdout)[1]) : `ERR ${err(r)}`;
+};
+
+/** Every function, trigger, grant and policy in public, for an exact before/after comparison. */
+const catalog = () => scalar(`SELECT md5(concat_ws('|',
+  (SELECT string_agg(p.oid::regprocedure::text || md5(pg_get_functiondef(p.oid)) || COALESCE(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'),
+  (SELECT string_agg(pg_get_triggerdef(t.oid), ',' ORDER BY pg_get_triggerdef(t.oid)) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal),
+  (SELECT string_agg(c.relname || COALESCE(c.relacl::text, ''), ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
+  (SELECT string_agg(a.attrelid::regclass::text || a.attname || COALESCE(a.attacl::text, ''), ',' ORDER BY a.attrelid::regclass::text, a.attname) FROM pg_attribute a
+    WHERE a.attrelid = 'public.order_items'::regclass AND NOT a.attisdropped AND a.attnum > 0),
+  (SELECT string_agg(pol.polname || pol.polrelid::regclass::text, ',' ORDER BY pol.polname, pol.polrelid::regclass::text) FROM pg_policy pol)));`);
+
+let failures = 0;
+function check(label, fn) {
+  try { fn(); console.log(`PASS ${label}`); } catch (e) {
+    if (!RED) throw e;
+    failures += 1;
+    console.log(`FAIL ${label}: ${String(e.message).split('\n').slice(0, 2).join(' | ')}`);
+  }
+}
+
+function seed() {
+  if (scalar(`SELECT count(*) FROM public.profiles WHERE id = '${ADMIN}';`) === '0') seedUsers();
+  if (scalar(`SELECT count(*) FROM public.profiles WHERE id = '${OFFICE}' AND role = 'office';`) === '0') {
+    psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+      ('${OFFICE}', 't14-office@example.invalid', '{"full_name":"[T14] Office","role":"driver"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
+    ok(as(ADMIN, `SELECT public.admin_update_profile('${OFFICE}', 'office', NULL, NULL, NULL, NULL, 't14-office-${RUN}');`), 'make Office');
+  }
+  customer = randomUUID();
+  asAdmin(`INSERT INTO public.customers (id, farm_name, assigned_sales_rep) VALUES ('${customer}', 'ZZ Test Farms (fake) ${RUN}', '${REP}');`);
+}
+
+function main() {
+  buildContainer({ stopBefore: CANDIDATE });
+  seed();
+  const before = catalog();
+  let after = before;
+  if (!RED) {
+    assert.match(applyFile(MIGRATION).stderr, /PRICE_MISMATCH_REPORT_NOT_IN_TRANSACTION/, 'outside one transaction the file refuses');
+    assert.equal(catalog(), before, 'the refused run changed nothing');
+    const applied = applyAsOneMessage(path.join(ROOT, MIGRATION), { allowFailure: true });
+    assert.equal(applied.status, 0, applied.stderr);
+    after = catalog();
+    assert.notEqual(after, before);
+    console.log('[apply] refused in autocommit, applied as one message');
+  }
+
+  // 1-2. Ordered and invoiced below the quote: listed once posted, off again when un-posted or voided.
+  const P1 = product('p1');
+  const q1 = quote('q1', P1, 8.5);
+  const o1 = direct(REP, P1, 7.25, 'p1');
+  const inv1 = deliver(o1.order, 'p1');
+  const line1 = invoiceLine(inv1, P1);
+  check('1 the order line keeps the $8.50 quote; the rep gives a reason, another person cannot', () => {
+    assert.equal(kept(o1.line), 850);
+    assert.equal(reasons(ADMIN, [{ line_id: o1.line, reason: 'Guess', charged_cents: 725 }], 'other'), 0);
+    assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1);
+    assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1, 'a retry returns its first answer');
+    assert.equal(scalar(`SELECT count(*) FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${o1.line}' AND new_values ->> 'kind' = 'quote_price_reason';`), '1');
+  });
+  check('2 draft: not listed; posted: listed; un-posted: not; posted again and voided: not', () => {
+    assert.equal(reportRow(line1), null);
+    ok(post(inv1, 'p1'), 'post');
+    const r = reportRow(line1);
+    assert.deepEqual([r.quote_id, r.quote_number, r.quote_price_cents, r.charged_price_cents, r.difference_cents, Number(r.quantity), r.line_difference_cents, r.actor_user_id, r.reason, r.invoice_id],
+      [q1.q, q1.number, 850, 725, -125, 2, -250, REP, 'Matched a competitor', inv1]);
+    ok(as(ADMIN, `SELECT public.unpost_invoice(p_invoice_id => '${inv1}', p_performed_by => '${ADMIN}', p_idempotency_key => 't14-unpost-${RUN}');`), 'un-post');
+    assert.equal(reportRow(line1), null);
+    ok(post(inv1, 'p1b'), 'post again');
+    assert.notEqual(reportRow(line1), null);
+    ok(as(ADMIN, `SELECT public.void_invoice(p_invoice_id => '${inv1}', p_void_reason => '[T14] void', p_idempotency_key => 't14-void-${RUN}');`), 'void');
+    assert.equal(reportRow(line1), null);
+  });
+
+  // 3-4. Mason's rule 8: only the invoice counts.
+  const P3 = product('p3');
+  quote('q3', P3, 8.5);
+  const o3 = direct(REP, P3, 7.25, 'p3');
+  const inv3 = deliver(o3.order, 'p3');
+  check('3 ordered at $7.25, invoiced at the quoted $8.50: not listed', () => {
+    ok(saveInvoice(REP, inv3, 'p3', { unit_price_cents: 850, price_change_reason: 'Back to the quote' }), 'save');
+    ok(post(inv3, 'p3'), 'post');
+    assert.equal(reportRow(invoiceLine(inv3, P3)), null);
+  });
+  const P4 = product('p4');
+  quote('q4', P4, 8.5);
+  const o4 = direct(REP, P4, 8.5, 'p4');
+  const inv4 = deliver(o4.order, 'p4');
+  check('4 ordered at the quote, invoiced at $8.00: listed with the invoice reason and who changed it', () => {
+    ok(saveInvoice(ADMIN, inv4, 'p4', { unit_price_cents: 800, price_change_reason: 'Damaged jugs' }), 'save');
+    ok(post(inv4, 'p4'), 'post');
+    const r = reportRow(invoiceLine(inv4, P4));
+    assert.deepEqual([r.quote_price_cents, r.charged_price_cents, r.reason, r.actor_user_id], [850, 800, 'Damaged jugs', ADMIN]);
+  });
+
+  // 5. Mason's rule 9: an invoice to a customer other than the order's is not compared, even with a quote of its own.
+  const P5 = product('p5');
+  quote('q5', P5, 8.5);
+  const o5 = direct(REP, P5, 7.25, 'p5');
+  const inv5 = deliver(o5.order, 'p5');
+  check('5 split bill: the order customer is listed, another payer is not', () => {
+    ok(post(inv5, 'p5'), 'post');
+    const line = invoiceLine(inv5, P5);
+    assert.notEqual(reportRow(line), null);
+    const payer = randomUUID();
+    asAdmin(`INSERT INTO public.customers (id, farm_name, assigned_sales_rep) VALUES ('${payer}', 'ZZ Test Payer (fake) ${RUN}', '${REP}');`);
+    quote('q5-payer', P5, 12, { cust: payer });
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.invoices SET customer_id = '${payer}' WHERE id = '${inv5}'; COMMIT;`);
+    assert.equal(reportRow(line), null);
+  });
+
+  // 6. The order-edit rule.
+  const P6 = product('p6');
+  const q6 = quote('q6', P6, 8.5);
+  const o6 = direct(REP, P6, 7.25, 'p6');
+  const by = (line) => scalar(`SELECT priced_by FROM public.order_items WHERE id = '${line}';`);
+  check('6 quantity edit keeps the kept price and who; a price edit takes the quote in force; after expiry the kept price stays', () => {
+    const newer = quote('q6-newer', P6, 9);
+    ok(editLine(o6.order, o6.line, P6, 7.25, 'p6-qty', 3), 'quantity edit');
+    assert.deepEqual([kept(o6.line), by(o6.line)], [850, REP]);
+    ok(editLine(o6.order, o6.line, P6, 8.75, 'p6-price', 3), 'price edit');
+    assert.deepEqual([kept(o6.line), by(o6.line)], [900, ADMIN]);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET expires_at = CURRENT_DATE - 5 WHERE id IN ('${q6.q}', '${newer.q}'); COMMIT;`);
+    ok(editLine(o6.order, o6.line, P6, 7, 'p6-late', 3), 'price edit after expiry');
+    assert.equal(kept(o6.line), 900);
+  });
+  check('6b another product on the line: the old quoted price does not stay', () => {
+    const other = product('p6-other');
+    ok(editLine(o6.order, o6.line, other, 7, 'p6-swap', 3), 'swap');
+    assert.equal(kept(o6.line), null);
+  });
+  check('6c a value sent for the kept columns is overwritten', () => {
+    psql(`BEGIN; ${claims(ADMIN)} UPDATE public.order_items SET quoted_price_cents = 1, priced_by = '${DRIVER}' WHERE id = '${o4.line}'; COMMIT;`);
+    assert.deepEqual([kept(o4.line), by(o4.line)], [850, REP]);
+  });
+
+  // 7. A booking draw keeps the version it was drawn from, not a price sent later.
+  const P7 = product('p7');
+  const booking = quote('q7', P7, 8.5, { booking: true });
+  const draw = as(REP, `SELECT public.draw_down_quote('${booking.q}', '[{"product_id": "${P7}", "quantity": 4}]'::jsonb, '${REP}',
+    't14-draw-${RUN}', NULL, ${version(booking.q)});`);
+  check('7 draw: kept at the version drawn from; at the booked price not listed; cut on the invoice, listed against it', () => {
+    ok(draw, 'draw');
+    const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${booking.q}' AND booking_draw;`);
+    const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
+    assert.equal(kept(line), 850);
+    ok(resave(booking.q, P7, 9, 'q7', { confirmed: true }), 're-price the booking');
+    ok(as(ADMIN, `SELECT public.create_quote_version('${booking.q}', '${ADMIN}', 'presented', 't14-resend-${RUN}', ${version(booking.q)});`), 're-send');
+    const inv = deliver(order, 'p7');
+    ok(saveInvoice(ADMIN, inv, 'p7', { unit_price_cents: 800, price_change_reason: 'Cut' }), 'save');
+    ok(post(inv, 'p7'), 'post');
+    const r = reportRow(invoiceLine(inv, P7));
+    assert.deepEqual([kept(line), r.quote_price_cents, r.charged_price_cents, r.quote_id], [850, 850, 800, booking.q]);
+  });
+
+  // 8. Billed after the quote expired.
+  const P8 = product('p8');
+  const q8 = quote('q8', P8, 8.5);
+  const o8 = direct(REP, P8, 7.25, 'p8');
+  psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET expires_at = CURRENT_DATE - 5 WHERE id = '${q8.q}'; COMMIT;`);
+  const inv8 = deliver(o8.order, 'p8');
+  check('8 invoiced after the quote expired: still compared; Office reads it, a rep and a driver are refused', () => {
+    ok(post(inv8, 'p8'), 'post');
+    const line = invoiceLine(inv8, P8);
+    assert.equal(reportRow(line).difference_cents, -125);
+    assert.equal(reportRow(line, OFFICE).difference_cents, -125);
+    for (const uid of [REP, DRIVER]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
+    assert.match(readAs(DRIVER, `(SELECT count(*) FROM public.order_items)`), /^0$/, 'a driver reads no order line');
+  });
+
+  // 9. Never blocks a sale.
+  const P9 = product('p9');
+  quote('q9', P9, 8.5);
+  const FN = 'public._quote_price_for_line_20270502(uuid,uuid,text,uuid)';
+  psql(`ALTER FUNCTION ${FN} RENAME TO t14_gone;`);
+  const blocked = direct(REP, P9, 7.25, 'p9');
+  psql('ALTER FUNCTION public.t14_gone(uuid,uuid,text,uuid) RENAME TO _quote_price_for_line_20270502;');
+  check('9 a failing lookup: the order saves with a warning and no kept price', () => {
+    assert.ok(blocked.order, `the sale must save: ${blocked.error}`);
+    assert.match(blocked.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
+    assert.equal(kept(blocked.line), null);
+  });
+
+  if (RED) { console.log(`RED: ${failures} case(s) failing`); process.exitCode = 1; return; }
+
+  assert.match(applyFile(SMOKE).stderr, /SMOKE_PASS_ROLLBACK/);
+  console.log('[smoke] smoke-price-mismatch-report.sql passes and rolls back');
+  assert.match(applyFile(MIGRATION, ['-1']).stderr, /PRICE_MISMATCH_REPORT_PREFLIGHT: already applied/);
+  assert.match(applyFile(REVERSE).stderr, /PRICE_MISMATCH_REPORT_REVERSE: run this file as one transaction/);
+  const reversed = applyFile(REVERSE, ['-1']);
+  assert.equal(reversed.status, 0, reversed.stderr);
+  assert.equal(catalog(), before, 'the reverse restores the exact catalog');
+  assert.match(applyFile(REVERSE, ['-1']).stderr, /PRICE_MISMATCH_REPORT_REVERSE: not applied/);
+  const forward = applyFile(MIGRATION, ['-1']);
+  assert.equal(forward.status, 0, forward.stderr);
+  assert.equal(catalog(), after, 'forward again gives the same catalog');
+  console.log('[apply] second apply refused; the reverse restores the catalog and refuses twice; applies again');
+  console.log('PRICE_MISMATCH_REPORT_PROOF_PASS');
+}
+
+try {
+  main();
+} finally {
+  removeContainer();
+}

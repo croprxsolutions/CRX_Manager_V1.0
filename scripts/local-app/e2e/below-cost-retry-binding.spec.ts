@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
+import { addNewOrderProduct } from './new-order-picker';
 
 // #2617 screen part, walked on the local test copy with invented data: the admin approves a below-cost quote
 // line, the cost changes while the prompt is open, the database refuses the retry, and the screen shows the
@@ -128,9 +129,7 @@ test('a new order approval is bound to the list shown and kept out of the notes,
 
   await signIn(page);
   await page.goto(`/orders/new?customer_id=${customerId}`);
-  await page.getByText('Select product...').first().click();
-  await page.getByPlaceholder('Search products...').fill(orderProduct);
-  await page.getByRole('dialog', { name: 'Select Product' }).getByText(orderProduct, { exact: true }).click();
+  await addNewOrderProduct(page, orderProduct);
   await page.locator('input[type="number"]').first().fill('2');
   await page.getByLabel('Price per unit', { exact: true }).fill('10.50');
   await page.getByLabel('Price per unit', { exact: true }).blur();

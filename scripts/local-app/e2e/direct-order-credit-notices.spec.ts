@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
+import { addNewOrderProduct } from './new-order-picker';
 
 test('New Order recovers lost save and notice replies without a duplicate alert', async ({ page }) => {
   test.setTimeout(60_000);
@@ -60,9 +61,7 @@ test('New Order recovers lost save and notice replies without a duplicate alert'
     }
 
     await page.goto(`/orders/new?customer_id=${farm}`);
-    await page.getByRole('button', { name: /select product/i }).click();
-    await page.getByPlaceholder('Search products...').fill(productName);
-    await page.getByRole('button', { name: new RegExp(productName) }).click();
+    await addNewOrderProduct(page, productName);
     await page.getByRole('spinbutton').first().fill('1');
     await expect(page.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue('30');
 

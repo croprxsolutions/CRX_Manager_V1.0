@@ -6,11 +6,6 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
 
-// Only the sharded CI jobs set VITEST_SHARD, so app builds never load Vitest.
-const sequence = process.env.VITEST_SHARD
-  ? { sequencer: (await import('./vitest.sequencer.ts')).default }
-  : undefined;
-
 // These replace `window.location`, delete `window` or hook Node's module loader, which a shared
 // process cannot do, so each still gets a process of its own.
 const ownProcessTests = [
@@ -21,6 +16,8 @@ const ownProcessTests = [
 ];
 // One file cannot be shared between workers, and this one alone outlasted a whole CI shard. It runs
 // as parallel parts; each test runs in exactly one part and shows as skipped in the others.
+// All parts have the same path, so Vitest's own sharding would order them by chance; vitest.sequencer.ts
+// also sorts by project name, so every CI shard agrees on which part runs where.
 const longFile = 'src/pages/QuoteBuilder.test.tsx';
 const longFileParts = 4;
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
@@ -98,6 +95,11 @@ if (liveSchemaTests && liveSchemaUrl !== liveSchemaProductionUrl) {
     `CRX_LIVE_SCHEMA_TESTS=true must target ${liveSchemaProductionUrl}; refusing mock, staging, or unknown URLs.`,
   );
 }
+
+// Only the sharded CI jobs set VITEST_SHARD, so app builds never load Vitest.
+const sequence = process.env.VITEST_SHARD
+  ? { sequencer: (await import('./vitest.sequencer.ts')).default }
+  : undefined;
 
 // https://vitejs.dev/config/
 export const createAppViteConfig = (environment = process.env) => defineConfig({
@@ -180,9 +182,9 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     },
   },
   test: {
+    ...(sequence && { sequence }),
     globals: true,
     environment: 'jsdom',
-    ...(sequence && { sequence }),
     // A busy CI runner can take several seconds over a full-page render. The 5s default made
     // healthy tests fail there; a real hang still fails, just later.
     testTimeout: 20_000,
@@ -202,7 +204,8 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
       ...Array.from({ length: longFileParts }, (_, part) => ({
         extends: true as const,
         test: {
-          name: `quote-builder-${part + 1}`,
+          // Vitest starts projects in name order: the 0 puts the longest work first.
+          name: `0-quote-builder-${part + 1}`,
           include: [longFile],
           setupFiles: ['src/test-utils/runOnePart.ts'],
           provide: { testPart: { part, parts: longFileParts } },

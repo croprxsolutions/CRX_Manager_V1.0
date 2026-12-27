@@ -165,7 +165,10 @@ test('a new order approval is bound to the list shown and kept out of the notes,
   expect(sent[2].reason).toMatch(/^walkthrough order first look \[shown:[0-9a-f]{32}\]$/);
   expect(sent[3].reason).toMatch(/^walkthrough order approval \[shown:[0-9a-f]{32}\]$/);
   expect(sent[3].reason.slice(-41)).not.toBe(sent[2].reason.slice(-41));
-  expect(new Set(sent.map((entry) => entry.key)).size).toBe(1);
+  // Go back ends a request that saved nothing, so the next try has a new key (#2826); the refused approval and
+  // its retry then share that one.
+  expect(sent[1].key).not.toBe(sent[0].key);
+  expect(new Set(sent.slice(1).map((entry) => entry.key)).size).toBe(1);
 
   // The saved notes, which sales reps can read, hold no approval line or fingerprint; the approval log holds
   // the second reason only, without the marker.

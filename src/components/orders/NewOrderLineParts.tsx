@@ -28,7 +28,8 @@ export interface NewOrderLinesProps {
   /** The lines with a product, in pick order. */
   items: NewOrderLine[];
   productFor: (productId: string) => Product | undefined;
-  stockFor: (productId: string) => ProductStock;
+  /** Null when the stock read failed: no figure is shown, never a 0 nobody read. */
+  stockFor: (productId: string) => ProductStock | null;
   /** The tier price the line resets to. */
   tierPriceFor: (item: NewOrderLine) => number;
   /** The "no tier price" warning for the line, or null. */
@@ -51,16 +52,16 @@ const ICON_BUTTON = 'inline-flex h-11 w-11 lg:h-10 lg:w-10 shrink-0 items-center
  * "Manufacturer · 300 gal in stock": one line, the full maker in the title; Net on its own line, so a long maker never
  * cuts it off; then the shared exact-SKU details. The counts are in the product's own stock unit, never the line's editable unit size; no stock unit shows the number alone.
  */
-export function ProductSubline({ product, stock }: { product: Product | undefined; stock: ProductStock }) {
+export function ProductSubline({ product, stock }: { product: Product | undefined; stock: ProductStock | null }) {
   const maker = product?.manufacturer?.trim() ?? '';
   const unit = product?.inventory_unit?.trim();
   const count = (n: number) => `${n.toLocaleString()}${unit ? ` ${unit}` : ''}`;
   return (
     <>
       <p className="min-w-0 truncate text-xs text-secondary" title={maker}>
-        {`${maker || 'No manufacturer'} · ${count(stock.onFloor)} in stock`}
+        {`${maker || 'No manufacturer'}${stock ? ` · ${count(stock.onFloor)} in stock` : ''}`}
       </p>
-      <p className={`text-xs tabular-nums ${netColor(stock.net)}`}>{`Net: ${count(stock.net)}`}</p>
+      {stock && <p className={`text-xs tabular-nums ${netColor(stock.net)}`}>{`Net: ${count(stock.net)}`}</p>}
       {product && <ProductOptionDetails product={product} />}
     </>
   );

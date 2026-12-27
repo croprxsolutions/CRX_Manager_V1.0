@@ -44,6 +44,7 @@ const H = vi.hoisted(() => {
       from: (table: string) => builder(tables[table]?.() ?? []),
       rpc: (name: string, args?: unknown) => {
         calls.push({ name, args });
+        if (name === 'get_inventory_position' && H.stockReadFails.on) return Promise.resolve({ data: null, error: new Error('fake outage') });
         if (name === 'get_inventory_position') return builder([position('p-atr', 'Atrazine 4L', 300, 20, 330), position('p-zz', 'ZZ Unpriced (fake)', 40)]);
         return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
       },
@@ -54,6 +55,7 @@ const H = vi.hoisted(() => {
     navigate: vi.fn(),
     bookings: [] as unknown[],
     lookup: vi.fn(),
+    stockReadFails: { on: false },
     open: vi.fn(),
   };
 });
@@ -140,6 +142,7 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     H.recent.orders = [];
     H.recent.items = [];
     H.recent.reads = 0;
+    H.stockReadFails.on = false;
     H.open.mockReset();
     widthListeners.clear();
     vi.spyOn(window, 'open').mockImplementation(H.open as unknown as typeof window.open);
@@ -307,6 +310,27 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     // The next pick is a fresh line: nothing carries over twice.
     fireEvent.click(within(dialog).getByRole('button', { name: /^Atrazine 4L/ }));
     expect(screen.getAllByRole('spinbutton', { name: 'Quantity' }).map((box) => (box as HTMLInputElement).value)).toEqual(['7', '']);
+  });
+
+  it('with several product-less lines in an old draft, the first pick takes the one with typed entries', async () => {
+    const blank = { product_id: '', product_name: '', price_per_unit: 0, total_price: 0, profit: 0 };
+    renderPage([line({ ...blank, _key: 'k0', quantity: 0 }), line({ ...blank, _key: 'k1', quantity: 7, notes: 'old note' })]);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add products' })[0]).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ }));
+    expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(7);
+    expect(screen.getByRole('textbox', { name: 'Notes for Glyphosate 5.5' })).toHaveValue('old note');
+  });
+
+  it('a failed stock read shows no stock figures, never a 0 nobody read', async () => {
+    H.stockReadFails.on = true;
+    renderPage([line()]);
+    expect(await screen.findByText('ZZ Maker (fake)', undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText(/in stock|^Net:/)).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
+    const row = within(await screen.findByRole('dialog')).getByRole('button', { name: /^Atrazine 4L/ });
+    expect(row).not.toHaveTextContent(/On Floor|Net:/);
   });
 
   // MED: bar count.

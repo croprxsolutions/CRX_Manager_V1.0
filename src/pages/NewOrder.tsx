@@ -65,7 +65,7 @@ import { bookingForProduct } from '../lib/bookingLines';
 import { useLineNotices } from '../components/orders/useLineNotices';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
-import { inventoryPositionByProduct, stockFigures } from '../lib/inventoryPositionLookup';
+import { inventoryPositionByProduct, stockFigures, type ProductInventoryPosition } from '../lib/inventoryPositionLookup';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -240,7 +240,7 @@ export default function NewOrder() {
   const [openBookings, setOpenBookings] = useState<OpenBooking[]>([]);
   const [openBookingsDismissed, setOpenBookingsDismissed] = useState(false);
   const [showProductModal, setShowProductModal] = useState(false);
-  const [inventoryByProduct, setInventoryByProduct] = useState<Record<string, { available: number; prebooked: number; onOrder: number }>>({});
+  const [inventoryByProduct, setInventoryByProduct] = useState<Record<string, ProductInventoryPosition> | null>(null); // null: not read, or the read failed
 
   // Only the newest load may install the product list: a role change re-runs this loader while an
   // older (cost-less) load may still be in flight (Luna round 3).
@@ -292,7 +292,7 @@ export default function NewOrder() {
     }
 
     if (positionError) {
-      setInventoryByProduct({});
+      setInventoryByProduct(null);
     } else {
       try {
         const positionRows = assertRpcResult<InventoryPositionRow[]>(positionData, 'get_inventory_position');
@@ -301,7 +301,7 @@ export default function NewOrder() {
       } catch (err) {
         Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'parse_inventory_position' } });
         toast('error', 'Inventory position data was malformed. Please refresh.');
-        setInventoryByProduct({});
+        setInventoryByProduct(null);
       }
     }
 
@@ -581,14 +581,20 @@ export default function NewOrder() {
     setShowProductModal(true);
   };
 
+  // The product-less line a pick fills: one with a typed quantity or note first (an old draft can hold several).
+  const openSlot = (list: LocalItem[]) => {
+    const typed = list.findIndex((item) => !item.product_id && (item.quantity > 0 || !!item.notes));
+    return typed >= 0 ? typed : list.findIndex((item) => !item.product_id);
+  };
+
   // T1.6: each pick is a line at the tier price (the first fills the empty starting line); answers its line number.
   // Set from the latest list, so a Use answer in the same batch is kept (R2-2); key and line number come from this
   // render's list, which is safe because a Use answer changes prices only, never which lines exist.
   const addPickedLine = (product: Product) => {
-    const at = items.findIndex((item) => !item.product_id);
+    const at = openSlot(items);
     const key = at >= 0 ? items[at]._key : makeEmptyItem()._key;
     setItems((prev) => {
-      const slot = prev.findIndex((item) => !item.product_id);
+      const slot = openSlot(prev);
       // An old draft can hold a line with no product but a typed quantity and note: both stay, as before T1.6 (r3 MED).
       // Its price does not: the product brings its tier price.
       const typed = slot >= 0 ? { quantity: prev[slot].quantity, notes: prev[slot].notes } : {};
@@ -1049,7 +1055,7 @@ export default function NewOrder() {
   // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
   const pickedItems = items.filter((i) => i.product_id);
   const productFor = (productId: string) => products.find((p) => p.id === productId);
-  const stockFor = (productId: string) => stockFigures(inventoryByProduct[productId]);
+  const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {
     const prod = productFor(item.product_id);

@@ -261,6 +261,17 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     await waitFor(() => expect(screen.queryByText('The quote changed. Check the new price.')).toBeNull());
   });
 
+  // R3 LOW: the message no longer hides the booking notice.
+  it('a booked line shows the quote-changed message and the booking notice together', async () => {
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    H.lookup.mockResolvedValue(null);
+    fireEvent.click(use);
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+    expect(screen.getByText(/This product is on open booking/)).toHaveTextContent('Q-1042');
+  });
+
   // MED: stock caption.
   it('the stock caption uses the product stock unit, never the line unit; no stock unit shows the number alone', async () => {
     renderPage([line({ unit_size: '2.5 gal' }), line({ _key: 'k3', product_id: 'p-zz', product_name: 'ZZ Unpriced (fake)', price_per_unit: 2 })]);

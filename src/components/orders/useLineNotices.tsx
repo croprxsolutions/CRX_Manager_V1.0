@@ -68,8 +68,8 @@ export function useLineNotices(a: LineNoticeArgs) {
     const kept = said && said.stamp === stampOf(item) ? <p role="alert" className={MESSAGE}>{said.text}</p> : null;
     // R67: the grey "different unit" note carries no action, so a booked line shows the blue notice instead.
     if (kind === 'none' || (kind === 'grey' && booking)) {
-      if (kept) return { id, node: kept };
-      return booking ? { id, node: <BookingLineNotice booking={booking} /> } : null;
+      if (!kept && !booking) return null;
+      return { id, node: <div className="space-y-2">{kept}{booking && <BookingLineNotice booking={booking} />}</div> };
     }
     const node = (
       <>

@@ -121,6 +121,21 @@ describe('NewOrder picker (T1.6)', () => {
     expect(quantities()).toHaveLength(1);
   });
 
+  it('with Keep open off, a repeat pick says so in a pop-up message, because the picker is closed', async () => {
+    renderPage([atrazineLine]);
+    const dialog = await openPicker();
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Keep open to add several' }));
+    pick(dialog, 'Atrazine 4L');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(H.toast).toHaveBeenCalledWith('info', 'Atrazine 4L is already on line 1: added again as line 2. Change one quantity or remove a line if that was a slip.');
+  });
+
+  it('with Keep open on, a repeat pick shows its line in the picker and no pop-up', async () => {
+    renderPage([atrazineLine]);
+    pick(await openPicker(), 'Atrazine 4L');
+    expect(H.toast).not.toHaveBeenCalledWith('info', expect.stringContaining('already on line'));
+  });
+
   it('a repeat pick adds a second line and the status names both line numbers', async () => {
     renderPage([atrazineLine]);
     const dialog = await openPicker();

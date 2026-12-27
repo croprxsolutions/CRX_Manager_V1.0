@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import Button from '../ui/Button';
+import { useToast } from '../ui/Toast';
 import ProductPickerModal from '../products/ProductPickerModal';
 import { formatUSD } from '../../lib/money';
 import { getQuoteTierPrice, isTierPriceMissing } from '../../lib/quoteCalc';
@@ -35,6 +36,7 @@ const tagClass = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font
  * row tags for products already on the order or on a booking, and a footer with the line count, total and Done.
  */
 export default function NewOrderPicker({ open, products, lines, totalDollars, priceLater, tier, stockFor, bookingFor, onAdd, onClose }: Props) {
+  const { toast } = useToast();
   const [keepOpen, setKeepOpen] = useState(true);
   const [status, setStatus] = useState(IDLE_STATUS);
   const firstAdded = useRef<string | null>(null);
@@ -52,10 +54,14 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, pr
     const already = lineOf(product.id);
     const added = onAdd(product);
     firstAdded.current ??= added.key;
-    setStatus(already
+    const repeat = already
       ? `${product.product_name} is already on line ${already}: added again as line ${added.line}. Change one quantity or remove a line if that was a slip.`
-      : IDLE_STATUS);
-    if (!keepOpen) close();
+      : null;
+    setStatus(repeat ?? IDLE_STATUS);
+    if (keepOpen) return;
+    // The picker closes with this pick, and its status line with it.
+    if (repeat) toast('info', repeat);
+    close();
   };
 
   const count = lines.length;

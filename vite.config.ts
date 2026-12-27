@@ -6,11 +6,6 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { workboxOptions } from './src/pwa/workbox.ts';
 
-// Only the sharded CI jobs set VITEST_SHARD, so app builds never load Vitest.
-const sequence = process.env.VITEST_SHARD
-  ? { sequencer: (await import('./vitest.sequencer.ts')).default }
-  : undefined;
-
 const liveSchemaTests = process.env.CRX_LIVE_SCHEMA_TESTS === 'true';
 const liveSchemaUrl = process.env.VITE_SUPABASE_URL?.trim();
 const liveSchemaServiceRoleKey =
@@ -86,6 +81,11 @@ if (liveSchemaTests && liveSchemaUrl !== liveSchemaProductionUrl) {
     `CRX_LIVE_SCHEMA_TESTS=true must target ${liveSchemaProductionUrl}; refusing mock, staging, or unknown URLs.`,
   );
 }
+
+// Only the sharded CI jobs set VITEST_SHARD, so app builds never load Vitest.
+const sequence = process.env.VITEST_SHARD
+  ? { sequencer: (await import('./vitest.sequencer.ts')).default }
+  : undefined;
 
 // https://vitejs.dev/config/
 export const createAppViteConfig = (environment = process.env) => defineConfig({
@@ -168,9 +168,9 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     },
   },
   test: {
+    ...(sequence && { sequence }),
     globals: true,
     environment: 'jsdom',
-    ...(sequence && { sequence }),
     // Mason routinely runs several CRX worktrees at once. Letting every local
     // pre-commit use the host-wide worker default starves fixed-timeout file and
     // decompression tests; the same suite is stable with bounded concurrency.

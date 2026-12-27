@@ -51,8 +51,10 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, pr
   };
 
   const pick = (product: Product) => {
-    const already = lineOf(product.id);
+    const before = lineOf(product.id);
     const added = onAdd(product);
+    // A pick that fills an old draft's empty line above moves the existing line down one.
+    const already = before && added.line <= before ? before + 1 : before;
     firstAdded.current ??= added.key;
     const repeat = already
       ? `${product.product_name} is already on line ${already}: added again as line ${added.line}. Change one quantity or remove a line if that was a slip.`

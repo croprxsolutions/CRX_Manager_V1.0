@@ -121,6 +121,16 @@ describe('NewOrder picker (T1.6)', () => {
     expect(quantities()).toHaveLength(1);
   });
 
+  it('a repeat pick that fills an old draft\'s empty line above names both lines where they are now', async () => {
+    const typed = { ...atrazineLine, _key: 'k2', product_id: '', product_name: '', quantity: 7, price_per_unit: 0, total_price: 0, profit: 0 };
+    const glyLine = { ...atrazineLine, _key: 'k3', product_id: 'p-gly', product_name: 'Glyphosate 5.5', price_per_unit: 4.25 };
+    renderPage([atrazineLine, typed, glyLine]);
+    const dialog = await openPicker();
+    pick(dialog, 'Glyphosate 5.5');
+    expect(quantities().map((box) => (box as HTMLInputElement).value)).toEqual(['10', '7', '10']);
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Glyphosate 5.5 is already on line 3: added again as line 2.');
+  });
+
   it('with Keep open off, a repeat pick says so in a pop-up message, because the picker is closed', async () => {
     renderPage([atrazineLine]);
     const dialog = await openPicker();

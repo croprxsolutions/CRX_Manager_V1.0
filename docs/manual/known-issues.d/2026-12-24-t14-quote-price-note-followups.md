@@ -32,3 +32,17 @@ The quote-price note is a hint on the screen. It never blocks a save and never c
 20. **A quantity typed on an invoice while Save is running is discarded.** Quantity stays editable during the save, and the page then reloads the saved version (`InvoiceDetail.tsx` around lines 1598, 2992 and 3082).
 21. **A price typed on an invoice while Save is running is discarded** the same way (`InvoiceDetail.tsx` around line 3094).
 22. **A line added in Order detail takes the product's package size as its unit** and has no unit field to correct it, so a 2.5-gallon pack of a product stocked by the gallon can fail the stock-unit check (`OrderDetail.tsx` around line 746).
+
+### From the follow-ups change (its own outside review, clean on `7f084488d`, and its reviewer's notes)
+
+23. **MED — An older Use answer can still be applied to its own line after a newer one for the same product and unit.** Item 4's fix makes the newest answer win on what the notes SHOW. Each Use press still gets its own answer back, so if two presses on two lines of the same product straddle a quote revision, the older press can apply the price the quote had when it was checked (`useQuotePrices.ts` around line 85). It is a price that was on the sent quote at that check; item 9 is the same limit seen from the save side. Named deferral: fix with item 9.
+24. **LOW — A "couldn't check" line can come back** when the customer is switched away and back at the same line price, until the new lookup finishes (`QuotePriceNote.tsx` around line 111).
+25. **LOW — A lookup error's code can lose its digits in production telemetry**, because item 11's fix puts the code inside the message text (`useQuotePrices.ts` around line 11).
+26. **LOW — Other New Order list writers still start from the list as it was** (add a blank line, remove a line, pick a product: `NewOrder.tsx`). No practical race found; item 5's fix covers the Use path only.
+27. **LOW — The counter that orders lookup answers is never cleared** for the page's life (`useQuotePrices.ts`): one integer per product, unit and quote line.
+28. **LOW — A Use press dropped because its invoice lines are being checked again is dropped without a message.** The button comes back when the check answers.
+
+Already there before the follow-ups change (its outside review's list, not in items 1-22):
+
+29. **MED — Changing a line while Use is checking leaves the new line's Use button disabled** until the old check finishes (`QuotePriceNote.tsx` around line 102).
+30. **LOW — After a refused retry on New Order the banner can say the order was never made** when the first request may already have made it (`NewOrder.tsx` around line 1112).

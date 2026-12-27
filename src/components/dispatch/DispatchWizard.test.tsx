@@ -235,7 +235,7 @@ it('names every expired applicator and lets the dispatcher continue with a new k
     .mockResolvedValueOnce({ data: { dispatched: 1 }, error: null });
   render(wizard(true));
   finish(['North']);
-  expect(await screen.findByText(new RegExp(list.replace(/[()]/g, '\\$&')))).toBeInTheDocument();
+  expect(await screen.findByText(new RegExp(list.replace(/[\\()]/g, '\\$&')))).toBeInTheDocument();
   expect(rpc).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: 'Dispatch Anyway' }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());

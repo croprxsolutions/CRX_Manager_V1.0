@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Upload, Download, FileText, ToggleLeft, UserPlus, UserX, Phone } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -658,7 +658,7 @@ export default function Customers() {
                 repName={row.assigned_sales_rep ? repNames[row.assigned_sales_rep] || 'Unknown rep' : null}
                 checkbox={canBulkAction && row.is_active ? checkboxCol.render?.(row) : null}
                 selected={selected.has(row.id)}
-                onOpen={() => navigate(`/customers/${row.id}`)}
+                navigate={navigate}
               />
             )}
             // The whole book is loaded, so an empty list with customers on file means a search or filter hides them.
@@ -755,12 +755,12 @@ function PhoneLink({ phone }: { phone: string }) {
 }
 
 /** Phone layout of one customer (below 768px): name, contact, rep, tier and status, with the phone one tap away. */
-function CustomerPhoneRow({ row, repName, checkbox, selected, onOpen }: {
+function CustomerPhoneRow({ row, repName, checkbox, selected, navigate }: {
   row: Customer;
   repName: string | null;
   checkbox: ReactNode;
   selected: boolean;
-  onOpen: () => void;
+  navigate: ReturnType<typeof useNavigate>;
 }) {
   return (
     <div className={`flex items-start gap-1 px-4 py-2 ${selected ? 'bg-crx-green-tint' : ''}`}>
@@ -768,24 +768,34 @@ function CustomerPhoneRow({ row, repName, checkbox, selected, onOpen }: {
       {checkbox
         ? <label className="-ml-3 flex h-11 w-11 shrink-0 items-center justify-center">{checkbox}<span className="sr-only">Select {row.farm_name}</span></label>
         : <span aria-hidden="true" className="-ml-3 w-11 shrink-0" />}
-      <div className="min-w-0 flex-1">
-        <button type="button" onClick={onOpen} className="flex min-h-11 w-full min-w-0 items-start gap-3 py-1.5 text-left">
-          <span className="min-w-0 flex-1 space-y-0.5">
-            <span className="block break-words font-semibold leading-snug text-nav-dark">{row.farm_name}</span>
-            {row.contact_name && <span className="block break-words text-sm text-secondary">{row.contact_name}</span>}
-            <span className="block text-xs text-secondary">
-              {repName ?? <span className="text-amber-600">Unassigned</span>}
-            </span>
-          </span>
-          <span className="flex shrink-0 flex-col items-end gap-1">
-            <Badge variant={row.assigned_tier === 1 ? 'success' : row.assigned_tier === 2 ? 'info' : 'warning'}>
-              Tier {row.assigned_tier}
-            </Badge>
-            <Badge variant={row.is_active ? 'success' : 'default'}>{row.is_active ? 'Active' : 'Inactive'}</Badge>
-          </span>
-        </button>
-        {row.phone?.trim() && <PhoneLink phone={row.phone} />}
-      </div>
+      <CustomerPhoneDetails row={row} repName={repName} navigate={navigate} />
     </div>
   );
 }
+
+const CustomerPhoneDetails = memo(function CustomerPhoneDetails({ row, repName, navigate }: {
+  row: Customer;
+  repName: string | null;
+  navigate: ReturnType<typeof useNavigate>;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <button type="button" onClick={() => navigate(`/customers/${row.id}`)} className="flex min-h-11 w-full min-w-0 items-start gap-3 py-1.5 text-left">
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="block break-words font-semibold leading-snug text-nav-dark">{row.farm_name}</span>
+          {row.contact_name && <span className="block break-words text-sm text-secondary">{row.contact_name}</span>}
+          <span className="block text-xs text-secondary">
+            {repName ?? <span className="text-amber-600">Unassigned</span>}
+          </span>
+        </span>
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <Badge variant={row.assigned_tier === 1 ? 'success' : row.assigned_tier === 2 ? 'info' : 'warning'}>
+            Tier {row.assigned_tier}
+          </Badge>
+          <Badge variant={row.is_active ? 'success' : 'default'}>{row.is_active ? 'Active' : 'Inactive'}</Badge>
+        </span>
+      </button>
+      {row.phone?.trim() && <PhoneLink phone={row.phone} />}
+    </div>
+  );
+});

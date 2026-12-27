@@ -552,8 +552,11 @@ function gateRequest(request) {
     if (backMerge) deny(`PR MERGE GATE: this merge into staging is refused: ${backMerge}.`);
     const frozen = releaseFreezeProblem({ repo: request.repo, gh: hardGateGh });
     if (frozen) deny(`PR MERGE GATE: this merge into staging is refused: ${frozen}.`);
+  }
+  // Dev gets the same two owner gates (Mason, 2026-12-27); the back-merge and release-freeze checks are staging's alone.
+  if (base === "staging" || base === "dev") {
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid });
-    if (destructive) deny(`PR MERGE GATE: this merge into staging is refused: ${destructive}.`);
+    if (destructive) deny(`PR MERGE GATE: this merge into ${pr.baseRefName} is refused: ${destructive}.`);
     // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his or Max's Approve on this head.
     const lane = tahaLaneGate({
       prefix: "PR MERGE GATE",

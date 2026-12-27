@@ -28,9 +28,9 @@ const H = vi.hoisted(() => {
     });
     return proxy;
   }
-  const position = (productId: string, name: string, available: number) => ({
-    product_id: productId, product_name: name, quantity_available: available, quantity_prebooked: 0, quantity_on_order: 0, holds_qty: 0,
-    job_holds_qty: 0, planned_qty: 0, delivered_ytd: 0, net_position: available, reorder_point: 0, min_stock_level: 0, is_low_stock: false, location: null,
+  const position = (productId: string, name: string, available: number, onOrder = 0, prebooked = 0) => ({
+    product_id: productId, product_name: name, quantity_available: available, quantity_prebooked: prebooked, quantity_on_order: onOrder, holds_qty: 0,
+    job_holds_qty: 0, planned_qty: 0, delivered_ytd: 0, net_position: onOrder + available - prebooked, reorder_point: 0, min_stock_level: 0, is_low_stock: false, location: null,
   });
   const tables: Record<string, () => unknown> = {
     products: () => products,
@@ -44,7 +44,7 @@ const H = vi.hoisted(() => {
       from: (table: string) => builder(tables[table]?.() ?? []),
       rpc: (name: string, args?: unknown) => {
         calls.push({ name, args });
-        if (name === 'get_inventory_position') return builder([position('p-atr', 'Atrazine 4L', 300), position('p-zz', 'ZZ Unpriced (fake)', 40)]);
+        if (name === 'get_inventory_position') return builder([position('p-atr', 'Atrazine 4L', 300, 20, 330), position('p-zz', 'ZZ Unpriced (fake)', 40)]);
         return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
       },
     },
@@ -207,6 +207,26 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(screen.getByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' })).toBeEnabled();
   });
 
+  // R3 MED: two checks open across a layout switch; the older one answers last.
+  it('an older check cannot replace the message of a newer one after the layout switched', async () => {
+    atWidth(1280);
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const name = 'Use the quoted $5.00 for Atrazine 4L';
+    const use = await screen.findByRole('button', { name }, { timeout: 3000 });
+    const older = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => older.promise);
+    fireEvent.click(use);
+    await resizeTo(900);
+    H.lookup.mockResolvedValue({ ...quoted, price_cents: 525 });
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+    await act(async () => { older.reject(new Error('fake outage')); });
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't check the quote. Try again.")).toBeNull();
+  });
+
   // LOW 3b: a kept message is cleared on the first change of the line's price, quantity or unit.
   it.each([
     ['quantity', () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '11' } }), () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '10' } })],
@@ -247,15 +267,33 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(screen.getByText(/· 40 in stock$/)).toBeInTheDocument();
   });
 
-  // MED: hidden starting line.
-  it('a pick that fills the hidden starting line takes only its key: quantity and notes start fresh', async () => {
+  // R3 HIGH: Net tells the rep what is free; stock already promised to others is not.
+  it('the picker row shows On Floor and Net, and the line shows Net too; a product with no stock row shows 0', async () => {
+    renderPage([line()]);
+    expect(await screen.findByText('Net: -10 gal', undefined, { timeout: 3000 })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    const row = within(dialog).getByRole('button', { name: /^Atrazine 4L/ });
+    expect(row).toHaveTextContent('On Floor: 300');
+    expect(row).toHaveTextContent('Net: -10');
+    const none = within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ });
+    expect(none).toHaveTextContent('On Floor: 0');
+    expect(none).toHaveTextContent('Net: 0');
+  });
+
+  // R3 MED: a draft from the page before T1.6 can hold a line with a quantity and a note but no product yet.
+  it('a pick that fills an old draft\'s line with no product keeps its typed quantity and note, at the tier price', async () => {
     renderPage([line({ _key: 'k0', product_id: '', product_name: '', quantity: 7, price_per_unit: 9, notes: 'old note', total_price: 63 })]);
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add products' })[0]).toBeEnabled(), { timeout: 3000 });
     fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ }));
-    expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(null);
+    expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(7);
+    expect(screen.getByRole('textbox', { name: 'Notes for Glyphosate 5.5' })).toHaveValue('old note');
     expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(4.25);
+    // The next pick is a fresh line: nothing carries over twice.
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Atrazine 4L/ }));
+    expect(screen.getAllByRole('spinbutton', { name: 'Quantity' }).map((box) => (box as HTMLInputElement).value)).toEqual(['7', '']);
   });
 
   // MED: bar count.

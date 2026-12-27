@@ -27,9 +27,15 @@ describe('fetchOpenBookings', () => {
     mockOrder.mockResolvedValue({ data: [], error: null });
   });
 
-  it('returns sent and revised booking rows, each with its distinct product ids (T1.6)', async () => {
+  it('returns sent and revised booking rows, each with its distinct products that still have something to draw (T1.6)', async () => {
     mockOrder.mockResolvedValueOnce({ data: [
-      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', quote_items: [{ product_id: 'p1' }, { product_id: 'p2' }, { product_id: 'p1' }] },
+      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', quote_items: [
+        { product_id: 'p1', total_units_needed: 6 }, { product_id: 'p2', total_units_needed: 5 }, { product_id: 'p1', total_units_needed: 4 },
+        { product_id: 'p3', total_units_needed: 0.3 }, { product_id: 'p4', total_units_needed: null }, { product_id: 'p5', total_units_needed: 8 },
+      ],
+      // p1: 6 of 10 left after the order draw, so still on; p3: 0.1 + 0.2 uses 0.3 up exactly; p5: used up by a job.
+      quote_product_draws: [{ product_id: 'p1', quantity_drawn: 4 }, { product_id: 'p3', quantity_drawn: 0.1 }],
+      job_product_draws: [{ product_id: 'p3', quantity_drawn: 0.2 }, { product_id: 'p5', quantity_drawn: 3 }, { product_id: 'p5', quantity_drawn: 5 }] },
       { id: 'quote-2', quote_number: 'Q-1002', status: 'revised', quote_items: null },
       { id: 'quote-3', quote_number: 'Q-1003', status: 'sent' },
     ], error: null });
@@ -39,7 +45,7 @@ describe('fetchOpenBookings', () => {
       { id: 'quote-2', quote_number: 'Q-1002', status: 'revised', product_ids: [] },
       { id: 'quote-3', quote_number: 'Q-1003', status: 'sent', product_ids: [] },
     ]);
-    expect(mockSelect).toHaveBeenCalledWith('id, quote_number, status, quote_items(product_id)');
+    expect(mockSelect).toHaveBeenCalledWith('id, quote_number, status, quote_items(product_id, total_units_needed), quote_product_draws(product_id, quantity_drawn), job_product_draws(product_id, quantity_drawn)');
     expect(mockFrom).toHaveBeenCalledWith('quotes');
     expect(mockEq).toHaveBeenCalledWith('customer_id', 'customer-1');
     expect(mockIn).toHaveBeenCalledWith('status', ['sent', 'revised']);

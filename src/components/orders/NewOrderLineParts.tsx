@@ -4,6 +4,7 @@ import Input from '../ui/Input';
 import NumberBox from '../quotes/NumberBox';
 import { ProductOptionDetails } from '../products/ProductOptionPresentation';
 import { formatUSD } from '../../lib/money';
+import { netColor, type ProductStock } from '../../lib/inventoryPositionLookup';
 import type { Product } from '../../types';
 
 /** A New Order line, as the page keeps it, saves it in its draft and sends it (no screen-only fields here). */
@@ -27,7 +28,7 @@ export interface NewOrderLinesProps {
   /** The lines with a product, in pick order. */
   items: NewOrderLine[];
   productFor: (productId: string) => Product | undefined;
-  stockFor: (productId: string) => number | undefined;
+  stockFor: (productId: string) => ProductStock;
   /** The tier price the line resets to. */
   tierPriceFor: (item: NewOrderLine) => number;
   /** The "no tier price" warning for the line, or null. */
@@ -47,18 +48,19 @@ const BOX = 'w-full min-h-11 lg:min-h-10 px-3 py-2 text-sm text-nav-dark bg-whit
 const ICON_BUTTON = 'inline-flex h-11 w-11 lg:h-10 lg:w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
 
 /**
- * "Manufacturer · 300 gal in stock": one line, the full maker in the title; then the shared exact-SKU details. The
- * count is in the product's own stock unit, never the line's editable unit size; no stock unit shows the number alone.
+ * "Manufacturer · 300 gal in stock": one line, the full maker in the title; Net on its own line, so a long maker never
+ * cuts it off; then the shared exact-SKU details. The counts are in the product's own stock unit, never the line's editable unit size; no stock unit shows the number alone.
  */
-export function ProductSubline({ product, stock }: { product: Product | undefined; stock: number | undefined }) {
+export function ProductSubline({ product, stock }: { product: Product | undefined; stock: ProductStock }) {
   const maker = product?.manufacturer?.trim() ?? '';
   const unit = product?.inventory_unit?.trim();
-  const stockText = stock === undefined ? '' : ` · ${stock.toLocaleString()}${unit ? ` ${unit}` : ''} in stock`;
+  const count = (n: number) => `${n.toLocaleString()}${unit ? ` ${unit}` : ''}`;
   return (
     <>
       <p className="min-w-0 truncate text-xs text-secondary" title={maker}>
-        {maker || 'No manufacturer'}{stockText}
+        {`${maker || 'No manufacturer'} · ${count(stock.onFloor)} in stock`}
       </p>
+      <p className={`text-xs tabular-nums ${netColor(stock.net)}`}>{`Net: ${count(stock.net)}`}</p>
       {product && <ProductOptionDetails product={product} />}
     </>
   );

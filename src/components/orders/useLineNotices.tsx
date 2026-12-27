@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import QuotePriceNote, { type QuoteNoteMessage } from '../pricing/QuotePriceNote';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { QuoteNoteMessage } from '../pricing/QuotePriceNote';
+import LineQuoteNote from './LineQuoteNote';
 import BookingLineNotice from './BookingLineNotice';
 import { lineCents, quoteNoteKind, type QuoteLookupLine } from '../../lib/quotePriceScreens';
 import type { OpenBooking } from '../../lib/openBookings';
@@ -43,12 +44,18 @@ export function useLineNotices(a: LineNoticeArgs) {
     });
   }, [stampsKey]);
 
-  const remember = (item: NewOrderLine) => (message: QuoteNoteMessage | null) => setMessages((prev) => {
-    const next = new Map(prev);
-    if (message) next.set(item._key, { text: message.text, stamp: stampOf(item, message.forCents) });
-    else next.delete(item._key);
-    return next;
-  });
+  // The note whose Use was pressed last, per line: a press starts with null, and an older note's late answer is dropped.
+  const speaker = useRef(new Map<string, object>());
+  const remember = (item: NewOrderLine) => (message: QuoteNoteMessage | null, from: object) => {
+    if (message === null) speaker.current.set(item._key, from);
+    else if (speaker.current.get(item._key) !== from) return;
+    setMessages((prev) => {
+      const next = new Map(prev);
+      if (message) next.set(item._key, { text: message.text, stamp: stampOf(item, message.forCents) });
+      else next.delete(item._key);
+      return next;
+    });
+  };
 
   const noticeFor = (item: NewOrderLine): { id: string; node: ReactNode } | null => {
     const id = `order-line-notice-${item._key}`;
@@ -66,7 +73,7 @@ export function useLineNotices(a: LineNoticeArgs) {
     }
     const node = (
       <>
-        <QuotePriceNote quote={quote} chargedCents={chargedCents} productName={item.product_name} lineKey={lineKeyOf(item)}
+        <LineQuoteNote quote={quote} chargedCents={chargedCents} productName={item.product_name} lineKey={lineKeyOf(item)}
           recheck={() => a.recheck(lookup)} onUse={(cents) => a.typePrice(item, cents / 100)}
           disabled={a.saving || a.priceLater} onMessage={remember(item)} />
         {kept}

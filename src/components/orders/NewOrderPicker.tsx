@@ -3,6 +3,7 @@ import Button from '../ui/Button';
 import ProductPickerModal from '../products/ProductPickerModal';
 import { formatUSD } from '../../lib/money';
 import { getQuoteTierPrice, isTierPriceMissing } from '../../lib/quoteCalc';
+import { netColor, type ProductStock } from '../../lib/inventoryPositionLookup';
 import type { Product } from '../../types';
 
 const IDLE_STATUS = 'Picking a product that is already on the order adds a second line and says so here.';
@@ -18,7 +19,7 @@ interface Props {
   /** A rush order: the footer says "Priced later" instead of a total, as the create bar does. */
   priceLater: boolean;
   tier: number;
-  stockFor: (productId: string) => number | undefined;
+  stockFor: (productId: string) => ProductStock;
   /** The open booking a product is on ("Q-1042"), or null. */
   bookingFor: (productId: string) => string | null;
   /** Adds a line for the product; answers its key and its 1-based line number. */
@@ -89,7 +90,8 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, pr
             {totalDollars !== null && (isTierPriceMissing(p, tier)
               ? <span className="text-amber-800">No tier price</span>
               : <span className="tabular-nums text-crx-green">Tier {tier} {formatUSD(getQuoteTierPrice(p, tier))}</span>)}
-            {stock !== undefined && <span className="tabular-nums">{stock.toLocaleString()} in stock</span>}
+            <span className="tabular-nums">On Floor: {stock.onFloor.toLocaleString()}</span>
+            <span className={`tabular-nums ${netColor(stock.net)}`}>Net: {stock.net.toLocaleString()}</span>
             {booking && <span className={`${tagClass} bg-sky-50 text-sky-800`}>On booking {booking}</span>}
             {line > 0 && <span className={`${tagClass} bg-gray-100 text-nav-dark`}>On order · line {line}</span>}
           </span>

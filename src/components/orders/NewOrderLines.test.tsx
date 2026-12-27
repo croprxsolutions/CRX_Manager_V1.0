@@ -36,7 +36,7 @@ function Harness({ isAdmin = true, onItems }: { isAdmin?: boolean; onItems?: (it
   const props: NewOrderLinesProps = {
     items,
     productFor: (id) => PRODUCTS[id] as Product | undefined,
-    stockFor: (id) => (id === 'p1' ? 300 : undefined),
+    stockFor: (id) => (id === 'p1' ? { onFloor: 300, net: 290 } : { onFloor: 0, net: -5 }),
     tierPriceFor: (item) => (item.product_id === 'p2' ? 48 : item.price_per_unit),
     tierWarningFor: () => null,
     noticeFor: () => null,
@@ -61,7 +61,9 @@ describe('NewOrderLines', () => {
     );
     expect(screen.queryAllByRole('article')).toHaveLength(0);
     expect(screen.getByText('ZZ Maker (fake) · 300 gal in stock')).toHaveAttribute('title', 'ZZ Maker (fake)');
-    expect(screen.getByText('No manufacturer')).toBeInTheDocument();
+    expect(screen.getByText('Net: 290 gal')).toBeInTheDocument();
+    expect(screen.getByText('No manufacturer · 0 in stock')).toBeInTheDocument();
+    expect(screen.getAllByText('Net: -5')).toHaveLength(2);
   });
 
   it.each([820, 390])('at %i: one card per line, labelled, and no table', (w) => {

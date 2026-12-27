@@ -177,7 +177,7 @@ describe('NewOrder picker (T1.6)', () => {
     expect(quantities()[0]).not.toHaveAttribute('aria-describedby');
 
     const dialog = await openPicker();
-    const tags = within(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ })).getAllByText(/^On /).map((t) => t.textContent);
+    const tags = within(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ })).getAllByText(/^On (booking|order)/).map((t) => t.textContent);
     expect(tags).toEqual(['On booking Q-1042', 'On order · line 2']);
     expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).not.toHaveTextContent('On booking');
   });

@@ -65,7 +65,7 @@ import { bookingForProduct } from '../lib/bookingLines';
 import { useLineNotices } from '../components/orders/useLineNotices';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
-import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
+import { inventoryPositionByProduct, stockFigures } from '../lib/inventoryPositionLookup';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -589,8 +589,10 @@ export default function NewOrder() {
     const key = at >= 0 ? items[at]._key : makeEmptyItem()._key;
     setItems((prev) => {
       const slot = prev.findIndex((item) => !item.product_id);
-      // The hidden starting line gives only its key: nothing typed into it before a product carries over (r1 MED).
-      const line = recalcItem({ ...makeEmptyItem(), _key: key, product_id: product.id, product_name: product.product_name,
+      // An old draft can hold a line with no product but a typed quantity and note: both stay, as before T1.6 (r3 MED).
+      // Its price does not: the product brings its tier price.
+      const typed = slot >= 0 ? { quantity: prev[slot].quantity, notes: prev[slot].notes } : {};
+      const line = recalcItem({ ...makeEmptyItem(), ...typed, _key: key, product_id: product.id, product_name: product.product_name,
         price_override: null, unit_cost: product.current_cost || 0, unit_size: product.unit_size || null }, customerTier);
       return slot >= 0 ? prev.map((item, n) => (n === slot ? line : item)) : [...prev, line];
     });
@@ -1047,6 +1049,7 @@ export default function NewOrder() {
   // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
   const pickedItems = items.filter((i) => i.product_id);
   const productFor = (productId: string) => products.find((p) => p.id === productId);
+  const stockFor = (productId: string) => stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {
     const prod = productFor(item.product_id);
@@ -1352,7 +1355,7 @@ export default function NewOrder() {
             <NewOrderLines
               items={pickedItems}
               productFor={productFor}
-              stockFor={(productId) => inventoryByProduct[productId]?.available}
+              stockFor={stockFor}
               tierPriceFor={(item) => { const prod = productFor(item.product_id); return prod ? getTierPrice(prod, customerTier) : 0; }}
               tierWarningFor={tierWarningFor}
               noticeFor={lineNotices.noticeFor}
@@ -1408,7 +1411,7 @@ export default function NewOrder() {
         totalDollars={isFieldStaff ? null : orderTotal}
         priceLater={priceLater}
         tier={customerTier}
-        stockFor={(productId) => inventoryByProduct[productId]?.available}
+        stockFor={stockFor}
         bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null}
         onAdd={addPickedLine}
         onClose={closePicker}

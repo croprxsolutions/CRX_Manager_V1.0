@@ -16,8 +16,8 @@ export interface PricedLine extends QuoteLookupLine {
  * T1.4 on New Order and order edit: the save prompt. `quoteFor` is the page's own answer (useQuotePrices), as its note shows it. `beforeSave(save)`
  * opens the prompt when a line differs from its quote, else runs `save` at once, exactly as before; the prompt's Save
  * runs the same `save`. After the save succeeds the page takes the typed reasons with `takeReasons()`.
- * The typed text is kept here until then, so a refused or failed save reopens the prompt with it. It is kept per line
- * and price: a line re-priced since starts blank.
+ * The typed text is kept here until then, so a refused or failed save reopens the prompt with it. It is kept per line,
+ * product, unit and price: a line changed since starts blank.
  */
 export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceForLine | null | undefined) {
   const mismatches: (MismatchLine & { line: PricedLine })[] = lines.flatMap((line) => {
@@ -33,7 +33,8 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
   const pendingSave = useRef<(() => void) | null>(null);
   const reasons = useRef<{ line: PricedLine; reason: string }[]>([]);
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const typedFor = (m: MismatchLine) => typed[`${m.key}|${m.chargedCents}|${m.quotedCents}`] ?? '';
+  const typedKey = (m: (typeof mismatches)[number]) => JSON.stringify([m.key, m.line.productId, m.line.unitSize, m.chargedCents, m.quotedCents]);
+  const typedFor = (m: (typeof mismatches)[number]) => typed[typedKey(m)] ?? '';
 
   const beforeSave = (save: () => void) => {
     reasons.current = [];
@@ -48,7 +49,7 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
     reasons: Object.fromEntries(mismatches.map((m) => [m.key, typedFor(m)])),
     onReasonChange: (key: string, value: string) => {
       const m = mismatches.find((x) => x.key === key);
-      if (m) setTyped((t) => ({ ...t, [`${m.key}|${m.chargedCents}|${m.quotedCents}`]: value }));
+      if (m) setTyped((t) => ({ ...t, [typedKey(m)]: value }));
     },
     onBack: () => setOpen(false),
     onSave: () => {

@@ -158,6 +158,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(cents / 100), { timeout: 3000 });
     await pressCreate();
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(JSON.stringify(creates()[0])).toContain(`"price_per_unit":${String(cents / 100)}`);
   });
 
@@ -223,6 +224,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await pressCreate();
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
     expect(key).toEqual(expect.any(String));
@@ -235,6 +237,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     renderWithDraft(7.25);
     await pressCreate();
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -247,6 +250,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await pressCreate();
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(H.toast).not.toHaveBeenCalledWith('error', expect.anything());

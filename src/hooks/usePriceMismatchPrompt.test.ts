@@ -62,6 +62,20 @@ describe('usePriceMismatchPrompt', () => {
     expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
   });
 
+  it('a reason typed for one product never shows for another product, or unit, on the same line at the same prices', () => {
+    quotes.byProduct.set('p3', Q(850));
+    let lines = [clet];
+    const { result, rerender } = renderHook(() => usePriceMismatchPrompt(lines, quoteFor));
+    act(() => result.current.beforeSave(vi.fn()));
+    act(() => result.current.dialogProps.onReasonChange('k1', 'Matched co-op price'));
+    lines = [{ ...clet, productId: 'p3', productName: 'Atrazine 4L' }];
+    rerender();
+    expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
+    lines = [{ ...clet, unitSize: 'oz' }];
+    rerender();
+    expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
+  });
+
   it('Back closes without saving', () => {
     const save = vi.fn();
     const { result } = renderHook(() => usePriceMismatchPrompt([clet], quoteFor));

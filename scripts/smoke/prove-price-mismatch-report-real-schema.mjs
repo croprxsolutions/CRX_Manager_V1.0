@@ -205,6 +205,7 @@ function main() {
   check('1 the order line keeps the $8.50 quote; the rep gives a reason, another person cannot', () => {
     assert.equal(kept(o1.line), 850);
     assert.equal(reasons(ADMIN, [{ line_id: o1.line, reason: 'Guess', charged_cents: 725 }], 'other'), 0);
+    assert.match(err(as(REP, `SELECT public.set_price_mismatch_reasons('[]'::jsonb, '${REP}', NULL);`)), /IDEMPOTENCY_KEY_REQUIRED/);
     assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1);
     assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1, 'a retry returns its first answer');
     assert.equal(scalar(`SELECT count(*) FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${o1.line}' AND new_values ->> 'kind' = 'quote_price_reason';`), '1');
@@ -302,6 +303,22 @@ function main() {
     ok(post(inv, 'p7'), 'post');
     const r = reportRow(invoiceLine(inv, P7));
     assert.deepEqual([kept(line), r.quote_price_cents, r.charged_price_cents, r.quote_id], [850, 850, 800, booking.q]);
+  });
+
+  // 7b. A converted quote: the line is made by convert_quote_to_order, then cut on the order.
+  const P10 = product('p10');
+  const q10 = quote('q10', P10, 8.5);
+  check('7b converted quote: kept at the quoted price; at that price not listed; cut on the order, listed', () => {
+    ok(as(ADMIN, `SELECT public.convert_quote_to_order('${q10.q}', '${ADMIN}', 't14-convert-${RUN}', ${version(q10.q)}, NULL);`), 'convert');
+    const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${q10.q}';`);
+    const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
+    assert.equal(kept(line), 850);
+    ok(editLine(order, line, P10, 8, 'p10', 10), 'price edit');
+    assert.deepEqual([kept(line), by(line)], [850, ADMIN]);
+    const inv = deliver(order, 'p10');
+    ok(post(inv, 'p10'), 'post');
+    const r = reportRow(invoiceLine(inv, P10));
+    assert.deepEqual([r.quote_price_cents, r.charged_price_cents, r.quote_id, r.actor_user_id, r.reason], [850, 800, q10.q, ADMIN, null]);
   });
 
   // 8. Billed after the quote expired.

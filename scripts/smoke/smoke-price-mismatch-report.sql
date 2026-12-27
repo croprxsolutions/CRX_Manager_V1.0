@@ -36,7 +36,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM count(*) FROM get_price_mismatch_report(CURRENT_DATE, CURRENT_DATE);
-  IF set_price_mismatch_reasons('[]'::jsonb) <> 0 THEN v_fails := v_fails || ' S2: an empty list filled a line;'; END IF;
+  IF set_price_mismatch_reasons('[]'::jsonb, NULL, 'smoke-price-mismatch-' || gen_random_uuid()) <> 0 THEN v_fails := v_fails || ' S2: an empty list filled a line;'; END IF;
 
   PERFORM set_config('request.jwt.claims', '', true);
   PERFORM set_config('request.jwt.claim.sub', '', true);

@@ -276,9 +276,9 @@ describe('Reports past the 1,000-row server cap', () => {
 
   it('T1.4: Price Mismatches sits after Near-Cost Prices and reads every row of the report', async () => {
     H.functions.get_price_mismatch_report = many((i) => ({
-      id: `m-${String(i).padStart(4, '0')}`, created_at: `2026-12-${String(1 + (i % 28)).padStart(2, '0')}T15:00:00Z`, customer_name: 'ZZ Test Farms (fake)',
+      line_id: `m-${String(i).padStart(4, '0')}`, invoice_date: `2026-12-${String(1 + (i % 28)).padStart(2, '0')}`, customer_name: 'ZZ Test Farms (fake)',
       product_name: 'Clethodim 2EC', quote_number: 'Q-1042', quote_price_cents: 850, charged_price_cents: 725, difference_cents: -125,
-      quantity: 1, line_difference_cents: -125, unit_size: 'gal', entity_type: 'order', entity_id: 'o', entity_number: 'ORD-1', reason: null,
+      quantity: 1, line_difference_cents: -125, unit_size: 'gal', invoice_id: 'i', invoice_number: 'INV-1', reason: null,
     }));
     render(<MemoryRouter><Reports /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));

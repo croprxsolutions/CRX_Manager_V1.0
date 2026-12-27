@@ -28,7 +28,8 @@
 --      the order line's priced_by and reason. Admin and Office only.
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
---   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity.
+--   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
+--   invoice line with no order line, or for another product than its order line, is not compared.
 --
 -- NOT CHANGED: every existing function, trigger, policy and grant. No rows change; nothing is backfilled.
 --
@@ -142,6 +143,9 @@ DECLARE
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: set_price_mismatch_reasons requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
   -- A visible character is needed: spaces of every kind and zero-width marks do not count.
   IF jsonb_typeof(p_entries) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: send a list of {line_id, reason, charged_cents}' USING ERRCODE = '22023';
@@ -178,10 +182,8 @@ BEGIN
    WHERE oi.priced_by = v_actor AND round(oi.price_per_unit * 100)::bigint = t.charged AND oi.quoted_price_cents <> t.charged;
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
-  IF p_idempotency_key IS NOT NULL THEN
-    PERFORM public.save_idempotency(p_idempotency_key, 'set_price_mismatch_reasons', jsonb_build_object('updated', v_count));
-    PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_price_mismatch_reasons', v_fp);
-  END IF;
+  PERFORM public.save_idempotency(p_idempotency_key, 'set_price_mismatch_reasons', jsonb_build_object('updated', v_count));
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_price_mismatch_reasons', v_fp);
   RETURN v_count;
 END;
 $function$;
@@ -233,10 +235,13 @@ BEGIN
     LEFT JOIN LATERAL (
       SELECT a.actor_user_id, a.new_values ->> 'reason' AS reason
         FROM public.financial_audit_log a
-       WHERE CASE WHEN set_at.on_invoice
-               THEN a.entity_type = 'invoice' AND a.entity_id = i.id AND a.new_values ->> 'kind' = 'price_change'
-                AND a.new_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = ii.unit_price_cents::text
-               ELSE a.entity_type = 'order' AND a.entity_id = o.id AND a.new_values ->> 'kind' = 'quote_price_reason'
+       WHERE a.entity_type = CASE WHEN set_at.on_invoice THEN 'invoice' ELSE 'order' END  -- idx_financial_audit_entity
+         AND a.entity_id = CASE WHEN set_at.on_invoice THEN i.id ELSE o.id END
+         AND CASE WHEN set_at.on_invoice
+               -- save_invoice names the line in old_values and the new price in new_values.
+               THEN a.new_values ->> 'kind' = 'price_change'
+                AND a.old_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = ii.unit_price_cents::text
+               ELSE a.new_values ->> 'kind' = 'quote_price_reason'
                 AND a.new_values ->> 'order_item_id' = oi.id::text AND a.new_values ->> 'charged_cents' = ii.unit_price_cents::text
                 AND a.new_values ->> 'quoted_price_cents' = oi.quoted_price_cents::text AND a.actor_user_id = oi.priced_by END
        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) why ON true

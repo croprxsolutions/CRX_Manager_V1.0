@@ -23,8 +23,6 @@ import CRXMap from '../components/map/CRXMap';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
 import FieldMarkerLayer from '../components/map/FieldMarkerLayer';
 import BulkFieldImport from '../components/fields/BulkFieldImport';
-import { useFitBounds } from '../hooks/useFitBounds';
-
 import Modal from '../components/ui/Modal';
 import { computeBounds } from '../hooks/useFitBounds';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -159,20 +157,17 @@ export default function Fields() {
   const withBoundary = matchingFields.filter((f) => f.boundary_geojson).length;
   const hasFilters = Boolean(searchTerm || customerFilter || cropFilter || countyFilter || statusFilter !== 'all');
 
-  // Compute map bounds from all filtered fields with geo data
-  const geoStrings = useMemo(
-    () => filtered.flatMap((f) => [f.boundary_geojson, f.centroid_geojson]),
-    [filtered]
-  );
-  const mapBounds = useFitBounds(geoStrings);
+  const mapBounds = useMemo(() => viewMode === 'map'
+    ? computeBounds(filtered.flatMap((f) => [f.boundary_geojson, f.centroid_geojson]))
+    : null, [filtered, viewMode]);
 
   // For click-to-zoom on map
   const selectedFieldBounds = useMemo(() => {
-    if (!selectedFieldId) return null;
+    if (viewMode !== 'map' || !selectedFieldId) return null;
     const f = filtered.find((fld) => fld.id === selectedFieldId);
     if (!f) return null;
     return computeBounds([f.boundary_geojson, f.centroid_geojson]);
-  }, [selectedFieldId, filtered]);
+  }, [viewMode, selectedFieldId, filtered]);
 
   // Tree view: group parent/child fields
   const displayRows = useMemo(() => {

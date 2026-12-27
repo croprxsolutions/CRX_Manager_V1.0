@@ -31,7 +31,8 @@
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
 --   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
 --   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
---   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again.
+--   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again. Deleting an order line
+--   waits like any delete with a foreign key while another session holds a strong lock on the new table.
 --
 -- NOT CHANGED: every existing function, trigger, policy and grant. No rows change; nothing is backfilled.
 --

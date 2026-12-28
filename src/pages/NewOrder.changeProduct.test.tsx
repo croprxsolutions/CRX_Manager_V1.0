@@ -1,0 +1,215 @@
+// T1.6: "Change product" on a New Order line: one pick swaps the product in place (boards NoChg, NoAfter, NoSame).
+// Fake data only.
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { IDBFactory } from 'fake-indexeddb';
+import NewOrder from './NewOrder';
+
+const H = vi.hoisted(() => {
+  const product = (id: string, product_name: string, unit_size: string, current_cost: number, tier1_price: number | null) =>
+    ({ id, product_name, manufacturer: 'ZZ Maker (fake)', unit_size, current_cost, tier1_price, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: `SKU-${id}` });
+  const products = [
+    product('p-gly', 'Glyphosate 5.5', 'gal', 3.2, 4.25), product('p-atr', 'Atrazine 4L', 'gal', 4.05, 5.45),
+    product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), product('p-non', 'Nameless 1', 'gal', 2, null),
+  ];
+  const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: null };
+  function builder(rows: unknown): unknown {
+    const result = { data: rows, error: null, count: Array.isArray(rows) ? rows.length : 1 };
+    const proxy: unknown = new Proxy(function () {}, {
+      get(_t, prop) {
+        if (prop === 'then') return (resolve: (v: unknown) => unknown) => resolve(result);
+        if (prop === 'single' || prop === 'maybeSingle') return () => Promise.resolve({ data: null, error: null });
+        return () => proxy;
+      },
+      apply: () => proxy,
+    });
+    return proxy;
+  }
+  return {
+    supabase: {
+      from: (table: string) => builder(table === 'products' ? products : table === 'customers' ? [customer] : []),
+      rpc: () => builder([]),
+    },
+    role: 'admin',
+    toast: vi.fn(),
+    bookings: [] as unknown[],
+    lookup: vi.fn(),
+  };
+});
+
+vi.mock('../lib/db', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  supabase: H.supabase,
+  supabaseUntyped: H.supabase,
+  assertRpcResult: (d: unknown) => d,
+}));
+vi.mock('../lib/costFields', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  withAdminCosts: (_t: string, rows: unknown[]) => Promise.resolve([...rows]),
+}));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1', role: H.role, full_name: 'Casey (test)' } }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
+vi.mock('../lib/openBookings', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchOpenBookings: () => Promise.resolve(H.bookings),
+}));
+vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchQuotePriceForLine: H.lookup,
+}));
+vi.mock('../lib/productUseTimings', () => ({ listProductUseTimingOptions: () => Promise.resolve([]) }));
+vi.mock('../lib/productParents', () => ({ useProductParents: () => ({ index: new Map() }) }));
+vi.mock('../components/products/CostAgeDot', () => ({ CostAgeDot: () => null }));
+
+
+const line = (key: string, id: string, name: string, over: Record<string, unknown> = {}) => ({ _key: key, product_id: id, product_name: name, quantity: 100,
+  price_per_unit: 4.25, unit_cost: 3.2, unit_size: 'gal', notes: null, profit: 105, net_margin: 24.7, total_price: 425, price_override: null, ...over });
+const GLY = line('k1', 'p-gly', 'Glyphosate 5.5');
+const ATR = line('k3', 'p-atr', 'Atrazine 4L', { quantity: 60, price_per_unit: 5.25, price_override: 5.25, unit_cost: 4.05, notes: 'Split between the two north fields', total_price: 315, profit: 72 });
+
+function renderPage(items: unknown[], priceLater = false) {
+  localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+    customerId: '', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater, items,
+  } }));
+  return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+}
+const changeButton = (n: number, name: string) => screen.findByRole('button', { name: `Change product on line ${n}: ${name}` });
+const openChange = async (n: number, name: string) => {
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add products' })[0]).toBeEnabled());
+  fireEvent.click(await changeButton(n, name));
+  return screen.findByRole('dialog', { name: `Change Product on line ${n}` });
+};
+const row = (dialog: HTMLElement, name: string) => within(dialog).getByRole('button', { name: new RegExp(`^${name}`) });
+const boxes = (name: string) => screen.getAllByRole('spinbutton', { name }).map((b) => (b as HTMLInputElement).value);
+const change = async (n: number, from: string, to: string) => {
+  fireEvent.click(row(await openChange(n, from), to));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+};
+const STAYS = 'Was Atrazine 4L. Quantity and note kept. Your typed price $5.25 is now the tier price';
+
+describe('New Order: Change product (T1.6)', () => {
+  beforeEach(() => {
+    H.role = 'admin';
+    H.toast.mockReset();
+    H.bookings = [];
+    H.lookup.mockReset();
+    H.lookup.mockResolvedValue(null);
+    localStorage.clear();
+    sessionStorage.clear();
+    globalThis.indexedDB = new IDBFactory();
+  });
+
+  it('the picker in change mode: its title, what is kept and what changes, one pick, and the current product cannot be picked', async () => {
+    renderPage([GLY, ATR]);
+    const dialog = await openChange(2, 'Atrazine 4L');
+    expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60) and note. Your typed price $5.25, unit size and cost will change.');
+    expect(dialog).toHaveTextContent('Pick a product to change the line.');
+    expect(within(dialog).queryByRole('checkbox', { name: /Keep open/ })).toBeNull();
+    expect(row(dialog, 'Glyphosate 5.5')).toHaveTextContent('On order · line 1');
+    const now = row(dialog, 'Atrazine 4L');
+    expect(now).toHaveTextContent('This line now');
+    expect(now).not.toHaveTextContent('On order');
+    expect(now).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(now);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(boxes('Price per unit')).toEqual(['4.25', '5.25']);
+  });
+
+  it('a pick changes the line in place: quantity and note stay, price, unit size and cost are the new product\'s', async () => {
+    renderPage([GLY, ATR]);
+    await change(2, 'Atrazine 4L', 'Dicamba DGA 4');
+    expect(boxes('Quantity')).toEqual(['100', '60']);
+    expect(boxes('Price per unit')).toEqual(['4.25', '21.75']);
+    expect(boxes('Unit cost')).toEqual(['3.2', '16.9']);
+    expect((screen.getAllByRole('textbox', { name: 'Unit size' })[1] as HTMLInputElement).value).toBe('2.5 gal');
+    expect(screen.getByRole('textbox', { name: 'Notes for Dicamba DGA 4' })).toHaveValue('Split between the two north fields');
+    expect(screen.queryByText('Edited from tier $21.75')).toBeNull();
+    expect(screen.getAllByText('$1,305.00').length).toBeGreaterThan(0);
+    const quantity = screen.getAllByRole('spinbutton', { name: 'Quantity' })[1];
+    await waitFor(() => expect(quantity).toHaveFocus());
+    // Another unit size: amber, and the boxes point at it.
+    const message = screen.getByText('Check the quantity: the unit size was gal, now 2.5 gal.').closest('[role="status"]') as HTMLElement;
+    expect(message).toHaveTextContent(`${STAYS} $21.75.`);
+    expect(message.className).toContain('bg-amber-50');
+    expect(document.getElementById(quantity.getAttribute('aria-describedby') ?? '')).toContainElement(message);
+    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.anything());
+  });
+
+  it('Cancel changes nothing and hands focus back to the line\'s button', async () => {
+    renderPage([GLY, ATR]);
+    const dialog = await openChange(2, 'Atrazine 4L');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(boxes('Price per unit')).toEqual(['4.25', '5.25']);
+    const button = await changeButton(2, 'Atrazine 4L');
+    await waitFor(() => expect(button).toHaveFocus());
+    expect(screen.queryByText(/^Was /)).toBeNull();
+  });
+
+  it('a product already on another line: a pop-up, and an amber line with the sum that follows that line', async () => {
+    renderPage([GLY, ATR]);
+    await change(2, 'Atrazine 4L', 'Glyphosate 5.5');
+    expect(H.toast).toHaveBeenCalledWith('warning', "Glyphosate 5.5 is already on line 1. Line 2 now has it too. If you didn't mean this, change line 2 or remove it.");
+    const message = screen.getByText('Also on line 1: 160 gal together on this order.').closest('[role="status"]') as HTMLElement;
+    expect(message).toHaveTextContent(`${STAYS} $4.25.`);
+    expect(message.className).toContain('bg-amber-50');
+    fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Quantity' })[0], { target: { value: '40' } });
+    expect(screen.getByText('Also on line 1: 100 gal together on this order.')).toBeInTheDocument();
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Unit size' })[0], { target: { value: '2.5 gal' } });
+    expect(screen.getByText('Also on line 1 of this order.')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove Glyphosate 5.5' })[0]);
+    expect(screen.queryByText(/Also on line/)).toBeNull();
+    expect((screen.getByText(new RegExp('^Was Atrazine 4L')).closest('[role="status"]') as HTMLElement).className).toContain('bg-gray-50');
+  });
+
+  it('the message stays on a price edit and goes when the quantity, the unit size or the product changes', async () => {
+    renderPage([ATR]);
+    await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '20' } });
+    expect(screen.getByText(/Was Atrazine 4L/)).toBeInTheDocument();
+    await change(1, 'Dicamba DGA 4', 'Glyphosate 5.5');
+    expect(screen.queryByText(/Was Atrazine 4L/)).toBeNull();
+    expect(screen.getByText(/Was Dicamba DGA 4/)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '61' } });
+    await waitFor(() => expect(screen.queryByText(/Was Dicamba DGA 4/)).toBeNull());
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '60' } });
+    expect(screen.queryByText(/Was Dicamba DGA 4/)).toBeNull();
+  });
+
+  it('no tier price for the new product: the existing warning shows and the message names no price', async () => {
+    renderPage([ATR]);
+    await change(1, 'Atrazine 4L', 'Nameless 1');
+    expect(screen.getByText('Nameless 1 has no tier 1 price. Type a price per unit before saving.')).toBeInTheDocument();
+    expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument();
+  });
+
+  it('a rush order: Priced later, no price figure and no words about the note', async () => {
+    renderPage([ATR], true);
+    const dialog = await openChange(1, 'Atrazine 4L');
+    expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60). Unit size and cost will change. Priced later.');
+    fireEvent.click(row(dialog, 'Glyphosate 5.5'));
+    expect(await screen.findByText('Was Atrazine 4L. Quantity kept. Priced later.')).toBeInTheDocument();
+  });
+
+  // Their orders are always priced later, and those store no line notes.
+  it('field staff see no price words in the picker or in the message', async () => {
+    H.role = 'driver';
+    renderPage([ATR]);
+    const dialog = await openChange(1, 'Atrazine 4L');
+    expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60). Unit size will change.');
+    expect(dialog).not.toHaveTextContent(/price|cost|\$/i);
+    fireEvent.click(row(dialog, 'Glyphosate 5.5'));
+    expect(await screen.findByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
+  });
+
+  it('the draft keeps the changed line and nothing about the change itself', async () => {
+    renderPage([ATR]);
+    await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
+    await waitFor(() => expect(localStorage.getItem('crx_form_draft_new-order')).toContain('p-dic'), { timeout: 5000 });
+    const saved = localStorage.getItem('crx_form_draft_new-order') ?? '';
+    expect(saved).not.toMatch(/Was Atrazine|p-atr/);
+    expect(Object.keys(JSON.parse(saved).data.items[0]).sort()).toEqual(Object.keys(ATR).sort());
+  });
+});

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { QuoteNoteMessage } from '../pricing/QuotePriceNote';
 import LineQuoteNote from './LineQuoteNote';
 import BookingLineNotice from './BookingLineNotice';
+import LineNote from './LineNote';
 import { lineCents, quoteNoteKind, type QuoteLookupLine } from '../../lib/quotePriceScreens';
 import type { OpenBooking } from '../../lib/openBookings';
 import type { QuotePriceForLine } from '../../lib/quotePriceMismatch';
@@ -18,12 +19,12 @@ interface LineNoticeArgs {
   priceLater: boolean;
   saving: boolean;
   typePrice: (item: NewOrderLine, dollars: number) => void;
+  /** The message under a line whose product was changed, or null; it comes first. */
+  changeNoteFor: (item: NewOrderLine) => ReactNode;
 }
 
-const MESSAGE = 'text-[13px] font-medium text-amber-800';
-
 /**
- * T1.6: the one notice each New Order line shows: T1.4's quote note when it shows, else the blue booking notice
+ * T1.6: what each New Order line shows under it: the message of a changed product, and one notice: T1.4's quote note when it shows, else the blue booking notice
  * (information only). A Use press's message is kept here, per line, so it outlives the note (a table/cards switch, or
  * an answer that leaves the line no note); the first change of the line's price, quantity or unit clears it.
  */
@@ -57,29 +58,35 @@ export function useLineNotices(a: LineNoticeArgs) {
     });
   };
 
-  const noticeFor = (item: NewOrderLine): { id: string; node: ReactNode } | null => {
-    const id = `order-line-notice-${item._key}`;
+  const quoteOrBooking = (item: NewOrderLine): ReactNode => {
     const lookup = { productId: item.product_id, unitSize: item.unit_size };
     const quote = a.quoteFor(lookup);
     const chargedCents = lineCents(item.price_per_unit);
     const kind = quoteNoteKind(quote, chargedCents);
     const booking = a.bookingFor(item.product_id, item.unit_size);
     const said = messages.get(item._key);
-    const kept = said && said.stamp === stampOf(item) ? <p role="alert" className={MESSAGE}>{said.text}</p> : null;
+    const kept = said && said.stamp === stampOf(item) ? <LineNote tone="amber" role="alert"><strong className="font-semibold">{said.text}</strong></LineNote> : null;
     // R67: the grey "different unit" note carries no action, so a booked line shows the blue notice instead.
     if (kind === 'none' || (kind === 'grey' && booking)) {
       if (!kept && !booking) return null;
-      return { id, node: <div className="space-y-2">{kept}{booking && <BookingLineNotice booking={booking} />}</div> };
+      return <div className="space-y-2">{kept}{booking && <BookingLineNotice booking={booking} />}</div>;
     }
-    const node = (
-      <>
+    return (
+      <div className="space-y-2">
         <LineQuoteNote quote={quote} chargedCents={chargedCents} productName={item.product_name} lineKey={lineKeyOf(item)}
           recheck={() => a.recheck(lookup)} onUse={(cents) => a.typePrice(item, cents / 100)}
           disabled={a.saving || a.priceLater} onMessage={remember(item)} />
         {kept}
-      </>
+      </div>
     );
-    return { id, node };
+  };
+
+  const noticeFor = (item: NewOrderLine): { id: string; node: ReactNode } | null => {
+    const changed = a.changeNoteFor(item);
+    const notice = quoteOrBooking(item);
+    if (!changed && !notice) return null;
+    // Always the same two places, so a changed-product message that goes never remounts the quote note mid-press.
+    return { id: `order-line-notice-${item._key}`, node: <div className="space-y-2">{changed}{notice}</div> };
   };
 
   return { noticeFor };

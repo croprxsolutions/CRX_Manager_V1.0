@@ -1,7 +1,8 @@
 import { Fragment } from 'react';
 import { formatUSD } from '../../lib/money';
+import { ProductOptionDetails } from '../products/ProductOptionPresentation';
 import {
-  NoteButton, NotesBox, PriceBox, ProductSubline, QuantityBox, RemoveButton, TierWarning, UnitCostBox, UnitSizeBox,
+  LineActions, NotesBox, PriceBox, ProductSubline, QuantityBox, RemoveButton, TierWarning, UnitCostBox, UnitSizeBox,
   type NewOrderLine, type NewOrderLinesProps,
 } from './NewOrderLineParts';
 import { useOpenNotes } from './useOpenNotes';
@@ -38,7 +39,7 @@ function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
       <td className={`${TD} min-w-0`}>
         <p className="truncate text-sm font-medium text-nav-dark" title={item.product_name}>{item.product_name}</p>
         <ProductSubline product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
-        {!p.priceLater && !notesOpen && <NoteButton item={item} onOpen={onOpenNotes} />}
+        <LineActions item={item} n={n} onChangeProduct={p.onChangeProduct} onOpenNotes={p.priceLater || notesOpen ? null : onOpenNotes} />
       </td>
       <td className={TD}><QuantityBox item={item} updateItem={p.updateItem} describedBy={notice?.id} /></td>
       <td className={TD}><UnitSizeBox item={item} updateItem={p.updateItem} /></td>
@@ -57,16 +58,17 @@ function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
   );
 }
 
-/** The full-width row under a line: the tier warning, the booking or quote notice and the notes box. */
+/** The full-width row under a line: the package details (four deep in the narrow Product column), the tier warning, the booking or quote notice and the notes box. */
 function BelowRow({ item, span, notesOpen, ...p }: NewOrderLinesProps & { item: NewOrderLine; span: number; notesOpen: boolean }) {
   const notice = p.noticeFor(item);
-  const warning = p.tierWarningFor(item);
+  const product = p.productFor(item.product_id);
   const notes = notesOpen && !p.priceLater;
-  if (!notice && !warning && !notes) return null;
   return (
     <tr>
-      <td colSpan={span} className="space-y-2 px-2 pb-3">
-        <TierWarning text={warning} />
+      <td />
+      <td colSpan={span - 1} className="space-y-2 px-2 pb-3">
+        {product && <ProductOptionDetails product={product} />}
+        <TierWarning text={p.tierWarningFor(item)} />
         {notice && <div id={notice.id}>{notice.node}</div>}
         {notes && <NotesBox item={item} updateItem={p.updateItem} />}
       </td>

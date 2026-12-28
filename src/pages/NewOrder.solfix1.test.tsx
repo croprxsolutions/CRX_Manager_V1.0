@@ -271,16 +271,20 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
     H.lookup.mockResolvedValue(null);
     fireEvent.click(use);
-    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
-    expect(screen.getByText(/This product is on open booking/)).toHaveTextContent('Q-1042');
+    // Its own amber box, above the blue notice.
+    const box = (await screen.findByText(CHANGED)).closest('[role="alert"]') as HTMLElement;
+    expect(box.className).toContain('bg-amber-50');
+    const booked = screen.getByText(/This product is on open booking/);
+    expect(booked).toHaveTextContent('Q-1042');
+    expect(box.compareDocumentPosition(booked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // MED: stock caption.
   it('the stock caption uses the product stock unit, never the line unit; no stock unit shows the number alone', async () => {
     renderPage([line({ unit_size: '2.5 gal' }), line({ _key: 'k3', product_id: 'p-zz', product_name: 'ZZ Unpriced (fake)', price_per_unit: 2 })]);
-    expect(await screen.findByText(/300 gal in stock/, undefined, { timeout: 3000 })).toBeInTheDocument();
-    expect(screen.queryByText(/300 2\.5 gal in stock/)).toBeNull();
-    expect(screen.getByText(/· 40 in stock$/)).toBeInTheDocument();
+    expect(await screen.findByText(/On Floor: 300 gal/, undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText(/300 2\.5 gal/)).toBeNull();
+    expect(screen.getByText(/^On Floor: 40 ·/)).toBeInTheDocument();
   });
 
   // R3 HIGH: Net tells the rep what is free; stock already promised to others is not.
@@ -327,7 +331,7 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     H.stockReadFails.on = true;
     renderPage([line()]);
     expect(await screen.findByText('ZZ Maker (fake)', undefined, { timeout: 3000 })).toBeInTheDocument();
-    expect(screen.queryByText(/in stock|^Net:/)).toBeNull();
+    expect(screen.queryByText(/On Floor:|^Net:/)).toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
     const row = within(await screen.findByRole('dialog')).getByRole('button', { name: /^Atrazine 4L/ });
     expect(row).not.toHaveTextContent(/On Floor|Net:/);

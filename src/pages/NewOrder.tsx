@@ -49,6 +49,7 @@ import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
 import NewOrderPicker from '../components/orders/NewOrderPicker';
+import ChangeProductPicker from '../components/orders/ChangeProductPicker';
 import NewOrderLines from '../components/orders/NewOrderLines';
 import type { NewOrderLine } from '../components/orders/NewOrderLineParts';
 import { useIsPhone } from '../hooks/useIsPhone';
@@ -63,6 +64,7 @@ import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { bookingForProduct } from '../lib/bookingLines';
 import { useLineNotices } from '../components/orders/useLineNotices';
+import { useChangeProduct } from '../components/orders/useChangeProduct';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct, stockFigures, type ProductInventoryPosition } from '../lib/inventoryPositionLookup';
@@ -564,7 +566,8 @@ export default function NewOrder() {
     updateItemFields(key, { [field]: value });
   };
 
-  const openProductModal = () => {
+  // Opens a product picker, or says why it cannot open yet.
+  const whenProductsReady = (openPicker: () => void) => {
     if (productsLoadFailed) {
       toast('error', 'Products failed to load. Refresh the page before adding products.');
       return;
@@ -578,8 +581,9 @@ export default function NewOrder() {
       toast('error', customerLoadError);
       return;
     }
-    setShowProductModal(true);
+    openPicker();
   };
+  const openProductModal = () => whenProductsReady(() => setShowProductModal(true));
 
   // The product-less line a pick fills: one with a typed quantity or note first (an old draft can hold several).
   const openSlot = (list: LocalItem[]) => {
@@ -604,6 +608,10 @@ export default function NewOrder() {
     });
     return { key, line: (at >= 0 ? items.slice(0, at) : items).filter((item) => item.product_id).length + 1 };
   };
+
+  // T1.6 Change product: the line stays where it is with its quantity and note; the rest is the new product's.
+  const replaceProduct = (key: string, product: Product) => updateItemFields(key, {
+    product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null });
 
   // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).
   const closePicker = (firstAddedKey: string | null) => {
@@ -1065,7 +1073,9 @@ export default function NewOrder() {
   // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
   const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
-  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice });
+  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, replace: replaceProduct, toast,
+    tierPriceOf: (product) => (isTierPriceMissing(product, customerTier) ? null : getTierPrice(product, customerTier)) });
+  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor });
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1372,6 +1382,7 @@ export default function NewOrder() {
               typePrice={typePrice}
               updateItemFields={updateItemFields}
               removeItem={removeItem}
+              onChangeProduct={(key) => whenProductsReady(() => changeProduct.start(key))}
             />
           )}
         </div>
@@ -1422,6 +1433,11 @@ export default function NewOrder() {
         onAdd={addPickedLine}
         onClose={closePicker}
       />
+      {changeProduct.at >= 0 && (
+        <ChangeProductPicker products={products} lines={pickedItems} at={changeProduct.at} tier={customerTier} stockFor={stockFor}
+          bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null} isAdmin={isAdmin} isFieldStaff={isFieldStaff} priceLater={priceLater}
+          onPick={changeProduct.pick} onCancel={changeProduct.cancel} />
+      )}
 
       {isPhone && previousNotice(false)}
       {isPhone && (

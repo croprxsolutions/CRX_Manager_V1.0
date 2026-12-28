@@ -17,7 +17,7 @@ const LINES = [
   line({ _key: 'k3', product_id: 'p3', product_name: LONG, total_price: 1185, profit: 255 }),
 ];
 const PRODUCTS: Record<string, Partial<Product>> = {
-  p1: { manufacturer: 'ZZ Maker (fake)', inventory_unit: 'gal' }, p2: { manufacturer: 'ZZ Maker (fake)' }, p3: { manufacturer: '  ' },
+  p1: { id: 'p1', manufacturer: 'ZZ Maker (fake)', inventory_unit: 'gal' }, p2: { manufacturer: 'ZZ Maker (fake)' }, p3: { manufacturer: '  ' },
 };
 
 let width = 1280;
@@ -47,6 +47,7 @@ function Harness({ isAdmin = true, onItems }: { isAdmin?: boolean; onItems?: (it
     typePrice: vi.fn(),
     updateItemFields: vi.fn(),
     removeItem: vi.fn(),
+    onChangeProduct: vi.fn(),
   };
   return <NewOrderLines {...props} />;
 }
@@ -60,9 +61,12 @@ describe('NewOrderLines', () => {
       ['#', 'Product', 'Qty', 'Unit size', 'Price per unit', 'Unit cost', 'Total', 'Profit', 'Remove'],
     );
     expect(screen.queryAllByRole('article')).toHaveLength(0);
-    expect(screen.getByText('ZZ Maker (fake) · 300 gal in stock')).toHaveAttribute('title', 'ZZ Maker (fake)');
-    expect(screen.getByText('Net: 290 gal')).toBeInTheDocument();
-    expect(screen.getByText('No manufacturer · 0 in stock')).toBeInTheDocument();
+    expect(screen.getAllByText('ZZ Maker (fake)')[0]).toHaveAttribute('title', 'ZZ Maker (fake)');
+    expect(screen.getByText('Net: 290 gal').parentElement).toHaveTextContent('On Floor: 300 gal · Net: 290 gal');
+    expect(screen.getByText('No manufacturer')).toBeInTheDocument();
+    // The package details take the full width under the row, not the narrow Product column.
+    const details = document.querySelector('[data-product-id="p1"]') as HTMLElement;
+    expect(details.closest('td')).toHaveAttribute('colspan', '8');
     expect(screen.getAllByText('Net: -5')).toHaveLength(2);
   });
 
@@ -75,7 +79,7 @@ describe('NewOrderLines', () => {
     );
     const card = screen.getByRole('article', { name: 'Line 1: Glyphosate 5.5' });
     expect(within(card).getByText('1. Glyphosate 5.5')).toBeInTheDocument();
-    expect(within(card).getByText('Total $425.00 · Profit $105.00')).toBeInTheDocument();
+    expect(card).toHaveTextContent('Total $425.00 · Profit $105.00');
     expect(within(card).getByLabelText('Unit size')).toHaveValue('gal');
     expect(within(card).getByLabelText('Unit cost')).toBeDisabled();
     expect(screen.getAllByRole('spinbutton', { name: 'Quantity' })).toHaveLength(3);

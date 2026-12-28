@@ -3,9 +3,9 @@ import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 import ProductPickerModal from '../products/ProductPickerModal';
 import { formatUSD } from '../../lib/money';
-import { getQuoteTierPrice, isTierPriceMissing } from '../../lib/quoteCalc';
-import { netColor, type ProductStock } from '../../lib/inventoryPositionLookup';
+import type { ProductStock } from '../../lib/inventoryPositionLookup';
 import type { Product } from '../../types';
+import PickerRowTags from './PickerRowTags';
 
 const IDLE_STATUS = 'Picking a product that is already on the order adds a second line and says so here.';
 
@@ -28,8 +28,6 @@ interface Props {
   /** Closes the picker; `firstAddedKey` is the first line added while it was open, or null. */
   onClose: (firstAddedKey: string | null) => void;
 }
-
-const tagClass = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium';
 
 /**
  * T1.6: New Order's wrapper round the quote page's product picker: kept open for several picks, each pick a line,
@@ -89,22 +87,7 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, pr
       onKeepOpenChange={setKeepOpen}
       status={status}
       footer={footer}
-      trailing={(p) => {
-        const booking = bookingFor(p.id);
-        const line = lineOf(p.id);
-        const stock = stockFor(p.id);
-        return (
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {totalDollars !== null && (isTierPriceMissing(p, tier)
-              ? <span className="text-amber-800">No tier price</span>
-              : <span className="tabular-nums text-crx-green">Tier {tier} {formatUSD(getQuoteTierPrice(p, tier))}</span>)}
-            {stock && <span className="tabular-nums">On Floor: {stock.onFloor.toLocaleString()}</span>}
-            {stock && <span className={`tabular-nums ${netColor(stock.net)}`}>Net: {stock.net.toLocaleString()}</span>}
-            {booking && <span className={`${tagClass} bg-sky-50 text-sky-800`}>On booking {booking}</span>}
-            {line > 0 && <span className={`${tagClass} bg-gray-100 text-nav-dark`}>On order · line {line}</span>}
-          </span>
-        );
-      }}
+      trailing={(p) => <PickerRowTags product={p} tier={tier} showPrice={totalDollars !== null} stock={stockFor(p.id)} booking={bookingFor(p.id)} line={lineOf(p.id)} />}
     />
   );
 }

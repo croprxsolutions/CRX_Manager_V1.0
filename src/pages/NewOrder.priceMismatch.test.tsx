@@ -181,7 +181,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(key).toEqual(expect.any(String));
     const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(7.25)] }, 'u1');
     expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
-    expect(H.saveReasons).toHaveBeenCalledWith('ord-1', [{ productId: 'prod-1', unitSize: 'gal', chargedCents: 725, reason: 'Matched a competitor' }], 'u1', []);
+    expect(H.saveReasons).toHaveBeenCalledWith('ord-1', [{ lineId: undefined, productId: 'prod-1', unitSize: 'gal', quantity: line(7.25).quantity, chargedCents: 725, quotedCents: 850, reason: 'Matched a competitor' }], 'u1', []);
     expect(H.toast).toHaveBeenCalledWith('success', 'Order created successfully');
   });
 

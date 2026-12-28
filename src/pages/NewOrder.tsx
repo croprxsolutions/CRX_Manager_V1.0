@@ -435,8 +435,8 @@ export default function NewOrder() {
   const { quoteFor, recheck: recheckQuote } = useQuotePrices(customerId, items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
     (profile?.role === 'admin' || profile?.role === 'sales_rep') && !priceLater, draftRestored ? 'draft' : 'new');
   const mismatchPrompt = usePriceMismatchPrompt(items.filter((i) => i.product_id && i.quantity > 0).map((i) => ({
-    key: i._key, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, chargedCents: lineCents(i.price_per_unit),
-  })), quoteFor);
+    key: i._key, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, quantity: i.quantity, chargedCents: lineCents(i.price_per_unit),
+  })), quoteFor, customerId);
 
   const handleCustomerChange = useCallback((customer: OrderCustomer | null) => {
     if (!customer) {

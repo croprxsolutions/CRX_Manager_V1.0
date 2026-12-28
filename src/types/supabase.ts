@@ -8702,18 +8702,21 @@ export type Database = {
         Row: {
           order_item_id: string
           priced_by: string | null
+          pricing_id: string
           quoted_price_cents: number | null
           quoted_quote_id: string | null
         }
         Insert: {
           order_item_id: string
           priced_by?: string | null
+          pricing_id?: string
           quoted_price_cents?: number | null
           quoted_quote_id?: string | null
         }
         Update: {
           order_item_id?: string
           priced_by?: string | null
+          pricing_id?: string
           quoted_price_cents?: number | null
           quoted_quote_id?: string | null
         }

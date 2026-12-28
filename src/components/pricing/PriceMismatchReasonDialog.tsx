@@ -2,7 +2,7 @@ import { useId } from 'react';
 import Modal, { ALERT_BUTTON } from '../ui/Modal';
 import Button from '../ui/Button';
 import { formatCents } from '../../lib/money';
-import { signedPerUnit } from '../../lib/quotePriceScreens';
+import { hasVisibleText, signedPerUnit } from '../../lib/quotePriceScreens';
 
 /** A line whose price differs from the quote at save time. */
 export interface MismatchLine {
@@ -41,7 +41,7 @@ export default function PriceMismatchReasonDialog({ open, lines, reasons, onReas
   const baseId = useId();
   const noteId = `${baseId}-blank`;
   const reasonOf = (key: string) => reasons[key] ?? '';
-  const blanks = lines.filter((l) => !reasonOf(l.key).trim());
+  const blanks = lines.filter((l) => !hasVisibleText(reasonOf(l.key)));
   const firstBlankKey = blanks[0]?.key;
   const n = lines.length;
 

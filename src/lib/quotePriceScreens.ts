@@ -68,58 +68,79 @@ export async function quoteCheckedOrderItemIds(orderItemIds: string[], customerI
   return new Set((lines.data ?? []).filter((l) => checked.has(l.order_id)).map((l) => l.id));
 }
 
+/**
+ * Whether a reason has a character a person can see: the rule of set_price_mismatch_reasons, which refuses the whole list
+ * when one has none. Spaces of every kind and zero-width marks do not count.
+ */
+export const hasVisibleText = (text: string) => /[^\u034f\s\u00ad\u180e\u200b-\u200f\u2060-\u2064\u3164]/.test(text);
+
 /** A reason typed for an order line: an existing line carries its id; a line new in this save has none yet. */
 export interface OrderLineReason {
   lineId?: string;
   productId: string;
   unitSize: string | null;
+  quantity: number;
   chargedCents: number;
+  /** The quoted price the prompt showed: the database keeps the reason only if it kept the same one. */
+  quotedCents: number;
   reason: string;
 }
 
+/** `work`, asked again after 1 and 4 seconds when it fails. */
+async function threeTries<T>(work: () => Promise<T>): Promise<T> {
+  for (const wait of [1000, 4000]) {
+    try { return await work(); } catch { await new Promise((next) => setTimeout(next, wait)); }
+  }
+  return work();
+}
+
 /**
- * Saves the reasons typed for an order's lines (set_price_mismatch_reasons keeps one only on a line this person priced,
- * still at that price and off its quoted price). A save returns no line ids, so new lines are read back in sort order
- * and matched by product and price; the unit only breaks ties, because the database may rewrite it to the stock unit.
+ * Saves the reasons typed for an order's lines. set_price_mismatch_reasons keeps the first reason for a line's pricing,
+ * from the person who set the price, the order's rep or an admin, while the line is still at that price and that quoted
+ * price. A save returns no line ids, so new lines are read back and matched by product and price, then by quantity; the
+ * unit only breaks ties, because the database may rewrite it to the stock unit. Lines alike in all of these are
+ * interchangeable. A line that cannot be told apart gets no reason: never a guess.
  * `existingLineIds` are the lines on the order before this save: a new line's reason never goes to one of them.
- * True when saved or nothing to save; false, never a throw, when it failed.
- * ponytail: two new lines identical in product and price share their reasons in sort order; the report reads the same.
+ * True when every reason was kept, or there was none; false, never a throw, when one was not.
  */
 export async function trySaveOrderLineReasons(
   orderId: string, reasons: OrderLineReason[], userId: string, existingLineIds: string[] = [],
 ): Promise<boolean> {
-  const typed = reasons.map((r) => ({ ...r, reason: r.reason.trim() })).filter((r) => r.reason);
+  const typed = reasons.filter((r) => hasVisibleText(r.reason));
   if (typed.length === 0) return true;
   try {
-    let unused: { id: string; product_id: string | null; unit_size: string | null; price_per_unit: number }[] = [];
+    let added: { id: string; product_id: string | null; unit_size: string | null; total_units_needed: number; price_per_unit: number }[] = [];
     if (typed.some((r) => !r.lineId)) {
-      const { data, error } = await supabase.from('order_items').select('id, product_id, unit_size, price_per_unit')
-        .eq('order_id', orderId).order('sort_order').order('id');
-      if (error) throw error;
       const known = new Set([...existingLineIds, ...typed.map((r) => r.lineId)]);
-      unused = (data ?? []).filter((l) => !known.has(l.id));
+      added = (await threeTries(async () => {
+        const { data, error } = await supabase.from('order_items').select('id, product_id, unit_size, total_units_needed, price_per_unit').eq('order_id', orderId);
+        if (error) throw error;
+        return data ?? [];
+      })).filter((l) => !known.has(l.id));
     }
+    const used = new Set<string>();
     const newLineId = (r: OrderLineReason) => {
-      const fits = unused.filter((l) => l.product_id === r.productId && lineCents(Number(l.price_per_unit)) === r.chargedCents);
+      let fits = added.filter((l) => l.product_id === r.productId && lineCents(Number(l.price_per_unit)) === r.chargedCents);
+      if (fits.length > 1) fits = fits.filter((l) => Number(l.total_units_needed) === r.quantity);
+      fits = fits.filter((l) => !used.has(l.id));
       const unit = (u: string | null) => (u ?? '').trim().toLowerCase();
-      const line = fits.find((l) => unit(l.unit_size) === unit(r.unitSize)) ?? fits[0];
-      unused = unused.filter((l) => l !== line);
-      return line?.id;
+      const id = (fits.find((l) => unit(l.unit_size) === unit(r.unitSize)) ?? fits[0])?.id;
+      if (id) used.add(id);
+      return id;
     };
     const entries = typed.flatMap((r) => {
       const lineId = r.lineId ?? newLineId(r);
-      return lineId ? [{ line_id: lineId, reason: r.reason, charged_cents: r.chargedCents }] : [];
+      return lineId ? [{ line_id: lineId, reason: r.reason.trim(), charged_cents: r.chargedCents, quoted_cents: r.quotedCents }] : [];
     });
-    if (entries.length === 0) return true;
-    const { data, error } = await supabase.rpc('set_price_mismatch_reasons', {
-      p_entries: entries,
-      p_performed_by: userId,
-      // eslint-disable-next-line local-rules/idempotency-key-from-hook -- fresh per call is intended: no retry is made (a failure ends in a toast), and a repeat only writes the same reason again
-      p_idempotency_key: generateIdempotencyKey('set_price_mismatch_reasons', userId),
+    if (entries.length === 0) return false;
+    const key = generateIdempotencyKey('set_price_mismatch_reasons', userId);
+    const kept = await threeTries(async () => {
+      // eslint-disable-next-line local-rules/idempotency-key-from-hook -- not fresh per try: `key` is made once, above, and all three tries send it
+      const { data, error } = await supabase.rpc('set_price_mismatch_reasons', { p_entries: entries, p_performed_by: userId, p_idempotency_key: key });
+      if (error) throw error;
+      return assertRpcResult<number>(data, 'set_price_mismatch_reasons');
     });
-    if (error) throw error;
-    assertRpcResult<number>(data, 'set_price_mismatch_reasons');
-    return true;
+    return kept === typed.length;
   } catch (error) {
     Sentry.captureException(toSentryError(error), { extra: { context: 'order_price_reasons' } });
     return false;

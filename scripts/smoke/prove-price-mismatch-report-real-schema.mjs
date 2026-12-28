@@ -23,6 +23,7 @@ const SMOKE = 'scripts/smoke/smoke-price-mismatch-report.sql';
 const RED = process.env.T14_RED === '1';
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('e14');
+const REP2 = id('e15');
 const RUN = Date.now().toString(36);
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const lf = (file) => readFileSync(path.join(ROOT, file), 'utf8').replaceAll('\r\n', '\n');
@@ -88,9 +89,9 @@ function resave(q, p, price, tag, { confirmed = false, header = {} } = {}) {
     ...(confirmed ? { grower_confirmed: true } : {}) }] }];
   return as(ADMIN, `SELECT public.save_quote('${q}', ${lit({ ...h, ...header })}, ${lit(sections)}, '${ADMIN}', 't14-resave-${tag}-${RUN}');`);
 }
-/** A New Order direct sale by `uid` of 2 units at `price` dollars; returns { order, line } or { error }. */
-function direct(uid, p, price, tag, unit = 'gal') {
-  const items = [{ product_id: p, product_name: `[T14] ${tag}`, quantity: 2, price_per_unit: price, unit_cost: 5, unit_size: unit }];
+/** A New Order direct sale by `uid` of `qty` units at `price` dollars; returns { order, line } or { error }. */
+function direct(uid, p, price, tag, unit = 'gal', qty = 2) {
+  const items = [{ product_id: p, product_name: `[T14] ${tag}`, quantity: qty, price_per_unit: price, unit_cost: 5, unit_size: unit }];
   const r = as(uid, `SELECT 'ORDER=' || (public.create_direct_order(p_customer_id => '${customer}', p_order_date => CURRENT_DATE,
     p_order_name => '[T14] ${tag}', p_items => ${lit(items)}, p_performed_by => '${uid}', p_idempotency_key => 't14-order-${tag}-${RUN}') ->> 'order_id');`);
   if (r.status !== 0) return { error: err(r), stderr: r.stderr };
@@ -139,6 +140,8 @@ const editLine = (order, line, p, price, key, qty = 2, unit = 'gal') => as(ADMIN
 const kept = (line) => { const v = scalar(`SELECT COALESCE(quoted_price_cents::text, 'none') FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
   if (v === '') return undefined;
   return v === 'none' ? null : Number(v); };
+/** Which pricing of the line the kept row is for: a new value at every change of price, product, unit or quote line. */
+const pricing = (line) => scalar(`SELECT pricing_id FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
 const invoiceLine = (inv, p) => scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv}' AND product_id = '${p}';`);
 const post = (inv, key) => as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 't14-post-${key}-${RUN}');`);
 /** The report's row for one invoice line, read as `uid`, or null. */
@@ -147,6 +150,7 @@ function reportRow(line, uid = ADMIN) {
   if (v.startsWith('ERR')) throw new Error(v);
   return v === '<null>' ? null : JSON.parse(v);
 }
+const why = (line, reason, charged = 725, quoted = 850) => ({ line_id: line, reason, charged_cents: charged, quoted_cents: quoted });
 const reasons = (uid, entries, key) => {
   const r = as(uid, `SELECT 'N=' || public.set_price_mismatch_reasons(${lit(entries)}, '${uid}', 't14-why-${key}-${RUN}');`);
   return r.status === 0 ? Number(/N=(\d+)/.exec(r.stdout)[1]) : `ERR ${err(r)}`;
@@ -182,6 +186,11 @@ function seed() {
       ('${OFFICE}', 't14-office@example.invalid', '{"full_name":"[T14] Office","role":"driver"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
     ok(as(ADMIN, `SELECT public.admin_update_profile('${OFFICE}', 'office', NULL, NULL, NULL, NULL, 't14-office-${RUN}');`), 'make Office');
   }
+  if (scalar(`SELECT count(*) FROM public.profiles WHERE id = '${REP2}' AND role = 'sales_rep';`) === '0') {
+    psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+      ('${REP2}', 't14-rep2@example.invalid', '{"full_name":"[T14] Rep 2","role":"sales_rep"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
+    assert.equal(scalar(`SELECT role FROM public.profiles WHERE id = '${REP2}';`), 'sales_rep');
+  }
   customer = randomUUID();
   asAdmin(`INSERT INTO public.customers (id, farm_name, assigned_sales_rep) VALUES ('${customer}', 'ZZ Test Farms (fake) ${RUN}', '${REP}');`);
 }
@@ -210,13 +219,18 @@ function main() {
   const o1 = direct(REP, P1, 7.25, 'p1');
   const inv1 = deliver(o1.order, 'p1');
   const line1 = invoiceLine(inv1, P1);
-  check('1 the order line keeps the $8.50 quote; the rep gives a reason, another person cannot', () => {
+  const reasonRows = (line) => scalar(`SELECT count(*) FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${line}' AND new_values ->> 'kind' = 'quote_price_reason';`);
+  check('1 the order line keeps the $8.50 quote; the rep gives a reason and it stays', () => {
     assert.equal(kept(o1.line), 850);
-    assert.equal(reasons(ADMIN, [{ line_id: o1.line, reason: 'Guess', charged_cents: 725 }], 'other'), 0);
+    assert.equal(reasons(REP2, [why(o1.line, 'Guess')], 'other'), 0, 'another rep: not the pricer, not the order\'s rep');
+    assert.equal(reasons(REP, [why(o1.line, 'Asked against $9.00', 725, 900)], 'quoted'), 0, 'the screen showed another quoted price than the one kept');
     assert.match(err(as(REP, `SELECT public.set_price_mismatch_reasons('[]'::jsonb, '${REP}', NULL);`)), /IDEMPOTENCY_KEY_REQUIRED/);
-    assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1);
-    assert.equal(reasons(REP, [{ line_id: o1.line, reason: 'Matched a competitor', charged_cents: 725 }], 'own'), 1, 'a retry returns its first answer');
-    assert.equal(scalar(`SELECT count(*) FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${o1.line}' AND new_values ->> 'kind' = 'quote_price_reason';`), '1');
+    assert.match(String(reasons(REP, [{ line_id: o1.line, reason: 'x', charged_cents: 725 }], 'shape')), /PRICE_MISMATCH_REASONS_INVALID/, 'no quoted price sent');
+    assert.equal(reasons(REP, [why(o1.line, 'Matched a competitor')], 'own'), 1);
+    assert.equal(reasons(REP, [why(o1.line, 'Matched a competitor')], 'own'), 1, 'a retry returns its first answer');
+    assert.equal(reasons(REP, [why(o1.line, 'Another story')], 'own-2'), 0, 'the first reason stays');
+    assert.equal(reasons(ADMIN, [why(o1.line, 'Admin says')], 'admin-2'), 0, 'for an admin too');
+    assert.equal(reasonRows(o1.line), '1');
   });
   check('2 draft: not listed; posted: listed; un-posted: not; posted again and voided: not', () => {
     assert.equal(reportRow(line1), null);
@@ -276,10 +290,12 @@ function main() {
   const by = (line) => scalar(`SELECT priced_by FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
   check('6 quantity edit keeps the kept price and who; a price edit takes the quote in force; after expiry the kept price stays', () => {
     const newer = quote('q6-newer', P6, 9);
+    const first = pricing(o6.line);
     ok(editLine(o6.order, o6.line, P6, 7.25, 'p6-qty', 3), 'quantity edit');
-    assert.deepEqual([kept(o6.line), by(o6.line)], [850, REP]);
+    assert.deepEqual([kept(o6.line), by(o6.line), pricing(o6.line)], [850, REP, first]);
     ok(editLine(o6.order, o6.line, P6, 8.75, 'p6-price', 3), 'price edit');
     assert.deepEqual([kept(o6.line), by(o6.line)], [900, ADMIN]);
+    assert.notEqual(pricing(o6.line), first);
     psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET expires_at = CURRENT_DATE - 5 WHERE id IN ('${q6.q}', '${newer.q}'); COMMIT;`);
     ok(editLine(o6.order, o6.line, P6, 7, 'p6-late', 3), 'price edit after expiry');
     assert.equal(kept(o6.line), 900);
@@ -364,7 +380,7 @@ function main() {
     const line = invoiceLine(inv8, P8);
     assert.equal(reportRow(line).difference_cents, -125);
     for (const uid of [OFFICE, REP, DRIVER, APPLICATOR]) assert.throws(() => reportRow(line, uid), /NOT_AUTHORIZED/);
-    for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(String(reasons(uid, [{ line_id: o8.line, reason: 'x', charged_cents: 725 }], `p8-${uid}`)), /^ERR NOT_AUTHORIZED/);
+    for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(String(reasons(uid, [why(o8.line, 'x')], `p8-${uid}`)), /^ERR NOT_AUTHORIZED/);
     assert.match(readAs(DRIVER, `(SELECT count(*) FROM public.order_items)`), /^0$/, 'a driver reads no order line');
   });
 
@@ -375,6 +391,75 @@ function main() {
     assert.equal(kept(early.line), undefined);
     ok(editLine(early.order, early.line, P0, 7, 'p0-price', 3), 'price edit');
     assert.deepEqual([kept(early.line), by(early.line)], [850, ADMIN]);
+  });
+
+  // 10-13. Whose reason, for which pricing.
+  const P11 = product('p11');
+  quote('q11', P11, 8.5);
+  const o11 = direct(REP, P11, 7.25, 'p11');
+  const inv11 = deliver(o11.order, 'p11');
+  check('10 the order goes to another rep: that rep gives the first reason; the rep who set the price cannot replace it, billed or not', () => {
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.orders SET salesman_id = '${REP2}' WHERE id = '${o11.order}'; COMMIT;`);
+    assert.equal(reasons(REP2, [why(o11.line, 'Volume deal')], 'p11-new-rep'), 1);
+    assert.equal(reasons(REP, [why(o11.line, 'Replaced')], 'p11-old-rep'), 0);
+    ok(post(inv11, 'p11'), 'post');
+    assert.equal(reasons(REP, [why(o11.line, 'Replaced')], 'p11-old-rep-2'), 0);
+    const r = reportRow(invoiceLine(inv11, P11));
+    assert.deepEqual([r.reason, r.actor_user_id], ['Volume deal', REP]);
+  });
+  check('11 an admin gives the first reason on a line someone else priced', () => {
+    const p = product('p11b');
+    quote('q11b', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p11b');
+    assert.equal(reasons(ADMIN, [why(o.line, 'Agreed by phone')], 'p11b-admin'), 1);
+    assert.equal(reasons(REP, [why(o.line, 'Late')], 'p11b-rep'), 0);
+  });
+  check('12 $7.25 with a reason, then $8.00, then $7.25 left blank: the old reason does not come back; the new pricing takes its own', () => {
+    const p = product('p12');
+    quote('q12', p, 8.5);
+    const o = direct(ADMIN, p, 7.25, 'p12');
+    assert.equal(reasons(ADMIN, [why(o.line, 'First deal')], 'p12-first'), 1);
+    ok(editLine(o.order, o.line, p, 8, 'p12-up'), 'to $8.00');
+    ok(editLine(o.order, o.line, p, 7.25, 'p12-back'), 'back to $7.25');
+    const inv = deliver(o.order, 'p12');
+    ok(post(inv, 'p12'), 'post');
+    assert.equal(reportRow(invoiceLine(inv, p)).reason, null);
+    assert.equal(reasons(ADMIN, [why(o.line, 'Second deal')], 'p12-second'), 1);
+    assert.equal(reportRow(invoiceLine(inv, p)).reason, 'Second deal');
+  });
+  check('13 the difference on the line is the bill\'s own amount less the quoted price for that quantity', () => {
+    const p = product('p13');
+    quote('q13', p, 10.02);
+    const o = direct(REP, p, 10.01, 'p13', 'gal', 0.5);
+    const inv = deliver(o.order, 'p13');
+    ok(post(inv, 'p13'), 'post');
+    const line = invoiceLine(inv, p);
+    const r = reportRow(line);
+    // Half a gallon: billed $5.01 (500.5 cents), and $5.01 at the quote. The bill is the same, though the price is a cent lower.
+    assert.equal(scalar(`SELECT extended_cents FROM public.invoice_items WHERE id = '${line}';`), '501');
+    assert.deepEqual([r.difference_cents, r.line_difference_cents], [-1, 0]);
+  });
+
+  // 14. A rush order: nothing is kept until its price is set.
+  check('14 rush order: no kept price while pricing is pending; Finalize Pricing keeps the quote in force then, at $0 too', () => {
+    const p = product('p14');
+    const q = quote('q14', p, 8.5);
+    const rush = (tag) => {
+      const r = as(REP, `SELECT 'ORDER=' || (public.create_rush_order(p_customer_id => '${customer}', p_items => ${lit([{ product_id: p, qty: 2 }])},
+        p_performed_by => '${REP}', p_idempotency_key => 't14-rush-${tag}-${RUN}') ->> 'order_id');`);
+      const order = /ORDER=([0-9a-f-]{36})/.exec(ok(r, 'rush order'))[1];
+      return { order, line: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}' AND pricing_pending;`) };
+    };
+    const finalize = (o, price, tag) => ok(as(ADMIN, `SELECT public.price_order('${o.order}', ${lit([{ order_item_id: o.line, price,
+      ...(price < 5 ? { below_cost_reason: '[T14] sample' } : {}) }])}, '${ADMIN}', 't14-price-${tag}-${RUN}');`), 'finalize pricing');
+    const normal = rush('normal');
+    const free = rush('free');
+    assert.deepEqual([kept(normal.line), kept(free.line)], [undefined, undefined]);
+    ok(resave(q.q, p, 9, 'q14'), 're-price the quote');
+    ok(as(ADMIN, `SELECT public.create_quote_version('${q.q}', '${ADMIN}', 'presented', 't14-resend14-${RUN}', ${version(q.q)});`), 're-send');
+    finalize(normal, 8.75, 'normal');
+    finalize(free, 0, 'free');
+    assert.deepEqual([kept(normal.line), by(normal.line), kept(free.line), by(free.line)], [900, ADMIN, 900, ADMIN]);
   });
 
   // 9. Never blocks a sale.

@@ -1,8 +1,8 @@
 // T1.4 on order edit: the quote-price note and "Use $X" on a line while editing. Advisory only: nothing asked, nothing
 // saved, the save unchanged. Fake data only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({ role: 'sales_rep', lookup: vi.fn() }));
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
@@ -76,6 +76,7 @@ function setUp(order: Record<string, unknown> = orderData, lines: unknown[] = [m
     table === 'orders' ? { data: order, error: null } : table === 'order_items' ? { data: lines, error: null } : { data: [], error: null }));
   render(
     <MemoryRouter initialEntries={['/orders/ord-2210']}>
+      <Link to="/orders/ord-2211">Another order</Link>
       <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
     </MemoryRouter>,
   );
@@ -189,7 +190,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
   it('an edited line off the quote: the reason is asked for that line only, then saved with its price; Use is off while the save runs', async () => {
     let finish: (v: unknown) => void = () => {};
     mockRpc.mockImplementation((name: string) => (name === 'update_order_items'
-      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: null, error: null })));
+      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: name === 'set_price_mismatch_reasons' ? 1 : null, error: null })));
     setUp();
     await edit();
     await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
@@ -208,7 +209,61 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     await act(async () => { finish({ data: savedReceipt, error: null }); });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_price_mismatch_reasons', expect.objectContaining({
-      p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850 }] })), { timeout: 3000 });
+      p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590 }] })), { timeout: 3000 });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
+  });
+
+  /** Price changed to $48.50 with a reason; the order save waits for `finish`. The database keeps `kept` reasons. */
+  async function saveWithReason(kept: number) {
+    let finish: (v: unknown) => void = () => {};
+    mockRpc.mockImplementation((name: string) => (name === 'update_order_items'
+      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: name === 'set_price_mismatch_reasons' ? kept : null, error: null })));
+    setUp();
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
+    fireEvent.click(pageSave());
+    fireEvent.change(await screen.findByRole('textbox', { name: /^Reason for/ }, { timeout: 3000 }), { target: { value: 'Price rise' } });
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    return finish;
+  }
+
+  it('a reason the database did not keep: the order is saved and the screen says the reason is not', async () => {
+    const finish = await saveWithReason(0);
+    await act(async () => { finish({ data: savedReceipt, error: null }); });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', "Order saved. The price reasons didn't save."), { timeout: 3000 });
+    expect(mockToast).toHaveBeenCalledWith('success', 'Order updated');
+  });
+
+  it('another order opened while the save runs: the saved order still gets its reason; a refused save sends none', async () => {
+    const reasonCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'set_price_mismatch_reasons');
+    let finish = await saveWithReason(1);
+    fireEvent.click(screen.getByRole('link', { name: 'Another order' }));
+    await act(async () => { finish({ data: savedReceipt, error: null }); });
+    await waitFor(() => expect(reasonCalls()).toHaveLength(1), { timeout: 3000 });
+    expect(reasonCalls()[0][1]).toMatchObject({ p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590 }] });
+    cleanup();
+    mockRpc.mockClear();
+    finish = await saveWithReason(1);
+    fireEvent.click(screen.getByRole('link', { name: 'Another order' }));
+    await act(async () => { finish({ data: null, error: { message: 'refused' } }); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reasonCalls()).toHaveLength(0);
+  });
+
+  it('another order opened while the prompt is up (browser Back): the prompt closes and nothing is saved', async () => {
+    setUp();
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
+    fireEvent.click(pageSave());
+    await screen.findByRole('alertdialog', undefined, { timeout: 3000 });
+    fireEvent.click(screen.getByText('Another order'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), { timeout: 3000 });
+    expect(saveCalls()).toHaveLength(0);
   });
 
   it('only untouched lines off the quote: Save changes asks nothing', async () => {

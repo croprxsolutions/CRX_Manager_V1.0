@@ -5,12 +5,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { PRICE_MISMATCH_SAMPLE } from '../../test-utils/priceMismatchSample';
 import type { PriceMismatchRow } from '../../lib/priceMismatchReport';
 
-const M = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), csv: vi.fn(), belowLg: { value: false }, result: { data: [] as unknown, error: null as unknown } }));
+const M = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), csv: vi.fn(), belowLg: { value: false }, hold: false, result: { data: [] as unknown, error: null as unknown } }));
 
 function chain(result: () => { data: unknown; error: unknown; count?: number }) {
   const self: Record<string, unknown> = {};
   for (const m of ['select', 'eq', 'order', 'range', 'abortSignal']) self[m] = () => self;
-  self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(result()).then(ok, bad);
+  self.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => (M.hold ? new Promise(() => {}) : Promise.resolve(result())).then(ok, bad);
   return self;
 }
 vi.mock('../../lib/db', () => ({
@@ -40,6 +40,7 @@ describe('PriceMismatchReport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     M.belowLg.value = false;
+    M.hold = false;
     M.result = { data: PRICE_MISMATCH_SAMPLE, error: null };
   });
 
@@ -84,6 +85,17 @@ describe('PriceMismatchReport', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Last month' }));
     await waitFor(() => expect(M.rpc).toHaveBeenLastCalledWith('get_price_mismatch_report', { p_from: '2026-11-01', p_to: '2026-11-30', p_rep_id: undefined }, { count: 'exact' }));
     expect(M.from).toHaveBeenCalledWith('profile_public_view');
+  });
+
+  it('back to an earlier range while the next one still loads: nothing old is shown or exported until the new read lands', async () => {
+    show();
+    await screen.findByLabelText('Summary');
+    M.hold = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Last month' }));
+    fireEvent.click(screen.getByRole('button', { name: 'This month' }));
+    expect(screen.queryByLabelText('Summary')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+    M.hold = false;
   });
 
   it('no rows: the empty state names the range', async () => {

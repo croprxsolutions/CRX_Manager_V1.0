@@ -7,7 +7,8 @@
 --   So the invoice is the sale and is read live: nothing is logged, and un-posting or voiding takes a line off.
 --
 -- WHAT:
---   1. order_item_quote_prices: one row per order line with the quoted price, its quote and who set the price. Its own
+--   1. order_item_quote_prices: one row per order line with the quoted price, its quote, who set the price, and an id for
+--      that pricing (new at every change of price, product, unit or quote line; a reason belongs to one pricing). Its own
 --      table, not order_items columns, because Office reads order lines and may not read a quote's price (R44). No API
 --      role can read or write it: the trigger below writes it, the two functions below read it. The quoted price must be
 --      kept at the order save: at billing time the quote may have expired or been re-sent at another price.
@@ -17,16 +18,21 @@
 --        price changed, typed line       looked up again; when no quote answers, the kept price stays.
 --        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from.
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
+--        rush line whose price is still to come (pricing_pending)   nothing is kept; the save that sets its price counts as a
+--                              new line, at $0 too.
 --      Any change of price, product, unit or quote line makes the caller the line's priced_by.
 --      NEVER BLOCKS A SALE: a failed lookup or write is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
 --      such a failure and not a wait.
---   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents}], performed_by, key): the optional reason for
---      an ORDER line, written to financial_audit_log (admin reads only; kind quote_price_reason) with the price and the
---      quoted price it explains. Only on a line the caller priced, still at that price and off its kept quote price;
---      others count 0. Admin and sales reps only: the count would tell Office that a price is off its quote.
+--   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents, quoted_cents}], performed_by, key): the
+--      optional reason for an ORDER line, written to financial_audit_log (admin reads only; kind quote_price_reason) with
+--      the pricing it explains. The first reason for a pricing stays; nobody replaces it. It may come from the person who set
+--      that price, the order's current rep, or an admin, while the line is still at the price sent, its kept quoted price is
+--      the one the screen showed, and the two differ; other entries count 0. Admin and sales reps only: the count would
+--      tell Office that a price is off its quote.
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
---      the order line's priced_by and reason. Admin only: Office reads no quote (R44).
+--      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
+--      the quoted price for its quantity, in whole cents. Admin only: Office reads no quote (R44).
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
 --   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
@@ -73,12 +79,14 @@ CREATE TABLE public.order_item_quote_prices (
   order_item_id uuid PRIMARY KEY REFERENCES public.order_items(id) ON DELETE CASCADE,
   quoted_price_cents bigint,
   quoted_quote_id uuid,  -- no foreign key: it must never stop a quote from being removed
-  priced_by uuid
+  priced_by uuid,
+  pricing_id uuid NOT NULL DEFAULT gen_random_uuid()
 );
 COMMENT ON TABLE public.order_item_quote_prices IS
   'T1.4: the quoted price in force when an order line was priced. Written only by zzzzz_keep_quote_price_20270502; read through get_price_mismatch_report (admin). No row: a line not priced since the table exists.';
 COMMENT ON COLUMN public.order_item_quote_prices.quoted_price_cents IS 'Whole cents, per the order line''s unit. NULL: no comparable quote.';
 COMMENT ON COLUMN public.order_item_quote_prices.priced_by IS 'Who last set the line''s price, product or unit.';
+COMMENT ON COLUMN public.order_item_quote_prices.pricing_id IS 'This pricing of the line: new at every change of price, product, unit or quote line. A reason names it.';
 ALTER TABLE public.order_item_quote_prices OWNER TO postgres;
 ALTER TABLE public.order_item_quote_prices ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.order_item_quote_prices FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
@@ -98,8 +106,10 @@ DECLARE
   v_price bigint;
   v_quote_id uuid;
 BEGIN
+  -- A rush line has no price yet: Finalize Pricing sets it, and that counts as a new line.
+  IF NEW.pricing_pending THEN RETURN NULL; END IF;
   IF TG_OP = 'UPDATE' THEN
-    v_same_line := NEW.product_id = OLD.product_id AND NEW.quote_item_id IS NOT DISTINCT FROM OLD.quote_item_id
+    v_same_line := NOT COALESCE(OLD.pricing_pending, false) AND NEW.product_id = OLD.product_id AND NEW.quote_item_id IS NOT DISTINCT FROM OLD.quote_item_id
       AND (NEW.unit_size IS NOT DISTINCT FROM OLD.unit_size OR public._quote_units_same_20270502(NEW.unit_size, OLD.unit_size));
     IF v_same_line AND NEW.price_per_unit IS NOT DISTINCT FROM OLD.price_per_unit THEN RETURN NULL; END IF;
   END IF;
@@ -125,7 +135,7 @@ BEGIN
     LOCK TABLE public.order_item_quote_prices IN ROW EXCLUSIVE MODE NOWAIT;
     INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, priced_by)
     VALUES (NEW.id, v_price, v_quote_id, auth.uid())
-    ON CONFLICT (order_item_id) DO UPDATE SET priced_by = EXCLUDED.priced_by,
+    ON CONFLICT (order_item_id) DO UPDATE SET priced_by = EXCLUDED.priced_by, pricing_id = EXCLUDED.pricing_id,
       -- The same line with no new answer keeps its quoted price; a changed line does not.
       quoted_price_cents = CASE WHEN v_same_line AND v_price IS NULL THEN k.quoted_price_cents ELSE EXCLUDED.quoted_price_cents END,
       quoted_quote_id = CASE WHEN v_same_line AND v_price IS NULL THEN k.quoted_quote_id ELSE EXCLUDED.quoted_quote_id END;
@@ -164,16 +174,17 @@ BEGIN
   END IF;
   -- A visible character is needed: spaces of every kind and zero-width marks do not count.
   IF jsonb_typeof(p_entries) IS DISTINCT FROM 'array' THEN
-    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: send a list of {line_id, reason, charged_cents}' USING ERRCODE = '22023';
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: send a list of {line_id, reason, charged_cents, quoted_cents}' USING ERRCODE = '22023';
   END IF;
   IF jsonb_array_length(p_entries) > 500 OR EXISTS (
        SELECT 1 FROM jsonb_array_elements(p_entries) e
         WHERE jsonb_typeof(e) <> 'object'
            OR COALESCE(e ->> 'line_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            OR jsonb_typeof(e -> 'charged_cents') IS DISTINCT FROM 'number' OR (e ->> 'charged_cents') !~ '^[0-9]{1,18}$'
+           OR jsonb_typeof(e -> 'quoted_cents') IS DISTINCT FROM 'number' OR (e ->> 'quoted_cents') !~ '^[0-9]{1,18}$'
            OR jsonb_typeof(e -> 'reason') IS DISTINCT FROM 'string' OR length(btrim(e ->> 'reason')) > 500
            OR (e ->> 'reason') !~ '[^[:space:]\u00a0\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\u3164\ufeff]') THEN
-    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: up to 500 entries {line_id, reason, charged_cents}, each reason 1-500 characters'
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: up to 500 entries {line_id, reason, charged_cents, quoted_cents}, each reason 1-500 characters'
       USING ERRCODE = '22023';
   END IF;
 
@@ -186,17 +197,25 @@ BEGIN
   END IF;
   IF v_replay IS NOT NULL THEN RETURN (v_replay -> 'result' ->> 'updated')::integer; END IF;
 
+  -- One at a time, so two people cannot both give the first reason. Only this function waits here, never a sale.
+  -- ponytail: one lock for all reasons; per line if they ever queue.
+  PERFORM pg_advisory_xact_lock(hashtextextended('set_price_mismatch_reasons', 0));
   INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, actor_role, new_values, description)
   SELECT 'order_updated', 'order', oi.order_id, v_actor, v_role,
-         jsonb_build_object('kind', 'quote_price_reason', 'order_item_id', oi.id, 'charged_cents', t.charged,
+         jsonb_build_object('kind', 'quote_price_reason', 'order_item_id', oi.id, 'pricing_id', k.pricing_id, 'charged_cents', t.charged,
            'quoted_price_cents', k.quoted_price_cents, 'reason', t.reason),
          format('Price off the quote on %s. Reason: %s', oi.product_name, t.reason)
     FROM (SELECT DISTINCT ON ((e ->> 'line_id')::uuid) (e ->> 'line_id')::uuid AS line_id, btrim(e ->> 'reason') AS reason,
-                 (e ->> 'charged_cents')::bigint AS charged
+                 (e ->> 'charged_cents')::bigint AS charged, (e ->> 'quoted_cents')::bigint AS quoted
             FROM jsonb_array_elements(p_entries) e) t
     JOIN public.order_items oi ON oi.id = t.line_id
+    JOIN public.orders o ON o.id = oi.order_id
     JOIN public.order_item_quote_prices k ON k.order_item_id = oi.id
-   WHERE k.priced_by = v_actor AND round(oi.price_per_unit * 100)::bigint = t.charged AND k.quoted_price_cents <> t.charged;
+   WHERE (v_role = 'admin' OR k.priced_by = v_actor OR o.salesman_id = v_actor)
+     AND round(oi.price_per_unit * 100)::bigint = t.charged AND k.quoted_price_cents = t.quoted AND t.quoted <> t.charged
+     AND NOT EXISTS (SELECT 1 FROM public.financial_audit_log a
+                      WHERE a.entity_type = 'order' AND a.entity_id = o.id AND a.new_values ->> 'kind' = 'quote_price_reason'
+                        AND a.new_values ->> 'pricing_id' = k.pricing_id::text);
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
   PERFORM public.save_idempotency(p_idempotency_key, 'set_price_mismatch_reasons', jsonb_build_object('updated', v_count));
@@ -237,7 +256,7 @@ BEGIN
   SELECT ii.id, i.id, i.invoice_number::text, i.invoice_date, i.customer_id, c.farm_name::text,
          ii.product_id, p.product_name::text, k.quoted_quote_id, q.quote_number::text, k.quoted_price_cents, ii.unit_price_cents,
          ii.unit_price_cents - k.quoted_price_cents, ii.quantity,
-         round((ii.unit_price_cents - k.quoted_price_cents) * ii.quantity)::bigint, ii.unit_size::text,
+         ii.extended_cents - round(k.quoted_price_cents * ii.quantity)::bigint, ii.unit_size::text,
          i.salesman_id, rep.full_name::text, who.id, who.full_name::text, why.reason
     FROM public.invoices i
     JOIN public.invoice_items ii ON ii.invoice_id = i.id
@@ -260,8 +279,7 @@ BEGIN
                THEN a.new_values ->> 'kind' = 'price_change'
                 AND a.old_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = ii.unit_price_cents::text
                ELSE a.new_values ->> 'kind' = 'quote_price_reason'
-                AND a.new_values ->> 'order_item_id' = oi.id::text AND a.new_values ->> 'charged_cents' = ii.unit_price_cents::text
-                AND a.new_values ->> 'quoted_price_cents' = k.quoted_price_cents::text AND a.actor_user_id = k.priced_by END
+                AND a.new_values ->> 'pricing_id' = k.pricing_id::text AND a.new_values ->> 'charged_cents' = ii.unit_price_cents::text END
        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) why ON true
     LEFT JOIN public.profiles who ON who.id = CASE WHEN set_at.on_invoice THEN why.actor_user_id ELSE k.priced_by END
    WHERE i.invoice_type = 'chemical_sale' AND i.status IN ('posted', 'paid', 'overdue') AND i.deleted_at IS NULL

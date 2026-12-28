@@ -100,7 +100,8 @@ function useMismatchRows(from: string, to: string, repId: string) {
       if (error) finish(NO_ROWS, true);
       else finish([...assertRpcResult<PriceMismatchRow[]>(data, 'get_price_mismatch_report')].sort(newestFirst), false);
     })().catch(() => finish(NO_ROWS, true));
-    return () => stop.abort();
+    // The answer goes with its request: back on an earlier filter, its old rows are not shown while it is read again.
+    return () => { stop.abort(); setDone(null); };
   }, [key, from, to, repId, ready]);
   const mine = done?.key === key ? done : null;
   return { rows: mine?.rows ?? NO_ROWS, loading: ready && !mine, failed: Boolean(mine?.failed), retry: () => setRetry((n) => n + 1) };

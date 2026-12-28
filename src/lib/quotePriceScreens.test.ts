@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), captureException: vi.fn() }));
 vi.mock('./db', () => ({
@@ -10,7 +10,7 @@ vi.mock('./db', () => ({
 }));
 vi.mock('./sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
 
-import { fetchQuotePriceForLine, lineCents, signedPerUnit, quoteCheckedOrderItemIds, trySaveOrderLineReasons } from './quotePriceScreens';
+import { fetchQuotePriceForLine, hasVisibleText, lineCents, signedPerUnit, quoteCheckedOrderItemIds, trySaveOrderLineReasons } from './quotePriceScreens';
 
 const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 
@@ -126,37 +126,98 @@ describe('quoteCheckedOrderItemIds', () => {
   });
 });
 
+describe('hasVisibleText', () => {
+  it('spaces of every kind and zero-width marks are blank, as in the database; any other character is not', () => {
+    for (const blank of ['', '  ', '\u00a0', '\u200b\u200d', '\u2060\ufeff', '\u00ad\u034f\u180e\u3164']) expect(hasVisibleText(blank)).toBe(false);
+    for (const text of ['x', ' .\u200b', '\u200b7']) expect(hasVisibleText(text)).toBe(true);
+  });
+});
+
 describe('trySaveOrderLineReasons', () => {
-  it('nothing typed: no read, no call', async () => {
-    expect(await trySaveOrderLineReasons('o1', [{ productId: 'p1', unitSize: 'gal', chargedCents: 725, reason: '  ' }], 'u1')).toBe(true);
+  const reason = { productId: 'p1', unitSize: 'gal', quantity: 2, chargedCents: 725, quotedCents: 850, reason: 'B' };
+  const row = { product_id: 'p1', unit_size: 'gal', total_units_needed: 2, price_per_unit: 7.25 };
+  const entries = () => mocks.rpc.mock.calls[0][1].p_entries;
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('nothing typed, or only characters nobody can see: no read, no call', async () => {
+    expect(await trySaveOrderLineReasons('o1', [{ ...reason, reason: '  ' }, { ...reason, reason: '\u200b\u00a0' }], 'u1')).toBe(true);
     expect(mocks.from).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it('a known line keeps its id; new lines are matched by product and price, never to a line that was there before', async () => {
+  it('an invisible reason does not take the others down with it', async () => {
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    expect(await trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'a', reason: '\u200b' }, { ...reason, lineId: 'b' }], 'u1')).toBe(true);
+    expect(entries()).toEqual([{ line_id: 'b', reason: 'B', charged_cents: 725, quoted_cents: 850 }]);
+  });
+
+  it('a known line keeps its id; a new line is matched by product and price, never to a line that was there before', async () => {
     mocks.from.mockReturnValue(rowsQuery([
-      { id: 'old', product_id: 'p1', unit_size: 'gal', price_per_unit: 7.25 },
-      { id: 'known', product_id: 'p2', unit_size: 'gal', price_per_unit: 5 },
-      { id: 'other-price', product_id: 'p1', unit_size: 'gal', price_per_unit: 8 },
-      { id: 'new-oz', product_id: 'p1', unit_size: 'oz', price_per_unit: 7.25 },
-      { id: 'new-gal', product_id: 'p1', unit_size: 'Gal', price_per_unit: '7.25' },
+      { ...row, id: 'old' },
+      { ...row, id: 'known', product_id: 'p2', price_per_unit: 5 },
+      { ...row, id: 'other-price', price_per_unit: 8 },
+      { ...row, id: 'new-oz', unit_size: 'oz' },
+      { ...row, id: 'new-gal', unit_size: 'Gal', price_per_unit: '7.25' },
     ]));
     mocks.rpc.mockResolvedValue({ data: 2, error: null });
-    const ok = await trySaveOrderLineReasons('o1', [
-      { lineId: 'known', productId: 'p2', unitSize: 'gal', chargedCents: 500, reason: ' A ' },
-      { productId: 'p1', unitSize: 'gal', chargedCents: 725, reason: 'B' },
-      { productId: 'p9', unitSize: 'gal', chargedCents: 100, reason: 'finds no line' },
-    ], 'u1', ['old', 'known']);
-    expect(ok).toBe(true);
+    expect(await trySaveOrderLineReasons('o1', [
+      { ...reason, lineId: 'known', productId: 'p2', chargedCents: 500, quotedCents: 600, reason: ' A ' }, reason,
+    ], 'u1', ['old', 'known'])).toBe(true);
     const [name, args] = mocks.rpc.mock.calls[0];
     expect(name).toBe('set_price_mismatch_reasons');
     expect(args).toMatchObject({ p_performed_by: 'u1', p_entries: [
-      { line_id: 'known', reason: 'A', charged_cents: 500 }, { line_id: 'new-gal', reason: 'B', charged_cents: 725 }] });
+      { line_id: 'known', reason: 'A', charged_cents: 500, quoted_cents: 600 }, { line_id: 'new-gal', reason: 'B', charged_cents: 725, quoted_cents: 850 }] });
     expect(args.p_idempotency_key).toMatch(/^set_price_mismatch_reasons:u1:/);
   });
 
-  it('a failed save is false, never a throw', async () => {
+  it('two new lines alike in product, unit and price: each reason goes to the line with its quantity', async () => {
+    const rows = [{ ...row, id: 'ten', total_units_needed: '10' }, { ...row, id: 'two' }];
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    for (const order of [rows, [...rows].reverse()]) {
+      mocks.rpc.mockClear();
+      mocks.from.mockReturnValue(rowsQuery(order));
+      // The 10-unit line was left blank, so only the 2-unit line's reason is sent.
+      expect(await trySaveOrderLineReasons('o1', [reason], 'u1')).toBe(true);
+      expect(entries()).toEqual([{ line_id: 'two', reason: 'B', charged_cents: 725, quoted_cents: 850 }]);
+    }
+  });
+
+  it('a line that cannot be told apart gets no guess: the others are saved and the answer is false', async () => {
+    mocks.from.mockReturnValue(rowsQuery([{ ...row, id: 'ten', total_units_needed: 10 }, { ...row, id: 'five', total_units_needed: 5 }]));
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    expect(await trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'known' }, reason], 'u1')).toBe(false);
+    expect(entries().map((e: { line_id: string }) => e.line_id)).toEqual(['known']);
+  });
+
+  it('a new line that is not on the saved order: false', async () => {
+    mocks.from.mockReturnValue(rowsQuery([]));
+    expect(await trySaveOrderLineReasons('o1', [reason], 'u1')).toBe(false);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('the database kept fewer reasons than were sent: false', async () => {
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    expect(await trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'a' }, { ...reason, lineId: 'b' }], 'u1')).toBe(false);
+  });
+
+  it('a lost answer is asked again with the same key and entries', async () => {
+    vi.useFakeTimers();
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } }).mockResolvedValue({ data: 1, error: null });
+    const saved = trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'l' }], 'u1');
+    await vi.runAllTimersAsync();
+    expect(await saved).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc.mock.calls[1]).toEqual(mocks.rpc.mock.calls[0]);
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it('still failing after three tries: false, never a throw', async () => {
+    vi.useFakeTimers();
     mocks.rpc.mockResolvedValue({ data: null, error: { message: 'no' } });
-    expect(await trySaveOrderLineReasons('o1', [{ lineId: 'l', productId: 'p', unitSize: null, chargedCents: 1, reason: 'x' }], 'u1')).toBe(false);
+    const saved = trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'l' }], 'u1');
+    await vi.runAllTimersAsync();
+    expect(await saved).toBe(false);
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
+    expect(mocks.captureException).toHaveBeenCalledTimes(1);
   });
 });

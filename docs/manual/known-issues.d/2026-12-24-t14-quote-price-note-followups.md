@@ -24,7 +24,8 @@ The quote-price note is a hint on the screen. It never blocks a save and never c
     - A return after billing does not lower the quantity shown.
     - An invoice line with no order behind it, or for a different product than its order line, is not compared.
     - The reason is asked only where the quoted-price note shows. It is not asked on Quick Delivery, on rush orders, in Draw from booking, on a bulk order import, or when Office enters the order, so those lines are listed with no reason. An invoice asks for its own reason.
-    - A typed reason is lost if New Order is reloaded before the order finishes saving.
+    - A typed reason is lost if the page is reloaded or closed before it is saved. A failed save of the reasons is tried three times; if it still fails, or the database keeps fewer than were sent, the screen says "Order saved. The price reasons didn't save." The order screen has no place to add a reason later without changing the price.
+    - With no lines to show, the report says every line matched its quote or had none; that also covers the lines it cannot compare. Lines billed on the same day are not in entry order.
 13. **MED — Quotes last sent before 27 Oct 2026 give no note until they are sent again.** Their sent copies do not carry what the lookup needs.
 14. **MED — The note rows are not yet checked on a real screen at phone and iPad widths.** Done on staging after the merge. Layout only; the logic is covered by tests.
 15. **LOW — A screen left open while a quote is re-sent shows the old note** until the next edit starts or the page reloads. Use checks again, so the old price cannot be applied.

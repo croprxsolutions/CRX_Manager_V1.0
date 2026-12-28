@@ -1,12 +1,14 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { compareToQuote, type QuotePriceForLine } from '../lib/quotePriceMismatch';
-import { trySaveOrderLineReasons, type QuoteLookupLine } from '../lib/quotePriceScreens';
+import { trySaveOrderLineReasons, type OrderLineReason, type QuoteLookupLine } from '../lib/quotePriceScreens';
 import type { MismatchLine } from '../components/pricing/PriceMismatchReasonDialog';
 
 /** A sale line as the T1.4 check sees it. `chargedCents` is null when the typed price cannot be read exactly. */
 export interface PricedLine extends QuoteLookupLine {
   key: string;
   productName: string;
+  /** Tells a new line from another at the same product and price once the order is saved. */
+  quantity: number;
   chargedCents: number | null;
   /** An existing order line's id (order edit); New Order's lines get theirs after the save. */
   lineId?: string;
@@ -17,9 +19,10 @@ export interface PricedLine extends QuoteLookupLine {
  * opens the prompt when a line differs from its quote, else runs `save` at once, exactly as before; the prompt's Save
  * runs the same `save`. After the save succeeds the page takes the typed reasons with `takeReasons()`.
  * The typed text is kept here until then, so a refused or failed save reopens the prompt with it. It is kept per line,
- * product, unit and price: a line changed since starts blank.
+ * product, unit and price: a line changed since starts blank. `sale` names what is being saved (the customer, or the order
+ * and its edit): when it changes, an open prompt closes and the text goes.
  */
-export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceForLine | null | undefined) {
+export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceForLine | null | undefined, sale: string) {
   const mismatches: (MismatchLine & { line: PricedLine })[] = lines.flatMap((line) => {
     const quote = quoteFor(line);
     if (!quote || line.chargedCents === null) return [];
@@ -31,8 +34,9 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
   });
   const [open, setOpen] = useState(false);
   const pendingSave = useRef<(() => void) | null>(null);
-  const reasons = useRef<{ line: PricedLine; reason: string }[]>([]);
+  const reasons = useRef<{ line: PricedLine; quotedCents: number; reason: string }[]>([]);
   const [typed, setTyped] = useState<Record<string, string>>({});
+  useEffect(() => { setOpen(false); setTyped({}); }, [sale]);
   const typedKey = (m: (typeof mismatches)[number]) => JSON.stringify([m.key, m.line.productId, m.line.unitSize, m.chargedCents, m.quotedCents]);
   const typedFor = (m: (typeof mismatches)[number]) => typed[typedKey(m)] ?? '';
 
@@ -54,7 +58,7 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
     onBack: () => setOpen(false),
     onSave: () => {
       setOpen(false);
-      reasons.current = mismatches.map((m) => ({ line: m.line, reason: typedFor(m) }));
+      reasons.current = mismatches.map((m) => ({ line: m.line, quotedCents: m.quotedCents, reason: typedFor(m) }));
       pendingSave.current?.();
     },
   };
@@ -68,12 +72,12 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
   };
 
   /**
-   * Sends the reasons typed for this save, once its order exists; true when saved or nothing was typed. Never throws.
+   * Sends the reasons typed for this save, once its order exists; true when all were kept or nothing was typed. Never throws.
    * `existingLineIds`: the order's lines before this save (order edit), never given a new line's reason.
    */
   const sendReasons = async (orderId: string, userId: string, existingLineIds: string[] = []) => {
-    const typed = takeReasons().flatMap(({ line, reason }) => (line.chargedCents === null || !reason.trim() ? []
-      : [{ lineId: line.lineId, productId: line.productId, unitSize: line.unitSize, chargedCents: line.chargedCents, reason }]));
+    const typed = takeReasons().flatMap(({ line, quotedCents, reason }): OrderLineReason[] => (line.chargedCents === null || !reason.trim() ? []
+      : [{ lineId: line.lineId, productId: line.productId, unitSize: line.unitSize, quantity: line.quantity, chargedCents: line.chargedCents, quotedCents, reason }]));
     return typed.length === 0 ? true : trySaveOrderLineReasons(orderId, typed, userId, existingLineIds);
   };
 

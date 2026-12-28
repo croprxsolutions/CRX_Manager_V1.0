@@ -47,6 +47,9 @@ describe('PriceMismatchReasonDialog', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason for Clethodim 2EC price' }), { target: { value: 'Matched co-op price for this grower' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason for Mesotrione 4SC price' }), { target: { value: 'Quote was before the Dec price rise' } });
     expect(note).toHaveTextContent('Atrazine 4L is blank: shows as \u201cNo reason given\u201d on the report.');
+    // Only characters nobody can see: the database keeps no such reason, so the line still counts as blank.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reason for Atrazine 4L price' }), { target: { value: '\u200b' } });
+    expect(note).toHaveTextContent('Atrazine 4L is blank: shows as \u201cNo reason given\u201d on the report.');
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason for Atrazine 4L price' }), { target: { value: 'x' } });
     expect(note).toHaveTextContent(/^$/);
   });

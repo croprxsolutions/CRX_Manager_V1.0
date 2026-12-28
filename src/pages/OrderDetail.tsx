@@ -236,10 +236,10 @@ export default function OrderDetail() {
   };
   const mismatchPrompt = usePriceMismatchPrompt([
     ...editItems.filter((i) => !i.pricing_pending && i.total_units_needed > 0 && changedInEdit(i)).map((i) => ({
-      key: i.id, lineId: i.id, productId: i.product_id ?? '', productName: i.product_name, unitSize: i.unit_size, quoteItemId: i.quote_item_id, chargedCents: priceCents(i.price_per_unit) })),
+      key: i.id, lineId: i.id, productId: i.product_id ?? '', productName: i.product_name, unitSize: i.unit_size, quoteItemId: i.quote_item_id, quantity: i.total_units_needed, chargedCents: priceCents(i.price_per_unit) })),
     ...newItems.filter((i) => i.total_units_needed > 0).map((i) => ({
-      key: i._tempKey, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, chargedCents: priceCents(i.price_per_unit) })),
-  ], quoteFor);
+      key: i._tempKey, productId: i.product_id, productName: i.product_name, unitSize: i.unit_size, quantity: i.total_units_needed, chargedCents: priceCents(i.price_per_unit) })),
+  ], quoteFor, `${id}:${editSession}`);
 
   const fetchOrder = useCallback(async (reloadDraft = false): Promise<boolean> => {
     // Stale-route guard (M6): on rapid order-to-order navigation an older in-flight
@@ -842,6 +842,14 @@ export default function OrderDetail() {
           p_expected_row_version: editRowVersion,
         }, reason)));
 
+        const receipt = data as { order_id?: unknown; row_version?: unknown; success?: unknown } | null;
+        const confirmed = !error && receipt !== null && receipt.order_id === savingOrderId && receipt.success === true && readRowVersion(receipt.row_version) !== null;
+        // Not awaited: the reasons never hold up the saved order. Sent even if another order was opened meanwhile.
+        if (confirmed) {
+          void mismatchPrompt.sendReasons(savingOrderId!, profile.id, items.map((i) => i.id)).then((ok) => {
+            if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
+          });
+        }
         if (activeOrderIdRef.current !== savingOrderId) return;
         if (error) {
           if (hasRpcCode(error, RpcErrorCodes.ORDER_STALE_WRITE)
@@ -864,19 +872,13 @@ export default function OrderDetail() {
           throw error;
         }
         assertRpcResult(data, 'update_order_items');
-        const receipt = data as { order_id?: unknown; row_version?: unknown; success?: unknown };
-        if (receipt.order_id !== savingOrderId || receipt.success !== true
-          || readRowVersion(receipt.row_version) === null) {
+        if (!confirmed) {
           throw new Error('The order save could not be confirmed. Your edits are still available; try again.');
         }
 
         updateOrderIdem.resetKey();
         const addedCount = newPayload.length;
         toast('success', addedCount > 0 ? `Order updated — ${addedCount} product(s) added` : 'Order updated');
-        // Not awaited: the reasons never hold up the saved order.
-        void mismatchPrompt.sendReasons(savingOrderId!, profile.id, items.map((i) => i.id)).then((ok) => {
-          if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
-        });
         setEditing(false);
         setNewItems([]);
         fetchOrder();

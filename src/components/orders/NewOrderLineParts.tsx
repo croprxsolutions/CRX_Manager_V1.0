@@ -46,7 +46,7 @@ export interface NewOrderLinesProps {
   onChangeProduct: (key: string) => void;
 }
 
-const BOX = 'w-full min-h-11 lg:min-h-10 px-3 py-2 text-sm text-nav-dark bg-white border rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50';
+const BOX = 'w-full min-h-11 lg:min-h-10 px-3 lg:px-2 py-2 text-sm text-nav-dark bg-white border rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50';
 const ICON_BUTTON = 'inline-flex h-11 w-11 lg:h-10 lg:w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
 
 /**
@@ -131,16 +131,14 @@ export function PriceBox({ item, tierPrice, priceLater, typePrice, updateItemFie
   );
 }
 
-export function UnitSizeBox({ item, updateItem, label }: { item: NewOrderLine; updateItem: NewOrderLinesProps['updateItem']; label?: string }) {
+export function UnitSizeBox({ item, updateItem }: { item: NewOrderLine; updateItem: NewOrderLinesProps['updateItem'] }) {
   return (
     <Input
-      id={label ? `order-line-size-${item._key}` : undefined}
-      label={label}
-      aria-label={label ? undefined : 'Unit size'}
+      aria-label="Unit size"
       value={item.unit_size || ''}
       onChange={(e) => updateItem(item._key, 'unit_size', e.target.value)}
       placeholder="e.g., 2.5 gal"
-      className="min-h-11 lg:min-h-10"
+      className="h-11 lg:h-10 lg:px-2!"
     />
   );
 }
@@ -149,19 +147,18 @@ export function UnitSizeBox({ item, updateItem, label }: { item: NewOrderLine; u
  * Display only: create_direct_order resolves cost from products.current_cost and discards what the payload carries,
  * so an editable box would show a profit the saved order will not have. Cost is admin-only (Mason, 2026-10-15).
  */
-export function UnitCostBox({ item, label }: { item: NewOrderLine; label?: string }) {
+export function UnitCostBox({ item }: { item: NewOrderLine }) {
   return (
     <Input
-      id={label ? `order-line-cost-${item._key}` : undefined}
-      label={label}
-      aria-label={label ? undefined : 'Unit cost'}
+      aria-label="Unit cost"
       type="number"
       step="0.01"
       value={item.unit_cost || ''}
       disabled
       readOnly
       title="Cost comes from the product catalog and cannot be edited here. Update the product to change it."
-      className="min-h-11 lg:min-h-10 tabular-nums"
+      // No arrows on a box nobody can type in: they cut the cost off in the table.
+      className="h-11 lg:h-10 lg:px-2! tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
     />
   );
 }

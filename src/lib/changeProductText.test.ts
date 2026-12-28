@@ -16,14 +16,21 @@ describe('changeProductText', () => {
     expect(replacingText({ ...line, quantity: 0 }, rep)).toBe('Keeps note. Your typed price $5.25 and unit size will change.');
   });
 
+  it('an emptied price box is not called a typed price', () => {
+    const emptied = { ...line, price_per_unit: 0, price_override: 0 };
+    expect(replacingText(emptied, rep)).toBe('Keeps quantity (60) and note. Price and unit size will change.');
+    expect(changedText(emptied, 4.25, rep)).toBe('Was Atrazine 4L. Quantity and note kept. Now at the tier price $4.25.');
+  });
+
   it('the message after a change', () => {
     expect(changedText(plain, 4.25, admin)).toBe('Was Atrazine 4L. Quantity kept. Now at the tier price $4.25.');
     expect(changedText({ ...line, quantity: 0 }, 0, rep)).toBe('Was Atrazine 4L. Note kept. Your typed price $5.25 is now the tier price $0.00.');
     expect(changedText({ ...plain, quantity: 0 }, null, rep)).toBe('Was Atrazine 4L.');
   });
 
-  it('a changed unit size is asked about, whatever its spaces', () => {
-    expect(unitChangedText('gal', ' gal ')).toBeNull();
+  it('a changed unit size is asked about, never one that differs only in spaces or capitals', () => {
+    expect(unitChangedText('gal', ' Gal ')).toBeNull();
+    expect(unitChangedText('2.5  gal', '2.5 GAL')).toBeNull();
     expect(unitChangedText(null, '')).toBeNull();
     expect(unitChangedText(null, 'gal')).toBe('Check the quantity: the unit size was blank, now gal.');
   });
@@ -34,5 +41,8 @@ describe('changeProductText', () => {
     expect(alsoOnText({ quantity: 60, unit_size: 'gal' }, [gal(1, 100), gal(4, 1000)])).toBe('Also on lines 1 and 4: 1,160 gal together on this order.');
     expect(alsoOnText({ quantity: 60, unit_size: null }, [gal(1, 100)])).toBe('Also on line 1 of this order.');
     expect(alsoOnText({ quantity: 60, unit_size: 'gal' }, [])).toBeNull();
+    expect(alsoOnText({ quantity: 60, unit_size: 'gal' }, [{ n: 1, quantity: 100, unit_size: 'Gal' }])).toBe('Also on line 1: 160 gal together on this order.');
+    // A unit size that is itself a number would run into the sum.
+    expect(alsoOnText({ quantity: 60, unit_size: '2.5 gal' }, [{ n: 1, quantity: 100, unit_size: '2.5 gal' }])).toBe('Also on line 1: 160 × 2.5 gal together on this order.');
   });
 });

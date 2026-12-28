@@ -7,10 +7,11 @@ import {
 } from './NewOrderLineParts';
 import { useOpenNotes } from './useOpenNotes';
 
-const TH = 'px-2 py-2 text-left text-xs font-medium uppercase tracking-wider text-secondary';
-const TD = 'px-2 py-2 align-top';
-// Fixed columns (656 px); Product takes the rest, at least 200 px: with less room (the wide sidebar open) the table scrolls in its card, never the page.
-const WIDTH: Record<string, string> = { '#': 'w-8', Qty: 'w-20', 'Unit size': 'w-24', 'Price per unit': 'w-32', 'Unit cost': 'w-20', Total: 'w-24', Profit: 'w-24' };
+const TH = 'px-1.5 py-2 text-left text-xs font-medium uppercase tracking-wider text-secondary';
+const TD = 'px-1.5 py-2 align-top';
+// Fixed columns (628 px); Product takes the rest, at least 200 px, which fits the 830 px card at 1024. With less room
+// (the wide sidebar open) the table scrolls in its card, never the page.
+const WIDTH: Record<string, string> = { '#': 'w-7', Qty: 'w-19', 'Unit size': 'w-23', 'Price per unit': 'w-31', 'Unit cost': 'w-19', Total: 'w-23', Profit: 'w-23' };
 
 function columns({ isAdmin, isFieldStaff }: NewOrderLinesProps) {
   const prices = !isFieldStaff;
@@ -66,7 +67,7 @@ function BelowRow({ item, span, notesOpen, ...p }: NewOrderLinesProps & { item: 
   return (
     <tr>
       <td />
-      <td colSpan={span - 1} className="space-y-2 px-2 pb-3">
+      <td colSpan={span - 1} className="space-y-2 px-1.5 pb-3">
         {product && <ProductOptionDetails product={product} />}
         <TierWarning text={p.tierWarningFor(item)} />
         {notice && <div id={notice.id}>{notice.node}</div>}
@@ -82,13 +83,13 @@ export default function NewOrderLinesTable(props: NewOrderLinesProps) {
   const heads = columns(props);
   return (
     <div className="overflow-x-auto">
-    <table className="w-full min-w-[856px] table-fixed">
+    <table className="w-full min-w-[828px] table-fixed">
       <thead>
         <tr>
           {heads.map((h) => (
             <th key={h} scope="col" className={`${TH} ${WIDTH[h] ?? ''} ${h === 'Total' || h === 'Profit' ? 'text-right' : ''}`}>{h}</th>
           ))}
-          <th scope="col" className="w-12"><span className="sr-only">Remove</span></th>
+          <th scope="col" className="w-13"><span className="sr-only">Remove</span></th>
         </tr>
       </thead>
       <tbody>

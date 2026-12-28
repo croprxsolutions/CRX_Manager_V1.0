@@ -1346,8 +1346,7 @@ export default function NewOrder() {
         <CardHeader
           title={pickedItems.length > 0 ? `Order Items · ${pickedItems.length} ${pickedItems.length === 1 ? 'product' : 'products'}` : 'Order Items'}
           action={
-            <Button variant="secondary" size="sm" id="order-add-products" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)} className="min-h-11 lg:min-h-10">
-              <Plus className="w-4 h-4" />
+            <Button variant="secondary" size="sm" id="order-add-products" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)} icon={<Plus className="w-4 h-4" aria-hidden="true" />} className="min-h-11 lg:min-h-10 shrink-0 whitespace-nowrap">
               Add products
             </Button>
           }

@@ -43,8 +43,9 @@ describe('live-foundation gauntlet section 3 inventory guards', () => {
       expect(file).toContain("assertRpcResult<InventoryPositionRow[]>(positionData, 'get_inventory_position')");
       expect(file).toContain('validateInventoryPositionShape(positionRows)');
       expect(file).toContain('catch (err)');
-      // The figures read before are dropped: OrderDetail keeps an empty map, NewOrder null ("not read").
-      expect(file).toMatch(/malformed\. Please refresh\.'\);\s*setInventoryByProduct\((?:\{\}|null)\)/);
+      // The figures read before are dropped: OrderDetail keeps an empty map, NewOrder null ("not read", never "On Floor: 0").
+      const dropped = path === 'src/pages/NewOrder.tsx' ? 'null' : '\\{\\}';
+      expect(file).toMatch(new RegExp(`malformed\\. Please refresh\\.'\\);\\s*setInventoryByProduct\\(${dropped}\\)`));
       expect(file).toContain('Inventory position data was malformed. Please refresh.');
     }
   });

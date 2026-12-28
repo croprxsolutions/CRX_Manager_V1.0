@@ -1,7 +1,7 @@
 // T1.6: "Change product" on a New Order line: one pick swaps the product in place (boards NoChg, NoAfter, NoSame).
 // Fake data only.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
@@ -26,11 +26,16 @@ const H = vi.hoisted(() => {
     });
     return proxy;
   }
+  const sent: { name: string; args?: unknown }[] = [];
   return {
     supabase: {
       from: (table: string) => builder(table === 'products' ? products : table === 'customers' ? [customer] : []),
-      rpc: () => builder([]),
+      rpc: (name: string, args?: unknown) => {
+        sent.push({ name, args });
+        return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
+      },
     },
+    sent,
     role: 'admin',
     toast: vi.fn(),
     bookings: [] as unknown[],
@@ -59,19 +64,23 @@ vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchQuotePriceForLine: H.lookup,
 }));
+vi.mock('../lib/orderConfirmedEmail', () => ({ sendOrderConfirmedEmail: vi.fn() }));
+vi.mock('../hooks/useGuardrails', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useCreditLimitCheck: () => ({ warning: null, check: () => Promise.resolve(true), dismiss: () => {} }),
+}));
 vi.mock('../lib/productUseTimings', () => ({ listProductUseTimingOptions: () => Promise.resolve([]) }));
 vi.mock('../lib/productParents', () => ({ useProductParents: () => ({ index: new Map() }) }));
 vi.mock('../components/products/CostAgeDot', () => ({ CostAgeDot: () => null }));
-
 
 const line = (key: string, id: string, name: string, over: Record<string, unknown> = {}) => ({ _key: key, product_id: id, product_name: name, quantity: 100,
   price_per_unit: 4.25, unit_cost: 3.2, unit_size: 'gal', notes: null, profit: 105, net_margin: 24.7, total_price: 425, price_override: null, ...over });
 const GLY = line('k1', 'p-gly', 'Glyphosate 5.5');
 const ATR = line('k3', 'p-atr', 'Atrazine 4L', { quantity: 60, price_per_unit: 5.25, price_override: 5.25, unit_cost: 4.05, notes: 'Split between the two north fields', total_price: 315, profit: 72 });
 
-function renderPage(items: unknown[], priceLater = false) {
+function renderPage(items: unknown[], priceLater = false, customerId = '') {
   localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
-    customerId: '', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater, items,
+    customerId, orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater, items,
   } }));
   return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
 }
@@ -92,6 +101,7 @@ const STAYS = 'Was Atrazine 4L. Quantity and note kept. Your typed price $5.25 i
 describe('New Order: Change product (T1.6)', () => {
   beforeEach(() => {
     H.role = 'admin';
+    H.sent.length = 0;
     H.toast.mockReset();
     H.bookings = [];
     H.lookup.mockReset();
@@ -176,6 +186,49 @@ describe('New Order: Change product (T1.6)', () => {
     await waitFor(() => expect(screen.queryByText(/Was Dicamba DGA 4/)).toBeNull());
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '60' } });
     expect(screen.queryByText(/Was Dicamba DGA 4/)).toBeNull();
+  });
+
+  it('the check stays when only the order type or the customer changes; the price words follow', async () => {
+    renderPage([ATR], false, 'cust-1');
+    await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
+    const check = 'Check the quantity: the unit size was gal, now 2.5 gal.';
+    const rush = screen.getByRole('checkbox', { name: /price later/i });
+    fireEvent.click(rush);
+    expect(screen.getByText(check)).toBeInTheDocument();
+    expect(screen.getByText('Was Atrazine 4L. Quantity kept. Priced later.')).toBeInTheDocument();
+    fireEvent.click(rush);
+    expect(screen.getByText(`${STAYS} $21.75.`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /clear customer/i }));
+    await waitFor(() => expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument());
+    expect(screen.getByText(check)).toBeInTheDocument();
+  });
+
+  it('Create sends the new product at its own price and unit, with the quantity kept', async () => {
+    renderPage([ATR], false, 'cust-1');
+    await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create Order' })[0]);
+    await waitFor(() => expect(H.sent.some((c) => c.name === 'create_direct_order_with_credit_notice')).toBe(true), { timeout: 3000 });
+    // Settled, not only sent, so nothing of this order reaches the next test.
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.anything()), { timeout: 3000 });
+    const { args } = H.sent.find((c) => c.name === 'create_direct_order_with_credit_notice')!;
+    expect((args as { p_items: unknown[] }).p_items).toEqual([expect.objectContaining({
+      product_id: 'p-dic', quantity: 60, price_per_unit: 21.75, unit_size: '2.5 gal' })]);
+    expect(JSON.stringify(args)).not.toMatch(/p-atr|Was Atrazine|5\.25/);
+  });
+
+  it('a quoted price that arrives after the product changed never lands on the new product', async () => {
+    const quoted = { quote_id: 'q-9', quote_number: 'Q-1900', quote_item_id: 'qi9', price_cents: 500, unit_size: 'gal', comparable: true, not_comparable_reason: null };
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([ATR], false, 'cust-1');
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    let answer = (_: unknown) => {};
+    H.lookup.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(use);
+    const late = answer;
+    H.lookup.mockResolvedValue(null);
+    await change(1, 'Atrazine 4L', 'Glyphosate 5.5');
+    await act(async () => { late(quoted); });
+    expect(boxes('Price per unit')).toEqual(['4.25']);
   });
 
   it('no tier price for the new product: the existing warning shows and the message names no price', async () => {

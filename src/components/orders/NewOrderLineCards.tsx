@@ -24,20 +24,20 @@ function Fields({ item, ...p }: NewOrderLinesProps & { item: NewOrderLine }) {
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       <Field label="Quantity"><QuantityBox item={item} updateItem={p.updateItem} describedBy={notice?.id} /></Field>
-      <UnitSizeBox item={item} updateItem={p.updateItem} label="Unit size" />
+      <Field label="Unit size"><UnitSizeBox item={item} updateItem={p.updateItem} /></Field>
       {prices && (
         <Field label="Price per unit">
           <PriceBox item={item} tierPrice={p.tierPriceFor(item)} priceLater={p.priceLater} typePrice={p.typePrice} updateItemFields={p.updateItemFields} describedBy={notice?.id} />
         </Field>
       )}
-      {prices && p.isAdmin && <UnitCostBox item={item} label="Unit cost" />}
+      {prices && p.isAdmin && <Field label="Unit cost"><UnitCostBox item={item} /></Field>}
     </div>
   );
 }
 
 function CardTotals({ item, isAdmin }: { item: NewOrderLine; isAdmin: boolean }) {
   return (
-    <p className="text-sm text-secondary tabular-nums">
+    <p className="ml-auto text-sm text-secondary tabular-nums">
       Total <strong className="font-semibold text-nav-dark">{formatUSD(item.total_price)}</strong>
       {isAdmin && <> · Profit <strong className={`font-semibold ${item.profit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{formatUSD(item.profit)}</strong></>}
     </p>

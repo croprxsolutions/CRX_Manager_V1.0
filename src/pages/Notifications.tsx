@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { memo, useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, BellOff, CheckCheck } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -261,7 +261,7 @@ export default function Notifications() {
   const [search, setSearch] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
 
-  const markAsRead = async (notification: NotificationType) => {
+  const markAsRead = useCallback(async (notification: NotificationType) => {
     if (!notification.is_read) {
       try {
         const readResult = await supabase
@@ -280,7 +280,7 @@ export default function Notifications() {
     }
     const route = notificationRoute(notification.related_entity_type, notification.related_entity_id);
     if (route) navigate(route);
-  };
+  }, [navigate, setNotifications, toast]);
 
   const markAllRead = async () => {
     // Guard: Ensure profile is loaded
@@ -314,6 +314,9 @@ export default function Notifications() {
     (!unreadOnly || !n.is_read)
     && (!query || [n.title, n.message, n.sender_name].some((value) => value?.toLowerCase().includes(query)))
   ) : notifications;
+  // Invalidate memoized dates if browser display preferences change during a later render.
+  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  const displayLocale = `${locale}|${timeZone}`;
 
   const clearFilters = () => {
     setSearch('');
@@ -398,7 +401,12 @@ export default function Notifications() {
       ) : (
         <div className="space-y-2">
           {visibleNotifications.map((n) => (
-            <NotificationCard key={n.id} notification={n} onOpen={markAsRead} />
+            <MemoizedNotificationCard
+              key={n.id}
+              notification={n}
+              onOpen={markAsRead}
+              displayLocale={displayLocale}
+            />
           ))}
         </div>
       )}
@@ -412,6 +420,7 @@ function NotificationCard({
 }: {
   notification: NotificationType;
   onOpen: (notification: NotificationType) => void;
+  displayLocale: string;
 }) {
   return (
     <Card
@@ -451,3 +460,5 @@ function NotificationCard({
     </Card>
   );
 }
+
+const MemoizedNotificationCard = memo(NotificationCard);

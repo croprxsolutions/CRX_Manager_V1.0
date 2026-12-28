@@ -3,11 +3,13 @@ import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-do
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Notifications from './Notifications';
 import { notificationRoute } from '../lib/notificationRoutes';
+import { useRealtimeSubscription } from '../hooks/useRealtimeSubscription';
 
 const rows = vi.hoisted(() => ({ list: [] as Array<Record<string, unknown>> }));
+const toast = vi.hoisted(() => vi.fn());
 
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'user-1' } }) }));
-vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../hooks/useRealtimeSubscription', () => ({ useRealtimeSubscription: vi.fn() }));
 vi.mock('../lib/activityLogger', () => ({ withSenderNames: async (list: unknown[]) => list }));
 vi.mock('../lib/pagedRead', () => ({
@@ -64,6 +66,35 @@ describe('Notifications page links (#2735)', () => {
     renderInbox();
     fireEvent.click(await screen.findByText('Invoice sent'));
     await waitFor(() => expect(screen.getByText('Landed on /invoices/rec-1')).toBeInTheDocument());
+  });
+
+  it('only reformats the notification changed by a realtime update', async () => {
+    rows.list = [1, 2, 3].map((id) => ({ ...notice('invoice', `Synthetic ${id}`), id: `n-${id}`, is_read: false }));
+    const formatDate = vi.spyOn(Date.prototype, 'toLocaleString');
+    try {
+      renderInbox();
+      await screen.findByText('Synthetic 3');
+      await waitFor(() => expect(formatDate).toHaveBeenCalledTimes(3));
+
+      const subscription = vi.mocked(useRealtimeSubscription).mock.calls.at(-1)?.[0];
+      expect(subscription?.onUpdate).toBeDefined();
+      subscription?.onUpdate?.({
+        eventType: 'UPDATE',
+        new: { id: 'n-1', user_id: 'user-1', is_read: true },
+        old: {},
+        schema: 'public',
+        table: 'notifications',
+        commit_timestamp: '2026-12-26T12:00:00Z',
+        errors: [],
+      });
+      expect(await screen.findByText('2 unread · 3 total')).toBeInTheDocument();
+      await waitFor(() => expect(formatDate).toHaveBeenCalledTimes(4));
+
+      fireEvent.keyDown(screen.getByText('Synthetic 2').closest('[role="button"]')!, { key: 'Enter' });
+      expect(await screen.findByText('Landed on /invoices/rec-1')).toBeInTheDocument();
+    } finally {
+      formatDate.mockRestore();
+    }
   });
 });
 

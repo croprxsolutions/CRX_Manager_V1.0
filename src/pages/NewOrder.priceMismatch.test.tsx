@@ -204,7 +204,8 @@ describe('NewOrder price mismatch (T1.4)', () => {
     fireEvent.change(await reasonBox(), { target: { value: 'Freight added' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', "Order saved. The price reasons didn't save."), { timeout: 3000 });
-    expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1');
+    // The page does not wait for the reasons, so the warning can come before it opens the order.
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
   });
 
   it('a pricing-pending (rush) order looks nothing up and shows no note', async () => {

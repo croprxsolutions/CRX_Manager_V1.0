@@ -38,6 +38,11 @@ export function useChangeProduct(a: Args) {
       return next.size === prev.size ? prev : next;
     });
   }, [stampsKey]);
+  // Another customer can be on another tier. Dropped for good: clearing a customer leaves the line at that customer's price.
+  useEffect(() => {
+    setNotes((prev) => ([...prev.values()].every((note) => note.tierPrice === null || note.customerId === a.customerId) ? prev
+      : new Map([...prev].map(([key, note]) => [key, note.customerId === a.customerId ? note : { ...note, tierPrice: null }]))));
+  }, [a.customerId]);
 
   const pick = (product: Product) => {
     const line = a.lines[at];
@@ -70,7 +75,6 @@ export function useChangeProduct(a: Args) {
     return (
       <LineNote tone={checks.length > 0 ? 'amber' : 'grey'} role="status">
         {checks.map((text) => <p key={text} className="font-semibold">{text}</p>)}
-        {/* Another customer can be on another tier: the price words were written for this one. */}
         <p>{changedText(note.was, note.customerId === a.customerId ? note.tierPrice : null, a)}</p>
       </LineNote>
     );

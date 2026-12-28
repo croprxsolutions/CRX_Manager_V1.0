@@ -9,7 +9,7 @@ import { useOpenNotes } from './useOpenNotes';
 
 const TH = 'px-1.5 py-2 text-left text-xs font-medium uppercase tracking-wider text-secondary';
 const TD = 'px-1.5 py-2 align-top';
-// Fixed columns (628 px); Product takes the rest, at least 200 px, which fits the 830 px card at 1024. With less room
+// Fixed columns (632 px); Product takes the rest, at least 196 px, which fits the 830 px card at 1024. With less room
 // (the wide sidebar open) the table scrolls in its card, never the page.
 const WIDTH: Record<string, string> = { '#': 'w-7', Qty: 'w-19', 'Unit size': 'w-23', 'Price per unit': 'w-31', 'Unit cost': 'w-19', Total: 'w-23', Profit: 'w-23' };
 

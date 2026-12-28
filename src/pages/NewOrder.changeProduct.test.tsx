@@ -11,7 +11,7 @@ const H = vi.hoisted(() => {
     ({ id, product_name, manufacturer: 'ZZ Maker (fake)', unit_size, current_cost, tier1_price, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: `SKU-${id}` });
   const products = [
     product('p-gly', 'Glyphosate 5.5', 'gal', 3.2, 4.25), product('p-atr', 'Atrazine 4L', 'gal', 4.05, 5.45),
-    product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), product('p-non', 'Nameless 1', 'gal', 2, null),
+    { ...product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), tier3_price: 19 }, product('p-non', 'Nameless 1', 'gal', 2, null),
   ];
   const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: null };
   function builder(rows: unknown): unknown {
@@ -36,6 +36,7 @@ const H = vi.hoisted(() => {
       },
     },
     sent,
+    customer,
     role: 'admin',
     toast: vi.fn(),
     bookings: [] as unknown[],
@@ -101,6 +102,7 @@ const STAYS = 'Was Atrazine 4L. Quantity and note kept. Your typed price $5.25 i
 describe('New Order: Change product (T1.6)', () => {
   beforeEach(() => {
     H.role = 'admin';
+    H.customer.assigned_tier = 1;
     H.sent.length = 0;
     H.toast.mockReset();
     H.bookings = [];
@@ -201,6 +203,23 @@ describe('New Order: Change product (T1.6)', () => {
     fireEvent.click(screen.getByRole('button', { name: /clear customer/i }));
     await waitFor(() => expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument());
     expect(screen.getByText(check)).toBeInTheDocument();
+  });
+
+  it('the price words never come back untrue: a customer on another tier is chosen, then cleared', async () => {
+    H.customer.assigned_tier = 3;
+    renderPage([ATR]);
+    await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
+    expect(screen.getByText(`${STAYS} $21.75.`)).toBeInTheDocument();
+    const search = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(search);
+    fireEvent.change(search, { target: { value: 'ZZ Test' } });
+    fireEvent.click(await screen.findByRole('option', { name: /ZZ Test Farms/ }, { timeout: 3000 }));
+    await waitFor(() => expect(boxes('Price per unit')).toEqual(['19']));
+    fireEvent.click(screen.getByRole('button', { name: /clear customer/i }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /clear customer/i })).toBeNull());
+    expect(boxes('Price per unit')).toEqual(['19']);
+    expect(screen.queryByText(/is now the tier price/)).toBeNull();
+    expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument();
   });
 
   it('Create sends the new product at its own price and unit, with the quantity kept', async () => {

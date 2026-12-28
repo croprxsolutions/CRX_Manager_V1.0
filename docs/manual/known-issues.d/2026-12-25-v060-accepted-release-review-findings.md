@@ -1,6 +1,6 @@
 ## 2026-12-25 — Three v0.6.0 release review findings to fix in the next release (split-stock feed line, blend ticket access timing, kept label record)
 
-**Severity:** HIGH as reviewed; reported as MED in the v0.6.0 release review. **Area:** Activity feed, Blend Tickets, Jobs. **Status:** OPEN, to fix in the next release. Accepted for v0.6.0 by Mason on 2026-12-28 (`docs/manual/decision-log.d/2026-12-25-v060-accepted-known-issues.md`).
+**Severity:** HIGH as reviewed; reported as MED in the v0.6.0 release review. **Area:** Activity feed, Blend Tickets, Jobs. **Status:** OPEN, to fix in the next release. Accepted for v0.6.0 by Mason and Taha on 2026-12-28 (their words: `docs/manual/decision-log.d/2026-12-25-v060-accepted-known-issues.md`).
 **Owner:** unassigned. **Tracked:** #4368, #4487, #4350.
 
 1. **Split-stock feed line** (`20270430120000`, `trg_inventory_significant_change`). A split writes its own activity-feed line, so the generic line is skipped for its two stock updates. The check does not prove the split belongs to the same transaction, so a separate stock change with the same product and balances could go without its feed line. The stock figure stays right, and by reading the code no screen can cause it. Fix: also require that the split record was written in the same transaction, with a database test.

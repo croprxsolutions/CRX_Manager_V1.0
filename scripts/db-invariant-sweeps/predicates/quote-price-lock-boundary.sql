@@ -6,7 +6,7 @@
 --     reviewed body), and all four callers still call it. Losing a caller gives no error anywhere.
 --   * public.quote_price_changes is the trail that check trusts, so the browser may only read it:
 --     RLS on, no write privilege or policy, the reviewed read condition, and only the save
---     implementation and the check name the table.
+--     implementation, the check and two reviewed readers name the table.
 --   * Only definer-rights code writes quotes.expires_at (20261101100000). The save implementation's
 --     own handling of it is pinned by its digest in allowlist.json.
 --   * A draft becomes sent or revised only with a sent version, and a browser session inserts a
@@ -62,17 +62,20 @@ SELECT 'quote_price_changes:read-path-regressed' AS violation_key,
 
 UNION ALL
 
--- Any routine outside the two reviewed ones that names the table, in any non-system schema. A name
+-- Any routine outside the four reviewed ones that names the table, in any non-system schema. A name
 -- match rather than a write match, so dynamic SQL is seen too; a new reader is added here on purpose.
 SELECT 'quote_price_changes:foreign-reference:' || p.oid::regprocedure::text AS violation_key,
-       'only _save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text) and _assert_quote_prices_as_sent(uuid) may name public.quote_price_changes' AS reason
+       'only _save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text), _assert_quote_prices_as_sent(uuid) and the readers _quote_price_for_line_20270502(uuid,uuid,text,uuid) and mark_product_no_cost_item(uuid,text,text) may name public.quote_price_changes' AS reason
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
    AND p.prosrc ILIKE '%quote_price_changes%'
    AND p.oid NOT IN (
      COALESCE(to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)')::oid, 0),
-     COALESCE(to_regprocedure('public._assert_quote_prices_as_sent(uuid)')::oid, 0))
+     COALESCE(to_regprocedure('public._assert_quote_prices_as_sent(uuid)')::oid, 0),
+     -- Readers only (reviewed 2026-12-28): the quoted-price note, and the no-cost check for past use.
+     COALESCE(to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)')::oid, 0),
+     COALESCE(to_regprocedure('public.mark_product_no_cost_item(uuid,text,text)')::oid, 0))
 
 UNION ALL
 

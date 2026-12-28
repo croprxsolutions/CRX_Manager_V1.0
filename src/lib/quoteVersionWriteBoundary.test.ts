@@ -834,10 +834,10 @@ describe('quote_versions write boundary — standing predicate', () => {
       '3723acbbf1821e9d5d212c3aea983f86',
     );
     expect(
-      (predicateCode.match(/= 3972\b/g) ?? []).length,
+      (predicateCode.match(/= 4331\b/g) ?? []).length,
       'whole-body length pin must appear in both create branches of the predicate',
     ).toBe(2);
-    expect((predicateCode.match(/= '3723acbbf1821e9d5d212c3aea983f86'/g) ?? []).length).toBe(2);
+    expect((predicateCode.match(/= '9664f053de8e2b975c84dcf515e28c94'/g) ?? []).length).toBe(2);
     expect(restoreTrustMigration).toMatch(/= 3972\b/);
     expect(restoreTrustMigration).toContain("= '3723acbbf1821e9d5d212c3aea983f86'");
     // The attack the pre-round-8 checks missed: append a handler, leave the
@@ -1017,14 +1017,14 @@ describe('quote_versions write boundary — standing predicate', () => {
       [
         '_create_quote_version_owner_impl:body-pinned',
         'public._create_quote_version_owner_impl(uuid,uuid,text,text)',
-        4265,
-        '8aca1c1433a799a505c6f888997b109e',
+        4472,
+        'dbcca702c4dc76067102fad909a86ffe',
       ],
       [
         '_restore_quote_version_owner_impl:body-pinned',
         'public._restore_quote_version_owner_impl(uuid,uuid,uuid,text)',
-        14825,
-        '7122779401f7a43f2b31d43d2c96e9d4',
+        14941,
+        '87eea3bf502730fa6cb3f0d5c2be6138',
       ],
     ];
     // The two owner-impl pins were renewed 2026-10-28 (KNOWN_ISSUES KI-85) after

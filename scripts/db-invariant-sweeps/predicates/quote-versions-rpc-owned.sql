@@ -783,8 +783,8 @@ SELECT 'quote_versions:second-authoritative-writer' AS violation_key,
         -- Pin the ENTIRE normalized body, same as the named contract below —
         -- the two must not drift apart, or a weakened contract branch would
         -- leave this exemption silently blessing the drifted body.
-        AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 3972
-        AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '3723acbbf1821e9d5d212c3aea983f86'
+        AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 4331
+        AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '9664f053de8e2b975c84dcf515e28c94'
       )
       AND p.prosrc ~* '(insert\s+into|update|delete\s+from|merge\s+into)\s+(only\s+)?("?public"?\s*\.\s*)?"?quote_versions\M'
  )
@@ -835,8 +835,8 @@ SELECT 'create_quote_version:trusted-marker-writer-contract' AS violation_key,
       -- and report success for a version that was never marked. Fail-closed on
       -- the trust side (the row stays untrusted), but a silent contract break.
       -- Same fix as the restore side: pin the ENTIRE normalized body.
-      AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 3972
-      AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '3723acbbf1821e9d5d212c3aea983f86'
+      AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 4331
+      AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '9664f053de8e2b975c84dcf515e28c94'
  )
 
 UNION ALL
@@ -969,7 +969,7 @@ UNION ALL
 -- and the only changes are how expires_at is chosen and a refusal of a chosen
 -- date in the past.
 SELECT '_create_quote_version_owner_impl:body-pinned' AS violation_key,
-       'the owner-side snapshot writer body drifted from the reviewed text — the create wrapper trusts its returned version_id enough to stamp it restore_trusted_at; expected 4265/8aca1c1433a799a505c6f888997b109e, measured '
+       'the owner-side snapshot writer body drifted from the reviewed text — the create wrapper trusts its returned version_id enough to stamp it restore_trusted_at; expected 4472/dbcca702c4dc76067102fad909a86ffe, measured '
          || coalesce((SELECT length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))::text || '/' || md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))
                         FROM pg_proc p
                        WHERE p.oid = to_regprocedure('public._create_quote_version_owner_impl(uuid,uuid,text,text)')), 'signature unresolvable')
@@ -977,14 +977,14 @@ SELECT '_create_quote_version_owner_impl:body-pinned' AS violation_key,
  WHERE NOT EXISTS (
    SELECT 1 FROM pg_proc p
    WHERE p.oid = to_regprocedure('public._create_quote_version_owner_impl(uuid,uuid,text,text)')
-     AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 4265
-     AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '8aca1c1433a799a505c6f888997b109e'
+     AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 4472
+     AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 'dbcca702c4dc76067102fad909a86ffe'
  )
 
 UNION ALL
 
 SELECT '_restore_quote_version_owner_impl:body-pinned' AS violation_key,
-       'the owner-side restore writer body drifted from the reviewed text — the trust check runs in its caller, so this body must keep restoring exactly the version whose marker was checked; expected 14825/7122779401f7a43f2b31d43d2c96e9d4, measured '
+       'the owner-side restore writer body drifted from the reviewed text — the trust check runs in its caller, so this body must keep restoring exactly the version whose marker was checked; expected 14941/87eea3bf502730fa6cb3f0d5c2be6138, measured '
          || coalesce((SELECT length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))::text || '/' || md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))
                         FROM pg_proc p
                        WHERE p.oid = to_regprocedure('public._restore_quote_version_owner_impl(uuid,uuid,uuid,text)')), 'signature unresolvable')
@@ -992,8 +992,8 @@ SELECT '_restore_quote_version_owner_impl:body-pinned' AS violation_key,
  WHERE NOT EXISTS (
    SELECT 1 FROM pg_proc p
    WHERE p.oid = to_regprocedure('public._restore_quote_version_owner_impl(uuid,uuid,uuid,text)')
-     AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 14825
-     AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '7122779401f7a43f2b31d43d2c96e9d4'
+     AND length(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 14941
+     AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '87eea3bf502730fa6cb3f0d5c2be6138'
  )
 
 UNION ALL

@@ -250,10 +250,12 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   assert.equal(policyOf(staging).replace(googleAccess, ''), policyOf(other));
   assert.doesNotMatch(policyOf(other), /tile\.googleapis\.com/);
   assert.doesNotMatch(policyOf(other), /places\.googleapis\.com/);
-  // The Dev address reaches only the CRX Dev database, and no other address reaches that one.
+  // The Dev addresses reach only the CRX Dev database, and no other address reaches that one.
   const devHost = new RegExp(dev.has[0].value);
-  assert.equal(devHost.test('crx-manager-v1-0-git-dev-mason-wells-projects.vercel.app'), true);
-  for (const name of ['croprxsolutions.app', 'staging.croprxsolutions.app', 'crx-manager-v1-0-git-dev-other.vercel.app']) {
+  for (const name of ['dev.croprxsolutions.app', 'crx-manager-v1-0-git-dev-mason-wells-projects.vercel.app']) {
+    assert.equal(devHost.test(name), true);
+  }
+  for (const name of ['croprxsolutions.app', 'staging.croprxsolutions.app', 'my-dev.croprxsolutions.app', 'dev.croprxsolutions.app.example', 'crx-manager-v1-0-git-dev-other.vercel.app']) {
     assert.equal(devHost.test(name), false);
   }
   const databasesOf = (entry) => [...new Set([...policyOf(entry).matchAll(/([a-z]{20})\.supabase\.co/g)].map((match) => match[1]))];

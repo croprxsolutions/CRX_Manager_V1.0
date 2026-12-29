@@ -4,9 +4,10 @@ The Dev branch gets its own site and its own database (Supabase project `duqbejg
 work there touches neither staging nor the live app. Vercel holds three variables for the Dev branch
 only: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (a publishable key) and `VITE_APP_ENV=dev`.
 
-- `vercel.json`: a Content-Security-Policy of its own for the Dev address
-  (`crx-manager-v1-0-git-dev-mason-wells-projects.vercel.app`). It allows only the CRX Dev database, so
-  the browser refuses the live and staging ones there. The policies for the live app and staging stay as
+- `vercel.json`: a Content-Security-Policy of its own for the Dev addresses
+  (`crx-manager-v1-0-git-dev-mason-wells-projects.vercel.app`, and `dev.croprxsolutions.app` if that
+  domain is added later). It allows only the CRX Dev database, so the browser refuses the live and
+  staging ones there. The policies for the live app and staging stay as
   they were and don't allow CRX Dev.
 - `src/lib/appEnv.ts`: a new `dev` environment, from `VITE_APP_ENV=dev` or, when the variable is missing,
   from the CRX Dev host.

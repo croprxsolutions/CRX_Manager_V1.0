@@ -2,9 +2,18 @@
 // get_price_mismatch_report, already in whole cents.
 import { fmtCentsCSV } from './csvExport';
 import { parseLocalDate } from './dateUtils';
+import { formatCents } from './money';
+import { possiblePriceDate, possiblePricesByQuote, priceWords, type PossibleQuotePrice } from './quotePriceMismatch';
 import type { Database } from '../types/supabase';
 
-export type PriceMismatchRow = Database['public']['Functions']['get_price_mismatch_report']['Returns'][number];
+/** A row as the database types it; the two kinds below say which fields go together. */
+export type ReportRow = Database['public']['Functions']['get_price_mismatch_report']['Returns'][number];
+type Difference = 'quote_price_cents' | 'difference_cents' | 'line_difference_cents';
+/** A line with a known quoted price: it is in the sums. */
+export type CountedRow = Omit<ReportRow, Difference | 'possible_prices'> & Record<Difference, number> & { possible_prices: null };
+/** A line whose quoted price is not certain: no quote price and no difference, but every price the customer could have. */
+export type CantTellRow = Omit<ReportRow, Difference | 'possible_prices'> & Record<Difference, null> & { possible_prices: PossibleQuotePrice[] };
+export type PriceMismatchRow = CountedRow | CantTellRow;
 export type MismatchPreset = 'this_month' | 'last_month' | 'this_year' | 'custom';
 
 export const MISMATCH_PRESETS: { key: MismatchPreset; label: string }[] = [
@@ -14,18 +23,28 @@ export const MISMATCH_PRESETS: { key: MismatchPreset; label: string }[] = [
   { key: 'custom', label: 'Custom' },
 ];
 
+export const CANT_TELL = "Can't tell";
+export const isCounted = (r: PriceMismatchRow): r is CountedRow => !r.possible_prices;
 const hasReason = (r: PriceMismatchRow) => Boolean(r.reason?.trim());
-export const noReasonGiven = (r: PriceMismatchRow) => !hasReason(r);
+/** Only where a reason was asked: with no known quoted price, none is. */
+export const noReasonGiven = (r: PriceMismatchRow) => isCounted(r) && !hasReason(r);
 
-/** The strip and the total row: charged under the quote (negative), over it, net (= their sum), lines with no reason. */
+/** The strip and the total row: charged under the quote (negative), over it, net (= their sum), lines with no reason. Lines with no known quoted price are only in `notCounted`. */
 export function mismatchTotals(rows: PriceMismatchRow[]) {
   let underCents = 0;
   let overCents = 0;
-  for (const r of rows) {
+  const counted = rows.filter(isCounted);
+  for (const r of counted) {
     if (r.line_difference_cents < 0) underCents += r.line_difference_cents;
     else overCents += r.line_difference_cents;
   }
-  return { lines: rows.length, underCents, overCents, netCents: underCents + overCents, noReason: rows.filter(noReasonGiven).length };
+  return { lines: counted.length, underCents, overCents, netCents: underCents + overCents, noReason: counted.filter(noReasonGiven).length, notCounted: rows.length - counted.length };
+}
+
+/** "2 lines are not counted: ..." for the strip and the CSV's last line; null when every line is counted. */
+export function notCountedText(lines: number): string | null {
+  if (lines === 0) return null;
+  return `${lines} ${lines === 1 ? 'line is' : 'lines are'} not counted: can't tell which price the customer got.`;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -57,11 +76,22 @@ export const MISMATCH_CSV_COLUMNS = [
   { key: 'who', header: 'Who' }, { key: 'reason', header: 'Reason' },
 ];
 
-export function mismatchCsvRows(rows: PriceMismatchRow[]) {
-  return rows.map((r) => ({
+/** "Q-1042: $10.00 Dec 27 sent; $12.00 Dec 29 email failed; Q-1050: ..." */
+const possiblePricesCsv = (prices: PossibleQuotePrice[]) => possiblePricesByQuote(prices)
+  .map((q) => `${q.quoteNumber}: ${q.prices.map((p) => `${formatCents(p.price_cents)} ${possiblePriceDate(p)} ${priceWords(p)}`).join('; ')}`).join('; ');
+
+export function mismatchCsvRows(rows: PriceMismatchRow[]): Record<string, unknown>[] {
+  const lines = rows.map((r) => ({
     date: r.invoice_date, customer: r.customer_name ?? '', product: r.product_name ?? '', document: documentLabel(r),
-    qty: Number(r.quantity), unit: r.unit_size ?? '', quote_price: fmtCentsCSV(r.quote_price_cents), quote_number: r.quote_number ?? '',
-    charged: fmtCentsCSV(r.charged_price_cents), diff_unit: fmtCentsCSV(r.difference_cents), diff_line: fmtCentsCSV(r.line_difference_cents),
-    who: r.actor_name ?? '', reason: r.reason?.trim() ?? '',
+    qty: Number(r.quantity), unit: r.unit_size ?? '', charged: fmtCentsCSV(r.charged_price_cents), who: r.actor_name ?? '',
+    ...(isCounted(r) ? {
+      quote_price: fmtCentsCSV(r.quote_price_cents), quote_number: r.quote_number ?? '', diff_unit: fmtCentsCSV(r.difference_cents),
+      diff_line: fmtCentsCSV(r.line_difference_cents), reason: r.reason?.trim() ?? '',
+    } : {
+      quote_price: CANT_TELL, quote_number: possiblePricesCsv(r.possible_prices), diff_unit: CANT_TELL, diff_line: CANT_TELL,
+      reason: r.reason?.trim() || 'Not asked',
+    }),
   }));
+  const notCounted = notCountedText(mismatchTotals(rows).notCounted);
+  return notCounted ? [...lines, {}, { date: notCounted }] : lines;
 }

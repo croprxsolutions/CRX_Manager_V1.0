@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
+import { cantTell } from '../test-utils/priceMismatchSample';
 
 // The order check (quoteCheckedOrderItemIds) runs for real on the mocked tables: `order` is what orders returns.
 const Q = vi.hoisted(() => ({ lookup: vi.fn(), order: { booking_draw: false, customer_id: 'cust-zz' }, invoice: {} as Record<string, unknown>, clethCents: 725, reloadable: false, hangChecks: false }));
@@ -264,6 +265,20 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(saveCalls()).toHaveLength(1);
     expect(mockRpc.mock.calls.map(([name]) => name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
+  });
+
+  it('can\'t tell which price the customer got: the note shows under the reason, with no Use, and the save is unchanged', async () => {
+    Q.lookup.mockResolvedValue(cantTell());
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    expect(await screen.findByText("Can't tell which price the customer got", undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText(/If it's different, change the price here/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Use the quoted/ })).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' }), { target: { value: 'Damaged jugs' } });
+    save();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'), { timeout: 3000 });
+    expect(saveCalls()).toHaveLength(1);
   });
 
   it('Use $8.50 sets the price like typing it; the old reason is cleared', async () => {

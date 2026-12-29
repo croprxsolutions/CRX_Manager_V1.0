@@ -56,7 +56,7 @@ BEGIN
 
   IF EXISTS (SELECT 1 FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role']) r
               WHERE p.pronamespace = 'public'::regnamespace
-                AND (p.proname IN ('_keep_quote_price_20270502', '_quote_delivered_version_20270502', '_quote_price_for_line_20270502')
+                AND (p.proname IN ('_keep_quote_price_20270502', '_quote_version_proof_20270502', '_quote_price_for_line_20270502')
                      OR (p.proname IN ('get_price_mismatch_report', 'set_price_mismatch_reasons') AND r <> 'authenticated'))
                 AND has_function_privilege(r, p.oid, 'EXECUTE')) THEN
     v_fails := v_fails || ' S4: an API role has a right it should not;';

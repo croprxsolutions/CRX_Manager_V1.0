@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { formatCents } from '../../lib/money';
-import { compareToQuote, quotePriceNote, type QuotePriceForLine } from '../../lib/quotePriceMismatch';
+import PossibleQuotePrices from './PossibleQuotePrices';
+import { cantTellHeading, compareToQuote, quotePriceNote, type QuotePriceAnswer } from '../../lib/quotePriceMismatch';
 import { signedPerUnit } from '../../lib/quotePriceScreens';
 
 interface Props {
   /** The lookup's answer; undefined while it loads or after it failed (no note then). */
-  quote: QuotePriceForLine | null | undefined;
+  quote: QuotePriceAnswer | null | undefined;
   /** The line's price in whole cents, or null when it cannot be read exactly. */
   chargedCents: number | null;
   productName: string;
@@ -17,25 +18,60 @@ interface Props {
   lineKey: string;
   /** Asks the lookup again now; the page shows its answer as the new note. */
   /** Undefined: the page dropped the answer (its line can no longer be compared); nothing is applied or said. */
-  recheck: () => Promise<QuotePriceForLine | null | undefined>;
+  recheck: () => Promise<QuotePriceAnswer | null | undefined>;
   /** Sets the line price to the quoted one through the page's own price path. */
   onUse: (cents: number) => void;
   /** Spacing from the page, on the note itself, so a line with no note takes no room. */
   className?: string;
   /** While the page saves: the button is off so the price cannot change mid-save. */
   disabled?: boolean;
+  /** A line already on an order or invoice: sending the quote again does not settle its price, changing it does. */
+  savedLine?: boolean;
 }
 
 const CHANGED = 'The quote changed. Check the new price.';
 const FAILED = "Couldn't check the quote. Try again.";
 
+const GREY = 'flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 text-[13px] text-secondary';
+
+/**
+ * No one quoted price to compare with, so grey and no button: a quote in another unit, or every price the customer could
+ * have when it is not certain which they got. Two prices for the line's unit (conflicting_prices) shows nothing.
+ */
+function NotCompared({ quote, chargedCents, savedLine, className }: { quote: QuotePriceAnswer; chargedCents: number; savedLine: boolean; className: string }) {
+  if (quote.not_comparable_reason === 'different_unit') {
+    return (
+      <p role="status" className={`${className} ${GREY} py-2`}>
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
+      </p>
+    );
+  }
+  const heading = cantTellHeading(chargedCents, quote);
+  if (!heading || quote.not_comparable_reason !== 'cant_tell') return null;
+  return (
+    <div role="status" className={`${className} ${GREY} py-2.5`}>
+      <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <strong className="block font-semibold text-nav-dark">{heading}</strong>
+        <PossibleQuotePrices prices={quote.possible_prices} className="my-1" />
+        <p>
+          {savedLine ? "Ask the customer which price they have. If it's different, change the price here. This note doesn't stop you saving."
+            : 'Ask the customer which price they have, or email the right quote again. If you showed it to them yourself, mark it as presented. You can still save.'}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /**
  * T1.4: the note on a sale line whose price differs from the customer's presented quote (board MisOrder). Information
- * only: it never stops a save. A quote in another unit gets a grey "not compared" note and no button. Use $X asks the
+ * only: it never stops a save. A quote in another unit gets a grey "not compared" note and no button, and so does a line
+ * whose quoted price is not certain: it lists every price the customer could have (board MisTellAll). Use $X asks the
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, savedLine = false }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
@@ -72,15 +108,7 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
 
   let note: ReactNode = null;
   if (quote && chargedCents !== null && !quote.comparable) {
-    // Only a quote in another unit says so; two prices for the line's unit (conflicting_prices) shows nothing.
-    if (quote.not_comparable_reason === 'different_unit') {
-      note = (
-        <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
-          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
-        </p>
-      );
-    }
+    note = <NotCompared quote={quote} chargedCents={chargedCents} savedLine={savedLine} className={className} />;
   } else if (quote && chargedCents !== null) {
     const c = compareToQuote(chargedCents, quote);
     const sentence = quotePriceNote(c);

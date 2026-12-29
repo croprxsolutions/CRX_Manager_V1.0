@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const saveReasons = vi.hoisted(() => vi.fn());
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), trySaveOrderLineReasons: saveReasons }));
 
-const quotes = { byProduct: new Map<string, QuotePriceForLine>() };
+const quotes = { byProduct: new Map<string, QuotePriceAnswer>() };
 
-import type { QuotePriceForLine } from '../lib/quotePriceMismatch';
+import type { QuotePriceAnswer, QuotePriceForLine } from '../lib/quotePriceMismatch';
+import { cantTell } from '../test-utils/priceMismatchSample';
 import { usePriceMismatchPrompt, type PricedLine } from './usePriceMismatchPrompt';
 
 const Q = (cents: number): QuotePriceForLine => ({ quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi', price_cents: cents, unit_size: 'gal', comparable: true, not_comparable_reason: null });
@@ -15,7 +16,7 @@ const clet: PricedLine = { key: 'k1', productId: 'p1', productName: 'Clethodim 2
 const glyp: PricedLine = { key: 'k2', productId: 'p2', productName: 'Glyphosate 5.5', unitSize: 'gal', quantity: 10, chargedCents: 410 };
 
 beforeEach(() => {
-  quotes.byProduct = new Map([['p1', Q(850)], ['p2', Q(410)]]);
+  quotes.byProduct = new Map<string, QuotePriceAnswer>([['p1', Q(850)], ['p2', Q(410)]]);
 });
 
 describe('usePriceMismatchPrompt', () => {
@@ -160,5 +161,15 @@ describe('usePriceMismatchPrompt', () => {
     const unreadable = renderHook(() => usePriceMismatchPrompt([{ ...clet, chargedCents: null }], quoteFor, 'c1'));
     act(() => unreadable.result.current.beforeSave(save));
     expect(save).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks nothing about a line whose quoted price is not known, and still asks about a normal one beside it', () => {
+    quotes.byProduct.set('p2', cantTell());
+    const only = renderHook(() => usePriceMismatchPrompt([glyp], quoteFor, 'c1'));
+    const save = vi.fn();
+    act(() => only.result.current.beforeSave(save));
+    expect(save).toHaveBeenCalledTimes(1);
+    const both = renderHook(() => usePriceMismatchPrompt([clet, glyp], quoteFor, 'c1'));
+    expect(both.result.current.mismatches.map((m) => m.key)).toEqual(['k1']);
   });
 });

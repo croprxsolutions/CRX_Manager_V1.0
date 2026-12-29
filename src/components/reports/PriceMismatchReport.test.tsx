@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { PRICE_MISMATCH_SAMPLE } from '../../test-utils/priceMismatchSample';
+import { CANT_TELL_ROWS, PRICE_MISMATCH_SAMPLE } from '../../test-utils/priceMismatchSample';
 import type { PriceMismatchRow } from '../../lib/priceMismatchReport';
 
 const M = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), csv: vi.fn(), belowLg: { value: false }, hold: false, result: { data: [] as unknown, error: null as unknown } }));
@@ -183,6 +183,7 @@ describe('PriceMismatchReport', () => {
     show();
     await screen.findByLabelText('Summary');
     expect(screen.getByText(/sort by Charged vs quote or Who/)).toBeInTheDocument();
+    expect(screen.getByText(/can't tell the quoted price\. Read only\./)).toBeInTheDocument();
     cleanup();
     M.belowLg.value = true;
     show();
@@ -205,5 +206,65 @@ describe('PriceMismatchReport', () => {
     expect(within(first).getByText('−$62.50')).toHaveClass('text-[#92400e]');
     expect(within(second).getByText('+$15.00')).toHaveClass('text-[#2e2e2e]');
     expect(first).toHaveTextContent('Dec 22 · Casey (test)');
+  });
+
+  describe('lines whose quoted price is not known', () => {
+    const board = [CANT_TELL_ROWS[0], ...PRICE_MISMATCH_SAMPLE.slice(0, 3), CANT_TELL_ROWS[1], ...PRICE_MISMATCH_SAMPLE.slice(3)];
+    const uncounted = "2 lines are not counted: can't tell which price the customer got.";
+
+    it('the table lists them with every price, outside the totals', async () => {
+      M.result = { data: board, error: null };
+      show();
+      const summary = await screen.findByLabelText('Summary');
+      expect(summary).toHaveTextContent('Charged under quote: $172.50');
+      expect(summary).toHaveTextContent('No reason given: 2 of 7 lines');
+      expect(screen.getByText(uncounted)).toBeInTheDocument();
+      expect(totalRow()).toHaveTextContent('Total · 7 lines (2 more not counted)');
+      expect(totalRow()).toHaveTextContent('−$108.00');
+      const cells = within(bodyRows()[0]).getAllByRole('cell');
+      expect(cells[3]).toHaveTextContent("Can't tellQ-1042: $1,225.00, sent$1,250.00, email failed, then sentQ-1050: $1,234.56, sent");
+      expect(within(cells[3]).getByText('Q-1042: $1,225.00,')).toHaveClass('whitespace-nowrap');
+      expect(cells[5]).toHaveTextContent("Can't tellnot counted");
+      expect(cells[7]).toHaveTextContent('Damaged jugs, 2 cases');
+      expect(within(bodyRows()[4]).getAllByRole('cell')[7]).toHaveTextContent('Not asked');
+      expect(screen.getByText(/and lines where CRX can't tell the quoted price\./)).toBeInTheDocument();
+    });
+
+    it('"Only no reason given" leaves them out; sorting by the difference puts them last both ways', async () => {
+      M.result = { data: board, error: null };
+      show();
+      await screen.findByLabelText('Summary');
+      const sort = () => fireEvent.click(screen.getByRole('button', { name: /Charged vs quote/ }));
+      for (let i = 0; i < 2; i++) {
+        sort();
+        await waitFor(() => expect(bodyRows().slice(-2).every((r) => r.textContent?.includes('not counted'))).toBe(true));
+      }
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Only no reason given' }));
+      expect(bodyRows()).toHaveLength(2);
+      expect(totalRow()).toHaveTextContent('Total · 2 lines');
+      expect(totalRow()).not.toHaveTextContent('not counted');
+    });
+
+    it('a range with only such lines is not shown as empty', async () => {
+      M.result = { data: CANT_TELL_ROWS, error: null };
+      show();
+      expect(await screen.findByText(uncounted)).toBeInTheDocument();
+      expect(bodyRows()).toHaveLength(2);
+      expect(screen.queryByText('No price mismatches')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+    });
+
+    it('below 1024 px: the card says so and lists the prices with their dates', async () => {
+      M.belowLg.value = true;
+      M.result = { data: board, error: null };
+      show();
+      await screen.findByLabelText('Summary');
+      const card = screen.getByRole('link', { name: 'Invoice INV-5034' }).closest('li')!;
+      expect(card).toHaveTextContent("Can't tellnot counted");
+      expect(card).toHaveTextContent('Q-1042: $1,225.00 Dec 27, sent $1,250.00 Dec 28, email failed, then sent');
+      expect(card).toHaveTextContent('Charged $1,234.56 · 2 gal');
+      expect(card).not.toHaveTextContent('Quoted');
+      expect(screen.getByRole('link', { name: 'Invoice INV-5024' }).closest('li')!).toHaveTextContent('Not asked');
+    });
   });
 });

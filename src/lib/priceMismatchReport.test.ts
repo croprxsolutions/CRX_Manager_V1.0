@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MISMATCH_CSV_COLUMNS, mismatchPresetDates, mismatchRangeLabel, mismatchTotals, mismatchCsvRows } from './priceMismatchReport';
-import { PRICE_MISMATCH_SAMPLE as SAMPLE } from '../test-utils/priceMismatchSample';
+import { MISMATCH_CSV_COLUMNS, mismatchPresetDates, noReasonGiven, notCountedText, mismatchRangeLabel, mismatchTotals, mismatchCsvRows } from './priceMismatchReport';
+import { CANT_TELL_ROWS, PRICE_MISMATCH_SAMPLE as SAMPLE } from '../test-utils/priceMismatchSample';
 
 describe('priceMismatchReport', () => {
   it('totals the sample: under $172.50, over $64.50, net −$108.00, 2 of 7 with no reason', () => {
-    expect(mismatchTotals(SAMPLE)).toEqual({ lines: 7, underCents: -17250, overCents: 6450, netCents: -10800, noReason: 2 });
-    expect(mismatchTotals([])).toEqual({ lines: 0, underCents: 0, overCents: 0, netCents: 0, noReason: 0 });
+    expect(mismatchTotals(SAMPLE)).toEqual({ lines: 7, underCents: -17250, overCents: 6450, netCents: -10800, noReason: 2, notCounted: 0 });
+    expect(mismatchTotals([])).toEqual({ lines: 0, underCents: 0, overCents: 0, netCents: 0, noReason: 0, notCounted: 0 });
   });
 
   it('presets are whole months and years in the business day', () => {
@@ -30,5 +30,24 @@ describe('priceMismatchReport', () => {
       reason: 'Matched co-op price for this grower' });
     expect(second.reason).toBe('');
     expect(second.diff_line).toBe('15.00');
+  });
+
+  it('can\'t-tell lines are counted apart: not in the sums, the line count or "No reason given"', () => {
+    expect(mismatchTotals([...SAMPLE, ...CANT_TELL_ROWS])).toEqual({ lines: 7, underCents: -17250, overCents: 6450, netCents: -10800, noReason: 2, notCounted: 2 });
+    expect(CANT_TELL_ROWS.some(noReasonGiven)).toBe(false);
+    expect(notCountedText(0)).toBeNull();
+    expect(notCountedText(1)).toBe("1 line is not counted: can't tell which price the customer got.");
+    expect(notCountedText(2)).toBe("2 lines are not counted: can't tell which price the customer got.");
+  });
+
+  it('CSV of can\'t-tell lines: the words in three columns, every price under Quote #, then a blank line and the count', () => {
+    const rows = mismatchCsvRows([CANT_TELL_ROWS[0], SAMPLE[0], CANT_TELL_ROWS[1]]);
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toMatchObject({ quote_price: "Can't tell", diff_unit: "Can't tell", diff_line: "Can't tell", charged: '1234.56', reason: 'Damaged jugs, 2 cases',
+      quote_number: 'Q-1042: $1,225.00 Dec 27 sent; $1,250.00 Dec 28 email failed, then sent; Q-1050: $1,234.56 Dec 29 sent' });
+    expect(rows[1]).toMatchObject({ quote_price: '8.50', quote_number: 'Q-1042' });
+    expect(rows[2]).toMatchObject({ quote_number: 'Q-1064: $11.85 Dec 14 email failed', reason: 'Not asked' });
+    expect(rows[3]).toEqual({});
+    expect(rows[4]).toEqual({ date: "2 lines are not counted: can't tell which price the customer got." });
   });
 });

@@ -1,5 +1,6 @@
 // T1.4 on New Order: the quote-price note and "Use $X" on a line. Advisory only: nothing is asked or saved, the
 // create unchanged. Fake data only.
+import { cantTell } from '../test-utils/priceMismatchSample';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -309,6 +310,17 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(key).toEqual(expect.any(String));
     const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(8.5)] }, 'u1');
     expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
+  });
+
+  it('can\'t tell which price the customer got: the note shows, no reason is asked, and the order is created', async () => {
+    H.lookup.mockResolvedValue(cantTell());
+    renderWithDraft(7.25);
+    expect(await screen.findByText("Can't tell which price the customer got", undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText(/email the right quote again/)).toBeInTheDocument();
+    expect(screen.queryByText(/differs? from the quote/)).toBeNull();
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    expect(H.calls.some((c) => c.name === 'set_price_mismatch_reasons')).toBe(false);
   });
 
   it('Office: no lookup at all and no note', async () => {

@@ -2075,7 +2075,7 @@ export default function OrderDetail() {
                                     chargedCents={priceCents(ppu)} productName={name}
                                     lineKey={JSON.stringify([order?.customer_id, item.id, item.product_id, item.unit_size, item.quote_item_id])}
                                     recheck={() => recheckQuote({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
-                                    onUse={(cents) => updateEditItem(item.id, 'price_per_unit', cents / 100)} disabled={saving} />
+                                    onUse={(cents) => updateEditItem(item.id, 'price_per_unit', cents / 100)} disabled={saving} savedLine />
                                 </td>
                               </tr>
                             )}

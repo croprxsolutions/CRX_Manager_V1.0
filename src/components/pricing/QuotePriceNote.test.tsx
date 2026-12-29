@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import QuotePriceNote from './QuotePriceNote';
-import type { QuotePriceForLine } from '../../lib/quotePriceMismatch';
+import type { QuotePriceAnswer, QuotePriceForLine } from '../../lib/quotePriceMismatch';
+import { cantTell, possible } from '../../test-utils/priceMismatchSample';
 
 const none = vi.fn(async () => null);
 const quote = (over: Partial<QuotePriceForLine> = {}): QuotePriceForLine => ({
@@ -51,9 +52,9 @@ describe('QuotePriceNote', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Quoted $8.50 per gal on Q-1042; different unit, not compared.');
   });
 
-  function Line({ recheck, onUse, start = quote() }: { recheck: () => Promise<QuotePriceForLine | null>; onUse: (c: number) => void; start?: QuotePriceForLine }) {
+  function Line({ recheck, onUse, start = quote() }: { recheck: () => Promise<QuotePriceAnswer | null>; onUse: (c: number) => void; start?: QuotePriceForLine }) {
     const [cents, setCents] = useState(725);
-    const [q, setQ] = useState<QuotePriceForLine | null>(start);
+    const [q, setQ] = useState<QuotePriceAnswer | null>(start);
     // As the pages do: the fresh answer becomes the note.
     const ask = async () => { const fresh = await recheck(); setQ(fresh); return fresh; };
     return <QuotePriceNote quote={q} chargedCents={cents} lineKey="k1" productName="Clethodim 2EC" recheck={ask} onUse={(c) => { onUse(c); setCents(c); }} />;
@@ -185,6 +186,63 @@ describe('QuotePriceNote', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ })); });
     expect(onUse).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  describe('can\'t tell which price the customer got', () => {
+    const show = (chargedCents: number, answer = cantTell(), savedLine = false) => render(
+      <QuotePriceNote quote={answer} chargedCents={chargedCents} lineKey="k1" productName="X" recheck={none} onUse={() => {}} savedLine={savedLine} />);
+
+    it('a grey note with every price under its quote, and no button', () => {
+      show(125000);
+      const note = screen.getByRole('status');
+      expect(note).toHaveClass('bg-gray-50');
+      expect(screen.getByText("Can't tell which price the customer got").tagName).toBe('STRONG');
+      const [first, second] = screen.getAllByRole('listitem');
+      expect(first).toHaveTextContent('Q-1042: $1,225.00 Dec 27, sent $1,250.00 Dec 28, email failed, then sent');
+      expect(second).toHaveTextContent('Q-1050: $1,234.56 Dec 29, sent');
+      // Below 768 px a quote with several prices has its number on its own line; one price stays beside it.
+      expect(first).toHaveClass('flex-col', 'md:flex-row');
+      expect(second).not.toHaveClass('flex-col');
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('says each of the six states in words', () => {
+      show(1, cantTell((['sent', 'presented', 'email_failed', 'email_failed_then_sent', 'email_not_confirmed', 'saved_not_sent'] as const)
+        .map((words, i) => possible({ quote_id: `q${i}`, words }))));
+      expect(screen.getAllByRole('listitem').map((li) => li.textContent?.split('Dec 27, ')[1].trim()))
+        .toEqual(['sent', 'presented', 'email failed', 'email failed, then sent', 'email not confirmed', 'saved, not sent']);
+    });
+
+    it('one price that is not confirmed asks if the customer got it', () => {
+      show(1150, cantTell([possible({ price_cents: 1185, words: 'email_failed' })]));
+      expect(screen.getByText("Can't tell if the customer got this price")).toBeInTheDocument();
+    });
+
+    it('goes when every price equals the line, and comes back when the line price changes', () => {
+      const answer = cantTell([possible({ price_cents: 1200, words: 'email_failed' })]);
+      const { container, rerender } = show(1200, answer);
+      expect(container).toBeEmptyDOMElement();
+      rerender(<QuotePriceNote quote={answer} chargedCents={1300} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
+      expect(screen.getByRole('status')).toHaveTextContent('$12.00 Dec 27, email failed');
+    });
+
+    it('a new line can be cleared by emailing or presenting the quote; a saved line only by its price', () => {
+      const { unmount } = show(125000);
+      expect(screen.getByRole('status')).toHaveTextContent('Ask the customer which price they have, or email the right quote again. If you showed it to them yourself, mark it as presented. You can still save.');
+      unmount();
+      show(125000, cantTell(), true);
+      expect(screen.getByRole('status')).toHaveTextContent("Ask the customer which price they have. If it's different, change the price here. This note doesn't stop you saving.");
+      expect(screen.getByRole('status')).not.toHaveTextContent('email the right quote');
+    });
+
+    it('Use pressed, and the fresh answer can\'t tell: no price is applied', async () => {
+      const onUse = vi.fn();
+      render(<Line recheck={async () => cantTell()} onUse={onUse} />);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ })); });
+      expect(onUse).not.toHaveBeenCalled();
+      expect(screen.getByRole('status')).toHaveTextContent("Can't tell which price the customer got");
+      expect(screen.queryByRole('button')).toBeNull();
+    });
   });
 });
 

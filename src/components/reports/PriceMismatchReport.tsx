@@ -2,7 +2,7 @@
 // off the customer's quoted price, from get_price_mismatch_report (admin only; the database refuses others).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Download } from 'lucide-react';
+import { CheckCircle2, Download, Info } from 'lucide-react';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
@@ -15,11 +15,13 @@ import { exportToCSV } from '../../lib/csvExport';
 import { formatCents } from '../../lib/money';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
 import { applyTableSearchSort, type SortDir } from '../../lib/tableSearchSort';
+import { possiblePricesByQuote, priceWords, type PossibleQuotePrice } from '../../lib/quotePriceMismatch';
 import { signedCents, signedPerUnit } from '../../lib/quotePriceScreens';
+import PossibleQuotePrices from '../pricing/PossibleQuotePrices';
 import { useIsBelowLg } from '../../hooks/useIsPhone';
 import {
-  MISMATCH_CSV_COLUMNS, MISMATCH_PRESETS, documentLabel, mismatchCsvRows, mismatchPresetDates, mismatchRangeLabel, mismatchTotals,
-  noReasonGiven, type MismatchPreset, type PriceMismatchRow,
+  CANT_TELL, MISMATCH_CSV_COLUMNS, MISMATCH_PRESETS, documentLabel, isCounted, mismatchCsvRows, mismatchPresetDates, mismatchRangeLabel, mismatchTotals,
+  noReasonGiven, notCountedText, type CountedRow, type MismatchPreset, type PriceMismatchRow, type ReportRow,
 } from '../../lib/priceMismatchReport';
 
 const label = 'block text-xs font-medium text-secondary mb-1';
@@ -34,17 +36,26 @@ function docLink(r: PriceMismatchRow) {
       className="inline-flex min-h-11 items-center text-crx-green underline hover:text-crx-green-hover md:min-h-0">{documentLabel(r)}</Link>
   );
 }
-const reasonText = (r: PriceMismatchRow) => (noReasonGiven(r)
-  ? <span className="font-medium text-[#92400e]">No reason given</span> : <span className="break-words">{r.reason}</span>);
+function reasonText(r: PriceMismatchRow) {
+  if (noReasonGiven(r)) return <span className="font-medium text-[#92400e]">No reason given</span>;
+  return r.reason?.trim() ? <span className="break-words">{r.reason}</span> : <span className="text-secondary">Not asked</span>;
+}
 // Board colours: charged under the quote in amber-brown, over it in near-black.
 const tone = (cents: number) => (cents < 0 ? 'text-[#92400e]' : 'text-[#2e2e2e]');
-const difference = (r: PriceMismatchRow) => (
+const notCounted = <div className="text-right"><div className="font-semibold text-nav-dark">{CANT_TELL}</div><div className="text-xs text-secondary">not counted</div></div>;
+const difference = (r: PriceMismatchRow) => (!isCounted(r) ? notCounted : (
   <div className="text-right tabular-nums">
     <div className={`font-semibold ${tone(r.difference_cents)}`}>{signedPerUnit(r.difference_cents, r.unit_size)}</div>
     <div className="text-xs text-secondary">{signedCents(r.line_difference_cents)} on the line</div>
   </div>
-);
-const onQuote = (r: PriceMismatchRow) => (r.quote_number ? ` on ${r.quote_number}` : '');
+));
+/** The table's list: a quote's number and price stay on one line; the dates are on the cards and in the CSV. */
+const possiblePrices = (prices: PossibleQuotePrice[]) => possiblePricesByQuote(prices).flatMap((q) => q.prices.map((p, i) => (
+  <div key={`${q.quoteId}-${i}`} className="text-xs text-secondary">
+    <span className="whitespace-nowrap">{i === 0 ? `${q.quoteNumber}: ` : ''}{formatCents(p.price_cents)},</span> {priceWords(p)}
+  </div>
+)));
+const onQuote = (r: CountedRow) => (r.quote_number ? ` on ${r.quote_number}` : '');
 
 const COLUMNS: Column<PriceMismatchRow>[] = [
   { key: 'invoice_date', header: 'Date', render: (r) => <span className="whitespace-nowrap">{shortDate(r.invoice_date)}</span> },
@@ -52,7 +63,10 @@ const COLUMNS: Column<PriceMismatchRow>[] = [
   { key: 'product_name', header: 'Product', render: (r) => (
     <div><div className="font-medium text-nav-dark">{r.product_name}</div><div className="text-xs text-secondary">{docLink(r)} · {fmtQty(r)}</div></div>) },
   { key: 'quote_price_cents', header: 'Quote price', className: 'text-right', render: (r) => (
-    <div className="text-right tabular-nums"><div>{formatCents(r.quote_price_cents)}</div><div className="text-xs text-secondary">{r.quote_number}</div></div>) },
+    <div className="text-right tabular-nums">
+      {isCounted(r) ? <><div>{formatCents(r.quote_price_cents)}</div><div className="text-xs text-secondary">{r.quote_number}</div></>
+        : <><div className="min-w-[152px] font-semibold text-nav-dark">{CANT_TELL}</div>{possiblePrices(r.possible_prices)}</>}
+    </div>) },
   { key: 'charged_price_cents', header: 'Charged', className: 'text-right', render: (r) => <span className="tabular-nums">{formatCents(r.charged_price_cents)}</span> },
   { key: 'difference_cents', header: 'Charged vs quote', sortable: true, className: 'text-right', render: difference },
   { key: 'actor_name', header: 'Who', sortable: true, render: (r) => r.actor_name ?? '—' },
@@ -67,13 +81,17 @@ function MismatchCard({ r }: { r: PriceMismatchRow }) {
           <p className="font-semibold text-nav-dark break-words">{r.product_name}</p>
           <p className="text-sm text-secondary break-words">{r.customer_name}</p>
         </div>
-        <div className="shrink-0 text-right tabular-nums">
-          <div className={`font-semibold ${tone(r.line_difference_cents)}`}>{signedCents(r.line_difference_cents)}</div>
-          <div className="text-xs text-secondary">{signedPerUnit(r.difference_cents, r.unit_size)}</div>
-        </div>
+        {isCounted(r) ? (
+          <div className="shrink-0 text-right tabular-nums">
+            <div className={`font-semibold ${tone(r.line_difference_cents)}`}>{signedCents(r.line_difference_cents)}</div>
+            <div className="text-xs text-secondary">{signedPerUnit(r.difference_cents, r.unit_size)}</div>
+          </div>
+        ) : <div className="shrink-0">{notCounted}</div>}
       </div>
-      <p className="mt-2 text-sm">
-        Quoted <strong>{formatCents(r.quote_price_cents)}</strong>{onQuote(r)} · charged <strong>{formatCents(r.charged_price_cents)}</strong> · {fmtQty(r)}
+      {!isCounted(r) && <PossibleQuotePrices prices={r.possible_prices} className="mt-2 text-[13px] text-secondary" />}
+      <p className={isCounted(r) ? 'mt-2 text-sm' : 'text-sm'}>
+        {isCounted(r) ? <>Quoted <strong>{formatCents(r.quote_price_cents)}</strong>{onQuote(r)} · charged</> : 'Charged'}{' '}
+        <strong>{formatCents(r.charged_price_cents)}</strong> · {fmtQty(r)}
       </p>
       <p className="mt-2 rounded-lg bg-[#f9fafb] px-3 py-2 text-sm">{reasonText(r)}</p>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 text-xs text-secondary">
@@ -95,7 +113,7 @@ function useMismatchRows(from: string, to: string, repId: string) {
     const stop = new AbortController();
     const finish = (rows: PriceMismatchRow[], failed: boolean) => { if (!stop.signal.aborted) setDone({ key, rows, failed }); };
     (async () => {
-      const { data, error } = await fetchAllRows<PriceMismatchRow>((start, end) => supabase.rpc('get_price_mismatch_report', { p_from: from, p_to: to, p_rep_id: repId || undefined }, { count: 'exact' })
+      const { data, error } = await fetchAllRows<ReportRow>((start, end) => supabase.rpc('get_price_mismatch_report', { p_from: from, p_to: to, p_rep_id: repId || undefined }, { count: 'exact' })
         .order('invoice_date', { ascending: false }).order('line_id', { ascending: false }).range(start, end).abortSignal(stop.signal));
       if (error) finish(NO_ROWS, true);
       else finish([...assertRpcResult<PriceMismatchRow[]>(data, 'get_price_mismatch_report')].sort(newestFirst), false);
@@ -123,11 +141,19 @@ function useReps() {
 
 function SummaryStrip({ rows }: { rows: PriceMismatchRow[] }) {
   const totals = mismatchTotals(rows);
+  const uncounted = notCountedText(totals.notCounted);
   return (
-    <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-[#fde68a] bg-[#fffbeb] px-5 py-3 text-sm text-[#78350f] tabular-nums" aria-label="Summary">
-      <span><span className="font-semibold">Charged under quote:</span> {formatCents(-totals.underCents)}</span>
-      <span><span className="font-semibold">No reason given:</span> {totals.noReason} of {totals.lines} {totals.lines === 1 ? 'line' : 'lines'}</span>
-      <span className="opacity-80">Over quote {formatCents(totals.overCents)} · net {signedCents(totals.netCents)}</span>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-[#fde68a] bg-[#fffbeb] px-5 py-3 text-sm text-[#78350f] tabular-nums" aria-label="Summary">
+        <span><span className="font-semibold">Charged under quote:</span> {formatCents(-totals.underCents)}</span>
+        <span><span className="font-semibold">No reason given:</span> {totals.noReason} of {totals.lines} {totals.lines === 1 ? 'line' : 'lines'}</span>
+        <span className="opacity-80">Over quote {formatCents(totals.overCents)} · net {signedCents(totals.netCents)}</span>
+      </div>
+      {uncounted && (
+        <p className="flex items-start gap-2 text-[13px] text-secondary">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{uncounted}</span>
+        </p>
+      )}
     </div>
   );
 }
@@ -137,7 +163,10 @@ function TotalRow({ rows }: { rows: PriceMismatchRow[] }) {
   const t = mismatchTotals(rows);
   return (
     <tr className="border-t-2 border-[#e5e7eb] bg-[#fafaf9] font-semibold">
-      <td colSpan={5} className="px-4 py-3">Total · {t.lines} {t.lines === 1 ? 'line' : 'lines'}</td>
+      <td colSpan={5} className="px-4 py-3">
+        Total · {t.lines} {t.lines === 1 ? 'line' : 'lines'}
+        {t.notCounted > 0 && <span className="font-normal text-secondary"> ({t.notCounted} more not counted)</span>}
+      </td>
       <td className={`px-4 py-3 text-right tabular-nums ${tone(t.netCents)}`}>{signedCents(t.netCents)}</td>
       <td /><td />
     </tr>
@@ -243,7 +272,7 @@ export default function PriceMismatchReport() {
         </div>
         {dateProblem && <p role="alert" className="mt-2 text-sm text-red-700">{dateProblem}</p>}
         <p className="mt-3 text-[13px] text-[#4e4e4e]">
-          Lines on posted chemical-sale invoices billed at a price other than the customer&apos;s quoted price.
+          Lines on posted chemical-sale invoices billed at a price other than the customer&apos;s quoted price, and lines where CRX can&apos;t tell the quoted price.{' '}
           {/* The cards below 1024 have no sort. */}
           Read only. Newest first{cards ? '' : '; sort by Charged vs quote or Who'}. A minus means charged less than quoted.
         </p>

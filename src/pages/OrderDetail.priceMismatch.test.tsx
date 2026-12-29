@@ -1,5 +1,6 @@
 // T1.4 on order edit: the quote-price note and "Use $X" on a line while editing. Advisory only: nothing asked, nothing
 // saved, the save unchanged. Fake data only.
+import { cantTell } from '../test-utils/priceMismatchSample';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -303,6 +304,17 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
     expect(screen.queryByRole('button', { name: /^Use the quoted/ })).toBeNull();
+  });
+
+  it('can\'t tell which price the customer got: the saved line\'s note shows, and Save changes asks nothing', async () => {
+    H.lookup.mockResolvedValue(cantTell());
+    setUp();
+    await edit();
+    expect(await screen.findByText("Can't tell which price the customer got", undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText(/If it's different, change the price here/)).toBeInTheDocument();
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '47' } });
+    fireEvent.click(pageSave());
+    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
   });
 
   it('a booking-draw order is never looked up', async () => {

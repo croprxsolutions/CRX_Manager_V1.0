@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compareToQuote, parseQuotePriceAnswer, parseQuotePriceForLine, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
+import { cantTellHeading, compareToQuote, parseQuotePriceAnswer, parseQuotePriceForLine, possiblePricesByQuote, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
+import { CANT_TELL_PRICES, cantTell, possible } from '../test-utils/priceMismatchSample';
 
 const quote = (over: Partial<QuotePriceForLine> = {}): QuotePriceForLine => ({
   quote_id: 'q1', quote_number: 'Q-1001', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true,
@@ -92,5 +93,52 @@ describe('parseQuotePriceAnswer (the RPC reply as it arrives)', () => {
     expect(() => parseQuotePriceAnswer(undefined)).toThrow(/malformed/);
     expect(() => parseQuotePriceAnswer(quote({ price_cents: 7_036_874_417_766_401 }))).toThrow(/malformed/);
     expect(() => parseQuotePriceAnswer({ ...quote(), price_cents: null })).toThrow(/malformed/);
+  });
+});
+
+describe('can\'t tell which price the customer got', () => {
+  it('accepts the answer with its list', () => {
+    expect(parseQuotePriceForLine(cantTell())).toEqual(cantTell());
+    expect(parseQuotePriceForLine(cantTell([possible({ unit_size: null, same_unit: false, words: 'saved_not_sent' })]))).toMatchObject({ not_comparable_reason: 'cant_tell' });
+  });
+
+  it('refuses an empty or missing list, unknown words, a bad price or date, a price on the answer itself, and "comparable"', () => {
+    const bad: unknown[] = [
+      cantTell([]), { ...cantTell(), possible_prices: undefined }, { ...cantTell(), possible_prices: [null] },
+      cantTell([possible({ words: 'delivered' as never })]), cantTell([possible({ price_cents: 8.5 })]), cantTell([possible({ price_cents: -1 })]),
+      cantTell([possible({ on_date: 'yesterday' })]), cantTell([possible({ same_unit: undefined as never })]), cantTell([possible({ quote_number: null as never })]),
+      { ...cantTell(), price_cents: 850 }, { ...cantTell(), comparable: true },
+    ];
+    for (const value of bad) expect(() => parseQuotePriceForLine(value)).toThrow(/malformed/);
+  });
+
+  it('is never a mismatch, so no reason is asked', () => {
+    expect(compareToQuote(1200, cantTell())).toEqual({ mismatch: false, comparable: false, quotedCents: null, chargedCents: 1200, diffCents: 0, quoteNumber: null });
+  });
+
+  it('lists every price under its quote, in the order given', () => {
+    expect(possiblePricesByQuote(CANT_TELL_PRICES)).toEqual([
+      { quoteId: 'q1', quoteNumber: 'Q-1042', prices: CANT_TELL_PRICES.slice(0, 2) },
+      { quoteId: 'q2', quoteNumber: 'Q-1050', prices: CANT_TELL_PRICES.slice(2) },
+    ]);
+  });
+
+  it('is hidden only when every price, in the line\'s unit, equals the line', () => {
+    const same = [possible({ price_cents: 1200 }), possible({ price_cents: 1200, quote_id: 'q2', words: 'email_failed' })];
+    expect(cantTellHeading(1200, cantTell(same))).toBeNull();
+    expect(cantTellHeading(1300, cantTell(same))).not.toBeNull();
+    // One other price, or the same figure in another unit, is enough to say it.
+    expect(cantTellHeading(1200, cantTell([...same, possible({ price_cents: 1000 })]))).not.toBeNull();
+    expect(cantTellHeading(1200, cantTell([possible({ price_cents: 1200, unit_size: 'qt', same_unit: false })]))).not.toBeNull();
+    expect(cantTellHeading(725, quote())).toBeNull();
+    expect(cantTellHeading(725, null)).toBeNull();
+  });
+
+  it('one price: "if the customer got this price" unless it did go out', () => {
+    const heading = (words: 'sent' | 'presented' | 'email_failed' | 'email_not_confirmed') => cantTellHeading(1300, cantTell([possible({ price_cents: 1200, words })]));
+    expect(heading('email_failed')).toBe("Can't tell if the customer got this price");
+    expect(heading('email_not_confirmed')).toBe("Can't tell if the customer got this price");
+    expect(heading('sent')).toBe("Can't tell which price the customer got");
+    expect(heading('presented')).toBe("Can't tell which price the customer got");
   });
 });

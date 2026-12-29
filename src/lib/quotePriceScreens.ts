@@ -7,7 +7,7 @@ import { generateIdempotencyKey } from './idempotency';
 import { assertRpcResult, supabase } from './db';
 import { formatCents, formatCentsMinus } from './money';
 import { parseDollarsToCents } from './parseCents';
-import { parseQuotePriceAnswer, type QuotePriceForLine } from './quotePriceMismatch';
+import { parseQuotePriceAnswer, type QuotePriceAnswer } from './quotePriceMismatch';
 
 /** A line to look up: its product, its unit (free text) and, for a line made from a quote, that quote line. */
 export interface QuoteLookupLine {
@@ -38,7 +38,7 @@ export function signedPerUnit(cents: number, unit: string | null): string {
 }
 
 /** The quote price the database finds for a line, or null when the customer has no presented quote for it. */
-export async function fetchQuotePriceForLine(customerId: string, line: QuoteLookupLine): Promise<QuotePriceForLine | null> {
+export async function fetchQuotePriceForLine(customerId: string, line: QuoteLookupLine): Promise<QuotePriceAnswer | null> {
   const { data, error } = await supabase.rpc('get_quote_price_for_line', {
     p_customer_id: customerId,
     p_product_id: line.productId,

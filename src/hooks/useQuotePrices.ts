@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Sentry } from '../lib/sentry';
 import { fetchQuotePriceForLine, quoteCheckedOrderItemIds, type QuoteLookupLine } from '../lib/quotePriceScreens';
-import type { QuotePriceForLine } from '../lib/quotePriceMismatch';
+import type { QuotePriceAnswer } from '../lib/quotePriceMismatch';
 
 const lookupKey = (line: QuoteLookupLine) => JSON.stringify([line.productId, line.unitSize ?? '', line.quoteItemId ?? '']);
 // A Supabase error is a plain object: log its message and code, never "[object Object]".
@@ -28,7 +28,7 @@ export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], ena
   const [round, setRound] = useState({ key, n: 0 });
   if (round.key !== key) setRound({ key, n: round.n + 1 });
   const scope = JSON.stringify([key, round.key === key ? round.n : round.n + 1]);
-  const [answers, setAnswers] = useState<{ scope: string; byKey: ReadonlyMap<string, QuotePriceForLine | null> }>(
+  const [answers, setAnswers] = useState<{ scope: string; byKey: ReadonlyMap<string, QuotePriceAnswer | null> }>(
     () => ({ scope: '', byKey: new Map() }),
   );
   // The keys asked in this session, so a lookup is not repeated on every render. A failed key is taken out again:
@@ -47,7 +47,7 @@ export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], ena
     const answer = await ask(customerId, line);
     return { answer, isNewest: newest.current.get(key) === n };
   }, [customerId]);
-  const store = useCallback((key: string, answer: QuotePriceForLine | null) => {
+  const store = useCallback((key: string, answer: QuotePriceAnswer | null) => {
     if (asked.current.scope !== scope) return;
     setAnswers((prev) => ({ scope, byKey: new Map(prev.scope === scope ? prev.byKey : []).set(key, answer) }));
   }, [scope]);
@@ -73,12 +73,12 @@ export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], ena
   }, [customerId, scope, wanted, store, askNewest]);
 
   const quoteFor = useCallback(
-    (line: QuoteLookupLine): QuotePriceForLine | null | undefined => (
+    (line: QuoteLookupLine): QuotePriceAnswer | null | undefined => (
       enabled && answers.scope === scope ? answers.byKey.get(lookupKey(line)) : undefined
     ),
     [enabled, answers, scope],
   );
-  const recheck = useCallback(async (line: QuoteLookupLine): Promise<QuotePriceForLine | null> => {
+  const recheck = useCallback(async (line: QuoteLookupLine): Promise<QuotePriceAnswer | null> => {
     try {
       const { answer, isNewest } = await askNewest(line);
       if (isNewest) store(lookupKey(line), answer);

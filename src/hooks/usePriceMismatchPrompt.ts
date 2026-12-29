@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { compareToQuote, type QuotePriceForLine } from '../lib/quotePriceMismatch';
+import { compareToQuote, type QuotePriceAnswer } from '../lib/quotePriceMismatch';
 import { trySaveOrderLineReasons, type OrderLineReason, type QuoteLookupLine } from '../lib/quotePriceScreens';
 import type { MismatchLine } from '../components/pricing/PriceMismatchReasonDialog';
 
@@ -24,10 +24,11 @@ export interface PricedLine extends QuoteLookupLine {
  * it (a late "Use $X" answer): `save` holds the form as it was pressed, so the next Save asks again about the new one. `form` names the exact form a save was pressed on:
  * New Order can finish an earlier request, its own or another tab's, and only the reasons given on that form go with it.
  */
-export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceForLine | null | undefined, sale: string) {
+export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceAnswer | null | undefined, sale: string) {
   const mismatches: (MismatchLine & { line: PricedLine })[] = lines.flatMap((line) => {
     const quote = quoteFor(line);
-    if (!quote || line.chargedCents === null) return [];
+    // No one quoted price (another unit, or CRX can't tell): there is no difference to give a reason for.
+    if (!quote?.comparable || line.chargedCents === null) return [];
     const c = compareToQuote(line.chargedCents, quote);
     return c.mismatch && c.quotedCents !== null ? [{
       key: line.key, productName: line.productName, chargedCents: line.chargedCents, quotedCents: c.quotedCents,

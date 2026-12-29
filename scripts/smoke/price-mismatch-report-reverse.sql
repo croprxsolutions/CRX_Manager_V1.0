@@ -14,7 +14,7 @@ BEGIN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: not applied, or already rolled back';
   END IF;
   IF (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'))
-     IS DISTINCT FROM 'cdf8aaa71bca1e71e8a72c3f2e60dc01' THEN
+     IS DISTINCT FROM 'ad641f781cfd3641dcdfd3d24adfe882' THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: the quote price lookup changed after this migration; restore it by hand';
   END IF;
 END
@@ -141,5 +141,5 @@ AS $function$
        FROM quote q CROSS JOIN pick p)
   END;
 $function$;
-DROP FUNCTION public._quote_delivered_version_20270502(uuid);
+DROP FUNCTION public._quote_version_proof_20270502(uuid);
 DELETE FROM public.idempotency_keys WHERE operation = 'set_price_mismatch_reasons';

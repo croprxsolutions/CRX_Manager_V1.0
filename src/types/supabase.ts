@@ -21362,18 +21362,19 @@ export type Database = {
           charged_price_cents: number
           customer_id: string
           customer_name: string | null
-          difference_cents: number
+          difference_cents: number | null
           invoice_date: string
           invoice_id: string
           invoice_number: string
-          line_difference_cents: number
+          line_difference_cents: number | null
           line_id: string
+          possible_prices: Json | null
           product_id: string
           product_name: string | null
           quantity: number
           quote_id: string | null
           quote_number: string | null
-          quote_price_cents: number
+          quote_price_cents: number | null
           reason: string | null
           sales_rep_id: string | null
           sales_rep_name: string | null

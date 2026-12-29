@@ -7,6 +7,7 @@
  *
  * Run: node scripts/smoke/prove-price-mismatch-report-real-schema.mjs (needs Docker). Prints PRICE_MISMATCH_REPORT_PROOF_PASS.
  *   T14_RED=1  skip the apply and report every case (they must fail).
+ *   T14_SOFT=1 apply, and report every case instead of stopping at the first failure.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,7 @@ const MIGRATION = `supabase/migrations/${CANDIDATE}`;
 const REVERSE = 'scripts/smoke/price-mismatch-report-reverse.sql';
 const SMOKE = 'scripts/smoke/smoke-price-mismatch-report.sql';
 const RED = process.env.T14_RED === '1';
+const SOFT = RED || process.env.T14_SOFT === '1';
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('e14');
 const REP2 = id('e15');
@@ -173,7 +175,7 @@ const catalog = () => scalar(`SELECT md5(concat_ws('|',
 let failures = 0;
 function check(label, fn) {
   try { fn(); console.log(`PASS ${label}`); } catch (e) {
-    if (!RED) throw e;
+    if (!SOFT) throw e;
     failures += 1;
     console.log(`FAIL ${label}: ${String(e.message).split('\n').slice(0, 2).join(' | ')}`);
   }
@@ -479,99 +481,283 @@ function main() {
     assert.deepEqual([kept(normal.line), by(normal.line), kept(free.line), by(free.line)], [900, ADMIN, 900, ADMIN]);
   });
 
-  // 15. Only a version that reached the customer: the quote screen saves the version, then emails it.
+  // 15-19. A price is certain only when the quote was marked as presented, or emailed once by the person who saved that
+  // version. In any other case the answer is every price the customer could have, never a guess.
   // An email_log row as send-email writes it; one from before send_lock_key names only the PDF.
-  const emailed = (q, status, { legacy = false } = {}) => psql(`INSERT INTO public.email_log (customer_id, recipient_email, email_type, subject,
-      attachment_name, status, idempotency_key, send_lock_key)
+  const emailed = (q, status, { legacy = false, by: sender = ADMIN } = {}) => psql(`INSERT INTO public.email_log (customer_id, recipient_email, email_type, subject,
+      attachment_name, status, idempotency_key, send_lock_key, created_by)
     SELECT customer_id, 'zz-test@example.invalid', 'quote', '[T14] quote', 'Quote-' || quote_number || '.pdf', '${status}', gen_random_uuid()::text,
-           ${legacy ? 'NULL' : "'quote:quote:' || id || ':' || customer_id"} FROM public.quotes WHERE id = '${q}';`);
-  const freeze = (q, key) => ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'emailed', 't14-mail-${key}-${RUN}', ${version(q)});`), `freeze ${key}`);
-  const revise = (q, dollars) => psql(`UPDATE public.quote_items SET price_per_unit = ${dollars}, price_override = ${dollars}, total_price = ${dollars * 10} WHERE quote_id = '${q}';`);
-  const note = (p) => { const v = readAs(REP, `public.get_quote_price_for_line('${customer}', '${p}', 'gal')`); return v === '<null>' ? null : JSON.parse(v).price_cents; };
-  const now = (p, key) => [note(p), kept(direct(REP, p, 12, key).line)];
-  check('15 $10 emailed; $12 saved but its email fails: note, order line and report still use $10, until an email of it goes', () => {
+           ${legacy ? 'NULL' : "'quote:quote:' || id || ':' || customer_id"}, '${sender}' FROM public.quotes WHERE id = '${q}';`);
+  const sendVersion = (q, method, key, rowVersion = version(q)) => as(ADMIN, `SELECT 'R=' || public.create_quote_version('${q}', '${ADMIN}', '${method}', 't14-v-${key}-${RUN}', ${rowVersion})::text;`);
+  /** Saves a version for email at `dollars`, then logs what became of its email ('sent', 'failed', 'pending' or null: nothing logged). */
+  const mail = (q, dollars, status, key, o) => {
+    if (dollars !== null) psql(`UPDATE public.quote_items SET price_per_unit = ${dollars}, price_override = ${dollars}, total_price = ${dollars * 10} WHERE quote_id = '${q}';`);
+    ok(sendVersion(q, 'emailed', key), `version ${key}`);
+    if (status) emailed(q, status, o);
+  };
+  /** A quote whose first version was emailed (or not) at `price`. */
+  const mailed = (tag, p, price, status, o) => { const x = quote(tag, p, price, { method: 'emailed' }); if (status) emailed(x.q, status, o); return x; };
+  const answer = (p, item = null) => { const v = readAs(REP, `public.get_quote_price_for_line('${customer}', '${p}', 'gal'${item ? `, '${item}'` : ''})`);
+    if (v.startsWith('ERR')) throw new Error(v); return v === '<null>' ? null : JSON.parse(v); };
+  const itemOf = (q) => scalar(`SELECT id FROM public.quote_items WHERE quote_id = '${q}' ORDER BY sort_order LIMIT 1;`);
+  const keptList = (line) => { const v = scalar(`SELECT COALESCE(possible_prices::text, 'none') FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
+    return v === 'none' || v === '' ? null : JSON.parse(v); };
+  /** "1200 email_failed", with the quote's tag when `tags`; a price in another unit carries it. */
+  const words = (list, tags = false) => list.map((x) => `${tags ? `${x.quote_number.replace(`QT14-${RUN}-`, '')}: ` : ''}${x.price_cents}${x.same_unit ? '' : `/${x.unit_size}`} ${x.words}`);
+  const billed = (o, p, key) => { const inv = deliver(o.order, key); ok(post(inv, key), 'post'); return reportRow(invoiceLine(inv, p)); };
+  const NOT_COUNTED = [null, null, null, null, null];
+  const uncounted = (r) => [r.quote_id, r.quote_number, r.quote_price_cents, r.difference_cents, r.line_difference_cents];
+  /** The note, a new order line at `dollars` and its posted bill all say "Can't tell" with `expected`; `listed: false`: no report row. */
+  const cantTell = (p, dollars, key, expected, { tags = false, listed = true } = {}) => {
+    const a = answer(p);
+    assert.equal(a?.not_comparable_reason, 'cant_tell', `${key}: ${JSON.stringify(a)}`);
+    assert.deepEqual([a.comparable, a.price_cents, a.quote_id, a.quote_number], [false, null, null, null], key);
+    assert.deepEqual(words(a.possible_prices, tags), expected, key);
+    const o = direct(REP, p, dollars, key);
+    assert.deepEqual([kept(o.line), keptList(o.line)], [null, a.possible_prices], `${key}: order line`);
+    const r = billed(o, p, key);
+    if (!listed) { assert.equal(r, null, `${key}: every possible price is the one charged`); return { ...o, a }; }
+    assert.deepEqual([uncounted(r), r.charged_price_cents, r.possible_prices], [NOT_COUNTED, dollars * 100, a.possible_prices], `${key}: report`);
+    return { ...o, a, row: r };
+  };
+  /** All three give one number, `cents` on quote `number`; no report row when the line is at that price. */
+  const oneNumber = (p, dollars, key, cents, number) => {
+    const a = answer(p);
+    assert.deepEqual([a?.comparable, a?.price_cents, a?.quote_number], [true, cents, number], `${key}: ${JSON.stringify(a)}`);
+    const o = direct(REP, p, dollars, key);
+    assert.deepEqual([kept(o.line), keptList(o.line)], [cents, null], `${key}: order line`);
+    const r = billed(o, p, key);
+    if (dollars * 100 === cents) assert.equal(r, null, `${key}: no report row`);
+    else assert.deepEqual([r.quote_price_cents, r.quote_number, r.difference_cents, r.possible_prices], [cents, number, dollars * 100 - cents, null], `${key}: report`);
+    return o;
+  };
+
+  check('15 $10 sent, then $12 whose email failed: can\'t tell, both prices, for a line at $12 and at $10; sent again as a new version, or presented: $12', () => {
     const p = product('p15');
-    const q = quote('q15', p, 10, { method: 'emailed' });
-    emailed(q.q, 'sent');
-    assert.deepEqual(now(p, 'p15-a'), [1000, 1000]);
-    revise(q.q, 12);
-    freeze(q.q, 'p15');
-    assert.deepEqual(now(p, 'p15-b'), [1000, 1000], 'saved, no email yet');
-    emailed(q.q, 'failed');
-    const o = direct(REP, p, 12, 'p15-c');
-    assert.deepEqual([note(p), kept(o.line)], [1000, 1000], 'the email failed');
-    const at10 = direct(REP, p, 10, 'p15-d');
-    const invs = [deliver(o.order, 'p15-c'), deliver(at10.order, 'p15-d')];
-    invs.forEach((inv, i) => ok(post(inv, `p15-${i}`), 'post'));
-    const [r, none] = invs.map((inv) => reportRow(invoiceLine(inv, p)));
-    assert.deepEqual([r.quote_price_cents, r.charged_price_cents, r.line_difference_cents, none], [1000, 1200, 400, null]);
-    emailed(q.q, 'pending');
-    assert.deepEqual(now(p, 'p15-e'), [1000, 1000], 'no answer from the email yet');
-    psql(`UPDATE public.email_log SET status = 'failed' WHERE status = 'pending' AND send_lock_key LIKE 'quote:quote:${q.q}:%';`);
-    emailed(q.q, 'sent');
-    assert.deepEqual(now(p, 'p15-f'), [1200, 1200], 'sent again from the same version');
+    const q = mailed('q15', p, 10, 'sent');
+    oneNumber(p, 12, 'p15-0', 1000, q.number);
+    mail(q.q, 12, 'failed', 'p15');
+    const list = ['1000 sent', '1200 email_failed'];
+    const at12 = cantTell(p, 12, 'p15-a', list);
+    cantTell(p, 10, 'p15-b', list);
+    assert.deepEqual(at12.a.possible_prices.map((x) => [x.quote_id, x.quote_number, x.unit_size, x.on_date]),
+      [1, 2].map(() => [q.q, q.number, at12.a.possible_prices[0].unit_size, scalar("SELECT (now() AT TIME ZONE 'America/Chicago')::date;")]));
+    mail(q.q, null, 'sent', 'p15-again');
+    oneNumber(p, 13, 'p15-c', 1200, q.number);
+    assert.deepEqual(words(keptList(at12.line)), list, 'the older line keeps its list');
+    mail(q.q, 14, 'failed', 'p15-14');
+    ok(sendVersion(q.q, 'presented', 'p15-presented'), 'mark as presented');
+    oneNumber(p, 13, 'p15-d', 1400, q.number);
   });
-  check('15b a quote never emailed successfully is no quote; another quote\'s email does not count; an old log row without the send key does', () => {
+  check('15b one price only: $10 sent, then emailed again at $10 and failed: the number, whatever date the first one had', () => {
     const p = product('p15b');
-    const q = quote('q15b', p, 10, { method: 'emailed' });
-    emailed(q.q, 'failed');
-    const other = quote('q15b-other', product('p15b-other'), 10, { method: 'emailed' });
-    emailed(other.q, 'sent');
-    assert.deepEqual(now(p, 'p15b-a'), [null, null]);
-    emailed(q.q, 'sent', { legacy: true });
-    assert.deepEqual(now(p, 'p15b-b'), [1000, 1000]);
-  });
-  check('15c the version that reached the customer has expired: a failed later email does not bring it back', () => {
-    const p = product('p15c');
-    const q = quote('q15c', p, 10);
+    const q = mailed('q15b', p, 10, 'sent');
     psql(`UPDATE public.quote_versions SET snapshot_data = jsonb_set(snapshot_data, '{quote,expires_at}', to_jsonb((CURRENT_DATE - 5)::text)) WHERE quote_id = '${q.q}';`);
-    assert.equal(note(p), 1000, 'the latest version follows the quote\'s own date');
-    freeze(q.q, 'p15c');
-    emailed(q.q, 'failed');
-    assert.deepEqual(now(p, 'p15c'), [null, null]);
+    mail(q.q, null, 'failed', 'p15b');
+    oneNumber(p, 12, 'p15b-a', 1000, q.number);
+    oneNumber(p, 10, 'p15b-b', 1000, q.number);
   });
-  check('15d a line made from a quote compares with the version that reached the customer; a raise the grower agreed to still counts', () => {
+  check('15c the only version\'s email failed: a line at that price is not listed; at another price, can\'t tell', () => {
+    const p = product('p15c');
+    mailed('q15c', p, 12, 'failed');
+    const same = cantTell(p, 12, 'p15c-a', ['1200 email_failed'], { listed: false });
+    cantTell(p, 13, 'p15c-b', ['1200 email_failed']);
+    // C2: the bill's price is checked, not the order line's.
+    const o = direct(REP, p, 12, 'p15c-c');
+    const inv = deliver(o.order, 'p15c-c');
+    ok(saveInvoice(ADMIN, inv, 'p15c-c', { unit_price_cents: 1300, price_change_reason: 'Freight' }), 'save');
+    ok(post(inv, 'p15c-c'), 'post');
+    const r = reportRow(invoiceLine(inv, p));
+    assert.deepEqual([uncounted(r), r.charged_price_cents, r.reason, r.actor_user_id, words(r.possible_prices)], [NOT_COUNTED, 1300, 'Freight', ADMIN, ['1200 email_failed']]);
+    // C7: no reason is taken for a line with no quoted price.
+    assert.equal(reasons(REP, [why(same.line, 'x', 1200, 1200)], 'p15c-same'), 0);
+    assert.equal(reasons(REP, [why(same.line, 'x', 1200, 1000)], 'p15c-other'), 0);
+  });
+  check('15d $12 failed, then the same version was sent: can\'t tell; three versions: every price, oldest first', () => {
     const p = product('p15d');
-    const q = quote('q15d', p, 10);
-    revise(q.q, 12);
-    freeze(q.q, 'p15d');
-    emailed(q.q, 'failed');
-    const item = scalar(`SELECT id FROM public.quote_items WHERE quote_id = '${q.q}';`);
-    assert.equal(JSON.parse(readAs(REP, `public.get_quote_price_for_line('${customer}', '${p}', 'gal', '${item}')`)).price_cents, 1000);
-    const p2 = product('p15d2');
-    const q2 = quote('q15d2', p2, 10);
-    ok(resave(q2.q, p2, 12, 'p15d2', { confirmed: true }), 'the grower agreed to $12');
-    freeze(q2.q, 'p15d2');
-    emailed(q2.q, 'failed');
-    assert.deepEqual(now(p2, 'p15d2'), [1200, 1200]);
+    const q = mailed('q15d', p, 10, 'sent');
+    mail(q.q, 12, 'failed', 'p15d');
+    emailed(q.q, 'sent');
+    cantTell(p, 12, 'p15d-a', ['1000 sent', '1200 email_failed_then_sent']);
+    mail(q.q, 14, 'failed', 'p15d-14');
+    cantTell(p, 12, 'p15d-b', ['1000 sent', '1200 email_failed_then_sent', '1400 email_failed']);
   });
-  check('15e a price saved AFTER a version whose email failed still counts: a raise the grower agreed to, and a lower price', () => {
-    for (const [key, dollars, confirmed] of [['up', 12, true], ['down', 8, false]]) {
-      const p = product(`p15e-${key}`);
-      const q = quote(`q15e-${key}`, p, 10);
-      freeze(q.q, `p15e-${key}`);
-      emailed(q.q, 'failed');
-      ok(resave(q.q, p, dollars, `p15e-${key}`, { confirmed }), key);
-      assert.deepEqual(now(p, `p15e-${key}`), [dollars * 100, dollars * 100], key);
+  check('15e quote A failed, quote B sent, then A sent again: can\'t tell, both quotes', () => {
+    const p = product('p15e');
+    const a = mailed('q15e-a', p, 9, 'failed');
+    mailed('q15e-b', p, 10, 'sent');
+    emailed(a.q, 'sent');
+    cantTell(p, 10, 'p15e', ['q15e-a: 900 email_failed_then_sent', 'q15e-b: 1000 sent'], { tags: true });
+  });
+  check('15f another person\'s email, no answer from the email, or no email on record: not confirmed', () => {
+    for (const [key, log] of [['other', (q) => emailed(q, 'sent', { by: REP })], ['other-after-failed', (q) => { emailed(q, 'failed'); emailed(q, 'sent', { by: REP }); }],
+      ['pending', (q) => emailed(q, 'pending')], ['none', () => {}]]) {
+      const p = product(`p15f-${key}`);
+      const q = mailed(`q15f-${key}`, p, 10, 'sent');
+      mail(q.q, 12, null, `p15f-${key}`);
+      log(q.q);
+      cantTell(p, 12, `p15f-${key}`, ['1000 sent', '1200 email_not_confirmed']);
     }
   });
-  check('15f lowered to $9, a version whose email fails, lowered again to $8: $8, never back to $10', () => {
-    const p = product('p15f');
-    const q = quote('q15f', p, 10);
-    ok(resave(q.q, p, 9, 'p15f-a'), 'first cut');
-    freeze(q.q, 'p15f');
-    emailed(q.q, 'failed');
-    ok(resave(q.q, p, 8, 'p15f-b'), 'second cut');
-    assert.deepEqual(now(p, 'p15f'), [800, 800]);
+  check('15g a price saved after the failed email, agreed or a cut, is in the list with the others', () => {
+    for (const [key, dollars, confirmed] of [['up', 13, true], ['down', 8, false]]) {
+      const p = product(`p15g-${key}`);
+      const q = mailed(`q15g-${key}`, p, 10, 'sent');
+      mail(q.q, 12, 'failed', `p15g-${key}`);
+      ok(resave(q.q, p, dollars, `p15g-${key}`, { confirmed }), key);
+      cantTell(p, dollars, `p15g-${key}`, ['1000 sent', '1200 email_failed', `${dollars * 100} saved_not_sent`]);
+    }
   });
-  check('15g the failed version holds a raise nobody agreed to, then a small cut: still the $10 that reached the customer', () => {
-    const p = product('p15g');
-    const q = quote('q15g', p, 10);
-    revise(q.q, 12);
-    freeze(q.q, 'p15g');
+  check('15h two quotes that are both certain: the newest, as before; a certain and a failed one at the same price: that number', () => {
+    const p = product('p15h');
+    mailed('q15h-a', p, 9, 'sent');
+    const b = mailed('q15h-b', p, 10, 'sent');
+    oneNumber(p, 12, 'p15h-a', 1000, b.number);
+    const p2 = product('p15h2');
+    const sure = mailed('q15h2-a', p2, 10, 'sent');
+    mailed('q15h2-b', p2, 10, 'failed');
+    oneNumber(p2, 12, 'p15h-b', 1000, sure.number);
+  });
+  check('15i the failed version dropped the product, or has it in another unit, or at two prices: can\'t tell', () => {
+    const swap = (q, set) => psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quote_items SET ${set} WHERE quote_id = '${q}'; COMMIT;`);
+    const p = product('p15i');
+    const q = mailed('q15i', p, 10, 'sent');
+    swap(q.q, `product_id = '${product('p15i-other')}'`);
+    mail(q.q, null, 'failed', 'p15i');
+    cantTell(p, 12, 'p15i-a', ['1000 sent']);
+    cantTell(p, 10, 'p15i-b', ['1000 sent'], { listed: false });
+    const p2 = product('p15i2');
+    const q2 = mailed('q15i2', p2, 10, 'sent');
+    swap(q2.q, "price_unit = 'qt'");
+    mail(q2.q, null, 'failed', 'p15i2');
+    const r = cantTell(p2, 10, 'p15i-c', ['1000 sent', '1000/qt email_failed']);
+    assert.ok(r.row, 'the same figure in another unit is another price');
+    const p3 = product('p15i3');
+    const q3 = mailed('q15i3', p3, 10, 'sent');
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+        total_units_needed, unit_size, total_price, calc_mode)
+      SELECT quote_id, section_id, product_id, 1, 11, 11, 5, 10, unit_size, 110, calc_mode FROM public.quote_items WHERE quote_id = '${q3.q}'; COMMIT;`);
+    mail(q3.q, null, 'failed', 'p15i3');
+    cantTell(p3, 10, 'p15i-d', ['1000 sent', '1100 email_failed']);
+  });
+  check('15j a quote moved to another customer gives no price until a version is saved for this one again; then only this customer\'s versions', () => {
+    const p = product('p15j');
+    const q = mailed('q15j', p, 10, 'sent');
+    const other = randomUUID();
+    asAdmin(`INSERT INTO public.customers (id, farm_name, assigned_sales_rep) VALUES ('${other}', 'ZZ Test Move (fake) ${RUN}', '${REP}');`);
+    const move = (to) => psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET customer_id = '${to}' WHERE id = '${q.q}'; COMMIT;`);
+    move(other);
+    assert.equal(answer(p), null);
+    mail(q.q, 11, 'sent', 'p15j-other');
+    move(customer);
+    assert.equal(answer(p), null);
+    mail(q.q, 12, 'failed', 'p15j');
+    cantTell(p, 12, 'p15j', ['1000 sent', '1200 email_failed']);
+  });
+  check('15k the quote is rewound to an earlier version: the line\'s price now is in the list', () => {
+    const p = product('p15k');
+    const q = mailed('q15k', p, 10, 'sent');
+    mail(q.q, 12, 'failed', 'p15k-12');
+    mail(q.q, 14, 'failed', 'p15k-14');
+    const v2 = scalar(`SELECT id FROM public.quote_versions WHERE quote_id = '${q.q}' ORDER BY version_number OFFSET 1 LIMIT 1;`);
+    ok(as(ADMIN, `SELECT public.restore_quote_version('${q.q}', '${v2}', '${ADMIN}', 't14-rewind-${RUN}', ${version(q.q)}, NULL);`), 'rewind');
+    console.log(`   [15k] after the rewind: status ${scalar(`SELECT status FROM public.quotes WHERE id = '${q.q}';`)}, price ${scalar(`SELECT price_per_unit FROM public.quote_items WHERE quote_id = '${q.q}';`)}`);
+    psql(`UPDATE public.quotes SET status = 'sent' WHERE id = '${q.q}' AND status NOT IN ('sent', 'revised');`);
+    cantTell(p, 12, 'p15k', ['1000 sent', '1200 email_failed', '1400 email_failed']);
+  });
+  check('15l log rows from before the send key, found by the PDF\'s name: the same answers; another quote\'s email does not count', () => {
+    const p = product('p15l');
+    const q = mailed('q15l', p, 10, 'sent', { legacy: true });
+    oneNumber(p, 12, 'p15l-a', 1000, q.number);
+    mail(q.q, 12, 'failed', 'p15l', { legacy: true });
+    cantTell(p, 12, 'p15l-b', ['1000 sent', '1200 email_failed']);
+    const p2 = product('p15l2');
+    mailed('q15l2', p2, 10, null);
+    mailed('q15l2-other', product('p15l3'), 10, 'sent');
+    cantTell(p2, 12, 'p15l-c', ['1000 email_not_confirmed']);
+  });
+  check('15m a certain quote with a later cut, or a raise the grower agreed to: that price, as before', () => {
+    for (const [key, dollars, confirmed] of [['up', 12, true], ['down', 8, false]]) {
+      const p = product(`p15m-${key}`);
+      const q = mailed(`q15m-${key}`, p, 10, 'sent');
+      ok(resave(q.q, p, dollars, `p15m-${key}`, { confirmed }), key);
+      oneNumber(p, 11, `p15m-${key}`, dollars * 100, q.number);
+    }
+  });
+
+  // 16. An older tab repeats its save: no second version, so no late email for it.
+  check('16 a repeated save is refused once a newer version exists; before that it returns the same version', () => {
+    const p = product('p16');
+    const q = mailed('q16', p, 10, 'sent');
+    const at = version(q.q);
+    ok(sendVersion(q.q, 'emailed', 'p16', at), 'version 2');
     emailed(q.q, 'failed');
-    ok(resave(q.q, p, 11, 'p15g'), 'cut from $12 to $11');
-    assert.deepEqual(now(p, 'p15g'), [1000, 1000]);
+    const again = JSON.parse(/R=(.*)/.exec(ok(sendVersion(q.q, 'emailed', 'p16', at), 'the same save again'))[1]);
+    const count = () => scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q.q}';`);
+    assert.deepEqual([again.status, count()], ['duplicate', '2']);
+    mail(q.q, 12, 'failed', 'p16-3');
+    assert.match(err(sendVersion(q.q, 'emailed', 'p16', at)), /IDEMPOTENCY_PAYLOAD_CONFLICT/);
+    assert.equal(count(), '3');
+  });
+
+  // 17. Order lines and the report.
+  check('17 a can\'t-tell line billed at $10 and at $12: both listed with the same list', () => {
+    const p = product('p17');
+    const q = mailed('q17', p, 10, 'sent');
+    mail(q.q, 12, 'failed', 'p17');
+    const rows = [1000, 1200].map((cents) => {
+      const inv = deliver(direct(REP, p, 12, `p17-${cents}`).order, `p17-${cents}`);
+      if (cents !== 1200) ok(saveInvoice(ADMIN, inv, `p17-${cents}`, { unit_price_cents: cents, price_change_reason: 'Asked the grower' }), 'save');
+      ok(post(inv, `p17-${cents}`), 'post');
+      return reportRow(invoiceLine(inv, p));
+    });
+    assert.deepEqual(rows.map((r) => [uncounted(r), r.charged_price_cents, words(r.possible_prices)]), [1000, 1200].map((c) => [NOT_COUNTED, c, ['1000 sent', '1200 email_failed']]));
+  });
+  check('17b a line made from a quote reads only that quote; made from the quote in doubt, only its list', () => {
+    const p = product('p17b');
+    const sure = mailed('q17b-sure', p, 10, 'sent');
+    const doubt = mailed('q17b-doubt', p, 11, 'sent');
+    mail(doubt.q, 12, 'failed', 'p17b');
+    assert.equal(answer(p).not_comparable_reason, 'cant_tell');
+    assert.deepEqual([answer(p, itemOf(sure.q)).price_cents, answer(p, itemOf(sure.q)).quote_number], [1000, sure.number]);
+    assert.deepEqual(words(answer(p, itemOf(doubt.q)).possible_prices), ['1100 sent', '1200 email_failed']);
+    const converted = ({ q }, key) => {
+      ok(as(ADMIN, `SELECT public.convert_quote_to_order('${q}', '${ADMIN}', 't14-convert-${key}-${RUN}', ${version(q)}, NULL);`), 'convert');
+      return scalar(`SELECT oi.id FROM public.order_items oi JOIN public.orders o ON o.id = oi.order_id WHERE o.quote_id = '${q}';`);
+    };
+    const [a, b] = [converted(sure, 'p17b-sure'), converted(doubt, 'p17b-doubt')];
+    assert.deepEqual([kept(a), keptList(a), kept(b), words(keptList(b))], [1000, null, null, ['1100 sent', '1200 email_failed']]);
+  });
+  check('17c re-priced while in doubt: the list replaces the kept price; a quantity edit changes nothing; re-priced once certain: the number', () => {
+    const p = product('p17c');
+    const q = mailed('q17c', p, 10, 'sent');
+    const o = direct(REP, p, 9, 'p17c');
+    assert.equal(kept(o.line), 1000);
+    mail(q.q, 12, 'failed', 'p17c');
+    ok(editLine(o.order, o.line, p, 9.5, 'p17c-doubt'), 'price edit');
+    const before17 = [kept(o.line), words(keptList(o.line)), pricing(o.line)];
+    assert.deepEqual(before17.slice(0, 2), [null, ['1000 sent', '1200 email_failed']]);
+    ok(editLine(o.order, o.line, p, 9.5, 'p17c-qty', 3), 'quantity edit');
+    assert.deepEqual([kept(o.line), words(keptList(o.line)), pricing(o.line)], before17);
+    mail(q.q, null, 'sent', 'p17c-again');
+    ok(editLine(o.order, o.line, p, 9, 'p17c-sure', 3), 'price edit');
+    assert.deepEqual([kept(o.line), keptList(o.line)], [1200, null]);
+  });
+  check('17d the quote is removed later: the report still shows its number and prices', () => {
+    const p = product('p17d');
+    const q = mailed('q17d', p, 10, 'sent');
+    mail(q.q, 12, 'failed', 'p17d');
+    const o = direct(REP, p, 12, 'p17d');
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET deleted_at = now() WHERE id = '${q.q}'; COMMIT;`);
+    assert.deepEqual(words(billed(o, p, 'p17d').possible_prices, true), ['q17d: 1000 sent', 'q17d: 1200 email_failed']);
+  });
+  check('18 Office, a driver, an applicator and a signed-out caller get no possible prices', () => {
+    const call = `public.get_quote_price_for_line('${customer}', '${P1}', 'gal')`;
+    for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(readAs(uid, call), /^ERR NOT_AUTHORIZED/);
+    assert.match(psql(`BEGIN; SET LOCAL ROLE anon; SELECT ${call}; ROLLBACK;`, { allowFailure: true }).stderr, /permission denied/);
+    const helpers = scalar(`SELECT count(*) FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role', 'metabase_ro']) r
+      WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE '\\_quote\\_version\\_%\\_20270502' AND has_function_privilege(r, p.oid, 'EXECUTE');`);
+    assert.equal(helpers, '0');
   });
 
   // 9. Never blocks a sale.
@@ -587,19 +773,19 @@ function main() {
     assert.equal(kept(blocked.line), null);
   });
 
-  if (!RED) check('9b the kept-price table locked by another session: the order saves at once with a warning', () => {
-    const p = product('p9b');
-    quote('q9b', p, 8.5);
+  if (!RED) for (const [t, key, keeps] of [['order_item_quote_prices', 'p9b', undefined], ['email_log', 'p9b2', null]]) check(`9b ${t} locked by another session: the order saves at once with a warning`, () => {
+    const p = product(key);
+    quote(`q${key}`, p, 8.5);
     docker(['exec', '-d', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-c',
-      'BEGIN; LOCK TABLE public.order_item_quote_prices IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(60); COMMIT;']);
-    const holder = `FROM pg_locks WHERE relation = 'public.order_item_quote_prices'::regclass AND mode = 'AccessExclusiveLock' AND granted`;
+      `BEGIN; LOCK TABLE public.${t} IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(60); COMMIT;`]);
+    const holder = `FROM pg_locks WHERE relation = 'public.${t}'::regclass AND mode = 'AccessExclusiveLock' AND granted`;
     for (let i = 0; scalar(`SELECT count(*) ${holder};`) === '0'; i += 1) { assert.ok(i < 50, 'the lock was never taken'); scalar('SELECT pg_sleep(0.1);'); }
-    const o = direct(REP, p, 7.25, 'p9b');
+    const o = direct(REP, p, 7.25, key);
     assert.equal(scalar(`SELECT count(*) ${holder};`), '1', 'the lock was still held when the order saved');
     scalar(`SELECT pg_terminate_backend(pid) ${holder};`);
     assert.ok(o.order, `the sale must save: ${o.error}`);
     assert.match(o.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
-    assert.equal(kept(o.line), undefined);
+    assert.equal(kept(o.line), keeps);
   });
 
   if (!RED) check('9c a failing unit comparison: the line still saves, with a warning', () => {
@@ -614,7 +800,7 @@ function main() {
     assert.match(r.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
   });
 
-  if (RED) { console.log(`RED: ${failures} case(s) failing`); process.exitCode = 1; return; }
+  if (SOFT && (RED || failures > 0)) { console.log(`RED: ${failures} case(s) failing`); process.exitCode = 1; return; }
 
   assert.match(applyFile(SMOKE).stderr, /SMOKE_PASS_ROLLBACK/);
   console.log('[smoke] smoke-price-mismatch-report.sql passes and rolls back');

@@ -211,9 +211,10 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
   });
 
-  it('two tabs: finishing the other tab\'s order sends it no reason typed for this sale; this sale keeps its text', async () => {
+  // A second tab restores the first tab's draft, id included; editing it into another sale keeps that id.
+  it.each([['its own draft id', 'sale-b'], ['the same draft id', 'sale-a']])('two tabs, %s: finishing the other tab\'s order sends it no reason typed for this sale; this sale keeps its text', async (_name, myDraftId) => {
     H.saveReasons.mockClear();
-    const mine = within(renderWithDraft(7.25, 50, 'sale-b').container);
+    const mine = within(renderWithDraft(7.25, 50, myDraftId).container);
     await mine.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
     // The other tab sends its own sale, at the quoted price, and gets no answer.
     const other = renderWithDraft(8.5, 20, 'sale-a');
@@ -239,6 +240,32 @@ describe('NewOrder price mismatch (T1.4)', () => {
 
     fireEvent.click(mine.getByRole('button', { name: 'Create Order' }));
     expect(await reasonBox()).toHaveValue('Matched a competitor');
+  });
+
+  it('no answer, reason typed, the same form under a new draft id: finishing sends that reason to its order', async () => {
+    H.saveReasons.mockClear();
+    const mine = within(renderWithDraft(7.25, 50, 'sale-b').container);
+    await mine.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    const other = renderWithDraft(7.25, 50, 'sale-a');
+    H.loseReply.next = true;
+    const inOther = within(other.container);
+    await inOther.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await waitFor(() => expect(inOther.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(inOther.getByRole('button', { name: 'Create Order' }));
+    await reasonBox();
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await inOther.findByRole('button', { name: 'Finish previous order' }, { timeout: 3000 });
+    other.unmount();
+
+    fireEvent.click(mine.getByRole('button', { name: 'Create Order' }));
+    fireEvent.change(await reasonBox(), { target: { value: 'Matched a competitor' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    const finish = await mine.findByRole('button', { name: 'Finish previous order' }, { timeout: 3000 });
+    await waitFor(() => expect(finish).toBeEnabled());
+    fireEvent.click(finish);
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    expect(H.saveReasons).toHaveBeenCalledWith('ord-1', [expect.objectContaining({ reason: 'Matched a competitor' })], 'u1', []);
   });
 
   it('a pricing-pending (rush) order looks nothing up and shows no note', async () => {

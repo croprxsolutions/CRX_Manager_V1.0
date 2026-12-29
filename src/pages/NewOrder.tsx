@@ -778,17 +778,17 @@ export default function NewOrder() {
   };
 
   // T1.4: the reasons typed in the save prompt, sent after the order exists and not awaited, so they never slow the sale.
-  const sendPriceReasons = (orderId: string) => {
+  // Only those given on the form this request was made from: a second tab can share the draft id with another sale on it.
+  const sendPriceReasons = (request: NewOrderRequest, orderId: string) => {
     if (!profile) return;
-    void mismatchPrompt.sendReasons(orderId, profile.id).then((ok) => {
+    void mismatchPrompt.sendReasons(orderId, profile.id, [], request.formSignature).then((ok) => {
       if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
     });
   };
 
   // The order exists once the reply is in: a failure while tidying up is never reported as "may not be saved".
   const finishAfterCreate = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
-    // Only for the sale on screen: another tab's order, finished from here, never gets this sale's reasons.
-    if (request.draftId === draftId) sendPriceReasons(result.order_id);
+    sendPriceReasons(request, result.order_id);
     try {
       await completeOrder(request, hook, result, sent);
     } catch (error) {
@@ -1049,7 +1049,7 @@ export default function NewOrder() {
   };
 
   // The price prompt comes first; every check the create runs (credit, below cost) follows unchanged.
-  const handleSave = () => mismatchPrompt.beforeSave(() => { void runPress('create'); });
+  const handleSave = () => mismatchPrompt.beforeSave(() => { void runPress('create'); }, newOrderFormSignature(draftState));
   const handleFinishPrevious = () => { void runPress('finish'); };
   // A cleared request may already be an order (the server cannot say): its sale never comes back with Create on (Sol r3).
   const forgetClearedSale = () => {

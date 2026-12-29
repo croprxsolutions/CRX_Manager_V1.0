@@ -65,6 +65,25 @@ describe('usePriceMismatchPrompt', () => {
     expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
   });
 
+  it('reasons are kept per form: an earlier form gets its own, a form never pressed here gets none and clears nothing', () => {
+    let lines = [clet];
+    const { result, rerender } = renderHook(() => usePriceMismatchPrompt(lines, quoteFor, 'c1'));
+    act(() => result.current.beforeSave(vi.fn(), 'first form'));
+    act(() => result.current.dialogProps.onReasonChange('k1', 'First deal'));
+    act(() => result.current.dialogProps.onSave());
+    lines = [{ ...clet, chargedCents: 700 }];
+    rerender();
+    act(() => result.current.beforeSave(vi.fn(), 'edited form'));
+    act(() => result.current.dialogProps.onReasonChange('k1', 'Second deal'));
+    act(() => result.current.dialogProps.onSave());
+    act(() => { expect(result.current.takeReasons('other tab')).toEqual([]); });
+    expect(result.current.dialogProps.reasons).toEqual({ k1: 'Second deal' });
+    let first: unknown;
+    act(() => { first = result.current.takeReasons('first form'); });
+    expect(first).toEqual([{ line: clet, quotedCents: 850, reason: 'First deal' }]);
+    act(() => { expect(result.current.takeReasons('edited form')).toEqual([{ line: lines[0], quotedCents: 850, reason: 'Second deal' }]); });
+  });
+
   it('a reason typed for one product never shows for another product, or unit, on the same line at the same prices', () => {
     quotes.byProduct.set('p3', Q(850));
     let lines = [clet];

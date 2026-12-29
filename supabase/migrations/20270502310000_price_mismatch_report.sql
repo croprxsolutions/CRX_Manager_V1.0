@@ -16,7 +16,8 @@
 --        new line              the price _quote_price_for_line_20270502 answers now, or nothing; priced_by = the caller.
 --        same price, product, unit and quote line (quantity, notes, delivery)   nothing changes.
 --        price changed, typed line       looked up again; when no quote answers, the kept price stays.
---        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from.
+--        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from. When
+--                              none is kept (saved before this file, or its lookup failed or found nothing), looked up as a new line.
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
 --        rush line whose price is still to come (pricing_pending)   nothing is kept; the save that sets its price counts as a
 --                              new line, at $0 too.
@@ -34,8 +35,9 @@
 --      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
 --      the quoted price for its quantity, in whole cents. Admin only: Office reads no quote (R44).
 --
--- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a typed line is re-priced. A
---   version marked sent whose email failed counts as sent. A return after billing does not reduce the quantity. An
+-- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a line is re-priced; the quoted
+--   price is then the one in force at that re-price. A version marked sent whose email failed counts as sent. A return
+--   after billing does not reduce the quantity. An
 --   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
 --   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again. Deleting an order line
 --   waits like any delete with a foreign key while another session holds a strong lock on the new table.
@@ -109,28 +111,37 @@ BEGIN
   -- A rush line has no price yet: Finalize Pricing sets it, and that counts as a new line.
   IF NEW.pricing_pending THEN RETURN NULL; END IF;
   IF TG_OP = 'UPDATE' THEN
-    v_same_line := NOT COALESCE(OLD.pricing_pending, false) AND NEW.product_id = OLD.product_id AND NEW.quote_item_id IS NOT DISTINCT FROM OLD.quote_item_id
-      AND (NEW.unit_size IS NOT DISTINCT FROM OLD.unit_size OR public._quote_units_same_20270502(NEW.unit_size, OLD.unit_size));
+    v_same_line := NOT COALESCE(OLD.pricing_pending, false) AND NEW.product_id = OLD.product_id AND NEW.quote_item_id IS NOT DISTINCT FROM OLD.quote_item_id;
+    IF v_same_line AND NEW.unit_size IS DISTINCT FROM OLD.unit_size THEN
+      BEGIN
+        LOCK TABLE public.unit_conversions IN ACCESS SHARE MODE NOWAIT;
+        v_same_line := public._quote_units_same_20270502(NEW.unit_size, OLD.unit_size);
+      EXCEPTION WHEN OTHERS THEN
+        v_same_line := false;  -- cannot tell: a changed line, so no quoted price of the other unit stays
+        RAISE WARNING 'QUOTE_PRICE_NOT_KEPT: order line %: %', NEW.id, SQLERRM;
+      END;
+    END IF;
     IF v_same_line AND NEW.price_per_unit IS NOT DISTINCT FROM OLD.price_per_unit THEN RETURN NULL; END IF;
   END IF;
-  -- A re-priced line made from a quote or booking keeps the version it was made from: no lookup.
-  IF NOT v_same_line OR NEW.quote_item_id IS NULL THEN
-    BEGIN
-      -- ponytail: one lookup per new or re-priced line; a set-based statement trigger if very long orders get slow.
-      LOCK TABLE public.quotes, public.quote_items, public.quote_versions, public.quote_price_changes, public.products
-        IN ACCESS SHARE MODE NOWAIT;
+  BEGIN
+    -- ponytail: one lookup per new or re-priced line; a set-based statement trigger if very long orders get slow.
+    LOCK TABLE public.quotes, public.quote_items, public.quote_versions, public.quote_price_changes, public.products,
+      public.unit_conversions, public.order_item_quote_prices IN ACCESS SHARE MODE NOWAIT;
+    -- A re-priced line made from a quote or booking keeps the version it was made from: no lookup, unless none is kept yet.
+    IF NOT v_same_line OR NEW.quote_item_id IS NULL
+       OR NOT EXISTS (SELECT 1 FROM public.order_item_quote_prices k WHERE k.order_item_id = NEW.id AND k.quoted_price_cents IS NOT NULL) THEN
       SELECT public._quote_price_for_line_20270502(o.customer_id, NEW.product_id, NEW.unit_size, NEW.quote_item_id)
         INTO v_quote FROM public.orders o WHERE o.id = NEW.order_id;
       IF (v_quote ->> 'comparable')::boolean THEN
         v_price := (v_quote ->> 'price_cents')::bigint;
         v_quote_id := (v_quote ->> 'quote_id')::uuid;
       END IF;
-    EXCEPTION WHEN OTHERS THEN
-      v_price := NULL;
-      v_quote_id := NULL;
-      RAISE WARNING 'QUOTE_PRICE_NOT_KEPT: order line %: %', NEW.id, SQLERRM;
-    END;
-  END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_price := NULL;
+    v_quote_id := NULL;
+    RAISE WARNING 'QUOTE_PRICE_NOT_KEPT: order line %: %', NEW.id, SQLERRM;
+  END;
   BEGIN
     LOCK TABLE public.order_item_quote_prices IN ROW EXCLUSIVE MODE NOWAIT;
     INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, priced_by)

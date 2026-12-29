@@ -787,7 +787,8 @@ export default function NewOrder() {
 
   // The order exists once the reply is in: a failure while tidying up is never reported as "may not be saved".
   const finishAfterCreate = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
-    sendPriceReasons(result.order_id);
+    // Only for the sale on screen: another tab's order, finished from here, never gets this sale's reasons.
+    if (request.draftId === draftId) sendPriceReasons(result.order_id);
     try {
       await completeOrder(request, hook, result, sent);
     } catch (error) {

@@ -1,7 +1,7 @@
 // T1.4 on New Order: the quote-price note and "Use $X" on a line. Advisory only: nothing is asked or saved, the
 // create unchanged. Fake data only.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
@@ -28,10 +28,12 @@ const H = vi.hoisted(() => {
       from: (table: string) => builder(table === 'customers' ? [customer] : table === 'profile_public_view' ? reps : []),
       rpc: (name: string, args?: unknown) => {
         calls.push({ name, args });
+        if (name === 'create_direct_order_with_credit_notice' && H.loseReply.next) { H.loseReply.next = false; return Promise.reject(new TypeError('Failed to fetch')); }
         return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
       },
     },
     calls,
+    loseReply: { next: false },
     toast: vi.fn(),
     navigate: vi.fn(),
     role: 'admin',
@@ -77,9 +79,9 @@ const line = (price: number, quantity = 50) => ({
   unit_size: 'gal', notes: null, profit: 0, net_margin: 0, total_price: price * 50, price_override: null,
 });
 
-function renderWithDraft(price: number, quantity = 50) {
+function renderWithDraft(price: number, quantity = 50, draftId?: string) {
   localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
-    customerId: 'cust-1', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false,
+    draftId, customerId: 'cust-1', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false,
     items: [line(price, quantity)],
   } }));
   return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
@@ -99,6 +101,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     H.lookup.mockResolvedValue(QUOTE);
     H.role = 'admin';
     H.calls.length = 0;
+    H.loseReply.next = false;
     localStorage.clear();
     sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -206,6 +209,36 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', "Order saved. The price reasons didn't save."), { timeout: 3000 });
     // The page does not wait for the reasons, so the warning can come before it opens the order.
     await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+  });
+
+  it('two tabs: finishing the other tab\'s order sends it no reason typed for this sale; this sale keeps its text', async () => {
+    H.saveReasons.mockClear();
+    const mine = within(renderWithDraft(7.25, 50, 'sale-b').container);
+    await mine.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    // The other tab sends its own sale, at the quoted price, and gets no answer.
+    const other = renderWithDraft(8.5, 20, 'sale-a');
+    H.loseReply.next = true;
+    const otherCreate = () => within(other.container).getByRole('button', { name: 'Create Order' });
+    await waitFor(() => expect(otherCreate()).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(otherCreate());
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await within(other.container).findByRole('button', { name: 'Finish previous order' }, { timeout: 3000 });
+    other.unmount();
+
+    fireEvent.click(mine.getByRole('button', { name: 'Create Order' }));
+    fireEvent.change(await reasonBox(), { target: { value: 'Matched a competitor' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', 'An earlier order request is still waiting. Use Finish previous order first.'), { timeout: 3000 });
+    const finish = await mine.findByRole('button', { name: 'Finish previous order' }, { timeout: 3000 });
+    await waitFor(() => expect(finish).toBeEnabled());
+    fireEvent.click(finish);
+    await waitFor(() => expect(creates()).toHaveLength(2), { timeout: 3000 });
+    expect(creates()[1].args).toEqual(creates()[0].args);
+    await waitFor(() => expect(mine.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
+    expect(H.saveReasons).not.toHaveBeenCalled();
+
+    fireEvent.click(mine.getByRole('button', { name: 'Create Order' }));
+    expect(await reasonBox()).toHaveValue('Matched a competitor');
   });
 
   it('a pricing-pending (rush) order looks nothing up and shows no note', async () => {

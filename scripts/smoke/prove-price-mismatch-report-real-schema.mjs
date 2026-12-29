@@ -201,6 +201,9 @@ function main() {
   const P0 = product('p0');
   quote('q0', P0, 8.5);
   const early = direct(REP, P0, 7.25, 'p0');
+  const PQ = product('pq');
+  const qEarly = quote('q-early', PQ, 8.5);
+  ok(as(ADMIN, `SELECT public.convert_quote_to_order('${qEarly.q}', '${ADMIN}', 't14-early-${RUN}', ${version(qEarly.q)}, NULL);`), 'convert before the apply');
   const before = catalog();
   let after = before;
   if (!RED) {
@@ -393,6 +396,20 @@ function main() {
     assert.deepEqual([kept(early.line), by(early.line)], [850, ADMIN]);
   });
 
+  if (!RED) check('8c an order made from a quote before the apply: its first price edit keeps the quoted price and takes a reason; a later one keeps that quoted price', () => {
+    const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${qEarly.q}';`);
+    const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}' AND quote_item_id IS NOT NULL;`);
+    assert.ok(line, 'the line names its quote line');
+    assert.equal(kept(line), undefined);
+    ok(editLine(order, line, PQ, 7.25, 'pq-1', 10), 'price edit');
+    assert.deepEqual([kept(line), by(line)], [850, ADMIN]);
+    assert.equal(reasons(ADMIN, [why(line, 'Old order')], 'pq'), 1);
+    ok(resave(qEarly.q, PQ, 9, 'q-early', { confirmed: true }), 're-price the quote');
+    ok(as(ADMIN, `SELECT public.create_quote_version('${qEarly.q}', '${ADMIN}', 'presented', 't14-resend-early-${RUN}', ${version(qEarly.q)});`), 're-send');
+    ok(editLine(order, line, PQ, 7, 'pq-2', 10), 'second price edit');
+    assert.equal(kept(line), 850, 'once kept, the version the line was made from stays');
+  });
+
   // 10-13. Whose reason, for which pricing.
   const P11 = product('p11');
   quote('q11', P11, 8.5);
@@ -455,7 +472,7 @@ function main() {
     const normal = rush('normal');
     const free = rush('free');
     assert.deepEqual([kept(normal.line), kept(free.line)], [undefined, undefined]);
-    ok(resave(q.q, p, 9, 'q14'), 're-price the quote');
+    ok(resave(q.q, p, 9, 'q14', { confirmed: true }), 're-price the quote');
     ok(as(ADMIN, `SELECT public.create_quote_version('${q.q}', '${ADMIN}', 'presented', 't14-resend14-${RUN}', ${version(q.q)});`), 're-send');
     finalize(normal, 8.75, 'normal');
     finalize(free, 0, 'free');
@@ -488,6 +505,18 @@ function main() {
     assert.ok(o.order, `the sale must save: ${o.error}`);
     assert.match(o.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
     assert.equal(kept(o.line), undefined);
+  });
+
+  if (!RED) check('9c a failing unit comparison: the line still saves, with a warning', () => {
+    const p = product('p9c');
+    quote('q9c', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p9c');
+    // The stock-unit trigger respells units first, so it is off here to let a spelling change through. All rolled back.
+    const r = psql(`BEGIN; ${claims(ADMIN)} ALTER FUNCTION public._quote_units_same_20270502(text, text) RENAME TO t14_units_gone;
+      ALTER TABLE public.order_items DISABLE TRIGGER a1_line_unit_is_stock_unit;
+      UPDATE public.order_items SET unit_size = 'gal' WHERE id = '${o.line}'; SELECT 'SAVED=' || unit_size FROM public.order_items WHERE id = '${o.line}'; ROLLBACK;`, { allowFailure: true });
+    assert.match(r.stdout, /SAVED=gal/, r.stderr);
+    assert.match(r.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
   });
 
   if (RED) { console.log(`RED: ${failures} case(s) failing`); process.exitCode = 1; return; }

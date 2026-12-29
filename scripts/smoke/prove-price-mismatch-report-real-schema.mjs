@@ -795,6 +795,92 @@ function main() {
     psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET deleted_at = now() WHERE id = '${q.q}'; COMMIT;`);
     assert.deepEqual(words(billed(o, p, 'p17d').possible_prices, true), ['q17d: 1000 sent', 'q17d: 1200 email_failed']);
   });
+  /** A Quick Delivery of 10 with its default draft bill, at the product's price; quoted at `quoted` cents less; `edit` cents off on the order; `cut` cents off on the draft bill; `delivered` of the 10. */
+  const partial = (tag, edit, delivered, quoted = 0, cut = 0) => {
+    const p = product(tag);
+    const price = Math.round(Number(scalar(`SELECT tier1_price * 100 FROM public.products WHERE id = '${p}';`)));
+    quote(`q-${tag}`, p, (price - quoted) / 100);
+    const r = as(ADMIN, `SELECT 'D=' || (public.create_quick_delivery('${customer}', ${lit([{ product_id: p, quantity: 10, unit_size: 'Gal' }])}, '${DRIVER}',
+      CURRENT_DATE, NULL, '${ADMIN}', 't14-qd-${tag}-${RUN}') ->> 'delivery_id');`);
+    const d = /D=([0-9a-f-]{36})/.exec(ok(r, 'quick delivery'))[1];
+    const order = scalar(`SELECT order_id FROM public.deliveries WHERE id = '${d}';`);
+    const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
+    if (edit) ok(editLine(order, line, p, (price - edit) / 100, tag, 10, 'Gal'), 'order price edit');
+    const inv = scalar(`SELECT id FROM public.invoices WHERE delivery_id = '${d}' AND status = 'draft';`);
+    if (cut) ok(saveInvoice(ADMIN, inv, tag, { unit_price_cents: price - cut, price_change_reason: 'Agreed on the bill' }), 'draft price change');
+    ok(as(ADMIN, `SELECT public.confirm_delivery('${d}', '${ADMIN}', 't14-qd-start-${tag}-${RUN}');`), 'start load');
+    const item = scalar(`SELECT id FROM public.delivery_items WHERE delivery_id = '${d}';`);
+    ok(as(ADMIN, `SELECT public.complete_delivery(p_delivery_id => '${d}', p_signed_by => 'No proof — recorded by office', p_performed_by => '${ADMIN}',
+      p_quantities => ${lit({ [item]: delivered })}, p_idempotency_key => 't14-qd-done-${tag}-${RUN}', p_evidence => 'no_proof', p_evidence_ref => '[T14] fixture');`), 'partial completion');
+    const bill = JSON.parse(scalar(`SELECT jsonb_build_array(unit_price_cents, quantity, extended_cents) FROM public.invoice_items WHERE invoice_id = '${inv}';`));
+    ok(post(inv, tag), 'post');
+    return { price, line, bill, billLine: invoiceLine(inv, p), row: reportRow(invoiceLine(inv, p)) };
+  };
+  check('19 a partly delivered Quick Delivery re-priced on the order: the bill keeps the old unit price, so the amount billed decides', () => {
+    const x = partial('p19', 100, 5);
+    assert.deepEqual(x.bill, [x.price, 5, (x.price - 100) * 5], 'the draft still names the quoted unit price, at the new amount');
+    assert.ok(x.row, 'listed');
+    assert.deepEqual([x.row.quote_price_cents, x.row.charged_price_cents, x.row.difference_cents, x.row.line_difference_cents, x.row.actor_user_id],
+      [x.price, x.price - 100, -100, -500, ADMIN]);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.invoice_items SET quantity = 0, extended_cents = 0, unit_price_cents = ${x.price - 100} WHERE id = '${x.billLine}'; COMMIT;`);
+    assert.equal(reportRow(x.billLine), null, 'a line that bills nothing is not listed');
+  });
+  check('19b the same at the quoted price, 5 and 1.35 of the 10 delivered: not listed, whole-cent rounding included', () => {
+    assert.equal(partial('p19b', 0, 5).row, null);
+    assert.equal(partial('p19c', 0, 1.35).row, null);
+    const x = partial('p19e', 100, 0.5, 100);
+    assert.deepEqual([x.bill[0], x.row], [x.price, null], 'corrected to the quoted price on the order, half a unit delivered');
+  });
+  check('19c a typed line re-priced while the newest quote has two prices for the product: the old quoted price does not stay', () => {
+    const p = product('p19d');
+    quote('q19d', p, 10);
+    const o = direct(REP, p, 9, 'p19d');
+    assert.equal(kept(o.line), 1000);
+    const q2 = quote('q19e', p, 12);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+        total_units_needed, unit_size, total_price, calc_mode)
+      SELECT quote_id, section_id, product_id, 1, 13, 13, 5, 10, unit_size, 130, calc_mode FROM public.quote_items WHERE quote_id = '${q2.q}'; COMMIT;`);
+    ok(sendVersion(q2.q, 'presented', 'p19d'), 'present two prices');
+    assert.equal(answer(p).not_comparable_reason, 'conflicting_prices');
+    ok(editLine(o.order, o.line, p, 12, 'p19d'), 'price edit');
+    assert.deepEqual([kept(o.line), keptList(o.line)], [null, null]);
+    assert.equal(billed(o, p, 'p19d'), null, 'nothing to compare with');
+    const pu = product('p19u');
+    quote('q19u', pu, 10);
+    const ou = direct(REP, pu, 9, 'p19u');
+    quote('q19v', pu, 6, { unit: 'qt' });
+    assert.equal(answer(pu).not_comparable_reason, 'different_unit');
+    ok(editLine(ou.order, ou.line, pu, 12, 'p19u'), 'price edit');
+    assert.equal(kept(ou.line), null, 'the same when it is in another unit');
+  });
+  check('19e a price changed on the draft bill only, then half delivered: the amount goes back to the order\'s price, and the amount decides', () => {
+    const x = partial('p19w', 0, 5, 100, 100);
+    assert.deepEqual(x.bill, [x.price - 100, 5, x.price * 5], 'the bill names the changed price, at the order\'s amount');
+    assert.deepEqual([x.row.quote_price_cents, x.row.charged_price_cents, x.row.line_difference_cents, x.row.actor_user_id], [x.price - 100, x.price, 500, ADMIN]);
+    assert.equal(partial('p19x', 0, 5, 0, 100).row, null, 'billed in full at the quoted price');
+  });
+  check('19d a real Bill Split, 33.33% to another payer, 5 units: the order customer\'s uneven share is compared at the order\'s price', () => {
+    const share = (tag, price) => {
+      const p = product(tag);
+      quote(`q-${tag}`, p, 8.5);
+      const o = direct(REP, p, price, tag, 'gal', 5);
+      const payer = randomUUID();
+      asAdmin(`INSERT INTO public.customers (id, farm_name, assigned_sales_rep) VALUES ('${payer}', 'ZZ Test Payer (fake) ${RUN} ${tag}', '${REP}');`);
+      psql(`BEGIN; SET LOCAL session_replication_role = replica; INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents)
+        VALUES ('${o.order}', '${payer}', 'ZZ Test Payer (fake)', 33.33, ${Math.round(price * 500 * 0.3333)}); COMMIT;`);
+      deliver(o.order, tag);
+      const inv = scalar(`SELECT i.id FROM public.invoices i JOIN public.invoice_items ii ON ii.invoice_id = i.id WHERE ii.order_item_id = '${o.line}' AND i.customer_id = '${customer}' AND i.status = 'draft';`);
+      const [unit, qty, cents] = JSON.parse(scalar(`SELECT jsonb_build_array(unit_price_cents, quantity, extended_cents) FROM public.invoice_items WHERE id = '${invoiceLine(inv, p)}';`));
+      assert.ok(Math.abs(cents - unit * qty) > 2.5, `the share is uneven: ${unit} x ${qty} is not ${cents}`);
+      const group = scalar(`SELECT invoice_group_id FROM public.invoices WHERE id = '${inv}';`);
+      const versions = scalar(`SELECT jsonb_object_agg(id, public._invoice_post_version(id)) FROM public.invoices WHERE invoice_group_id = '${group}' AND deleted_at IS NULL;`);
+      ok(as(ADMIN, `SELECT public.post_invoice_group('${group}', '${ADMIN}', ${lit(JSON.parse(versions))}, 't14-post-${tag}-${RUN}');`), 'post the split');
+      return reportRow(invoiceLine(inv, p));
+    };
+    assert.equal(share('p19s', 8.5), null, 'at the quoted price');
+    const row = share('p19t', 7.25);
+    assert.deepEqual([row.charged_price_cents, row.difference_cents, row.actor_user_id], [725, -125, REP]);
+  });
   check('18 Office, a driver, an applicator and a signed-out caller get no possible prices', () => {
     const call = `public.get_quote_price_for_line('${customer}', '${P1}', 'gal')`;
     for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(readAs(uid, call), /^ERR NOT_AUTHORIZED/);

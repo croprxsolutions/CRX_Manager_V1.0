@@ -15,7 +15,7 @@
 --   2. Trigger zzzzz_keep_quote_price_20270502 (AFTER each row, so the unit is already the stock unit):
 --        new line              the price _quote_price_for_line_20270502 answers now, or nothing; priced_by = the caller.
 --        same price, product, unit and quote line (quantity, notes, delivery)   nothing changes.
---        price changed, typed line       looked up again; when no quote answers, the kept price stays.
+--        price changed, typed line       looked up again; when no quote answers, or the lookup failed, the kept price stays.
 --        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from. When
 --                              none is kept (saved before this file, or its lookup failed or found nothing), looked up as a new line.
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
@@ -33,7 +33,8 @@
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
 --      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
---      the quoted price for its quantity, in whole cents. Admin only: Office reads no quote (R44).
+--      the quoted price for its quantity, in whole cents. When that amount fits the order's price better than the line's unit
+--      price (a partial delivery after a price change), the order's price is the one billed. Admin only: Office reads no quote (R44).
 --   5. _quote_price_for_line_20270502, the lookup behind the screens' note and the trigger, gives a number only when the
 --      customer can have had only one price. Otherwise it answers 'cant_tell' with every possible price (Mason, 29 Dec).
 --      The quote screen saves a version before its email goes, and email_log names the quote, not the version, so a
@@ -424,6 +425,7 @@ BEGIN
       v_possible := v_quote -> 'possible_prices';
     END IF;
   EXCEPTION WHEN OTHERS THEN
+    v_quote := NULL;
     v_price := NULL;
     v_quote_id := NULL;
     v_possible := NULL;
@@ -433,13 +435,14 @@ BEGIN
     LOCK TABLE public.order_item_quote_prices IN ROW EXCLUSIVE MODE NOWAIT;
     INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, possible_prices, priced_by)
     VALUES (NEW.id, v_price, v_quote_id, v_possible, auth.uid())
-    -- The same line with no new answer keeps what it has; a new answer ("can't tell" too) replaces it, and so does a changed line.
+    -- The same line keeps what it has when no quote answers or the lookup failed; any answer ("can't tell", two prices or
+    -- another unit too) replaces it, and so does a changed line.
     ON CONFLICT (order_item_id) DO UPDATE SET priced_by = EXCLUDED.priced_by, pricing_id = EXCLUDED.pricing_id,
       (quoted_price_cents, quoted_quote_id, possible_prices) = (
         SELECT CASE WHEN x.stays THEN k.quoted_price_cents ELSE EXCLUDED.quoted_price_cents END,
                CASE WHEN x.stays THEN k.quoted_quote_id ELSE EXCLUDED.quoted_quote_id END,
                CASE WHEN x.stays THEN k.possible_prices ELSE EXCLUDED.possible_prices END
-          FROM (SELECT v_same_line AND v_price IS NULL AND v_possible IS NULL AS stays) x);
+          FROM (SELECT v_same_line AND v_quote IS NULL AS stays) x);
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'QUOTE_PRICE_NOT_KEPT: order line %: %', NEW.id, SQLERRM;
   END;
@@ -555,8 +558,8 @@ BEGIN
   END IF;
   RETURN QUERY
   SELECT ii.id, i.id, i.invoice_number::text, i.invoice_date, i.customer_id, c.farm_name::text,
-         ii.product_id, p.product_name::text, k.quoted_quote_id, q.quote_number::text, k.quoted_price_cents, ii.unit_price_cents,
-         ii.unit_price_cents - k.quoted_price_cents, ii.quantity,
+         ii.product_id, p.product_name::text, k.quoted_quote_id, q.quote_number::text, k.quoted_price_cents, billed.price_cents,
+         billed.price_cents - k.quoted_price_cents, ii.quantity,
          ii.extended_cents - round(k.quoted_price_cents * ii.quantity)::bigint, ii.unit_size::text,
          i.salesman_id, rep.full_name::text, who.id, who.full_name::text, why.reason, k.possible_prices
     FROM public.invoices i
@@ -569,7 +572,12 @@ BEGIN
     LEFT JOIN public.products p ON p.id = ii.product_id
     LEFT JOIN public.quotes q ON q.id = k.quoted_quote_id
     LEFT JOIN public.profiles rep ON rep.id = i.salesman_id
-    CROSS JOIN LATERAL (SELECT ii.unit_price_cents <> round(oi.price_per_unit * 100)::bigint AS on_invoice) set_at
+    -- The price billed: the line's unit price, or the order's price when the line's amount fits that better. A partial delivery
+    -- takes the amount from the order line but leaves the draft's unit price as it was, also when either was changed since.
+    -- Not the amount per unit: a split bill rounds its share's units and cents apart.
+    CROSS JOIN LATERAL (SELECT CASE WHEN ABS(ii.extended_cents - oi.price_per_unit * 100 * ii.quantity) < ABS(ii.extended_cents - ii.unit_price_cents * ii.quantity)
+                                    THEN round(oi.price_per_unit * 100)::bigint ELSE ii.unit_price_cents END AS price_cents) billed
+    CROSS JOIN LATERAL (SELECT billed.price_cents <> round(oi.price_per_unit * 100)::bigint AS on_invoice) set_at
     LEFT JOIN LATERAL (
       SELECT a.actor_user_id, a.new_values ->> 'reason' AS reason
         FROM public.financial_audit_log a
@@ -578,19 +586,20 @@ BEGIN
          AND CASE WHEN set_at.on_invoice
                -- save_invoice names the line in old_values and the new price in new_values.
                THEN a.new_values ->> 'kind' = 'price_change'
-                AND a.old_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = ii.unit_price_cents::text
+                AND a.old_values ->> 'invoice_item_id' = ii.id::text AND a.new_values ->> 'unit_price_cents' = billed.price_cents::text
                ELSE a.new_values ->> 'kind' = 'quote_price_reason'
-                AND a.new_values ->> 'pricing_id' = k.pricing_id::text AND a.new_values ->> 'charged_cents' = ii.unit_price_cents::text END
+                AND a.new_values ->> 'pricing_id' = k.pricing_id::text AND a.new_values ->> 'charged_cents' = billed.price_cents::text END
        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) why ON true
     LEFT JOIN public.profiles who ON who.id = CASE WHEN set_at.on_invoice THEN why.actor_user_id ELSE k.priced_by END
    WHERE i.invoice_type = 'chemical_sale' AND i.status IN ('posted', 'paid', 'overdue') AND i.deleted_at IS NULL
      AND i.invoice_date BETWEEN p_from AND p_to
      AND (p_rep_id IS NULL OR i.salesman_id = p_rep_id)
      AND ii.charge_type IS NULL AND NOT COALESCE(ii.is_application_fee, false) AND ii.return_credit_source_item_id IS NULL
+     AND ii.quantity <> 0  -- a line that bills nothing
      -- "Can't tell" is listed too, unless every price the customer could have is the one billed.
-     AND CASE WHEN k.possible_prices IS NULL THEN ii.unit_price_cents <> k.quoted_price_cents
+     AND CASE WHEN k.possible_prices IS NULL THEN billed.price_cents <> k.quoted_price_cents
               ELSE EXISTS (SELECT 1 FROM jsonb_array_elements(k.possible_prices) e
-                            WHERE NOT (e ->> 'same_unit')::boolean OR (e ->> 'price_cents')::bigint <> ii.unit_price_cents) END
+                            WHERE NOT (e ->> 'same_unit')::boolean OR (e ->> 'price_cents')::bigint <> billed.price_cents) END
    ORDER BY i.invoice_date DESC, i.invoice_number DESC, ii.sort_order, ii.id;
 END;
 $function$;

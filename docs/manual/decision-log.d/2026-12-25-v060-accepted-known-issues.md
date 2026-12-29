@@ -79,17 +79,15 @@ The five functions that ask for access again after they write (approve, reject, 
 
 **Correction to item 8 (2026-12-29):** the text both accepted said the active user, role and page are still checked on such a repeat. They are checked before the repeated save, not again after it.
 
-**Taha, on the photo addition and the correction to item 8:** PENDING. No answer yet.
+The question to both named five parts: A, B and C as above, D for the photo addition and E for the correction to item 8.
 
-**Mason, on the photo addition and the correction to item 8:** PENDING. Mason's message below did not describe them.
+**Taha, on A to E (Claude Code session, 2026-12-29 11:57 Dubai, answering "Do you accept A, B, C, D and E for v0.6.0 only, on the three conditions?"):** "Accept A to E"
 
-**Taha, on A, B and C of item 10:** PENDING. No answer yet.
+**Mason's first message on file 18, `20270501220000` (Slack DM, 2026-12-29 05:28 UTC, sent through Mason's Claude):** "I accept skipping the file 18 findings and any others so we can get this release out faster."
 
-**Mason, on file 18, `20270501220000` (Slack DM, 2026-12-29 05:28 UTC, sent through Mason's Claude):** "I accept skipping the file 18 findings and any others so we can get this release out faster."
+What Mason had been told by then: A, and of B that `review_status` and `reviewed_by` can be changed directly. The answer covers those. Mason had not been told about C, about the Jobs page in A, or about the rest of B (review date, ticket status, billing mark, and what they can lead to), so that message is not counted for them; Mason was asked again.
 
-What Mason had been told by then: A, and of B that `review_status` and `reviewed_by` can be changed directly. The answer covers those. Mason had not been told about C, about the Jobs page in A, or about the rest of B (review date, ticket status, billing mark, and what they can lead to), so this record does not count them as accepted.
-
-**Mason, on C, the Jobs page in A and the wider part of B:** PENDING. No answer yet.
+**Mason, on A to E (Slack DM, 2026-12-29 12:52 UTC, sent through Mason's Claude, answering "Do you accept A, B, C, D and E as known issues for v0.6.0 only, on these three conditions, with A, B and C as one-time exceptions?"):** "Hi Taha, yes, I accept everything on file 18: A, B, C, D and E, for v0.6.0 only and on your three conditions, with A, B and C as one-time exceptions. Live still had 0 blend tickets just before 5 AM Central, and my agent will read that again right before file 18. It's ready to review file 18 as soon as you say the release PR has refreshed. Mason"
 
 **Why:** an early run of the release's two apply reviewers on staging `f34cf913a` (2026-12-25) reported one HIGH in each of three v0.6.0 migrations. By reading the code, no app screen can cause #4368 or #4350, and for #4487 the only way in from a screen is Delete on the Blend Tickets page; changing acres, customer or field this way takes a request made outside the app's screens. #4368 and #4350 write no wrong money, stock, quantity or acreage figure (#4350 could attach label values and an EPA number to the wrong job or product, and only the database owner can do it). *Corrected on 2026-12-29: that is right for #4368 only. For #4350, a wrong maximum label rate can be kept in an office note; see the correction for #4350 above; the label fill at the update, the whole warning and the stored copies are separate cases, described above. And for #4487 this covers the waiting change only: the blend ticket retry above can start from the ticket page and the Blend Tickets list.* #4487 can, through one change that was already waiting when access was taken away; the next change is refused, a billed or filed ticket stays locked, and the migration is stricter than the rule it replaces. The files are already on staging, so they cannot be edited, and the apply gate accepts only a CLEAN report.
 

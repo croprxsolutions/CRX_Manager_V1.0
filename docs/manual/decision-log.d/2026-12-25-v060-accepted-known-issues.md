@@ -118,7 +118,7 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Mason, on the finding as reported (Slack DM, 2026-12-29 18:35 UTC, sent through Mason's Claude):** "Hi Taha, I accept the file 17 finding too, for v0.6.0 only, with the fix in the next release."
 
-**Wider than the review text, by reading the code:** the same holds when a bill is edited, for an order that also has other products (without a question while its bills stay within 5 percent of what was received), and for a bill without a purchase order.
+**Wider than the review text, by reading the code:** the same holds when a bill is edited, for an order that also has other products (without a question while its bills stay within 5 percent of what was received, or of the ordered total if that is lower or nothing has arrived yet), and for a bill without a purchase order.
 
 **Condition.** No product is marked as a no-cost item until the fix is live. The database does not enforce that. Read-only on live, before and after the update, expected 0 (it also works before the file adds the column): `SELECT count(*) FROM public.products p WHERE (to_jsonb(p) ->> 'no_cost_item')::boolean IS TRUE;`
 
@@ -126,9 +126,9 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Mason, on the wider reach:** OPEN
 
-**Two older points in the same file, found by our own second read (2026-12-29):** no release review has reported them. They are asked and listed now because the second reviewer hasn't seen this file yet, and an addition later would mean one more list change during the release. Both were the same before v0.6.0; the file only creates these functions again.
+**Two older points in the same file (2026-12-29):** item 18 was found by our own second read; item 19 was already named under item 8. No release review has reported them. They are asked and listed now because the second reviewer hasn't seen this file yet, and an addition later would mean one more list change during the release. Both were the same before v0.6.0; the file re-creates these functions with a changed $0-cost check, and this part is unchanged.
 
-- **Item 18:** someone who loses the role or the account while their own quote conversion or booking draw waits for a stock row still gets that one through, with its order, commission and booked stock.
+- **Item 18:** someone who loses the role or the account while their own quote conversion or booking draw waits for another row, such as a stock or product row, still gets that one through, with its order, commission and booked stock.
 - **Item 19:** a repeated "duplicate quote" request, sent just as its 24-hour receipt is cleared, makes a second draft copy. The screens can't cause it.
 
 **Taha, on items 18 and 19:** OPEN

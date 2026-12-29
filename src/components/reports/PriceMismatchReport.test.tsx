@@ -102,7 +102,7 @@ describe('PriceMismatchReport', () => {
     M.result = { data: [], error: null };
     show();
     expect(await screen.findByRole('heading', { name: 'No price mismatches' })).toBeInTheDocument();
-    expect(screen.getByText('Every posted invoice line in Dec 1 – Dec 31, 2026 matched its quote, or had no quote.')).toBeInTheDocument();
+    expect(screen.getByText("No mismatches found in Dec 1 – Dec 31, 2026. Only lines with a quoted price on record are compared. Orders priced before this report was added aren't checked.")).toBeInTheDocument();
     expect(screen.queryByLabelText('Summary')).toBeNull();
     expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
   });

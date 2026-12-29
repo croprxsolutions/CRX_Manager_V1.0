@@ -231,7 +231,7 @@ export default function PriceMismatchReport() {
   const empty = (
     <EmptyState icon={<CheckCircle2 className="w-6 h-6" aria-hidden="true" />} title="No price mismatches"
       description={onlyNoReason && rows.length > 0 ? 'Every price mismatch in this range has a reason.'
-        : `Every posted invoice line in ${rangeText} matched its quote, or had no quote.`} />
+        : `No mismatches found in ${rangeText}. Only lines with a quoted price on record are compared. Orders priced before this report was added aren't checked.`} />
   );
 
   return (

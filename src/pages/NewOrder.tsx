@@ -293,6 +293,8 @@ export default function NewOrder() {
       toast('error', 'Failed to load inventory positions. Please refresh.');
     }
 
+    // An older load's stock never replaces a newer one's.
+    if (seq !== loadSeqRef.current) return;
     if (positionError) {
       setInventoryByProduct(null);
     } else {
@@ -1152,7 +1154,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} checkingPrice={lineNotices.checkingPrice} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
           )}
         </div>
       </div>
@@ -1440,7 +1442,7 @@ export default function NewOrder() {
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} checkingPrice={lineNotices.checkingPrice} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
       )}
     </div>
   );

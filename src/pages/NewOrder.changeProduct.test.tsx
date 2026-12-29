@@ -32,6 +32,7 @@ const H = vi.hoisted(() => {
       from: (table: string) => builder(table === 'products' ? products : table === 'customers' ? [customer] : []),
       rpc: (name: string, args?: unknown) => {
         sent.push({ name, args });
+        if (name === 'get_inventory_position' && H.stock.length > 0) return H.stock.shift();
         return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
       },
     },
@@ -40,6 +41,7 @@ const H = vi.hoisted(() => {
     role: 'admin',
     toast: vi.fn(),
     bookings: [] as unknown[],
+    stock: [] as Promise<unknown>[],
     lookup: vi.fn(),
   };
 });
@@ -97,7 +99,7 @@ const change = async (n: number, from: string, to: string) => {
   fireEvent.click(row(await openChange(n, from), to));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 };
-const STAYS = 'Was Atrazine 4L. Quantity and note kept. Your typed price $5.25 is now the tier price';
+const STAYS = 'Was Atrazine 4L. Quantity kept. Your typed price $5.25 is now the tier price';
 
 describe('New Order: Change product (T1.6)', () => {
   beforeEach(() => {
@@ -116,7 +118,7 @@ describe('New Order: Change product (T1.6)', () => {
   it('the picker in change mode: its title, what is kept and what changes, one pick, and the current product cannot be picked', async () => {
     renderPage([GLY, ATR]);
     const dialog = await openChange(2, 'Atrazine 4L');
-    expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60) and note. Your typed price $5.25, unit size and cost will change.');
+    expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60). Your typed price $5.25, unit size and cost will change.');
     expect(dialog).toHaveTextContent('Pick a product to change the line.');
     expect(within(dialog).queryByRole('checkbox', { name: /Keep open/ })).toBeNull();
     expect(row(dialog, 'Glyphosate 5.5')).toHaveTextContent('On order · line 1');
@@ -129,7 +131,7 @@ describe('New Order: Change product (T1.6)', () => {
     expect(boxes('Price per unit')).toEqual(['4.25', '5.25']);
   });
 
-  it('a pick changes the line in place: quantity and note stay, price, unit size and cost are the new product\'s', async () => {
+  it('a pick changes the line in place: the quantity stays, price, unit size and cost are the new product\'s', async () => {
     renderPage([GLY, ATR]);
     await change(2, 'Atrazine 4L', 'Dicamba DGA 4');
     expect(boxes('Quantity')).toEqual(['100', '60']);
@@ -180,7 +182,8 @@ describe('New Order: Change product (T1.6)', () => {
     renderPage([ATR]);
     await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '20' } });
-    expect(screen.getByText(/Was Atrazine 4L/)).toBeInTheDocument();
+    // The line is no longer at that tier price, so the message names no price (Sol r1 MED 10).
+    expect(screen.getByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
     await change(1, 'Dicamba DGA 4', 'Glyphosate 5.5');
     expect(screen.queryByText(/Was Atrazine 4L/)).toBeNull();
     expect(screen.getByText(/Was Dicamba DGA 4/)).toBeInTheDocument();
@@ -201,7 +204,7 @@ describe('New Order: Change product (T1.6)', () => {
     fireEvent.click(rush);
     expect(screen.getByText(`${STAYS} $21.75.`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /clear customer/i }));
-    await waitFor(() => expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument());
     expect(screen.getByText(check)).toBeInTheDocument();
   });
 
@@ -219,7 +222,7 @@ describe('New Order: Change product (T1.6)', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: /clear customer/i })).toBeNull());
     expect(boxes('Price per unit')).toEqual(['19']);
     expect(screen.queryByText(/is now the tier price/)).toBeNull();
-    expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument();
+    expect(screen.getByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
   });
 
   it('Create sends the new product at its own price and unit, with the quantity kept', async () => {
@@ -250,11 +253,27 @@ describe('New Order: Change product (T1.6)', () => {
     expect(boxes('Price per unit')).toEqual(['4.25']);
   });
 
+  it('an older stock answer never replaces a newer one on the lines (Sol r1 MED 8)', async () => {
+    const stock = (quantity_available: number) => ({ error: null, data: [{ product_id: 'p-gly', product_name: 'Glyphosate 5.5', quantity_available, quantity_prebooked: 0,
+      quantity_on_order: 0, holds_qty: 0, job_holds_qty: 0, planned_qty: 0, delivered_ytd: 0, net_position: quantity_available, reorder_point: 0, min_stock_level: 0, is_low_stock: false, location: null }] });
+    let older = (_: unknown) => {};
+    H.stock = [new Promise((resolve) => { older = resolve; }), Promise.resolve(stock(10))];
+    H.role = 'sales_rep';
+    const page = renderPage([GLY]);
+    await waitFor(() => expect(H.stock).toHaveLength(1));
+    H.role = 'admin';
+    page.rerender(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+    expect(await screen.findByText(/Net: 10\b/, undefined, { timeout: 3000 })).toBeInTheDocument();
+    await act(async () => { older(stock(30)); });
+    expect(screen.getByText(/Net: 10\b/)).toBeInTheDocument();
+    expect(screen.queryByText(/Net: 30/)).toBeNull();
+  });
+
   it('no tier price for the new product: the existing warning shows and the message names no price', async () => {
     renderPage([ATR]);
     await change(1, 'Atrazine 4L', 'Nameless 1');
     expect(screen.getByText('Nameless 1 has no tier 1 price. Type a price per unit before saving.')).toBeInTheDocument();
-    expect(screen.getByText('Was Atrazine 4L. Quantity and note kept.')).toBeInTheDocument();
+    expect(screen.getByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
   });
 
   it('a rush order: Priced later, no price figure and no words about the note', async () => {

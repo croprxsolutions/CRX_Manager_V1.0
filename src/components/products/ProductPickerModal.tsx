@@ -140,7 +140,7 @@ export default function ProductPickerModal({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => moveFocus(e, 'search')}
             aria-label="Search products"
-            className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+            className="min-h-11 w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             placeholder="Search by name, SKU, category, or vendor..."
             data-autofocus
           />
@@ -155,7 +155,7 @@ export default function ProductPickerModal({
             onChange={(v) => setManufacturer(v === '*' ? '' : v)}
           />
           {onKeepOpenChange && (
-            <label className="inline-flex items-center gap-2 text-sm text-secondary cursor-pointer">
+            <label className="inline-flex min-h-11 items-center gap-2 text-sm text-secondary cursor-pointer">
               <input
                 type="checkbox"
                 checked={keepOpen}

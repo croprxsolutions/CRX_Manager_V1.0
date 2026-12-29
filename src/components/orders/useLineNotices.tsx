@@ -58,6 +58,19 @@ export function useLineNotices(a: LineNoticeArgs) {
     });
   };
 
+  // Use presses still checking. Create waits for them, but never longer than this: a lookup must not block a sale.
+  const [checks, setChecks] = useState(0);
+  const checked = (answer: ReturnType<typeof a.recheck>) => {
+    let open = true;
+    const end = () => { if (open) { open = false; clearTimeout(cap); setChecks((n) => n - 1); } };
+    const cap = setTimeout(end, 10_000);
+    setChecks((n) => n + 1);
+    // A turn later than the note's own handling of the answer, so Create never comes back before the new price is on the line.
+    const settled = () => { setTimeout(end, 0); };
+    answer.then(settled, settled);
+    return answer;
+  };
+
   const quoteOrBooking = (item: NewOrderLine): ReactNode => {
     const lookup = { productId: item.product_id, unitSize: item.unit_size };
     const quote = a.quoteFor(lookup);
@@ -74,7 +87,7 @@ export function useLineNotices(a: LineNoticeArgs) {
     return (
       <div className="space-y-2">
         <LineQuoteNote quote={quote} chargedCents={chargedCents} productName={item.product_name} lineKey={lineKeyOf(item)}
-          recheck={() => a.recheck(lookup)} onUse={(cents) => a.typePrice(item, cents / 100)}
+          recheck={() => checked(a.recheck(lookup))} onUse={(cents) => a.typePrice(item, cents / 100)}
           disabled={a.saving || a.priceLater} onMessage={remember(item)} />
         {kept}
       </div>
@@ -89,5 +102,5 @@ export function useLineNotices(a: LineNoticeArgs) {
     return { id: `order-line-notice-${item._key}`, node: <div className="space-y-2">{changed}{notice}</div> };
   };
 
-  return { noticeFor };
+  return { noticeFor, checkingPrice: checks > 0 };
 }

@@ -8,6 +8,8 @@ interface OrderCreateBarProps {
   /** A rush order is priced later, so it has no total yet. */
   priceLater: boolean;
   saving: boolean;
+  /** T1.6: a "Use $X" press is still checking the quote: Create is off until the price on the line is settled. */
+  checkingPrice?: boolean;
   onCreate: () => void;
   /** An unconfirmed create is waiting (#2826): Create is off and "Finish previous order" finishes that order instead. */
   pendingPrevious?: boolean;
@@ -43,6 +45,11 @@ function Profit({ dollars, placement }: { dollars?: number; placement: OrderCrea
   );
 }
 
+const createLabel = (saving: boolean, pendingPrevious: boolean, checkingPrice: boolean) => {
+  if (saving && !pendingPrevious) return 'Creating...';
+  return checkingPrice ? 'Checking price…' : 'Create Order';
+};
+
 const BOTTOM_BAR = 'sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex gap-3 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]';
 
 // Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
@@ -70,7 +77,7 @@ function BottomBar({ total, profit, button, stack }: { total: ReactNode; profit:
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
  */
-export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote, productCount, unorderedCount, profitDollars }: OrderCreateBarProps) {
+export default function OrderCreateBar({ totalDollars, priceLater, saving, checkingPrice = false, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote, productCount, unorderedCount, profitDollars }: OrderCreateBarProps) {
   const total = totalDollars === null ? null : (
     <div className={`flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`} aria-live="polite">
       <span className="text-xs text-secondary"><span>Order total</span><ProductCount count={productCount} unordered={unorderedCount} /></span>
@@ -95,11 +102,11 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
       <Button
         variant={pendingPrevious ? 'secondary' : 'primary'}
         onClick={onCreate}
-        disabled={saving || pendingPrevious}
+        disabled={saving || checkingPrice || pendingPrevious}
         icon={<Save className="w-4 h-4" />}
         className={placement === 'bottom' ? `min-h-11 ${total && !pendingPrevious ? 'flex-[1.4]' : 'flex-1'}` : 'min-h-10'}
       >
-        {saving && !pendingPrevious ? 'Creating...' : 'Create Order'}
+        {createLabel(saving, pendingPrevious, checkingPrice)}
       </Button>
     </>
   );

@@ -212,6 +212,60 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(screen.getByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' })).toBeEnabled();
   });
 
+  // Sol r1 follow-up: Create pressed while Use was still checking saved the old price.
+  const startCheck = async () => {
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    const answer = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => answer.promise);
+    fireEvent.click(use);
+    return answer;
+  };
+  it('Create is off while Use checks the price, then sends the price Use set', async () => {
+    const before = creates().length;
+    const answer = await startCheck();
+    const waiting = screen.getAllByRole('button', { name: 'Checking price…' })[0];
+    expect(waiting).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Create Order' })).toBeNull();
+    fireEvent.click(waiting);
+    await act(async () => { answer.resolve(quoted); });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    expect(priceBox()).toHaveValue(5);
+    expect(creates()).toHaveLength(before);
+    fireEvent.click(createButton());
+    await waitFor(() => expect(creates()).toHaveLength(before + 1), { timeout: 3000 });
+    expect((creates()[before].args as { p_items: unknown[] }).p_items).toEqual([expect.objectContaining({ product_id: 'p-atr', price_per_unit: 5 })]);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.anything()), { timeout: 3000 });
+  });
+
+  it('a failed check gives Create back with the reason on screen; nothing was sent', async () => {
+    const before = creates().length;
+    const answer = await startCheck();
+    await act(async () => { answer.reject(new Error('fake outage')); });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    expect(screen.getByText("Couldn't check the quote. Try again.")).toBeInTheDocument();
+    expect(priceBox()).toHaveValue(5.45);
+    expect(creates()).toHaveLength(before);
+  });
+
+  it('a check that never answers gives Create back after 10 seconds', async () => {
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    H.lookup.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(use);
+      act(() => { vi.advanceTimersByTime(9_900); });
+      expect(screen.getAllByRole('button', { name: 'Checking price…' })[0]).toBeDisabled();
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(createButton()).toBeEnabled();
+    } finally { vi.useRealTimers(); }
+  });
+
   // R3 MED: two checks open across a layout switch; the older one answers last.
   it('an older check cannot replace the message of a newer one after the layout switched', async () => {
     atWidth(1280);

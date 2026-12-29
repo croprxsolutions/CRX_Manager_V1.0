@@ -22,6 +22,12 @@ const products = [
 ];
 
 describe('ProductPickerModal', () => {
+  it('the search box and Keep open are 44 px tall to a finger (Sol r1 LOW 13)', () => {
+    render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={vi.fn()} keepOpen={false} onKeepOpenChange={vi.fn()} />);
+    expect(screen.getByLabelText('Search products')).toHaveClass('min-h-11');
+    expect(screen.getByRole('checkbox', { name: /Keep open/ }).closest('label')).toHaveClass('min-h-11');
+  });
+
   it('combines the maker and fertilizer filters and preserves the search and scroll on reopen', async () => {
     const products = [
       { ...product('Leaf', 'Foliar Fertilizer', []), manufacturer: 'Maker A', tier2_price: 0 },

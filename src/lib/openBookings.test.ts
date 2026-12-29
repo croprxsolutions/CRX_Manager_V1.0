@@ -53,9 +53,18 @@ describe('fetchOpenBookings', () => {
     expect(mockOrder).toHaveBeenCalledWith('quote_number');
   });
 
+  it('a failed read of the lines and draws still finds the bookings, with no product tagged (Sol r1 MED 5)', async () => {
+    const error = new Error('canceling statement due to statement timeout');
+    mockOrder.mockResolvedValueOnce({ data: null, error });
+    mockOrder.mockResolvedValueOnce({ data: [{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent' }], error: null });
+    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: [] }]);
+    expect(mockSelect).toHaveBeenLastCalledWith('id, quote_number, status');
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.any(Object));
+  });
+
   it('returns an empty list and reports an error', async () => {
     const error = new Error('Unable to load quotes');
-    mockOrder.mockResolvedValueOnce({ data: null, error });
+    mockOrder.mockResolvedValue({ data: null, error });
 
     await expect(fetchOpenBookings('customer-1')).resolves.toEqual([]);
     expect(mockCaptureException).toHaveBeenCalledWith(error, expect.any(Object));

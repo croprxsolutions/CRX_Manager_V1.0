@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { lineCents } from '../../lib/quotePriceScreens';
 import { alsoOnText, changedText, unitChangedText, type ChangeViewer, type ChangingLine } from '../../lib/changeProductText';
 import type { Product } from '../../types';
 import LineNote from './LineNote';
@@ -10,7 +11,7 @@ interface Args extends ChangeViewer {
   customerId: string;
   /** The new product's tier price, or null when it has none. */
   tierPriceOf: (product: Product) => number | null;
-  /** Puts the product on the line at its tier price; quantity and note stay. */
+  /** Puts the product on the line at its tier price; the quantity stays. */
   replace: (key: string, product: Product) => void;
   toast: (type: 'warning', message: string) => void;
 }
@@ -72,10 +73,12 @@ export function useChangeProduct(a: Args) {
     // Read from the lines as they are now: the other line can change or go.
     const also = alsoOnText(item, a.lines.flatMap((l, i) => (l._key !== item._key && l.product_id === item.product_id ? [{ n: i + 1, quantity: l.quantity, unit_size: l.unit_size }] : [])));
     const checks = [note.unit, also].filter((text) => text !== null);
+    // A price typed since is not the tier price, so the message names none.
+    const atTier = note.customerId === a.customerId && note.tierPrice !== null && lineCents(item.price_per_unit) === lineCents(note.tierPrice);
     return (
       <LineNote tone={checks.length > 0 ? 'amber' : 'grey'} role="status">
         {checks.map((text) => <p key={text} className="font-semibold">{text}</p>)}
-        <p>{changedText(note.was, note.customerId === a.customerId ? note.tierPrice : null, a)}</p>
+        <p>{changedText(note.was, atTier ? note.tierPrice : null, a)}</p>
       </LineNote>
     );
   };

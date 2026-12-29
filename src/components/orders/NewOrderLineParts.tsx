@@ -16,7 +16,7 @@ export interface NewOrderLine {
   price_override: number | null;
   unit_cost: number;
   unit_size: string | null;
-  /** The unit the quantity was typed in, while a change of product has left it another than the line's; an edit of the quantity or unit ends it. */
+  /** The unit the quantity was typed in, while a change of product has left it another than the line's; only an edit of the quantity ends it. */
   typed_unit?: string | null;
   /** From drafts of the page before T1.6 only: no order stores it, so no box offers it. */
   notes: string | null;

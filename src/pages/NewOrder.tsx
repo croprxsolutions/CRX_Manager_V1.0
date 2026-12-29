@@ -350,12 +350,10 @@ export default function NewOrder() {
   const recalcItem = useCallback(
     (item: LocalItem, tierNum: number): LocalItem => {
       const product = products.find((p) => p.id === item.product_id);
-      if (!product) return item;
-
-      const tierPrice = getTierPrice(product, tierNum);
-      const pricePerUnit = item.price_override != null ? item.price_override : tierPrice;
+      // A draft can name a product since taken out of the catalog: its own price and cost still make the total that is sent.
+      const pricePerUnit = item.price_override ?? (product ? getTierPrice(product, tierNum) : item.price_per_unit);
       const qty = item.quantity || 0;
-      const cost = product.current_cost || 0;
+      const cost = (product ? product.current_cost : item.unit_cost) || 0;
 
       // As create_direct_order stores it: ROUND(quantity × price, 2), exact decimals (To-Do 1.7).
       // A quantity that is not a real number (e.g. "1e309") stays non-finite, so the credit check refuses it.
@@ -569,7 +567,7 @@ export default function NewOrder() {
     // price typed for it, no longer count.
     const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
     const moved = line?.unit_size && priceLater && enteredUnitOf(line) && !sameUnit(enteredUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
-    updateItemFields(key, { [field]: value, ...moved, typed_unit: undefined });
+    updateItemFields(key, { [field]: value, ...moved, ...(field === 'quantity' && { typed_unit: undefined }) });
   };
 
   // Opens a product picker, or says why it cannot open yet.
@@ -616,7 +614,7 @@ export default function NewOrder() {
   };
 
   // T1.6 Change product: the line stays where it is with its quantity; the rest is the new product's.
-  // The quantity is still in the unit it was typed in, however often the product changes, until one of the two is edited.
+  // The quantity is still in the unit it was typed in, however often the product or the unit size changes, until the quantity is edited.
   const replaceProduct = (key: string, product: Product) => {
     const line = items.find((item) => item._key === key);
     const typed = line && line.quantity > 0 ? typedUnitOf(line) : undefined;

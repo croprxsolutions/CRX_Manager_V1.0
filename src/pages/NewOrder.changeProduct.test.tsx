@@ -460,6 +460,36 @@ describe('New Order: Change product (T1.6)', () => {
     await waitFor(() => expect(screen.queryByText(/Check the quantity/)).toBeNull());
   });
 
+  // The last separate review: a unit size edit ended the question, so 10 gal could go out as 10 lb.
+  const typeUnit = (value: string) => fireEvent.change(screen.getByPlaceholderText('e.g., 2.5 gal'), { target: { value } });
+  it('only a quantity edit ends the question: the unit size cleared, or put back, still asks; in the typed unit there is nothing to ask', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    typeUnit('');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    typeUnit('gal');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    typeUnit('lb');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    typeUnit('');
+    await change(1, 'ZZ Pound One', 'Atrazine 4L');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    await change(1, 'Atrazine 4L', 'ZZ Pound One');
+    typeUnit('');
+    fireEvent.click(rushBox());
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    typeQuantity('80');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  it('a draft line whose product is no longer in the catalog: its total follows the quantity and price it sends', async () => {
+    renderPage([{ ...TYPED, product_id: 'p-gone', product_name: 'ZZ Gone', price_per_unit: 5, unit_cost: 3, total_price: 50, profit: 20 }]);
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Quantity' }), { target: { value: '100' } });
+    expect(screen.getAllByText('$500.00').length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '7' } });
+    expect(screen.getAllByText('$700.00').length).toBeGreaterThan(0);
+  });
+
   it('a line with no quantity yet asks nothing, whatever is typed after the change', async () => {
     renderPage([{ ...TYPED, quantity: 0 }]);
     await change(1, 'Glyphosate 5.5', 'ZZ Pound One');

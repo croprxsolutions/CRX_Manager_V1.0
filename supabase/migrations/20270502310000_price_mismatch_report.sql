@@ -47,7 +47,9 @@
 --   price is then the one in force at that re-price. An email logged as pending (no answer came back) does not count until
 --   someone marks it sent. email_log names the quote, not the version: if two people send one quote within the same seconds,
 --   the first email counts for the second version. Among a customer's open quotes the newest is still the one whose version
---   was saved last, also when an older one's email went later. A return after billing does not reduce the quantity. An
+--   was saved last, also when an older one's email went later. Rewinding a quote to an earlier version records no price
+--   change, and a change names no customer: after a rewind plus a failed email, or on a quote moved to another customer and
+--   back, the quoted price can be the wrong one of the prices given. A return after billing does not reduce the quantity. An
 --   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
 --   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again. Deleting an order line
 --   waits like any delete with a foreign key while another session holds a strong lock on the new table.
@@ -136,8 +138,8 @@ AS $function$
   -- R50/R59: every quote line read here is the one in the quote's latest version that reached the customer
   -- (_quote_delivered_version_20270502: "sent version" below means that one; its expiry date too),
   -- with every price change since: one saved after a version whose email failed carries that version's number, hence >=,
-  -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
-  -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
+  -- priced by the sent-price lock's rule (_assert_quote_prices_as_sent, latest 20261101100000; the lock itself reads the
+  -- latest version saved): the line's current price when it is agreed (equal to the sent price, or the latest quote_price_changes row since that send,
   -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
   WITH product AS (
     SELECT COALESCE(public._quote_unit_text_20270502(p.inventory_unit), public._quote_unit_text_20270502(p.unit_size)) AS stock

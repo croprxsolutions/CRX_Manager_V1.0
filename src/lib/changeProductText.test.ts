@@ -30,7 +30,9 @@ describe('changeProductText', () => {
 
   it('a changed unit size is asked about, never one that differs only in spaces or capitals', () => {
     expect(unitChangedText('gal', ' Gal ')).toBeNull();
-    expect(unitChangedText('2.5  gal', '2.5 GAL')).toBeNull();
+    expect(unitChangedText('2.5 gal', '2.5 GAL')).toBeNull();
+    // Spaces inside make another unit in the database too (_unit_matches_stock_unit trims the ends only).
+    expect(unitChangedText('Dry  oz', 'Dry oz')).not.toBeNull();
     expect(unitChangedText(null, '')).toBeNull();
     expect(unitChangedText(null, 'gal')).toBe('Check the quantity: the unit size was blank, now gal.');
   });

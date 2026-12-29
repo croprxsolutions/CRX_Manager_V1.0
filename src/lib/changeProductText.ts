@@ -39,9 +39,9 @@ export function changedText(line: ChangingLine, tierPrice: number | null, v: Cha
 const unit = (size: string | null | undefined) => size?.trim() || 'blank';
 // The two pairs of names unit_conversions gives one size (_unit_matches_stock_unit); a pair added there and not here only asks once too often.
 const ONE_UNIT: Record<string, string> = { unit: 'ea', 'fl oz': 'oz' };
-/** Spaces, capitals and a second name (Ea and Unit, oz and fl oz) make no other unit, as the database compares them. */
+/** Spaces around it, capitals and a second name (Ea and Unit, oz and fl oz) make no other unit, as the database compares them. */
 export const sameUnit = (a: string | null | undefined, b: string | null | undefined): boolean => {
-  const [x, y] = [a, b].map((s) => unit(s).replace(/\s+/g, ' ').toLowerCase()).map((s) => ONE_UNIT[s] ?? s);
+  const [x, y] = [a, b].map((s) => unit(s).toLowerCase()).map((s) => ONE_UNIT[s] ?? s);
   return x === y;
 };
 /** The same quantity can mean another amount in another unit size, so it is asked about. Null: the unit size is the same. */

@@ -618,8 +618,7 @@ export default function NewOrder() {
   const replaceProduct = (key: string, product: Product) => {
     const line = items.find((item) => item._key === key);
     const typed = line && line.quantity > 0 ? typedUnitOf(line) : undefined;
-    const kept = typed !== undefined && !sameUnit(typed, product.unit_size?.trim() || ownUnit(product)) ? typed : undefined;
-    updateItemFields(key, { product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null, typed_unit: kept });
+    updateItemFields(key, { product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null, typed_unit: typed });
   };
 
   // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).
@@ -1081,7 +1080,7 @@ export default function NewOrder() {
     ? unitChangedText(line.typed_unit, line.unit_size?.trim() || ownUnit(productFor(line.product_id))) : null);
   // A changed line's own message (unitTextFor) already asks, by the unit the quantity was typed in.
   const rushUnitFor = (line: LocalItem) => (!priceLater ? null
-    : rushRefusedText(productFor(line.product_id)) ?? (line.typed_unit === undefined ? rushUnitText(enteredUnitOf(line), line.unit_size) : null));
+    : rushRefusedText(productFor(line.product_id)) ?? (unitTextFor(line) ? null : rushUnitText(enteredUnitOf(line), line.unit_size)));
   const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {

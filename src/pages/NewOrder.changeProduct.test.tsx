@@ -14,6 +14,7 @@ const H = vi.hoisted(() => {
     { ...product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), tier3_price: 19 }, product('p-non', 'Nameless 1', 'gal', 2, null),
     { ...product('p-blank', 'ZZ Blank Unit (fake)', '', 2, 3), inventory_unit: 'Gal' },
     { ...product('p-blanklb', 'ZZ Blank Pounds', '', 2, 3), inventory_unit: 'Lb' },
+    { ...product('p-floz', 'ZZ Odd Ounces', 'Gal', 2, 3), inventory_unit: 'fl oz' },
     product('p-lb1', 'ZZ Pound One', 'lb', 2, 3), product('p-lb2', 'ZZ Pound Two', 'Lb', 2, 3),
     { ...product('p-jug', 'ZZ Jug', '2.5 gal', 2, 3), inventory_unit: 'Gal' },
     { ...product('p-each', 'ZZ Each', 'Unit', 2, 3), inventory_unit: 'Ea' },
@@ -432,7 +433,7 @@ describe('New Order: Change product (T1.6)', () => {
     await change(1, 'ZZ Pound One', 'ZZ Pound Two');
     expect(screen.queryByText(/Check the quantity/)).toBeNull();
     await change(1, 'ZZ Pound Two', 'Glyphosate 5.5');
-    expect(screen.getByText('Check the quantity: the unit size was Lb, now gal.')).toBeInTheDocument();
+    expect(screen.getByText('Check the quantity: the unit size was lb, now gal.')).toBeInTheDocument();
   });
 
   it('products with no package size are compared by their stock units', async () => {
@@ -480,6 +481,23 @@ describe('New Order: Change product (T1.6)', () => {
     expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
     typeQuantity('80');
     expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  // The last outside review, MED 1: the unit was forgotten when the new product's unit size matched it.
+  it('changed to a product in the same unit size, the unit size cleared: the stock unit it is then saved in still asks', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Odd Ounces');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    typeUnit('');
+    expect(screen.getByText('Check the quantity: the unit size was gal, now fl oz.')).toBeInTheDocument();
+  });
+
+  it('a changed line whose unit size is then typed by hand still says what a rush order uses', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'Atrazine 4L');
+    typeUnit('2.5 gal');
+    fireEvent.click(rushBox());
+    expect(screen.getByText(/^Check the quantity: a rush order uses the product's own unit, gal, not 2\.5 gal\.$/i)).toBeInTheDocument();
   });
 
   it('a draft line whose product is no longer in the catalog: its total follows the quantity and price it sends', async () => {

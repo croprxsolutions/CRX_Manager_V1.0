@@ -1,0 +1,34 @@
+## 2026-12-29 — Faster New Order page: follow-ups after T1.6 (rush units, old drafts, booking and stock figures, message timing)
+
+**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 22, 25 and 26); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
+**Owner:** unassigned. **Tracked:** T1.6 (Track 1 quote to order). Every item below is a named deferral from its reviews.
+"As today" means the page did the same before this change. Two quote checks answering out of order for one product: item 23 of the quote-price note file (2026-12-24, T1.4).
+
+1. **MED.** A rush order can't save a product packaged in another unit than it is stocked in. It is refused, today too; fixing it needs a database change.
+2. **MED.** An old draft's line with a quantity and no product gives that quantity to the first product picked.
+3. **MED.** A line note in an old draft can't be reached and is not saved with the order (as today).
+4. **MED.** Net is rounded to hundredths, so a shortage under 0.005 shows as 0.
+5. **MED.** The booking on a line is read once per customer: a booking changed meanwhile shows after a reload. Over 1,000 bookings, or draws on one booking, are not all read.
+   - The banner about open bookings now waits for that longer read. If the read fails, the banner still shows, but no line or picker row is tagged.
+   - A product added to a booking and saved but not yet sent is tagged too, although it can't be ordered from the booking until it is sent.
+6. **MED.** The picker and the line can name different open bookings when a product is on two.
+7. **LOW.** A restored draft keeps its saved tier price, unmarked; a quantity edit then moves it to today's price with no message (as today).
+8. **LOW.** A quantity accepted as it is in a second unit counts as typed in the first: changing back to a product in the first unit asks nothing.
+9. **LOW.** **Finish previous order** during a **Use $X** check can drop that press with no message.
+10. **LOW.** The second click of a double click on a picker row can land on the page behind (quote page too).
+11. **LOW.** An old tier figure can stay in the message when the same customer is picked again after their tier changed.
+12. **LOW.** The message after **Use $X** calls that price a typed price.
+13. **MED.** **Use $X** and a change between table and cards while it checks: Create can wait for the older check (10 seconds at most), and an out-of-date message can show after a unit is changed and changed back. After 10 seconds without an answer, a late answer can still refresh the quoted price shown. None of these changes the line's own price.
+14. **LOW.** After an unanswered rush order with another unit typed, editing the quantity and putting it back counts as a changed form.
+15. **LOW.** After a reload, the notice about an earlier order that went through is gone (as today).
+16. **LOW.** `new-order-booking-read.spec.ts` calls the read helper, not the page.
+17. **LOW.** On a line whose product has left the catalog, the reset button shows a $0.00 tier price; pressing it keeps the typed price (as today).
+18. **HIGH, in place before this change.** The low-stock warning counts each line on its own, so one product on two lines can pass the free stock with no warning (as today, in the database function). The order, its prices and the stock held are right; a shortage never blocks an order.
+19. **LOW.** With no tier price in the catalog, an edited price says "Edited from tier $0.00"; the picker says "No tier price".
+20. **LOW.** Closing the picker from the empty page without a pick moves focus to the other Add products button.
+21. **LOW.** `tests/e2e/edge-cases.spec.ts` (zero quantity) finds no quantity box on an empty new order, so it checks nothing until it adds a product first.
+22. **MED.** A product with unit size 2.5 gal, stocked in Gal, on a line whose product was never changed: clearing the unit size saves the number in Gal with no message, so 10 (of 2.5 gal) becomes 10 Gal (as today). Small fix known: keep the typed unit on a unit size edit too.
+23. **LOW.** A changed line whose unit is typed by hand, then changed again to a product in the first unit, asks nothing the second time.
+24. **LOW.** A unit size with two spaces inside gives a rush message in which both units look the same.
+25. **MED.** When products or stock are loaded again and the older request fails late, its error message can still show although the page is right (as today).
+26. **MED.** A restored draft shows its saved cost and profit until the line is worked out again. If the catalog cost changed meanwhile, the preview can differ from the order, whose cost the database sets (as today).

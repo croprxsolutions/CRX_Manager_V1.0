@@ -14,6 +14,7 @@ Releases of CRX Manager, newest first.
 * recheck the mix after a license warning, keep the applicator when a crew change is refused (#4488)
 
 #### 🧹 Refactors & Chore
+* complete the v0.6.0 known issues list for 20270501220000 (item 10, items 2 and 8) (#4758)
 * release apply reviews track nine accepted v0.6.0 known issues as MED (#4755)
 * match eight commands and skills to the current shipping rules (#4644)
 * make eleven quote and booking chains run again (#4502)

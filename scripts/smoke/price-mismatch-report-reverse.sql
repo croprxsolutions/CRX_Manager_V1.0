@@ -14,7 +14,7 @@ BEGIN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: not applied, or already rolled back';
   END IF;
   IF (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'))
-     IS DISTINCT FROM 'a44984354bfa956cfc20c99a6c5729cb' THEN
+     IS DISTINCT FROM 'af2a6ff319571c809a3043acf283c9fa' THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: the quote price lookup changed after this migration; restore it by hand';
   END IF;
 END

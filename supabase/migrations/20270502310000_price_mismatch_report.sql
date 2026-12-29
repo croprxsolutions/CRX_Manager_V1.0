@@ -39,13 +39,15 @@
 --      version before its email goes, so a failed email left a price nobody received as the quoted price (Taha, 24 Dec: a
 --      version counts as sent once its email is confirmed). Reached: any version not made by Email to grower (Mark as
 --      presented), or one with a quote email logged as sent after it and before the next version. Until then the version
---      before it answers, with that version's own expiry date; with none, there is no quoted price. Nothing else in the lookup changes:
---      a lower price saved since that version, or a raise the grower agreed to, still counts (Mason, 27 Oct).
+--      before it answers, with that version's own expiry date; with none, there is no quoted price. A lower price
+--      saved since that version, or a raise the grower agreed to, still counts (Mason, 27 Oct), also when saved after a
+--      version that did not go.
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a line is re-priced; the quoted
 --   price is then the one in force at that re-price. An email logged as pending (no answer came back) does not count until
 --   someone marks it sent. email_log names the quote, not the version: if two people send one quote within the same seconds,
---   the first email counts for the second version. A return after billing does not reduce the quantity. An
+--   the first email counts for the second version. Among a customer's open quotes the newest is still the one whose version
+--   was saved last, also when an older one's email went later. A return after billing does not reduce the quantity. An
 --   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
 --   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again. Deleting an order line
 --   waits like any delete with a foreign key while another session holds a strong lock on the new table.
@@ -133,6 +135,7 @@ AS $function$
   -- a blank unit is the product's stock unit (inventory_unit, else unit_size), as 20270121110000 fills order lines.
   -- R50/R59: every quote line read here is the one in the quote's latest version that reached the customer
   -- (_quote_delivered_version_20270502: "sent version" below means that one; its expiry date too),
+  -- with every price change since: one saved after a version whose email failed carries that version's number, hence >=,
   -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
   -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
   -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
@@ -171,12 +174,12 @@ AS $function$
                       OR (round(qi.price_per_unit * 100) = (
                             SELECT c.new_price_cents FROM public.quote_price_changes c
                              WHERE c.quote_id = q.id AND c.quote_item_id = qi.id AND c.product_id = qi.product_id
-                               AND c.sent_version = v.version_number
+                               AND c.sent_version >= v.version_number
                              ORDER BY c.id DESC LIMIT 1)
                           AND (round(qi.price_per_unit * 100) <= round((i.item ->> 'price_per_unit')::numeric * 100)
                                OR EXISTS (SELECT 1 FROM public.quote_price_changes c
                                            WHERE c.quote_id = q.id AND c.quote_item_id = qi.id AND c.product_id = qi.product_id
-                                             AND c.sent_version = v.version_number AND c.grower_confirmed_by IS NOT NULL
+                                             AND c.sent_version >= v.version_number AND c.grower_confirmed_by IS NOT NULL
                                              AND c.new_price_cents >= round(qi.price_per_unit * 100)))))
                 THEN round(qi.price_per_unit * 100)::bigint
                 ELSE round((i.item ->> 'price_per_unit')::numeric * 100)::bigint END AS cents,

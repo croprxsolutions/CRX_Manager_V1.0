@@ -545,6 +545,34 @@ function main() {
     emailed(q2.q, 'failed');
     assert.deepEqual(now(p2, 'p15d2'), [1200, 1200]);
   });
+  check('15e a price saved AFTER a version whose email failed still counts: a raise the grower agreed to, and a lower price', () => {
+    for (const [key, dollars, confirmed] of [['up', 12, true], ['down', 8, false]]) {
+      const p = product(`p15e-${key}`);
+      const q = quote(`q15e-${key}`, p, 10);
+      freeze(q.q, `p15e-${key}`);
+      emailed(q.q, 'failed');
+      ok(resave(q.q, p, dollars, `p15e-${key}`, { confirmed }), key);
+      assert.deepEqual(now(p, `p15e-${key}`), [dollars * 100, dollars * 100], key);
+    }
+  });
+  check('15f lowered to $9, a version whose email fails, lowered again to $8: $8, never back to $10', () => {
+    const p = product('p15f');
+    const q = quote('q15f', p, 10);
+    ok(resave(q.q, p, 9, 'p15f-a'), 'first cut');
+    freeze(q.q, 'p15f');
+    emailed(q.q, 'failed');
+    ok(resave(q.q, p, 8, 'p15f-b'), 'second cut');
+    assert.deepEqual(now(p, 'p15f'), [800, 800]);
+  });
+  check('15g the failed version holds a raise nobody agreed to, then a small cut: still the $10 that reached the customer', () => {
+    const p = product('p15g');
+    const q = quote('q15g', p, 10);
+    revise(q.q, 12);
+    freeze(q.q, 'p15g');
+    emailed(q.q, 'failed');
+    ok(resave(q.q, p, 11, 'p15g'), 'cut from $12 to $11');
+    assert.deepEqual(now(p, 'p15g'), [1000, 1000]);
+  });
 
   // 9. Never blocks a sale.
   const P9 = product('p9');

@@ -126,6 +126,16 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Mason, on the wider reach (Slack DM, 2026-12-29 23:18 UTC, sent through Mason's Claude, answering "Do you accept all of these, for v0.6.0 only and with the fixes in the next release? And will you hold off on marking no-cost items until then?", which also covered items 18 and 19 and the extra case in `20270502010000` below):** "Hi Taha, yes, I accept all of these for v0.6.0 only, with the fixes in the next release:" and "File 17, no-cost items: the vendor bill problem in all the places you listed (editing an existing bill, a purchase order that also has normal products, and a bill without a purchase order)." On the condition: "We won't mark any product as a no-cost item until the fix is in, and batch stock stays off."
 
+**Sol on the condition (review of #4761 at `f9fb37208`, 2026-12-30):** one HIGH, word for word:
+
+> **HIGH — `.claude/agents/migration-drift-reviewer.md:153` and `.claude/agents/rls-security-reviewer.md:155` — Item 17 can clear the release while the no-cost feature remains available.** The migration’s postflight verifies that no products are marked at install time. After deployment, Product Detail still lets any admin mark an eligible new product. An admin can mark water as no-cost, receive it on a PO with 100 dollars of other goods, and enter a vendor bill that includes a 4 dollar charge for the water. The 104 dollar bill is below the existing 105 percent warning threshold. Payables records the charge while the PO and product margins still carry zero cost for the water. The new exception relies on a hold that neither the product screen nor PostgreSQL enforces.
+
+It is true in the code: after the update an admin still has "Mark as no-cost item" on a new product. The bill problem is the one above; what is new is that only the promise not to mark a product holds it back.
+
+**Taha, on this finding:** OPEN, not answered yet.
+
+**Mason, on this finding:** OPEN, not answered yet.
+
 **Two older points in the same file (2026-12-29):** item 18 was found by our own second read; item 19 was already named under item 8. No release review has reported them. They are asked and listed now because the second reviewer hasn't seen this file yet, and an addition later would mean one more list change during the release. Both were the same before v0.6.0; the file re-creates these functions with a changed $0-cost check, and this part is unchanged.
 
 - **Item 18:** someone who loses the role or the account while their own quote conversion or booking draw waits for another row, such as a stock or product row, still gets that one through, with its order, commission and booked stock.
@@ -135,7 +145,7 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Mason, on items 18 and 19 (same message, 2026-12-29 23:18 UTC):** "File 17, the two older things: the one waiting request that still goes through after someone is made a driver or deactivated, and the second draft copy from a repeated duplicate quote."
 
-**One more case in `20270502010000` (2026-12-29):** Sol's review of #4761 listed it as a MED that was there before that change. If the tank with the carryover that is too large also has a leftover, the actual use shown for the products added fresh to it can be too high, its 5 percent flag can be wrong or missing, and the office could pick that figure as the amount to bill. Item 15 now includes it. Batch jobs only, and none can be invoiced yet; batch stock stays off until it is fixed.
+**One more case in `20270502010000` (2026-12-29):** Sol's review of #4761 listed it as a MED that was there before that change. If the tank with the carryover that is too large also has a leftover, the actual use shown for the products added fresh to it can be too high, its 5 percent flag can be wrong or missing, and the office could pick that figure as the amount to bill. Item 15 now includes it. Batch jobs only, and none can be invoiced yet; batch stock stays off until it is fixed. *Corrected on 2026-12-30, after Sol's review of #4761: no app screen in v0.6.0 shows the actual use or its flag, or saves the amount to bill, the label warning or the label note; that takes a direct call to the database functions. What the screens can do is accept the tank mismatch and close the job, which files the wrong spray record. The reach is smaller than what was asked, not larger.*
 
 **Taha, on this case (same question, 2026-12-29 22:49 UTC):** "yes to all"
 

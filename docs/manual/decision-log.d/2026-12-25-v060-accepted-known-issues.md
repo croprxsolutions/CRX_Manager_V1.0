@@ -124,7 +124,7 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Taha, on file 17 and its wider reach, on items 18 and 19 below, and on the extra case in `20270502010000` below (Claude Code session, 2026-12-29 22:49 UTC, answering "Do you accept the four points (three for file 17, one for file 19) for v0.6.0 only, with batch stock off and no product marked as no-cost until the fixes are live", together with a question about a message to Mason and one about a different change):** "yes to all"
 
-**Mason, on the wider reach:** OPEN
+**Mason, on the wider reach (Slack DM, 2026-12-29 23:18 UTC, sent through Mason's Claude, answering "Do you accept all of these, for v0.6.0 only and with the fixes in the next release? And will you hold off on marking no-cost items until then?", which also covered items 18 and 19 and the extra case in `20270502010000` below):** "Hi Taha, yes, I accept all of these for v0.6.0 only, with the fixes in the next release:" and "File 17, no-cost items: the vendor bill problem in all the places you listed (editing an existing bill, a purchase order that also has normal products, and a bill without a purchase order)." On the condition: "We won't mark any product as a no-cost item until the fix is in, and batch stock stays off."
 
 **Two older points in the same file (2026-12-29):** item 18 was found by our own second read; item 19 was already named under item 8. No release review has reported them. They are asked and listed now because the second reviewer hasn't seen this file yet, and an addition later would mean one more list change during the release. Both were the same before v0.6.0; the file re-creates these functions with a changed $0-cost check, and this part is unchanged.
 
@@ -133,13 +133,13 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Taha, on items 18 and 19 (same question, 2026-12-29 22:49 UTC):** "yes to all"
 
-**Mason, on items 18 and 19:** OPEN
+**Mason, on items 18 and 19 (same message, 2026-12-29 23:18 UTC):** "File 17, the two older things: the one waiting request that still goes through after someone is made a driver or deactivated, and the second draft copy from a repeated duplicate quote."
 
 **One more case in `20270502010000` (2026-12-29):** Sol's review of #4761 listed it as a MED that was there before that change. If the tank with the carryover that is too large also has a leftover, the actual use shown for the products added fresh to it can be too high, its 5 percent flag can be wrong or missing, and the office could pick that figure as the amount to bill. Item 15 now includes it. Batch jobs only, and none can be invoiced yet; batch stock stays off until it is fixed.
 
 **Taha, on this case (same question, 2026-12-29 22:49 UTC):** "yes to all"
 
-**Mason, on this case:** OPEN
+**Mason, on this case (same message, 2026-12-29 23:18 UTC):** "File 19: the "actual used" case."
 
 **Why:** an early run of the release's two apply reviewers on staging `f34cf913a` (2026-12-25) reported one HIGH in each of three v0.6.0 migrations. By reading the code, no app screen can cause #4368 or #4350, and for #4487 the only way in from a screen is Delete on the Blend Tickets page; changing acres, customer or field this way takes a request made outside the app's screens. #4368 and #4350 write no wrong money, stock, quantity or acreage figure (#4350 could attach label values and an EPA number to the wrong job or product, and only the database owner can do it). *Corrected on 2026-12-29: that is right for #4368 only. For #4350, a wrong maximum label rate can be kept in an office note; see the correction for #4350 above; the label fill at the update, the whole warning and the stored copies are separate cases, described above. And for #4487 this covers the waiting change only: the blend ticket retry above can start from the ticket page and the Blend Tickets list.* #4487 can, through one change that was already waiting when access was taken away; the next change is refused, a billed or filed ticket stays locked, and the migration is stricter than the rule it replaces. The files are already on staging, so they cannot be edited, and the apply gate accepts only a CLEAN report.
 

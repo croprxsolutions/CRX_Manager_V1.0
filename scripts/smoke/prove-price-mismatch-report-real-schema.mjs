@@ -71,7 +71,7 @@ function quote(tag, p, price, { unit = 'gal', booking = false, qty = 10, cust = 
     INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${s}', '${q}', 'Field A', 0);
     INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
         total_units_needed, unit_size, total_price, calc_mode, price_unit)
-      VALUES ('${q}', '${s}', '${p}', 0, ${price}, ${price}, 5.00, ${qty}, '${unit}', ${price * qty}, 'units_direct',
+      VALUES ('${q}', '${s}', '${p}', 0, ${price}, ${price}, 5.00, ${qty}, '${unit}', ${(price * qty).toFixed(2)}, 'units_direct',
         ${priceUnit === null ? 'NULL' : `'${priceUnit}'`});`);
   ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'presented', 't14-send-${tag}-${RUN}', ${version(q)});`), `send ${tag}`);
   assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`), 'sent');

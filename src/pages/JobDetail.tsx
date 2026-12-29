@@ -913,18 +913,33 @@ const BELOW_COST_NOTICE = {
 };
 
 /** Shown to admins while the job can still be edited: what billing will do with this line's price. Never blocks the save. */
-function ChemicalCostNotice({ isAdmin, status, row, product, isBatchJob }: { isAdmin: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; isBatchJob: boolean }) {
+function costNoticeFor(isAdmin: boolean, status: JobStatus, row: ChemRow, product: Product | undefined, isBatchJob: boolean): keyof typeof BELOW_COST_NOTICE | 'no_usable_cost' | null {
   const notice = isAdmin && (status === 'scheduled' || status === 'in_progress') ? chemLineCostNotice(row, product) : null;
-  if (!notice) return null;
+  if (notice !== 'below_cost') return notice;
+  if (!isBatchJob) return 'ordinary';
+  return Number(row.price_per_unit_cents) === 0 ? 'tankNoPrice' : 'tankLowPrice';
+}
+
+/** A line's notes about its price and cost. */
+function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, isBatchJob, form, tier }: {
+  isAdmin: boolean; isCrew: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; isBatchJob: boolean; form: ProductForm | null; tier: unknown;
+}) {
+  const notice = costNoticeFor(isAdmin, status, row, product, isBatchJob);
   return (
-    <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
-      <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-      <span>
-        {notice === 'below_cost'
-          ? BELOW_COST_NOTICE[!isBatchJob ? 'ordinary' : Number(row.price_per_unit_cents) === 0 ? 'tankNoPrice' : 'tankLowPrice']
-          : <><strong>No usable cost on file.</strong> The job cannot be invoiced until an admin sets this product&apos;s cost.</>}
-      </span>
-    </div>
+    <>
+      {notice && (
+        <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            {notice === 'no_usable_cost'
+              ? <><strong>No usable cost on file.</strong> The job cannot be invoiced until an admin sets this product&apos;s cost.</>
+              : BELOW_COST_NOTICE[notice]}
+          </span>
+        </div>
+      )}
+      {/* A tank job's $0 is no price at all, which its own note has just said: it is not also a price far from the catalog. */}
+      <JobChemicalPriceNotice seesPrices={!isCrew && notice !== 'tankNoPrice'} status={status} row={row} product={product} form={form} tier={tier} />
+    </>
   );
 }
 
@@ -5948,8 +5963,7 @@ export default function JobDetail() {
                 return (
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
-                    <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} isBatchJob={isBatchJob} />
-                    <JobChemicalPriceNotice seesPrices={!isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} form={previewForm} tier={customerPricingTier} />
+                    <ChemicalPriceNotices isAdmin={isAdmin} isCrew={isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} isBatchJob={isBatchJob} form={previewForm} tier={customerPricingTier} />
                     <OwnerSplitNotice editable={canEditUnlessStarting} rowDefect={rowDefect} row={billedChemRows[i]} stockUnit={previewStockUnit} form={previewForm} ownerAcres={ownerAcres} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">

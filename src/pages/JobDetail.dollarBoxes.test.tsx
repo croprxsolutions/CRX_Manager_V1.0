@@ -13,6 +13,8 @@ const { mockFrom, mockRpc, mockToast, network } = vi.hoisted(() => ({
   network: vi.fn(() => Promise.reject(new Error('A test must not use the network'))),
 }));
 const authRole = vi.hoisted(() => ({ current: 'sales_rep' }));
+/** On only for the tank-stock tests: the page then reads whether the job takes its stock from tanks. */
+const sourcing = vi.hoisted(() => ({ ready: false }));
 
 let openReads = 0;
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
@@ -32,7 +34,7 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
 
 vi.mock('../lib/jobSourcedFrom', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
-  FIELD_SOURCED_FROM_DB_READY: false,
+  get FIELD_SOURCED_FROM_DB_READY() { return sourcing.ready; },
 }));
 // Both clients are replaced: a real supabaseUntyped goes to the network, and nothing else stops it.
 vi.mock('../lib/db', async (importOriginal) => ({
@@ -430,5 +432,38 @@ describe('the notice for a price far from the catalog', () => {
     await openJob({ ...JOB, status, job_chemicals: [{ ...LINE, price_per_unit_cents: 270000 }] });
     await waitFor(() => expect(priceBox()).toHaveValue('2700.00'));
     expect(screen.queryByText('Check this price.')).toBeNull();
+  });
+});
+
+describe('a $0 price on a tank-stock job', () => {
+  const tank = { ...JOB, stock_path: 'batch' };
+  beforeEach(() => { sourcing.ready = true; });
+  afterEach(() => { sourcing.ready = false; });
+
+  it('gets one note for an admin, the one about what field billing does', async () => {
+    authRole.current = 'admin';
+    await openJob(tank);
+    type(priceBox(), '0');
+    expect(screen.getByText('No price on this job.')).toBeInTheDocument();
+    expect(screen.queryByText('Check this price.')).toBeNull();
+    // Any other price far from the catalog is still checked.
+    type(priceBox(), '.27');
+    expect(screen.queryByText('No price on this job.')).toBeNull();
+    expect(screen.getByText('Check this price.')).toBeInTheDocument();
+  });
+
+  it('keeps the price check for a rep, who is not shown the other note', async () => {
+    await openJob(tank);
+    type(priceBox(), '0');
+    expect(screen.queryByText('No price on this job.')).toBeNull();
+    expect(screen.getByText('Check this price.')).toBeInTheDocument();
+  });
+
+  it('leaves an ordinary job as it was', async () => {
+    authRole.current = 'admin';
+    await openJob();
+    type(priceBox(), '0');
+    expect(screen.getByText('Priced below cost.')).toBeInTheDocument();
+    expect(screen.getByText('Check this price.')).toBeInTheDocument();
   });
 });

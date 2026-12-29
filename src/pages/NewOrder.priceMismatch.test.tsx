@@ -188,6 +188,24 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(H.toast).toHaveBeenCalledWith('success', 'Order created successfully');
   });
 
+  it('Use answers while the reason window is open: the window closes, nothing is created, and the next Create sends the quoted price', async () => {
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
+    let answer!: (q: unknown) => void;
+    H.lookup.mockImplementationOnce(() => new Promise((res) => { answer = res; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
+    await reasonBox();
+    await act(async () => { answer(QUOTE); });
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(8.5), { timeout: 3000 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(creates()).toHaveLength(0);
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    expect(JSON.stringify(creates()[0])).toContain('"price_per_unit":8.5');
+  });
+
   it('saved with no reason: the order is created and nothing more is sent', async () => {
     H.saveReasons.mockClear();
     renderWithDraft(7.25);

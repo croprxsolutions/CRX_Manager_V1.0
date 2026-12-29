@@ -34,18 +34,28 @@
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
 --      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
 --      the quoted price for its quantity, in whole cents. Admin only: Office reads no quote (R44).
+--   5. _quote_price_for_line_20270502, the lookup behind the screens' note and the trigger, now reads the latest version
+--      that REACHED the customer (_quote_delivered_version_20270502, new), not the latest one saved. The quote screen saves a
+--      version before its email goes, so a failed email left a price nobody received as the quoted price (Taha, 24 Dec: a
+--      version counts as sent once its email is confirmed). Reached: any version not made by Email to grower (Mark as
+--      presented), or one with a quote email logged as sent after it and before the next version. Until then the version
+--      before it answers, with that version's own expiry date; with none, there is no quoted price. Nothing else in the lookup changes:
+--      a lower price saved since that version, or a raise the grower agreed to, still counts (Mason, 27 Oct).
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a line is re-priced; the quoted
---   price is then the one in force at that re-price. A version marked sent whose email failed counts as sent. A return
---   after billing does not reduce the quantity. An
+--   price is then the one in force at that re-price. An email logged as pending (no answer came back) does not count until
+--   someone marks it sent. email_log names the quote, not the version: if two people send one quote within the same seconds,
+--   the first email counts for the second version. A return after billing does not reduce the quantity. An
 --   invoice line with no order line, or for another product than its order line, is not compared. If keeping the price
 --   fails (a WARNING), the line's earlier row, if any, stays until the line is priced again. Deleting an order line
 --   waits like any delete with a foreign key while another session holds a strong lock on the new table.
 --
--- NOT CHANGED: every existing function, trigger, policy and grant. No rows change; nothing is backfilled.
+-- NOT CHANGED: every other function, and every existing trigger, policy and grant. No rows change; nothing is backfilled.
 --
 -- caller-analysis: set_price_mismatch_reasons :: NEW; New Order and order edit, same change
 -- caller-analysis: get_price_mismatch_report :: NEW; Reports > Operational > Price Mismatches, same change
+-- caller-analysis: _quote_price_for_line_20270502 :: same arguments and answer; get_quote_price_for_line (New Order, order edit,
+--   chemical-sale invoice) and the new trigger
 --
 -- APPLY: as ONE transaction. The foreign key and CREATE TRIGGER take a short lock on order_items (waits up to 5 seconds).
 -- ROLLBACK: scripts/smoke/price-mismatch-report-reverse.sql. Proof: node scripts/smoke/prove-price-mismatch-report-real-schema.mjs.
@@ -60,7 +70,7 @@ BEGIN
   END IF;
   IF to_regclass('public.order_item_quote_prices') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                  AND proname IN ('_keep_quote_price_20270502', 'set_price_mismatch_reasons', 'get_price_mismatch_report')) THEN
+                  AND proname IN ('_quote_delivered_version_20270502', '_keep_quote_price_20270502', 'set_price_mismatch_reasons', 'get_price_mismatch_report')) THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: already applied, or a name is taken';
   END IF;
   IF to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)') IS NULL
@@ -71,11 +81,164 @@ BEGIN
      OR to_regprocedure('public._replay_fingerprint_20261015(jsonb)') IS NULL THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: the quote price lookup (20270502230000) or the retry-key helpers are missing';
   END IF;
+  -- Section 1 replaces the lookup whole: only over the version it was written from.
+  IF (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = 'public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'::regprocedure)
+     IS DISTINCT FROM 'e6f84a372014e6680a182589ad6c615d' THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: the quote price lookup is not the version this file replaces';
+  END IF;
 END
 $preflight$;
 
 -- ---------------------------------------------------------------------------
--- 1. The kept quote price.
+-- 1. The quoted price: only a version that reached the customer.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public._quote_delivered_version_20270502(p_quote_id uuid)
+RETURNS TABLE (snapshot_data jsonb, version_number integer, restore_trusted_at timestamptz, sent_at timestamptz, expires_at date)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT v.snapshot_data, v.version_number, v.restore_trusted_at, v.sent_at,
+         -- A later version moved the quote's own expiry date; the customer was told this version's.
+         CASE WHEN EXISTS (SELECT 1 FROM public.quote_versions n WHERE n.quote_id = v.quote_id AND n.version_number > v.version_number)
+              THEN (v.snapshot_data -> 'quote' ->> 'expires_at')::date ELSE q.expires_at END
+    FROM public.quotes q
+    JOIN public.quote_versions v ON v.quote_id = q.id
+   WHERE q.id = p_quote_id
+     AND (v.sent_method IS DISTINCT FROM 'emailed' OR EXISTS (
+       SELECT 1 FROM public.email_log e
+        WHERE e.customer_id = (v.snapshot_data -> 'quote' ->> 'customer_id')::uuid AND e.email_type = 'quote' AND e.status = 'sent'
+          -- send-email's name for this quote's email; rows from before 20261110110000 have none and name its PDF.
+          AND (e.send_lock_key = format('quote:quote:%s:%s', q.id, e.customer_id)
+               OR (e.send_lock_key IS NULL AND e.attachment_name = format('Quote-%s.pdf', q.quote_number)))
+          AND e.created_at >= v.sent_at
+          AND NOT EXISTS (SELECT 1 FROM public.quote_versions n
+                           WHERE n.quote_id = v.quote_id AND n.version_number > v.version_number AND n.sent_at <= e.created_at)))
+   ORDER BY v.version_number DESC
+   LIMIT 1;
+$function$;
+ALTER FUNCTION public._quote_delivered_version_20270502(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._quote_delivered_version_20270502(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+
+-- 20270502230000's text; only where a version is read changed. Owner and grants stay (no API role can execute it).
+CREATE OR REPLACE FUNCTION public._quote_price_for_line_20270502(p_customer_id uuid, p_product_id uuid, p_unit_size text,
+  p_quote_item_id uuid DEFAULT NULL)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  -- Every unit goes through _quote_unit_text_20270502 and every unit comparison through _quote_units_same_20270502;
+  -- a blank unit is the product's stock unit (inventory_unit, else unit_size), as 20270121110000 fills order lines.
+  -- R50/R59: every quote line read here is the one in the quote's latest version that reached the customer
+  -- (_quote_delivered_version_20270502: "sent version" below means that one; its expiry date too),
+  -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
+  -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
+  -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
+  WITH product AS (
+    SELECT COALESCE(public._quote_unit_text_20270502(p.inventory_unit), public._quote_unit_text_20270502(p.unit_size)) AS stock
+      FROM public.products p WHERE p.id = p_product_id
+  ), sale AS (
+    SELECT COALESCE(public._quote_unit_text_20270502(p_unit_size), (SELECT stock FROM product)) AS unit
+  ), anchor AS (
+    -- Path a (Sol r1 MED :182, M-1): a quote line of one of THIS customer's quotes makes that quote the only baseline,
+    -- whatever the line's live product: found as a live row, or in the quote's latest sent snapshot. The answer then
+    -- comes only from that snapshot's line, so only for the product the line was sent as.
+    SELECT oq.quote_id FROM public.quote_items oq JOIN public.quotes aq ON aq.id = oq.quote_id
+     WHERE oq.id = p_quote_item_id AND aq.customer_id = p_customer_id
+    UNION
+    SELECT sq.id FROM public.quotes sq
+     CROSS JOIN LATERAL public._quote_delivered_version_20270502(sq.id) sv
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sv.snapshot_data -> 'sections', '[]'::jsonb)) ss(section)
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ss.section -> 'items', '[]'::jsonb)) si(item)
+     WHERE p_quote_item_id IS NOT NULL AND sq.customer_id = p_customer_id
+       AND si.item ->> 'quote_item_id' = p_quote_item_id::text
+  ), sent AS (
+    -- This customer's quotes (not deleted), each as its latest sent version's lines for this product.
+    SELECT q.id AS quote_id, q.quote_number, q.status, v.expires_at, v.sent_at AS version_sent_at, q.created_at,
+           (i.item ->> 'quote_item_id')::uuid AS id, COALESCE((i.item ->> 'sort_order')::integer, 0) AS sort_order,
+           CASE WHEN v.restore_trusted_at IS NOT NULL
+                 AND (v.snapshot_data -> 'quote' ->> 'customer_id') = q.customer_id::text
+                 AND qi.product_id::text = i.item ->> 'product_id'
+                 -- Sol r3 MED, Sol r1 MED :127: the live price only in the unit it was sent in, under the one unit rule.
+                 AND public._quote_units_same_20270502(
+                       COALESCE(public._quote_unit_text_20270502(qi.price_unit), public._quote_unit_text_20270502(qi.unit_size),
+                                (SELECT stock FROM product)),
+                       COALESCE(public._quote_unit_text_20270502(i.item ->> 'price_unit'),
+                                public._quote_unit_text_20270502(i.item ->> 'unit_size'), (SELECT stock FROM product)))
+                 AND ((i.item ->> 'price_per_unit')::numeric = qi.price_per_unit
+                      OR (round(qi.price_per_unit * 100) = (
+                            SELECT c.new_price_cents FROM public.quote_price_changes c
+                             WHERE c.quote_id = q.id AND c.quote_item_id = qi.id AND c.product_id = qi.product_id
+                               AND c.sent_version = v.version_number
+                             ORDER BY c.id DESC LIMIT 1)
+                          AND (round(qi.price_per_unit * 100) <= round((i.item ->> 'price_per_unit')::numeric * 100)
+                               OR EXISTS (SELECT 1 FROM public.quote_price_changes c
+                                           WHERE c.quote_id = q.id AND c.quote_item_id = qi.id AND c.product_id = qi.product_id
+                                             AND c.sent_version = v.version_number AND c.grower_confirmed_by IS NOT NULL
+                                             AND c.new_price_cents >= round(qi.price_per_unit * 100)))))
+                THEN round(qi.price_per_unit * 100)::bigint
+                ELSE round((i.item ->> 'price_per_unit')::numeric * 100)::bigint END AS cents,
+           COALESCE(public._quote_unit_text_20270502(i.item ->> 'price_unit'), public._quote_unit_text_20270502(i.item ->> 'unit_size'),
+                    (SELECT stock FROM product)) AS price_unit
+      FROM public.quotes q
+     CROSS JOIN LATERAL public._quote_delivered_version_20270502(q.id) v
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.snapshot_data -> 'sections', '[]'::jsonb)) sec(section)
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sec.section -> 'items', '[]'::jsonb)) i(item)
+      LEFT JOIN public.quote_items qi ON qi.id = (i.item ->> 'quote_item_id')::uuid AND qi.quote_id = q.id
+     WHERE q.customer_id = p_customer_id AND q.deleted_at IS NULL
+       -- R63/R64: only a price THIS customer was sent (a quote moved to another customer and not re-sent is no baseline).
+       AND (v.snapshot_data -> 'quote' ->> 'customer_id') = p_customer_id::text
+       -- Read only what can be a baseline: the anchored quote (path a), else the open (sent/revised, unexpired) ones.
+       AND (CASE WHEN EXISTS (SELECT 1 FROM anchor) THEN q.id IN (SELECT quote_id FROM anchor)
+                 ELSE q.status IN ('sent', 'revised') AND v.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date END)
+       AND i.item ->> 'product_id' = p_product_id::text
+       AND NULLIF(i.item ->> 'quote_item_id', '') IS NOT NULL AND NULLIF(i.item ->> 'price_per_unit', '') IS NOT NULL
+  ), judged AS (
+    -- Deliberate: a price_unit label unlike the sale's unit ("$8.50/qt" sold per gal) is NOT comparable (T1.4 R3 #7).
+    SELECT l.*, public._quote_units_same_20270502(l.price_unit, (SELECT unit FROM sale)) AS same_unit
+      FROM sent l
+  ), own AS (
+    -- Path a: the anchored line as sent, or nothing. If hand-edited data puts its id in two quotes' sent copies, the later-sent wins (1b-1).
+    SELECT j.* FROM judged j WHERE j.id = p_quote_item_id AND j.quote_id IN (SELECT quote_id FROM anchor)
+  ), quote AS (
+    -- Path b, Sol r1 MED :172: newest by the latest sent version's time, not the header's writable sent_at.
+    SELECT j.quote_id AS id, j.quote_number
+      FROM judged j
+     WHERE j.status IN ('sent', 'revised')
+       AND j.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date
+     ORDER BY j.version_sent_at DESC, j.created_at DESC, j.quote_id DESC
+     LIMIT 1
+  ), pick AS (
+    SELECT l.*, (SELECT count(DISTINCT s.cents) FROM judged s WHERE s.quote_id = l.quote_id AND s.same_unit) AS same_unit_prices
+      FROM judged l
+     WHERE l.quote_id = (SELECT id FROM quote)
+     ORDER BY l.same_unit DESC, l.sort_order DESC, l.id DESC
+     LIMIT 1
+  )
+  -- unit_size in the answer is the unit the quoted price is per.
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM anchor) THEN
+    (SELECT jsonb_build_object('quote_id', o.quote_id, 'quote_number', o.quote_number, 'quote_item_id', o.id,
+              'price_cents', o.cents, 'unit_size', o.price_unit, 'comparable', o.same_unit,
+              'not_comparable_reason', CASE WHEN o.same_unit THEN NULL ELSE 'different_unit' END)
+       FROM own o ORDER BY o.version_sent_at DESC, o.quote_id DESC LIMIT 1)
+  ELSE
+    (SELECT jsonb_build_object(
+           'quote_id', q.id,
+           'quote_number', q.quote_number,
+           'quote_item_id', p.id,
+           'price_cents', p.cents,
+           'unit_size', p.price_unit,
+           'comparable', p.same_unit AND p.same_unit_prices = 1,
+           'not_comparable_reason', CASE WHEN NOT p.same_unit THEN 'different_unit'
+                                         WHEN p.same_unit_prices <> 1 THEN 'conflicting_prices' END)
+       FROM quote q CROSS JOIN pick p)
+  END;
+$function$;
+
+-- ---------------------------------------------------------------------------
+-- 2. The kept quote price.
 -- ---------------------------------------------------------------------------
 CREATE TABLE public.order_item_quote_prices (
   order_item_id uuid PRIMARY KEY REFERENCES public.order_items(id) ON DELETE CASCADE,
@@ -126,7 +289,7 @@ BEGIN
   BEGIN
     -- ponytail: one lookup per new or re-priced line; a set-based statement trigger if very long orders get slow.
     LOCK TABLE public.quotes, public.quote_items, public.quote_versions, public.quote_price_changes, public.products,
-      public.unit_conversions, public.order_item_quote_prices IN ACCESS SHARE MODE NOWAIT;
+      public.unit_conversions, public.email_log, public.order_item_quote_prices IN ACCESS SHARE MODE NOWAIT;
     -- A re-priced line made from a quote or booking keeps the version it was made from: no lookup, unless none is kept yet.
     IF NOT v_same_line OR NEW.quote_item_id IS NULL
        OR NOT EXISTS (SELECT 1 FROM public.order_item_quote_prices k WHERE k.order_item_id = NEW.id AND k.quoted_price_cents IS NOT NULL) THEN
@@ -163,7 +326,7 @@ CREATE TRIGGER zzzzz_keep_quote_price_20270502 AFTER INSERT OR UPDATE ON public.
   FOR EACH ROW EXECUTE FUNCTION public._keep_quote_price_20270502();
 
 -- ---------------------------------------------------------------------------
--- 2. The order line's reason.
+-- 3. The order line's reason.
 -- ---------------------------------------------------------------------------
 CREATE FUNCTION public.set_price_mismatch_reasons(p_entries jsonb, p_performed_by uuid DEFAULT NULL, p_idempotency_key text DEFAULT NULL)
 RETURNS integer
@@ -239,7 +402,7 @@ REVOKE ALL ON FUNCTION public.set_price_mismatch_reasons(jsonb, uuid, text) FROM
 GRANT EXECUTE ON FUNCTION public.set_price_mismatch_reasons(jsonb, uuid, text) TO authenticated;
 
 -- ---------------------------------------------------------------------------
--- 3. The report (and its CSV).
+-- 4. The report (and its CSV).
 -- ---------------------------------------------------------------------------
 CREATE FUNCTION public.get_price_mismatch_report(p_from date, p_to date, p_rep_id uuid DEFAULT NULL)
 RETURNS TABLE (

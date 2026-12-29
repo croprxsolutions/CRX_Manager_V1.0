@@ -98,8 +98,8 @@ async function threeTries<T>(work: () => Promise<T>): Promise<T> {
  * Saves the reasons typed for an order's lines. set_price_mismatch_reasons keeps the first reason for a line's pricing,
  * from the person who set the price, the order's rep or an admin, while the line is still at that price and that quoted
  * price. A save returns no line ids, so new lines are read back and matched by product and price, then by quantity; the
- * unit only breaks ties, because the database may rewrite it to the stock unit. Lines alike in all of these are
- * interchangeable. A line that cannot be told apart gets no reason: never a guess.
+ * unit only breaks ties, because the database may rewrite it to the stock unit. Lines alike in all of these get their
+ * reasons only when each has the same one; otherwise nobody can say whose it is, and none is sent: never a guess.
  * `existingLineIds` are the lines on the order before this save: a new line's reason never goes to one of them.
  * True when every reason was kept, or there was none; false, never a throw, when one was not.
  */
@@ -118,15 +118,18 @@ export async function trySaveOrderLineReasons(
         return data ?? [];
       })).filter((l) => !known.has(l.id));
     }
-    const used = new Set<string>();
-    const newLineId = (r: OrderLineReason) => {
+    const unit = (u: string | null) => (u ?? '').trim().toLowerCase();
+    const fitting = (r: OrderLineReason) => {
       let fits = added.filter((l) => l.product_id === r.productId && lineCents(Number(l.price_per_unit)) === r.chargedCents);
       if (fits.length > 1) fits = fits.filter((l) => Number(l.total_units_needed) === r.quantity);
-      fits = fits.filter((l) => !used.has(l.id));
-      const unit = (u: string | null) => (u ?? '').trim().toLowerCase();
-      const id = (fits.find((l) => unit(l.unit_size) === unit(r.unitSize)) ?? fits[0])?.id;
-      if (id) used.add(id);
-      return id;
+      const sameUnit = fits.filter((l) => unit(l.unit_size) === unit(r.unitSize));
+      return (sameUnit.length > 0 ? sameUnit : fits).map((l) => l.id);
+    };
+    const newLines = typed.filter((r) => !r.lineId).map((r) => ({ r, ids: fitting(r) }));
+    const newLineId = (r: OrderLineReason) => {
+      const ids = newLines.find((n) => n.r === r)?.ids ?? [];
+      const alike = newLines.filter((n) => n.ids.some((id) => ids.includes(id)));
+      return alike.length === ids.length && alike.every((n) => n.r.reason.trim() === r.reason.trim()) ? ids[alike.findIndex((n) => n.r === r)] : undefined;
     };
     const entries = typed.flatMap((r) => {
       const lineId = r.lineId ?? newLineId(r);

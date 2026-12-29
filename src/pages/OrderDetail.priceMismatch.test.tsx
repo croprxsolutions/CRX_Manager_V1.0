@@ -266,6 +266,26 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     expect(saveCalls()).toHaveLength(0);
   });
 
+  it('Use answers while the reason window is open: the window closes, nothing is saved, and the next Save saves the quoted price', async () => {
+    setUp();
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
+    let answer: (v: unknown) => void = () => {};
+    H.lookup.mockImplementation(() => new Promise((r) => { answer = r; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' }));
+    fireEvent.click(pageSave());
+    await screen.findByRole('alertdialog', undefined, { timeout: 3000 });
+    await act(async () => { answer(QUOTE); });
+    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(45.9), { timeout: 3000 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(saveCalls()).toHaveLength(0);
+    fireEvent.click(pageSave());
+    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    expect(saveCalls()[0][1]).toMatchObject({ p_items: [expect.objectContaining({ id: 'line-meso', price_per_unit: 45.9 })] });
+  });
+
   it('only untouched lines off the quote: Save changes asks nothing', async () => {
     setUp();
     await edit();

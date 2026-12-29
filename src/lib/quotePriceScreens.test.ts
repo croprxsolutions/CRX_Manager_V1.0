@@ -189,6 +189,30 @@ describe('trySaveOrderLineReasons', () => {
     expect(entries().map((e: { line_id: string }) => e.line_id)).toEqual(['known']);
   });
 
+  it('two new lines alike in everything, a reason on one only: no guess which row is it, so none is sent and the answer is false', async () => {
+    mocks.from.mockReturnValue(rowsQuery([{ ...row, id: 'first' }, { ...row, id: 'second' }]));
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    expect(await trySaveOrderLineReasons('o1', [reason], 'u1')).toBe(false);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    // Two different reasons cannot be told apart either; another line's reason still goes.
+    expect(await trySaveOrderLineReasons('o1', [reason, { ...reason, reason: 'C' }, { ...reason, lineId: 'known' }], 'u1')).toBe(false);
+    expect(entries().map((e: { line_id: string }) => e.line_id)).toEqual(['known']);
+  });
+
+  it('two new lines alike in everything with the same reason: both get it', async () => {
+    mocks.from.mockReturnValue(rowsQuery([{ ...row, id: 'first' }, { ...row, id: 'second' }]));
+    mocks.rpc.mockResolvedValue({ data: 2, error: null });
+    expect(await trySaveOrderLineReasons('o1', [reason, { ...reason, reason: ' B ' }], 'u1')).toBe(true);
+    expect(entries().map((e: { line_id: string }) => e.line_id)).toEqual(['first', 'second']);
+  });
+
+  it('units the database rewrote to the stock unit no longer tell two lines apart: none is guessed', async () => {
+    mocks.from.mockReturnValue(rowsQuery([{ ...row, id: 'first', unit_size: 'Gal' }, { ...row, id: 'second', unit_size: 'Gal' }]));
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    expect(await trySaveOrderLineReasons('o1', [{ ...reason, unitSize: 'jug' }], 'u1')).toBe(false);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
   it('a new line that is not on the saved order: false', async () => {
     mocks.from.mockReturnValue(rowsQuery([]));
     expect(await trySaveOrderLineReasons('o1', [reason], 'u1')).toBe(false);

@@ -5,7 +5,7 @@
 --   S1  no API role can read or write the kept quote prices, row security is on; the trigger is there and enabled
 --   S2  an admin gets the report for today; an empty reason list fills 0 lines
 --   S3  a signed-out caller is refused by both RPCs
---   S4  anon and service_role can execute neither RPC; no API role can execute the trigger function
+--   S4  anon and service_role can execute neither RPC; no API role can execute the trigger function or the two lookup helpers
 -- NOT POSSIBLE HERE: real sales (prove-price-mismatch-report-real-schema.mjs on a disposable database).
 --
 -- HOW TO RUN: execute this whole file as ONE statement, as the table owner. It ALWAYS ends with
@@ -56,7 +56,7 @@ BEGIN
 
   IF EXISTS (SELECT 1 FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role']) r
               WHERE p.pronamespace = 'public'::regnamespace
-                AND (p.proname = '_keep_quote_price_20270502'
+                AND (p.proname IN ('_keep_quote_price_20270502', '_quote_delivered_version_20270502', '_quote_price_for_line_20270502')
                      OR (p.proname IN ('get_price_mismatch_report', 'set_price_mismatch_reasons') AND r <> 'authenticated'))
                 AND has_function_privilege(r, p.oid, 'EXECUTE')) THEN
     v_fails := v_fails || ' S4: an API role has a right it should not;';

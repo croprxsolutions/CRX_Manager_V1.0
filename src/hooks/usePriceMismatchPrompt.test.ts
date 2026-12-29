@@ -121,6 +121,25 @@ describe('usePriceMismatchPrompt', () => {
     expect(result.current.dialogProps.reasons).toEqual({ k1: '' });
   });
 
+  it('a line changed under the open prompt (a late Use answer): the prompt closes, so the older price is never saved as if it were the new one', () => {
+    const save = vi.fn();
+    let lines = [clet, glyp];
+    const { result, rerender } = renderHook(() => usePriceMismatchPrompt(lines, quoteFor, 'c1'));
+    act(() => result.current.beforeSave(save));
+    // The same lines drawn again keep it open.
+    lines = [{ ...clet }, { ...glyp }];
+    rerender();
+    expect(result.current.dialogProps.open).toBe(true);
+    lines = [{ ...clet, chargedCents: 850 }, glyp];
+    rerender();
+    expect(result.current.dialogProps.open).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    // The next Save is the page's own, with the price it now shows; typing the old price back does not reopen the prompt.
+    lines = [clet, glyp];
+    rerender();
+    expect(result.current.dialogProps.open).toBe(false);
+  });
+
   it('Back closes without saving', () => {
     const save = vi.fn();
     const { result } = renderHook(() => usePriceMismatchPrompt([clet], quoteFor, 'c1'));

@@ -59,8 +59,8 @@ function product(tag, unitSize = 'gal') {
   return p;
 }
 const version = (q) => scalar(`SELECT row_version FROM public.quotes WHERE id = '${q}';`);
-/** A quote for one product, sent to the customer (create_quote_version 'presented'); returns { q, number }. */
-function quote(tag, p, price, { unit = 'gal', booking = false, qty = 10, cust = customer, priceUnit = null } = {}) {
+/** A quote for one product, sent to the customer (create_quote_version, 'presented' unless `method`); returns { q, number }. */
+function quote(tag, p, price, { unit = 'gal', booking = false, qty = 10, cust = customer, priceUnit = null, method = 'presented' } = {}) {
   const q = randomUUID();
   const s = randomUUID();
   const number = `QT14-${RUN}-${tag}`;
@@ -73,7 +73,7 @@ function quote(tag, p, price, { unit = 'gal', booking = false, qty = 10, cust = 
         total_units_needed, unit_size, total_price, calc_mode, price_unit)
       VALUES ('${q}', '${s}', '${p}', 0, ${price}, ${price}, 5.00, ${qty}, '${unit}', ${(price * qty).toFixed(2)}, 'units_direct',
         ${priceUnit === null ? 'NULL' : `'${priceUnit}'`});`);
-  ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'presented', 't14-send-${tag}-${RUN}', ${version(q)});`), `send ${tag}`);
+  ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', '${method}', 't14-send-${tag}-${RUN}', ${version(q)});`), `send ${tag}`);
   assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`), 'sent');
   return { q, number };
 }
@@ -477,6 +477,73 @@ function main() {
     finalize(normal, 8.75, 'normal');
     finalize(free, 0, 'free');
     assert.deepEqual([kept(normal.line), by(normal.line), kept(free.line), by(free.line)], [900, ADMIN, 900, ADMIN]);
+  });
+
+  // 15. Only a version that reached the customer: the quote screen saves the version, then emails it.
+  // An email_log row as send-email writes it; one from before send_lock_key names only the PDF.
+  const emailed = (q, status, { legacy = false } = {}) => psql(`INSERT INTO public.email_log (customer_id, recipient_email, email_type, subject,
+      attachment_name, status, idempotency_key, send_lock_key)
+    SELECT customer_id, 'zz-test@example.invalid', 'quote', '[T14] quote', 'Quote-' || quote_number || '.pdf', '${status}', gen_random_uuid()::text,
+           ${legacy ? 'NULL' : "'quote:quote:' || id || ':' || customer_id"} FROM public.quotes WHERE id = '${q}';`);
+  const freeze = (q, key) => ok(as(ADMIN, `SELECT public.create_quote_version('${q}', '${ADMIN}', 'emailed', 't14-mail-${key}-${RUN}', ${version(q)});`), `freeze ${key}`);
+  const revise = (q, dollars) => psql(`UPDATE public.quote_items SET price_per_unit = ${dollars}, price_override = ${dollars}, total_price = ${dollars * 10} WHERE quote_id = '${q}';`);
+  const note = (p) => { const v = readAs(REP, `public.get_quote_price_for_line('${customer}', '${p}', 'gal')`); return v === '<null>' ? null : JSON.parse(v).price_cents; };
+  const now = (p, key) => [note(p), kept(direct(REP, p, 12, key).line)];
+  check('15 $10 emailed; $12 saved but its email fails: note, order line and report still use $10, until an email of it goes', () => {
+    const p = product('p15');
+    const q = quote('q15', p, 10, { method: 'emailed' });
+    emailed(q.q, 'sent');
+    assert.deepEqual(now(p, 'p15-a'), [1000, 1000]);
+    revise(q.q, 12);
+    freeze(q.q, 'p15');
+    assert.deepEqual(now(p, 'p15-b'), [1000, 1000], 'saved, no email yet');
+    emailed(q.q, 'failed');
+    const o = direct(REP, p, 12, 'p15-c');
+    assert.deepEqual([note(p), kept(o.line)], [1000, 1000], 'the email failed');
+    const at10 = direct(REP, p, 10, 'p15-d');
+    const invs = [deliver(o.order, 'p15-c'), deliver(at10.order, 'p15-d')];
+    invs.forEach((inv, i) => ok(post(inv, `p15-${i}`), 'post'));
+    const [r, none] = invs.map((inv) => reportRow(invoiceLine(inv, p)));
+    assert.deepEqual([r.quote_price_cents, r.charged_price_cents, r.line_difference_cents, none], [1000, 1200, 400, null]);
+    emailed(q.q, 'pending');
+    assert.deepEqual(now(p, 'p15-e'), [1000, 1000], 'no answer from the email yet');
+    psql(`UPDATE public.email_log SET status = 'failed' WHERE status = 'pending' AND send_lock_key LIKE 'quote:quote:${q.q}:%';`);
+    emailed(q.q, 'sent');
+    assert.deepEqual(now(p, 'p15-f'), [1200, 1200], 'sent again from the same version');
+  });
+  check('15b a quote never emailed successfully is no quote; another quote\'s email does not count; an old log row without the send key does', () => {
+    const p = product('p15b');
+    const q = quote('q15b', p, 10, { method: 'emailed' });
+    emailed(q.q, 'failed');
+    const other = quote('q15b-other', product('p15b-other'), 10, { method: 'emailed' });
+    emailed(other.q, 'sent');
+    assert.deepEqual(now(p, 'p15b-a'), [null, null]);
+    emailed(q.q, 'sent', { legacy: true });
+    assert.deepEqual(now(p, 'p15b-b'), [1000, 1000]);
+  });
+  check('15c the version that reached the customer has expired: a failed later email does not bring it back', () => {
+    const p = product('p15c');
+    const q = quote('q15c', p, 10);
+    psql(`UPDATE public.quote_versions SET snapshot_data = jsonb_set(snapshot_data, '{quote,expires_at}', to_jsonb((CURRENT_DATE - 5)::text)) WHERE quote_id = '${q.q}';`);
+    assert.equal(note(p), 1000, 'the latest version follows the quote\'s own date');
+    freeze(q.q, 'p15c');
+    emailed(q.q, 'failed');
+    assert.deepEqual(now(p, 'p15c'), [null, null]);
+  });
+  check('15d a line made from a quote compares with the version that reached the customer; a raise the grower agreed to still counts', () => {
+    const p = product('p15d');
+    const q = quote('q15d', p, 10);
+    revise(q.q, 12);
+    freeze(q.q, 'p15d');
+    emailed(q.q, 'failed');
+    const item = scalar(`SELECT id FROM public.quote_items WHERE quote_id = '${q.q}';`);
+    assert.equal(JSON.parse(readAs(REP, `public.get_quote_price_for_line('${customer}', '${p}', 'gal', '${item}')`)).price_cents, 1000);
+    const p2 = product('p15d2');
+    const q2 = quote('q15d2', p2, 10);
+    ok(resave(q2.q, p2, 12, 'p15d2', { confirmed: true }), 'the grower agreed to $12');
+    freeze(q2.q, 'p15d2');
+    emailed(q2.q, 'failed');
+    assert.deepEqual(now(p2, 'p15d2'), [1200, 1200]);
   });
 
   // 9. Never blocks a sale.

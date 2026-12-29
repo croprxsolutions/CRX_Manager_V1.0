@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { compareToQuote, type QuotePriceForLine } from '../lib/quotePriceMismatch';
 import { trySaveOrderLineReasons, type OrderLineReason, type QuoteLookupLine } from '../lib/quotePriceScreens';
 import type { MismatchLine } from '../components/pricing/PriceMismatchReasonDialog';
@@ -20,7 +20,8 @@ export interface PricedLine extends QuoteLookupLine {
  * runs the same `save`. After the save succeeds the page takes the typed reasons with `takeReasons()`.
  * The typed text is kept here until then, so a refused or failed save reopens the prompt with it. It is kept per line,
  * product, unit and price: a line changed since starts blank. `sale` names what is being saved (the customer, or the order
- * and its edit): when it changes, an open prompt closes and the text goes. `form` names the exact form a save was pressed on:
+ * and its edit): when it changes, an open prompt closes and the text goes. An open prompt also closes when a line changes under
+ * it (a late "Use $X" answer): `save` holds the form as it was pressed, so the next Save asks again about the new one. `form` names the exact form a save was pressed on:
  * New Order can finish an earlier request, its own or another tab's, and only the reasons given on that form go with it.
  */
 export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: QuoteLookupLine) => QuotePriceForLine | null | undefined, sale: string) {
@@ -39,6 +40,9 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
   const pendingForm = useRef('');
   const [typed, setTyped] = useState<Record<string, string>>({});
   useEffect(() => { setOpen(false); setTyped({}); }, [sale]);
+  // Before paint, so the prompt is never seen, or saved, with a price its `save` does not hold.
+  const pricedNow = JSON.stringify(lines.map((l) => [l.key, l.productId, l.unitSize, l.quantity, l.chargedCents]));
+  useLayoutEffect(() => { setOpen(false); }, [pricedNow]);
   const typedKey = (m: (typeof mismatches)[number]) => JSON.stringify([m.key, m.line.productId, m.line.unitSize, m.chargedCents, m.quotedCents]);
   const typedFor = (m: (typeof mismatches)[number]) => typed[typedKey(m)] ?? '';
 

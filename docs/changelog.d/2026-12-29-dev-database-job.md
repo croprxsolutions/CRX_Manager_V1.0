@@ -6,7 +6,9 @@ then checks the ledger against the files. PRs into `Dev` get a migration stamp c
 
 - **Read-only until switched on.** Without `DEV_DB_JOB=on` in the `dev-db` environment it only lists differences.
 - **Never staging or live.** The script refuses any other database, and `dev-db` opens only for `Dev`.
-- **Stricter than staging:** no out-of-order migrations and no restamp renames; either stops the run first.
+- **Order as on staging:** a migration older than the newest applied one still runs, with a warning. The first
+  comparison found two missing, one of them older (`20270502010000`); staging applied it late too. A restamped
+  migration stops the run first.
 - A failed run posts to `#crx-alerts`.
 
 Not included: edge functions, and the rebuilt-schema comparison staging has. To undo an applied migration, add a

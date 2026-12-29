@@ -103,14 +103,14 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Taha, on the six files (Claude Code session, 2026-12-29, about 18:08 UTC, answering "Do you accept the findings on files 1, 8, 12, 15, 19 and 20 for v0.6.0 only, with batch stock kept off", together with a question about a message to Mason):** "yes accept them"
 
-**Wider than the review text, asked by name.** The code was read once more for this list, and two points reach further than the findings Mason was sent. The first question did not name them, so both were asked again by name. This list is not merged before both answers are quoted here:
+**Wider than the review text, asked by name.** The code was read once more for this list, and two points reach further than the findings Mason was sent. The first question did not name them, so both were asked again by name:
 
 - **`20270430160000`:** the finding names someone who is made a driver. The same holds for someone who loses the role in another way or whose account is deactivated.
 - **`20270502010000`:** the finding names rates and quantities that are too high. The products added fresh to the same tank can also come out too low, so the over-the-label warning can be missing as well as wrong, and the spray record can hold a figure that is too low. Both errors come along into a later tank that this mix is carried on into.
 
 **Taha, on the two wider points (Claude Code session, 2026-12-29, about 18:22 UTC, answering "Do you accept the two wider points in files 15 and 19 for v0.6.0 only, with batch stock kept off", together with a question about a message to Mason):** "yes accept both"
 
-**Mason, on the two wider points: OPEN.**
+**Mason, on the two wider points (Slack DM, 2026-12-29 18:28 UTC, sent through Mason's Claude):** "yes, I accept both the wider file 15 and file 19 findings, for v0.6.0 only, with the fixes in the next release. Batch stock stays off until file 19 is fixed."
 
 **Why:** an early run of the release's two apply reviewers on staging `f34cf913a` (2026-12-25) reported one HIGH in each of three v0.6.0 migrations. By reading the code, no app screen can cause #4368 or #4350, and for #4487 the only way in from a screen is Delete on the Blend Tickets page; changing acres, customer or field this way takes a request made outside the app's screens. #4368 and #4350 write no wrong money, stock, quantity or acreage figure (#4350 could attach label values and an EPA number to the wrong job or product, and only the database owner can do it). *Corrected on 2026-12-29: that is right for #4368 only. For #4350, a wrong maximum label rate can be kept in an office note; see the correction for #4350 above; the label fill at the update, the whole warning and the stored copies are separate cases, described above. And for #4487 this covers the waiting change only: the blend ticket retry above can start from the ticket page and the Blend Tickets list.* #4487 can, through one change that was already waiting when access was taken away; the next change is refused, a billed or filed ticket stays locked, and the migration is stricter than the rule it replaces. The files are already on staging, so they cannot be edited, and the apply gate accepts only a CLEAN report.
 

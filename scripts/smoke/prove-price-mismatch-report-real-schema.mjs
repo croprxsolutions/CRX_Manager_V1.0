@@ -859,6 +859,22 @@ function main() {
     assert.deepEqual([x.row.quote_price_cents, x.row.charged_price_cents, x.row.line_difference_cents, x.row.actor_user_id], [x.price - 100, x.price, 500, ADMIN]);
     assert.equal(partial('p19x', 0, 5, 0, 100).row, null, 'billed in full at the quoted price');
   });
+  check('19f less than one unit: a whole-cent amount that fits the bill\'s own unit price is billed at that price', () => {
+    // The rep's order price, a new unit price from the admin on the draft bill, then a delivery in full.
+    const small = (tag, quoted, price, bill, qty) => {
+      const p = product(tag);
+      quote(`q-${tag}`, p, quoted);
+      const o = direct(REP, p, price, tag, 'gal', qty);
+      const inv = deliver(o.order, tag);
+      ok(saveInvoice(ADMIN, inv, tag, { unit_price_cents: Math.round(bill * 100), price_change_reason: 'Agreed on the bill' }), 'draft price change');
+      ok(post(inv, tag), 'post');
+      return reportRow(invoiceLine(inv, p));
+    };
+    assert.equal(small('p19f', 9.9, 10, 9.9, 0.05), null, 'corrected to the quoted price: 50 cents also fits $10.00');
+    const row = small('p19g', 8.5, 8.5, 8.49, 0.5);
+    assert.ok(row, 'a changed price is listed, though 425 cents also fits $8.50');
+    assert.deepEqual([row.charged_price_cents, row.difference_cents, row.actor_user_id, row.reason], [849, -1, ADMIN, 'Agreed on the bill']);
+  });
   check('19d a real Bill Split, 33.33% to another payer, 5 units: the order customer\'s uneven share is compared at the order\'s price', () => {
     const share = (tag, price) => {
       const p = product(tag);
@@ -916,6 +932,17 @@ function main() {
     assert.ok(o.order, `the sale must save: ${o.error}`);
     assert.match(o.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
     assert.equal(kept(o.line), keeps);
+  });
+
+  if (!RED) check('9d a failing lookup when a typed line is re-priced: the kept price stays', () => {
+    const p = product('p9d');
+    quote('q9d', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p9d');
+    const r = psql(`BEGIN; ${claims(ADMIN)} ALTER FUNCTION public._quote_price_for_line_20270502(uuid, uuid, text, uuid) RENAME TO t14_lookup_gone;
+      UPDATE public.order_items SET price_per_unit = 7 WHERE id = '${o.line}';
+      SELECT 'KEPT=' || quoted_price_cents FROM public.order_item_quote_prices WHERE order_item_id = '${o.line}'; ROLLBACK;`, { allowFailure: true });
+    assert.match(r.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
+    assert.match(r.stdout, /KEPT=850/, r.stderr);
   });
 
   if (!RED) check('9c a failing unit comparison: the line still saves, with a warning', () => {

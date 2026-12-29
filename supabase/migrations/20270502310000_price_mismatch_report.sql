@@ -15,7 +15,8 @@
 --   2. Trigger zzzzz_keep_quote_price_20270502 (AFTER each row, so the unit is already the stock unit):
 --        new line              the price _quote_price_for_line_20270502 answers now, or nothing; priced_by = the caller.
 --        same price, product, unit and quote line (quantity, notes, delivery)   nothing changes.
---        price changed, typed line       looked up again; when no quote answers, or the lookup failed, the kept price stays.
+--        price changed, typed line       looked up again; when no quote answers, or the lookup failed, the kept price stays. Two
+--                              prices in the newest quote, or another unit, drop it.
 --        price changed, line from a quote or booking   the kept price stays: it is the version the line was made from. When
 --                              none is kept (saved before this file, or its lookup failed or found nothing), looked up as a new line.
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
@@ -57,7 +58,9 @@
 --   versions within the same seconds, or sends a quote email by a direct request, an email can still count for the wrong one.
 --   'sent' means the email service took it; nothing records a bounce today. The PDF is made in the browser, so nothing here
 --   proves which prices were printed in it. A line saved in doubt keeps its list until its price, product or unit changes.
---   A return after billing does not reduce the quantity. An invoice line with no order line, or for another product than
+--   A return after billing does not reduce the quantity. On a very small part delivery the whole cents can fit both the unit
+--   price and the order's price: the unit price counts. When only the order was re-priced after the bill was drafted and the
+--   delivery was then completed in full, the bill keeps its price and the line is listed without a person or reason. An invoice line with no order line, or for another product than
 --   its order line, is not compared. If keeping the price fails (a WARNING), the line's earlier row, if any, stays until the
 --   line is priced again. Deleting an order line waits like any delete with a foreign key while another session holds a
 --   strong lock on the new table.
@@ -572,10 +575,12 @@ BEGIN
     LEFT JOIN public.products p ON p.id = ii.product_id
     LEFT JOIN public.quotes q ON q.id = k.quoted_quote_id
     LEFT JOIN public.profiles rep ON rep.id = i.salesman_id
-    -- The price billed: the line's unit price, or the order's price when the line's amount fits that better. A partial delivery
+    -- The price billed: the line's unit price, or the order's price when the amount isn't the unit price's own whole cents and
+    -- fits the order's price better. A partial delivery
     -- takes the amount from the order line but leaves the draft's unit price as it was, also when either was changed since.
     -- Not the amount per unit: a split bill rounds its share's units and cents apart.
-    CROSS JOIN LATERAL (SELECT CASE WHEN ABS(ii.extended_cents - oi.price_per_unit * 100 * ii.quantity) < ABS(ii.extended_cents - ii.unit_price_cents * ii.quantity)
+    CROSS JOIN LATERAL (SELECT CASE WHEN ii.extended_cents <> round(ii.unit_price_cents * ii.quantity)
+                                     AND ABS(ii.extended_cents - oi.price_per_unit * 100 * ii.quantity) < ABS(ii.extended_cents - ii.unit_price_cents * ii.quantity)
                                     THEN round(oi.price_per_unit * 100)::bigint ELSE ii.unit_price_cents END AS price_cents) billed
     CROSS JOIN LATERAL (SELECT billed.price_cents <> round(oi.price_per_unit * 100)::bigint AS on_invoice) set_at
     LEFT JOIN LATERAL (

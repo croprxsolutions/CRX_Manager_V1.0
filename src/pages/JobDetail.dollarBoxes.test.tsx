@@ -110,6 +110,8 @@ async function openJob(job: object = JOB) {
       return chain;
     }
     if (table === 'products') return list([PRODUCT, OTHER]);
+    // Each line's supplier, read on its own when the page knows about sourcing: none picked.
+    if (table === 'job_chemicals') return list((job as typeof JOB).job_chemicals.map((line) => ({ id: (line as typeof LINE).id, source_vendor_id: null })));
     if (table === 'unit_conversions') {
       return list([{ id: 'uc-floz', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' }, { id: 'uc-gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }]);
     }
@@ -437,6 +439,8 @@ describe('the notice for a price far from the catalog', () => {
 
 describe('a $0 price on a tank-stock job', () => {
   const tank = { ...JOB, stock_path: 'batch' };
+  const ordinary = { ...JOB, stock_path: 'at_completion' };
+  const note = (text: string) => screen.getByText(text).closest('[role="status"]');
   beforeEach(() => { sourcing.ready = true; });
   afterEach(() => { sourcing.ready = false; });
 
@@ -444,7 +448,8 @@ describe('a $0 price on a tank-stock job', () => {
     authRole.current = 'admin';
     await openJob(tank);
     type(priceBox(), '0');
-    expect(screen.getByText('No price on this job.')).toBeInTheDocument();
+    // Read out to a screen reader, as the note it replaces was, and by itself.
+    expect(note('No price on this job.')).not.toBeNull();
     expect(screen.queryByText('Check this price.')).toBeNull();
     // Any other price far from the catalog is still checked.
     type(priceBox(), '.27');
@@ -461,9 +466,10 @@ describe('a $0 price on a tank-stock job', () => {
 
   it('leaves an ordinary job as it was', async () => {
     authRole.current = 'admin';
-    await openJob();
+    sourcing.ready = true;
+    await openJob(ordinary);
     type(priceBox(), '0');
-    expect(screen.getByText('Priced below cost.')).toBeInTheDocument();
-    expect(screen.getByText('Check this price.')).toBeInTheDocument();
+    expect(note('Priced below cost.')).toBeNull();
+    expect(note('Check this price.')).not.toBeNull();
   });
 });

@@ -928,7 +928,8 @@ function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, isBatchJo
   return (
     <>
       {notice && (
-        <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+        // It takes the price check's place on a tank job's $0, so it is read out as that one is. Keyed, so it arrives as new.
+        <div key={notice} role={notice === 'tankNoPrice' ? 'status' : undefined} className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <span>
             {notice === 'no_usable_cost'

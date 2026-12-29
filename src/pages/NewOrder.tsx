@@ -779,16 +779,19 @@ export default function NewOrder() {
 
   // T1.4: the reasons typed in the save prompt, sent after the order exists and not awaited, so they never slow the sale.
   // Only those given on the form this request was made from: a second tab can share the draft id with another sale on it.
-  const sendPriceReasons = (request: NewOrderRequest, orderId: string) => {
+  // `viaMismatch`: the order was made from other details, so none of them is known to be about it: not sent, and said so.
+  const sendPriceReasons = (request: NewOrderRequest, orderId: string, viaMismatch: boolean) => {
     if (!profile) return;
-    void mismatchPrompt.sendReasons(orderId, profile.id, [], request.formSignature).then((ok) => {
+    const kept = viaMismatch ? Promise.resolve(!mismatchPrompt.takeReasons(request.formSignature).some((t) => t.reason.trim()))
+      : mismatchPrompt.sendReasons(orderId, profile.id, [], request.formSignature);
+    void kept.then((ok) => {
       if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
     });
   };
 
   // The order exists once the reply is in: a failure while tidying up is never reported as "may not be saved".
   const finishAfterCreate = async (request: NewOrderRequest, hook: typeof directIntent, result: CreatedOrder, sent: { startSignature: string; idemKey: string; viaMismatch: boolean }) => {
-    sendPriceReasons(request, result.order_id);
+    sendPriceReasons(request, result.order_id, sent.viaMismatch);
     try {
       await completeOrder(request, hook, result, sent);
     } catch (error) {

@@ -30,11 +30,16 @@ const H = vi.hoisted(() => {
       rpc: (name: string, args?: unknown) => {
         calls.push({ name, args });
         if (name === 'create_direct_order_with_credit_notice' && H.loseReply.next) { H.loseReply.next = false; return Promise.reject(new TypeError('Failed to fetch')); }
+        if (name === 'create_direct_order_with_credit_notice' && H.otherReceipt.next) {
+          H.otherReceipt.next = false;
+          return Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_INTENT_MISMATCH', details: JSON.stringify({ operation: 'create_direct_order', result: { order_id: 'ord-other' } }) } });
+        }
         return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
       },
     },
     calls,
     loseReply: { next: false },
+    otherReceipt: { next: false },
     toast: vi.fn(),
     navigate: vi.fn(),
     role: 'admin',
@@ -103,6 +108,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     H.role = 'admin';
     H.calls.length = 0;
     H.loseReply.next = false;
+    H.otherReceipt.next = false;
     localStorage.clear();
     sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -228,6 +234,20 @@ describe('NewOrder price mismatch (T1.4)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', "Order saved. The price reasons didn't save."), { timeout: 3000 });
     // The page does not wait for the reasons, so the warning can come before it opens the order.
     await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+  });
+
+  it.each([['typed', 'Freight added'], ['left blank', '']])('the receipt is for an order made from other details: it opens and gets no reason from this form (%s)', async (_name, text) => {
+    H.saveReasons.mockClear();
+    H.otherReceipt.next = true;
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await pressCreate();
+    fireEvent.change(await reasonBox(), { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-other'), { timeout: 3000 });
+    expect(H.saveReasons).not.toHaveBeenCalled();
+    const told = H.toast.mock.calls.filter(([, message]) => message === "Order saved. The price reasons didn't save.");
+    expect(told).toHaveLength(text ? 1 : 0);
   });
 
   // A second tab restores the first tab's draft, id included; editing it into another sale keeps that id.

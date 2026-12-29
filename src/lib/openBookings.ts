@@ -35,25 +35,33 @@ function drawableProducts(row: OpenBookingRow): string[] {
  */
 export async function fetchOpenBookings(customerId: string): Promise<OpenBooking[]> {
   try {
-    const read = (columns: string) => supabase
+    // Both reads name their columns in place, so the cost-column scan (costFields.test) checks them.
+    const full = await supabase
       .from('quotes')
-      .select(columns)
+      .select('id, quote_number, status, quote_items(product_id, total_units_needed), quote_product_draws(product_id, quantity_drawn), job_product_draws(product_id, quantity_drawn)')
       .eq('customer_id', customerId)
       .in('status', ['sent', 'revised'])
       .is('deleted_at', null)
       .order('quote_number');
-    let { data, error } = await read('id, quote_number, status, quote_items(product_id, total_units_needed), quote_product_draws(product_id, quantity_drawn), job_product_draws(product_id, quantity_drawn)');
+    let data: OpenBookingRow[] | null = full.data;
+    let error = full.error;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'open_bookings_lines' } });
       // The warning that the customer has a booking matters more than which products are on it.
-      ({ data, error } = await read('id, quote_number, status'));
+      ({ data, error } = await supabase
+        .from('quotes')
+        .select('id, quote_number, status')
+        .eq('customer_id', customerId)
+        .in('status', ['sent', 'revised'])
+        .is('deleted_at', null)
+        .order('quote_number'));
     }
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'open_bookings' } });
       return [];
     }
 
-    return ((data || []) as unknown as OpenBookingRow[]).map((row) => ({
+    return (data || []).map((row) => ({
       id: row.id, quote_number: row.quote_number, status: row.status, product_ids: drawableProducts(row),
     }));
   } catch (error) {

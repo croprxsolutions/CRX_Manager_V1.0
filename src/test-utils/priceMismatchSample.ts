@@ -32,7 +32,7 @@ export const cantTell = (possible_prices: PossibleQuotePrice[] = CANT_TELL_PRICE
   quote_id: null, quote_number: null, quote_item_id: null, price_cents: null, unit_size: null, comparable: false,
   not_comparable_reason: 'cant_tell', possible_prices,
 });
-const uncountedRow = (over: Partial<CantTellRow> & Pick<CantTellRow, 'possible_prices'>): CantTellRow => ({
+export const uncountedRow = (over: Partial<CantTellRow> & Pick<CantTellRow, 'possible_prices'>): CantTellRow => ({
   ...mismatchRow({}), quote_id: null, quote_number: null, quote_price_cents: null, difference_cents: null, line_difference_cents: null, ...over,
 });
 /** Two lines whose quoted price is not known: one with a reason, one never asked. */

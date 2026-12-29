@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MISMATCH_CSV_COLUMNS, mismatchPresetDates, noReasonGiven, notCountedText, mismatchRangeLabel, mismatchTotals, mismatchCsvRows } from './priceMismatchReport';
-import { CANT_TELL_ROWS, PRICE_MISMATCH_SAMPLE as SAMPLE } from '../test-utils/priceMismatchSample';
+import { CANT_TELL_ROWS, possible, PRICE_MISMATCH_SAMPLE as SAMPLE, uncountedRow } from '../test-utils/priceMismatchSample';
 
 describe('priceMismatchReport', () => {
   it('totals the sample: under $172.50, over $64.50, net −$108.00, 2 of 7 with no reason', () => {
@@ -38,6 +38,12 @@ describe('priceMismatchReport', () => {
     expect(notCountedText(0)).toBeNull();
     expect(notCountedText(1)).toBe("1 line is not counted: can't tell which price the customer got.");
     expect(notCountedText(2)).toBe("2 lines are not counted: can't tell which price the customer got.");
+  });
+
+  it('CSV: a possible price in another unit says its unit', () => {
+    const row = uncountedRow({ possible_prices: [possible({ price_cents: 1000 }),
+      possible({ price_cents: 250, unit_size: 'qt', same_unit: false, on_date: '2026-12-29', words: 'email_failed' })] });
+    expect(mismatchCsvRows([row])[0]).toMatchObject({ quote_number: 'Q-1042: $10.00 Dec 27 sent; $2.50 per qt Dec 29 email failed' });
   });
 
   it('CSV of can\'t-tell lines: the words in three columns, every price under Quote #, then a blank line and the count', () => {

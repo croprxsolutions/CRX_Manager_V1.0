@@ -1,4 +1,4 @@
-import { formatExactCents } from './money';
+import { formatCents, formatExactCents } from './money';
 import { parseDollarsToCents } from './parseCents';
 import { parseLocalDate } from './dateUtils';
 
@@ -139,6 +139,12 @@ export function quotePriceNote(c: QuotePriceComparison): string | null {
 
 /** "sent", "email failed, then sent"... as the note, the report and the CSV say it. */
 export const priceWords = (p: PossibleQuotePrice): string => PRICE_WORDS[p.words];
+
+/** "per qt" when the price is in another unit than the line, else empty. */
+export const possiblePriceUnit = (p: PossibleQuotePrice): string => (!p.same_unit && p.unit_size?.trim() ? `per ${p.unit_size.trim()}` : '');
+
+/** "$12.00", or "$2.50 per qt" in another unit than the line. */
+export const possiblePriceText = (p: PossibleQuotePrice): string => [formatCents(p.price_cents), possiblePriceUnit(p)].filter(Boolean).join(' ');
 
 /** "Dec 27" */
 export const possiblePriceDate = (p: PossibleQuotePrice): string => parseLocalDate(p.on_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });

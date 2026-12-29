@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { CANT_TELL_ROWS, PRICE_MISMATCH_SAMPLE } from '../../test-utils/priceMismatchSample';
+import { possible, PRICE_MISMATCH_SAMPLE, CANT_TELL_ROWS, uncountedRow } from '../../test-utils/priceMismatchSample';
 import type { PriceMismatchRow } from '../../lib/priceMismatchReport';
 
 const M = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), csv: vi.fn(), belowLg: { value: false }, hold: false, result: { data: [] as unknown, error: null as unknown } }));
@@ -211,6 +211,19 @@ describe('PriceMismatchReport', () => {
   describe('lines whose quoted price is not known', () => {
     const board = [CANT_TELL_ROWS[0], ...PRICE_MISMATCH_SAMPLE.slice(0, 3), CANT_TELL_ROWS[1], ...PRICE_MISMATCH_SAMPLE.slice(3)];
     const uncounted = "2 lines are not counted: can't tell which price the customer got.";
+
+    it('a price in another unit says its unit in the table, which can break before "per"', async () => {
+      M.result = { data: [uncountedRow({ possible_prices: [
+        possible({ price_cents: 125000, unit_size: '2.5 gal', same_unit: false }),
+        possible({ price_cents: 1000 }),
+      ] })], error: null };
+      show();
+      await screen.findByLabelText('Summary');
+      const cell = within(bodyRows()[0]).getAllByRole('cell')[3];
+      expect(cell).toHaveTextContent("Can't tellQ-1042: $1,250.00 per 2.5 gal, sent$10.00, sent");
+      expect(within(cell).getByText('Q-1042: $1,250.00')).toHaveClass('whitespace-nowrap');
+      expect(within(cell).getByText('per 2.5 gal,')).toHaveClass('whitespace-nowrap');
+    });
 
     it('the table lists them with every price, outside the totals', async () => {
       M.result = { data: board, error: null };

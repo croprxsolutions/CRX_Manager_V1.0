@@ -56,6 +56,6 @@ Already there before the follow-ups change (its outside review's list, not in it
 
 ### From the "Can't tell" change (29 Dec)
 
-31. **OPEN, MED — A possible price per another unit shows its figure without the unit, which can mislead.** Waits for a wording decision; the answer carries the unit (`unit_size`, `same_unit`), so it is a text change only. To be settled before this ships. Such a line is never hidden: a price in another unit never counts as equal to the line's.
+31. **FIXED 2026-12-29 — A possible price per another unit showed its figure without the unit.** The note, the report and the CSV now say it: "$2.50 per qt". Left: a quote line saved with no unit at all shows the figure alone. Such lines are never hidden: a price in another unit never counts as equal to the line's.
 32. **LOW — After a Use press that finds the price is no longer certain, the message still says "The quote changed. Check the new price."** Nothing is applied, and the note under it lists the possible prices.
 33. **LOW — Two rewinds in a row can leave a price out of the "Can't tell" list.** $10 sent, $12 sent, $14 failed, rewound to the $10 version and then to the $14 one with no save between: the list has $12 and $14. A rewind records no price change, and the $10 is from before the certain $12.

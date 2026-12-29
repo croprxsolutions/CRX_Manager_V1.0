@@ -15,7 +15,7 @@ import { exportToCSV } from '../../lib/csvExport';
 import { formatCents } from '../../lib/money';
 import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
 import { applyTableSearchSort, type SortDir } from '../../lib/tableSearchSort';
-import { possiblePricesByQuote, priceWords, type PossibleQuotePrice } from '../../lib/quotePriceMismatch';
+import { possiblePricesByQuote, possiblePriceUnit, priceWords, type PossibleQuotePrice } from '../../lib/quotePriceMismatch';
 import { signedCents, signedPerUnit } from '../../lib/quotePriceScreens';
 import PossibleQuotePrices from '../pricing/PossibleQuotePrices';
 import { useIsBelowLg } from '../../hooks/useIsPhone';
@@ -49,10 +49,11 @@ const difference = (r: PriceMismatchRow) => (!isCounted(r) ? notCounted : (
     <div className="text-xs text-secondary">{signedCents(r.line_difference_cents)} on the line</div>
   </div>
 ));
-/** The table's list: a quote's number and price stay on one line; the dates are on the cards and in the CSV. */
+/** The table's list: a quote's number and price stay on one line, and so does another unit; the dates are on the cards and in the CSV. */
 const possiblePrices = (prices: PossibleQuotePrice[]) => possiblePricesByQuote(prices).flatMap((q) => q.prices.map((p, i) => (
   <div key={`${q.quoteId}-${i}`} className="text-xs text-secondary">
-    <span className="whitespace-nowrap">{i === 0 ? `${q.quoteNumber}: ` : ''}{formatCents(p.price_cents)},</span> {priceWords(p)}
+    <span className="whitespace-nowrap">{i === 0 ? `${q.quoteNumber}: ` : ''}{formatCents(p.price_cents)}{possiblePriceUnit(p) ? '' : ','}</span>{' '}
+    {possiblePriceUnit(p) && <><span className="whitespace-nowrap">{possiblePriceUnit(p)},</span>{' '}</>}{priceWords(p)}
   </div>
 )));
 const onQuote = (r: CountedRow) => (r.quote_number ? ` on ${r.quote_number}` : '');

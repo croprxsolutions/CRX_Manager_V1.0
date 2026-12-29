@@ -2,8 +2,7 @@
 // get_price_mismatch_report, already in whole cents.
 import { fmtCentsCSV } from './csvExport';
 import { parseLocalDate } from './dateUtils';
-import { formatCents } from './money';
-import { possiblePriceDate, possiblePricesByQuote, priceWords, type PossibleQuotePrice } from './quotePriceMismatch';
+import { possiblePriceDate, possiblePricesByQuote, possiblePriceText, priceWords, type PossibleQuotePrice } from './quotePriceMismatch';
 import type { Database } from '../types/supabase';
 
 /** A row as the database types it; the two kinds below say which fields go together. */
@@ -78,7 +77,7 @@ export const MISMATCH_CSV_COLUMNS = [
 
 /** "Q-1042: $10.00 Dec 27 sent; $12.00 Dec 29 email failed; Q-1050: ..." */
 const possiblePricesCsv = (prices: PossibleQuotePrice[]) => possiblePricesByQuote(prices)
-  .map((q) => `${q.quoteNumber}: ${q.prices.map((p) => `${formatCents(p.price_cents)} ${possiblePriceDate(p)} ${priceWords(p)}`).join('; ')}`).join('; ');
+  .map((q) => `${q.quoteNumber}: ${q.prices.map((p) => `${possiblePriceText(p)} ${possiblePriceDate(p)} ${priceWords(p)}`).join('; ')}`).join('; ');
 
 export function mismatchCsvRows(rows: PriceMismatchRow[]): Record<string, unknown>[] {
   const lines = rows.map((r) => ({

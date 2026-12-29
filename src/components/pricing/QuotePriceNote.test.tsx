@@ -218,6 +218,15 @@ describe('QuotePriceNote', () => {
       expect(screen.getByText("Can't tell if the customer got this price")).toBeInTheDocument();
     });
 
+    it('a price in another unit than the line says its unit, as one text with the price; the others do not', () => {
+      show(1000, cantTell([
+        possible({ price_cents: 1000, unit_size: 'gal' }),
+        possible({ price_cents: 250, unit_size: 'qt', same_unit: false, on_date: '2026-12-29', words: 'email_failed' }),
+      ]));
+      expect(screen.getByRole('status')).toHaveTextContent('$10.00 Dec 27, sent $2.50 per qt Dec 29, email failed');
+      expect(screen.getByText('$2.50 per qt')).toHaveClass('font-semibold');
+    });
+
     it('goes when every price equals the line, and comes back when the line price changes', () => {
       const answer = cantTell([possible({ price_cents: 1200, words: 'email_failed' })]);
       const { container, rerender } = show(1200, answer);

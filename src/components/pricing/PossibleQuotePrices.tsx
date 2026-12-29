@@ -1,5 +1,4 @@
-import { formatCents } from '../../lib/money';
-import { possiblePriceDate, possiblePricesByQuote, priceWords, type PossibleQuotePrice } from '../../lib/quotePriceMismatch';
+import { possiblePriceDate, possiblePricesByQuote, possiblePriceText, priceWords, type PossibleQuotePrice } from '../../lib/quotePriceMismatch';
 
 /**
  * Every price the customer could have, under its quote, on the sale note and the report's cards. Below 768 px a quote
@@ -14,7 +13,7 @@ export default function PossibleQuotePrices({ prices, className = '' }: { prices
           <span className="min-w-0">
             {q.prices.map((p, i) => (
               <span key={i} className="flex flex-wrap gap-x-2">
-                <span className="font-semibold text-nav-dark">{formatCents(p.price_cents)}</span>{' '}
+                <span className="font-semibold text-nav-dark">{possiblePriceText(p)}</span>{' '}
                 <span>{possiblePriceDate(p)}, {priceWords(p)}</span>{' '}
               </span>
             ))}

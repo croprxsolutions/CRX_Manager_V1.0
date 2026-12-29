@@ -56,5 +56,5 @@ Already there before the follow-ups change (its outside review's list, not in it
 
 ### From the "Can't tell" change (29 Dec)
 
-31. **LOW — A possible price per another unit shows its figure without the unit.** The answer carries the unit (`unit_size`, `same_unit`), so it is a text change only. Such a line is never hidden: a price in another unit never counts as equal to the line's.
+31. **OPEN, MED — A possible price per another unit shows its figure without the unit, which can mislead.** Waits for a wording decision; the answer carries the unit (`unit_size`, `same_unit`), so it is a text change only. To be settled before this ships. Such a line is never hidden: a price in another unit never counts as equal to the line's.
 32. **LOW — After a Use press that finds the price is no longer certain, the message still says "The quote changed. Check the new price."** Nothing is applied, and the note under it lists the possible prices.

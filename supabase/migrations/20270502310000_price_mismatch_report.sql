@@ -41,10 +41,13 @@
 --        certain    a version not made by Email to grower (Mark as presented), or one whose quote emails, from its save
 --                   until the next version's, are all logged as sent by the person who saved it, with at least one.
 --        possible   per open quote with the product: the price in its last certain version, in every version since, every
---                   price saved on the line since, and its price now. With no certain version, all its versions.
+--                   price saved on the line since (and the one it replaced), and its price now. With no certain version, all its versions.
 --        a number   every quote is certain at its latest version (the newest answers, as before), or all possible prices are
 --                   the same and a certain version and every later one have it.
---      A line made from a quote reads only that quote. _quote_version_proof_20270502 (new) says how each version went out.
+--      A line made from a quote reads only that quote. _quote_version_proof_20270502 (new) says how each version went out;
+--      _quote_possible_prices_20270502 (new) makes the list. A version saved in an older copy format (no line ids, or the
+--      customer at its top level) counts in the list by product; a quote with nothing in doubt and only such
+--      copies still gives no answer until it is sent again.
 --      The kept row then holds the list instead of a price, and the report lists the line with no quoted price or
 --      difference, unless every possible price is the one on the bill. No reason is taken for such a line.
 --
@@ -78,7 +81,7 @@ BEGIN
   END IF;
   IF to_regclass('public.order_item_quote_prices') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                  AND proname IN ('_quote_version_proof_20270502', '_keep_quote_price_20270502', 'set_price_mismatch_reasons', 'get_price_mismatch_report')) THEN
+                  AND proname IN ('_quote_version_proof_20270502', '_quote_possible_prices_20270502', '_keep_quote_price_20270502', 'set_price_mismatch_reasons', 'get_price_mismatch_report')) THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_PREFLIGHT: already applied, or a name is taken';
   END IF;
   IF to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)') IS NULL
@@ -134,25 +137,18 @@ $function$;
 ALTER FUNCTION public._quote_version_proof_20270502(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._quote_version_proof_20270502(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
--- 20270502230000's text; the CTEs from scope to verdict and the 'cant_tell' answer are new. Owner and grants stay (no API role can execute it).
-CREATE OR REPLACE FUNCTION public._quote_price_for_line_20270502(p_customer_id uuid, p_product_id uuid, p_unit_size text,
-  p_quote_item_id uuid DEFAULT NULL)
-RETURNS jsonb
+-- What the customer could have been quoted for this product: `possible_prices` when it is not certain ("can't tell"), else NULL
+-- and the quotes the number may come from. `anchored`: the line was made from one of this customer's quotes (path a).
+CREATE FUNCTION public._quote_possible_prices_20270502(p_customer_id uuid, p_product_id uuid, p_unit_size text, p_quote_item_id uuid)
+RETURNS TABLE (anchored boolean, quote_ids uuid[], possible_prices jsonb)
 LANGUAGE sql
 STABLE
-SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
-  -- Every unit goes through _quote_unit_text_20270502 and every unit comparison through _quote_units_same_20270502;
-  -- a blank unit is the product's stock unit (inventory_unit, else unit_size), as 20270121110000 fills order lines.
-  -- R50/R59: every quote line read here is the one in the quote's latest sent version (quote_versions.snapshot_data),
-  -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
-  -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
-  -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
-  -- That is one number only when the customer can have had only one: when every quote read here was certainly sent at its
-  -- latest version, or every price the customer could have is the same and a certain version carried it. In any other case
-  -- the answer is not_comparable_reason 'cant_tell' with possible_prices: per quote, its last certain version and every
-  -- version since (all of them when none is certain), every price saved on the line since, and its price now.
+  -- One number only when the customer can have had only one: when every quote read here was certainly sent at its latest
+  -- version, or every price the customer could have is the same and a certain version carried it. In any other case every
+  -- price it could be: per quote, its last certain version and every version since (all of them when none is certain), every
+  -- price saved on the line since, and its price now.
   WITH product AS (
     SELECT COALESCE(public._quote_unit_text_20270502(p.inventory_unit), public._quote_unit_text_20270502(p.unit_size)) AS stock
       FROM public.products p WHERE p.id = p_product_id
@@ -191,24 +187,28 @@ AS $function$
              v.words IN ('sent', 'presented') AS certain,
              max(v.version_number) FILTER (WHERE v.words IN ('sent', 'presented')) OVER (PARTITION BY s.id) AS last_certain
         FROM scope s CROSS JOIN LATERAL public._quote_version_proof_20270502(s.id) v
-       WHERE (v.snapshot_data -> 'quote' ->> 'customer_id') = p_customer_id::text) x
+       -- A copy from before 20260316200000 names the customer at its top level.
+       WHERE COALESCE(v.snapshot_data -> 'quote' ->> 'customer_id', v.snapshot_data ->> 'customer_id') = p_customer_id::text) x
      WHERE x.version_number >= COALESCE(x.last_certain, 0)
   ), offered AS (
-    -- Each price of the product (path a: of that quote line) in those versions.
+    -- Each price of the product (path a: of that quote line) in those versions. A copy from before 20261027040000 has no line
+    -- ids: its lines count by product, on path a too, because nothing says which of them the line was.
     SELECT v.quote_id, v.version_number, round((i.item ->> 'price_per_unit')::numeric * 100)::bigint AS cents,
            COALESCE(public._quote_unit_text_20270502(i.item ->> 'price_unit'), public._quote_unit_text_20270502(i.item ->> 'unit_size'),
                     (SELECT stock FROM product)) AS unit,
-           v.sent_at AS at, v.words, v.certain
+           v.sent_at AS at, v.words, v.certain, NULLIF(i.item ->> 'quote_item_id', '') IS NOT NULL AS has_id
       FROM proof v
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.snapshot_data -> 'sections', '[]'::jsonb)) sec(section)
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sec.section -> 'items', '[]'::jsonb)) i(item)
      WHERE i.item ->> 'product_id' = p_product_id::text
-       AND NULLIF(i.item ->> 'quote_item_id', '') IS NOT NULL AND NULLIF(i.item ->> 'price_per_unit', '') IS NOT NULL
-       AND (NOT EXISTS (SELECT 1 FROM anchor) OR i.item ->> 'quote_item_id' = p_quote_item_id::text)
+       AND NULLIF(i.item ->> 'price_per_unit', '') IS NOT NULL
+       AND (NOT EXISTS (SELECT 1 FROM anchor) OR NULLIF(i.item ->> 'quote_item_id', '') IS NULL OR i.item ->> 'quote_item_id' = p_quote_item_id::text)
   ), quoted AS (
-    -- The quotes that hold the product: `latest_certain`, and `always` = a certain version has it and so has every later one.
+    -- The quotes that hold the product: `latest_certain`, and `always` = a certain version has it, so has every later one, and
+    -- the latest has it with a line id, without which the lookup gives no number.
     SELECT v.quote_id, bool_or(v.version_number = v.latest AND v.certain) AS latest_certain,
-           bool_or(v.certain) AND bool_and(EXISTS (SELECT 1 FROM offered o WHERE o.quote_id = v.quote_id AND o.version_number = v.version_number)) AS always
+           bool_or(v.certain) AND bool_and(EXISTS (SELECT 1 FROM offered o WHERE o.quote_id = v.quote_id AND o.version_number = v.version_number
+                                                      AND (o.has_id OR v.version_number < v.latest))) AS always
       FROM proof v
      WHERE v.quote_id IN (SELECT o.quote_id FROM offered o)
      GROUP BY v.quote_id
@@ -220,10 +220,11 @@ AS $function$
       FROM (SELECT x.*, CASE WHEN public._quote_units_same_20270502(x.unit, (SELECT unit FROM sale)) THEN NULL ELSE COALESCE(x.unit, '') END AS other_unit
               FROM (SELECT o.quote_id, o.cents, o.unit, o.at, o.words, CASE WHEN o.certain THEN 0 ELSE 1 END AS rank FROM offered o
                     UNION ALL
-                    -- Saved on the line since, no version made.
-                    SELECT c.quote_id, c.new_price_cents, COALESCE(public._quote_unit_text_20270502(qi.price_unit),
-                             public._quote_unit_text_20270502(qi.unit_size), (SELECT stock FROM product)), c.changed_at, 'saved_not_sent', 1
+                    -- Saved on the line since, and what that replaced: a rewind can have put a price there that no version since has.
+                    SELECT c.quote_id, k.cents, COALESCE(public._quote_unit_text_20270502(qi.price_unit),
+                             public._quote_unit_text_20270502(qi.unit_size), (SELECT stock FROM product)), c.changed_at, 'saved_not_sent', k.rank
                       FROM since s JOIN public.quote_price_changes c ON c.quote_id = s.quote_id AND c.changed_at >= s.first_at
+                     CROSS JOIN LATERAL (VALUES (c.new_price_cents, 1), (c.old_price_cents, 2)) k(cents, rank)
                       LEFT JOIN public.quote_items qi ON qi.id = c.quote_item_id AND qi.quote_id = c.quote_id
                      WHERE c.product_id = p_product_id AND (NOT EXISTS (SELECT 1 FROM anchor) OR c.quote_item_id = p_quote_item_id)
                     UNION ALL
@@ -238,6 +239,41 @@ AS $function$
     SELECT EXISTS (SELECT 1 FROM quoted h WHERE NOT h.latest_certain)
        AND NOT (EXISTS (SELECT 1 FROM quoted h WHERE h.always)
                 AND (SELECT count(*) FROM (SELECT DISTINCT p.cents, p.other_unit FROM possible p) one) = 1) AS cant_tell
+  )
+  SELECT EXISTS (SELECT 1 FROM anchor), (SELECT array_agg(h.quote_id) FROM quoted h WHERE h.always),
+         CASE WHEN (SELECT cant_tell FROM verdict) THEN
+           (SELECT jsonb_agg(jsonb_build_object('quote_id', p.quote_id, 'quote_number', p.quote_number, 'price_cents', p.cents,
+                     'unit_size', p.unit, 'same_unit', p.other_unit IS NULL, 'on_date', (p.at AT TIME ZONE 'America/Chicago')::date, 'words', p.words)
+                     ORDER BY p.quote_from, p.quote_number, p.at, p.cents)
+              FROM (SELECT x.*, q.quote_number, min(x.at) OVER (PARTITION BY x.quote_id) AS quote_from
+                      FROM possible x JOIN public.quotes q ON q.id = x.quote_id) p) END;
+$function$;
+ALTER FUNCTION public._quote_possible_prices_20270502(uuid, uuid, text, uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._quote_possible_prices_20270502(uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+
+-- 20270502230000's text; which quotes to read and the 'cant_tell' answer now come from the function above. Owner and grants stay (no API role can execute it).
+CREATE OR REPLACE FUNCTION public._quote_price_for_line_20270502(p_customer_id uuid, p_product_id uuid, p_unit_size text,
+  p_quote_item_id uuid DEFAULT NULL)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  -- Every unit goes through _quote_unit_text_20270502 and every unit comparison through _quote_units_same_20270502;
+  -- a blank unit is the product's stock unit (inventory_unit, else unit_size), as 20270121110000 fills order lines.
+  -- R50/R59: every quote line read here is the one in the quote's latest sent version (quote_versions.snapshot_data),
+  -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
+  -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
+  -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
+  -- When it is not certain which price the customer got, there is no number: 'cant_tell' and every price it could be.
+  WITH product AS (
+    SELECT COALESCE(public._quote_unit_text_20270502(p.inventory_unit), public._quote_unit_text_20270502(p.unit_size)) AS stock
+      FROM public.products p WHERE p.id = p_product_id
+  ), sale AS (
+    SELECT COALESCE(public._quote_unit_text_20270502(p_unit_size), (SELECT stock FROM product)) AS unit
+  ), quoted AS (
+    SELECT * FROM public._quote_possible_prices_20270502(p_customer_id, p_product_id, p_unit_size, p_quote_item_id)
   ), sent AS (
     -- Those quotes, each as its latest sent version's lines for this product.
     SELECT q.id AS quote_id, q.quote_number, q.status, q.expires_at, v.sent_at AS version_sent_at, q.created_at,
@@ -272,8 +308,7 @@ AS $function$
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.snapshot_data -> 'sections', '[]'::jsonb)) sec(section)
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sec.section -> 'items', '[]'::jsonb)) i(item)
       LEFT JOIN public.quote_items qi ON qi.id = (i.item ->> 'quote_item_id')::uuid AND qi.quote_id = q.id
-     -- With one possible price it comes from a quote whose certain version has it.
-     WHERE q.id IN (SELECT h.quote_id FROM quoted h WHERE h.always)
+     WHERE q.id = ANY ((SELECT quote_ids FROM quoted)::uuid[])
        AND i.item ->> 'product_id' = p_product_id::text
        AND NULLIF(i.item ->> 'quote_item_id', '') IS NOT NULL AND NULLIF(i.item ->> 'price_per_unit', '') IS NOT NULL
   ), judged AS (
@@ -282,7 +317,7 @@ AS $function$
       FROM sent l
   ), own AS (
     -- Path a: the anchored line as sent, or nothing. If hand-edited data puts its id in two quotes' sent copies, the later-sent wins (1b-1).
-    SELECT j.* FROM judged j WHERE j.id = p_quote_item_id AND j.quote_id IN (SELECT quote_id FROM anchor)
+    SELECT j.* FROM judged j WHERE j.id = p_quote_item_id
   ), quote AS (
     -- Path b, Sol r1 MED :172: newest by the latest sent version's time, not the header's writable sent_at.
     SELECT j.quote_id AS id, j.quote_number
@@ -299,15 +334,10 @@ AS $function$
      LIMIT 1
   )
   -- unit_size in the answer is the unit the quoted price is per.
-  SELECT CASE WHEN (SELECT cant_tell FROM verdict) THEN
-    (SELECT jsonb_build_object('quote_id', NULL, 'quote_number', NULL, 'quote_item_id', NULL, 'price_cents', NULL, 'unit_size', NULL,
-              'comparable', false, 'not_comparable_reason', 'cant_tell',
-              'possible_prices', jsonb_agg(jsonb_build_object('quote_id', p.quote_id, 'quote_number', p.quote_number, 'price_cents', p.cents,
-                'unit_size', p.unit, 'same_unit', p.other_unit IS NULL, 'on_date', (p.at AT TIME ZONE 'America/Chicago')::date, 'words', p.words)
-                ORDER BY p.quote_from, p.quote_number, p.at, p.cents))
-       FROM (SELECT x.*, q.quote_number, min(x.at) OVER (PARTITION BY x.quote_id) AS quote_from
-               FROM possible x JOIN public.quotes q ON q.id = x.quote_id) p)
-  WHEN EXISTS (SELECT 1 FROM anchor) THEN
+  SELECT CASE WHEN (SELECT possible_prices FROM quoted) IS NOT NULL THEN
+    jsonb_build_object('quote_id', NULL, 'quote_number', NULL, 'quote_item_id', NULL, 'price_cents', NULL, 'unit_size', NULL,
+      'comparable', false, 'not_comparable_reason', 'cant_tell', 'possible_prices', (SELECT possible_prices FROM quoted))
+  WHEN (SELECT anchored FROM quoted) THEN
     (SELECT jsonb_build_object('quote_id', o.quote_id, 'quote_number', o.quote_number, 'quote_item_id', o.id,
               'price_cents', o.cents, 'unit_size', o.price_unit, 'comparable', o.same_unit,
               'not_comparable_reason', CASE WHEN o.same_unit THEN NULL ELSE 'different_unit' END)

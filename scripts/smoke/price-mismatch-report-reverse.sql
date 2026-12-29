@@ -1,5 +1,5 @@
 -- Rollback for 20270502310000_price_mismatch_report. Run as ONE transaction (psql -1).
--- Drops exactly what the migration created: the trigger, four functions and order_item_quote_prices WITH ITS
+-- Drops exactly what the migration created: the trigger, five functions and order_item_quote_prices WITH ITS
 -- ROWS (the kept quote prices are lost; they cannot be worked out again later) and the reasons' retry receipts.
 -- The quote price lookup goes back to 20270502230000's text (the latest version saved, its email sent or not).
 -- Reasons already written stay in financial_audit_log (kind quote_price_reason). Take the screens back first.
@@ -14,7 +14,7 @@ BEGIN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: not applied, or already rolled back';
   END IF;
   IF (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'))
-     IS DISTINCT FROM 'ad641f781cfd3641dcdfd3d24adfe882' THEN
+     IS DISTINCT FROM '69715a1f485cb78aa86386d4900b964e' THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REPORT_REVERSE: the quote price lookup changed after this migration; restore it by hand';
   END IF;
 END
@@ -141,5 +141,6 @@ AS $function$
        FROM quote q CROSS JOIN pick p)
   END;
 $function$;
+DROP FUNCTION public._quote_possible_prices_20270502(uuid, uuid, text, uuid);
 DROP FUNCTION public._quote_version_proof_20270502(uuid);
 DELETE FROM public.idempotency_keys WHERE operation = 'set_price_mismatch_reasons';

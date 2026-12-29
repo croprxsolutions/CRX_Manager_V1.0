@@ -685,6 +685,50 @@ function main() {
     }
   });
 
+  /** Rewrites a quote's versions so far to an older copy format: 'noIds' (before 20261027040000), 'first' (before 20260316200000: the header at the top, no units). */
+  const oldCopy = (q, format) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.quote_versions v SET snapshot_data = (CASE WHEN ${format === 'first'} THEN (v.snapshot_data - 'quote') || (v.snapshot_data -> 'quote') ELSE v.snapshot_data END)
+      || jsonb_build_object('sections', (SELECT jsonb_agg(sec || jsonb_build_object('items',
+           (SELECT jsonb_agg(i - 'quote_item_id'${format === 'first' ? " - 'unit_size' - 'price_unit'" : ''}) FROM jsonb_array_elements(sec -> 'items') i))) FROM jsonb_array_elements(v.snapshot_data -> 'sections') sec))
+     WHERE v.quote_id = '${q}'; COMMIT;`);
+  for (const format of ['noIds', 'first']) check(`15n a price from an old copy without line ids (${format}), then a failed email: both prices, on a line made from the quote too`, () => {
+    const p = product(`p15n-${format}`);
+    const q = quote(`q15n-${format}`, p, 10);
+    oldCopy(q.q, format);
+    mail(q.q, 12, 'failed', `p15n-${format}`);
+    const list = ['1000 presented', '1200 email_failed'];
+    cantTell(p, 12, `p15n-${format}`, list);
+    const own = answer(p, itemOf(q.q));
+    assert.equal(own?.not_comparable_reason, 'cant_tell', JSON.stringify(own));
+    assert.deepEqual(words(own.possible_prices), list, 'a line made from the quote');
+  });
+  check('15o an old-only quote answers as before; next to a failed quote at the same price it is still in doubt', () => {
+    const p = product('p15o');
+    const old = quote('q15o-old', p, 10);
+    oldCopy(old.q, 'noIds');
+    assert.deepEqual([answer(p), answer(p, itemOf(old.q))], [null, null], 'no answer until it is sent again');
+    mailed('q15o-b', p, 10, 'failed');
+    const list = ['q15o-old: 1000 presented', 'q15o-b: 1000 email_failed'];
+    cantTell(p, 12, 'p15o-a', list, { tags: true });
+    cantTell(p, 10, 'p15o-b', list, { tags: true, listed: false });
+    const p2 = product('p15o2');
+    oldCopy(quote('q15o2-old', p2, 10).q, 'noIds');
+    const b = mailed('q15o2-b', p2, 12, 'sent');
+    oneNumber(p2, 13, 'p15o-c', 1200, b.number);
+  });
+  check('15p rewound to a price from before the last certain version: the price now is in the list, and stays in it once changed again', () => {
+    const p = product('p15p');
+    const q = mailed('q15p', p, 10, 'sent');
+    mail(q.q, 12, 'sent', 'p15p-12');
+    mail(q.q, 14, 'failed', 'p15p-14');
+    const v1 = scalar(`SELECT id FROM public.quote_versions WHERE quote_id = '${q.q}' ORDER BY version_number LIMIT 1;`);
+    ok(as(ADMIN, `SELECT public.restore_quote_version('${q.q}', '${v1}', '${ADMIN}', 't14-rewind-p15p-${RUN}', ${version(q.q)}, NULL);`), 'rewind');
+    cantTell(p, 12, 'p15p-a', ['1200 sent', '1400 email_failed', '1000 saved_not_sent']);
+    ok(resave(q.q, p, 11, 'p15p', { confirmed: true }), 'change it again');
+    mail(q.q, null, 'failed', 'p15p-11');
+    cantTell(p, 12, 'p15p-b', ['1200 sent', '1400 email_failed', '1000 saved_not_sent', '1100 email_failed']);
+  });
+
   // 16. An older tab repeats its save: no second version, so no late email for it.
   check('16 a repeated save is refused once a newer version exists; before that it returns the same version', () => {
     const p = product('p16');
@@ -756,7 +800,7 @@ function main() {
     for (const uid of [OFFICE, DRIVER, APPLICATOR]) assert.match(readAs(uid, call), /^ERR NOT_AUTHORIZED/);
     assert.match(psql(`BEGIN; SET LOCAL ROLE anon; SELECT ${call}; ROLLBACK;`, { allowFailure: true }).stderr, /permission denied/);
     const helpers = scalar(`SELECT count(*) FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role', 'metabase_ro']) r
-      WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE '\\_quote\\_version\\_%\\_20270502' AND has_function_privilege(r, p.oid, 'EXECUTE');`);
+      WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('_quote_version_proof_20270502', '_quote_possible_prices_20270502') AND has_function_privilege(r, p.oid, 'EXECUTE');`);
     assert.equal(helpers, '0');
   });
 

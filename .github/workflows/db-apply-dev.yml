@@ -1,0 +1,89 @@
+# The Dev branch's own database job (Max, 2026-12-27). After a push to Dev it brings the CRX Dev database
+# (duqbejgonfvkqdkyzupk) up to date with the migration files on Dev. Staging and live are never touched:
+# db-apply.mjs refuses any database but TARGET_REF, and the dev-db environment opens only for Dev.
+# It writes only while the dev-db environment variable DEV_DB_JOB is "on". Until then it only reads: it
+# lists how the database differs from the files. To apply: take a backup, set DEV_DB_JOB to "on", then
+# merge a migration or re-run the newest run (Actions -> Dev database). This file lives on Dev only, so
+# GitHub offers no "Run workflow" button for it.
+name: Dev database
+
+on:
+  pull_request:
+    branches: [Dev]
+    paths: ['supabase/migrations/**', 'supabase/baselines/**', '.github/scripts/db-apply*.mjs', '.github/workflows/db-apply-dev.yml']
+  push:
+    branches: [Dev]
+    paths: ['supabase/migrations/**', 'supabase/baselines/**', '.github/scripts/db-apply.mjs', '.github/workflows/db-apply-dev.yml']
+
+permissions: {}
+
+# One run at a time on the database, start to finish. PR runs don't wait on each other.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('db-dev-pr-{0}', github.run_id) || 'db-dev' }}
+  cancel-in-progress: false
+
+jobs:
+  stamp-check:
+    name: Dev migration stamps
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The rule comes from Dev's copy of the script, never the PR's own, and runs before the PR's tests.
+      - run: |
+          git show "origin/Dev:.github/scripts/db-apply.mjs" > "$RUNNER_TEMP/db-apply.mjs"
+          node "$RUNNER_TEMP/db-apply.mjs" stamp-check origin/Dev
+      - run: node --test .github/scripts/db-apply.test.mjs .github/scripts/db-apply-dev.test.mjs
+
+  apply-dev:
+    name: Apply migrations to CRX Dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/Dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev-db
+    permissions:
+      contents: read
+    env:
+      TARGET_REF: duqbejgonfvkqdkyzupk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare only (DEV_DB_JOB is not "on")
+        if: vars.DEV_DB_JOB != 'on'
+        env:
+          DB_URL: ${{ secrets.DEV_DB_URL }}
+          DRIFT_MODE: report
+        run: |
+          echo "::notice::Read-only run: nothing is applied until DEV_DB_JOB is \"on\" in the dev-db environment."
+          node .github/scripts/db-apply.mjs drift
+      # No ALLOW_OUT_OF_ORDER and no RENAME_RESTAMPS: a migration older than the newest applied one, or a
+      # restamped one, stops the run before anything is written.
+      # This repository's logs are public, and a DETAIL line can quote a row, so those lines are dropped.
+      - name: Apply new migrations
+        if: vars.DEV_DB_JOB == 'on'
+        shell: bash
+        env:
+          DB_URL: ${{ secrets.DEV_DB_URL }}
+        run: node .github/scripts/db-apply.mjs apply 2>&1 | sed '/DETAIL:/d'
+      - name: Ledger drift check
+        if: vars.DEV_DB_JOB == 'on'
+        env:
+          DB_URL: ${{ secrets.DEV_DB_URL }}
+        run: node .github/scripts/db-apply.mjs drift
+      - name: Tell Slack it failed
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_ALERTS_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then echo "::warning::SLACK_ALERTS_WEBHOOK_URL is not set; no Slack message sent."; exit 0; fi
+          text=$(printf ':red_circle: *Dev database update failed* (CRX Dev only; live and staging are not affected)\n<%s|Open the run>' "$RUN_URL")
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"

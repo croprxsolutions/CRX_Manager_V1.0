@@ -14,6 +14,7 @@ Releases of CRX Manager, newest first.
 * recheck the mix after a license warning, keep the applicator when a crew change is refused (#4488)
 
 #### 🧹 Refactors & Chore
+* release apply reviews track nine accepted v0.6.0 known issues as MED (#4755)
 * match eight commands and skills to the current shipping rules (#4644)
 * make eleven quote and booking chains run again (#4502)
 * check the limits on payments, credits, stock and deliveries (#4505)

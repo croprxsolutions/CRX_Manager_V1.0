@@ -132,7 +132,7 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 It is true in the code: after the update an admin still has "Mark as no-cost item" on a new product. The bill problem is the one above; what is new is that only the promise not to mark a product holds it back.
 
-**Taha, on this finding:** OPEN, not answered yet.
+**Taha, on this finding (Claude Code session, 2026-12-29, about 23:37 UTC, answering "Do you accept the HIGH about the no-cost button for v0.6.0 only, with the promise as the only protection", together with a question about a message to Mason):** "yes accept it"
 
 **Mason, on this finding:** OPEN, not answered yet.
 

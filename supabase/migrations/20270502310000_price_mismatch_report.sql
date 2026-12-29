@@ -176,7 +176,8 @@ AS $function$
                           WHERE v.quote_id = q.id ORDER BY v.version_number DESC LIMIT 1) v
      WHERE q.customer_id = p_customer_id AND q.deleted_at IS NULL
        -- R63/R64: only a price THIS customer was sent (a quote moved to another customer and not re-sent is no baseline).
-       AND (v.snapshot_data -> 'quote' ->> 'customer_id') = p_customer_id::text
+       -- A copy from before 20260316200000 names the customer at its top level.
+       AND COALESCE(v.snapshot_data -> 'quote' ->> 'customer_id', v.snapshot_data ->> 'customer_id') = p_customer_id::text
        -- Read only what can be a baseline: the anchored quote (path a), else the open (sent/revised, unexpired) ones.
        AND (CASE WHEN EXISTS (SELECT 1 FROM anchor) THEN q.id IN (SELECT quote_id FROM anchor)
                  ELSE q.status IN ('sent', 'revised') AND q.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date END)
@@ -187,7 +188,6 @@ AS $function$
              v.words IN ('sent', 'presented') AS certain,
              max(v.version_number) FILTER (WHERE v.words IN ('sent', 'presented')) OVER (PARTITION BY s.id) AS last_certain
         FROM scope s CROSS JOIN LATERAL public._quote_version_proof_20270502(s.id) v
-       -- A copy from before 20260316200000 names the customer at its top level.
        WHERE COALESCE(v.snapshot_data -> 'quote' ->> 'customer_id', v.snapshot_data ->> 'customer_id') = p_customer_id::text) x
      WHERE x.version_number >= COALESCE(x.last_certain, 0)
   ), offered AS (

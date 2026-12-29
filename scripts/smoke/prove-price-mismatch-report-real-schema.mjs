@@ -702,19 +702,19 @@ function main() {
     assert.equal(own?.not_comparable_reason, 'cant_tell', JSON.stringify(own));
     assert.deepEqual(words(own.possible_prices), list, 'a line made from the quote');
   });
-  check('15o an old-only quote answers as before; next to a failed quote at the same price it is still in doubt', () => {
-    const p = product('p15o');
-    const old = quote('q15o-old', p, 10);
-    oldCopy(old.q, 'noIds');
+  for (const format of ['noIds', 'first']) check(`15o an old-only quote (${format}) answers as before; next to a failed quote at the same price it is still in doubt`, () => {
+    const p = product(`p15o-${format}`);
+    const old = quote(`q15o-old-${format}`, p, 10);
+    oldCopy(old.q, format);
     assert.deepEqual([answer(p), answer(p, itemOf(old.q))], [null, null], 'no answer until it is sent again');
-    mailed('q15o-b', p, 10, 'failed');
-    const list = ['q15o-old: 1000 presented', 'q15o-b: 1000 email_failed'];
-    cantTell(p, 12, 'p15o-a', list, { tags: true });
-    cantTell(p, 10, 'p15o-b', list, { tags: true, listed: false });
-    const p2 = product('p15o2');
-    oldCopy(quote('q15o2-old', p2, 10).q, 'noIds');
-    const b = mailed('q15o2-b', p2, 12, 'sent');
-    oneNumber(p2, 13, 'p15o-c', 1200, b.number);
+    mailed(`q15o-b-${format}`, p, 10, 'failed');
+    const list = [`q15o-old-${format}: 1000 presented`, `q15o-b-${format}: 1000 email_failed`];
+    cantTell(p, 12, `p15o-a-${format}`, list, { tags: true });
+    cantTell(p, 10, `p15o-b-${format}`, list, { tags: true, listed: false });
+    const p2 = product(`p15o2-${format}`);
+    oldCopy(quote(`q15o2-old-${format}`, p2, 10).q, format);
+    const b = mailed(`q15o2-b-${format}`, p2, 12, 'sent');
+    oneNumber(p2, 13, `p15o-c-${format}`, 1200, b.number);
   });
   check('15p rewound to a price from before the last certain version: the price now is in the list, and stays in it once changed again', () => {
     const p = product('p15p');

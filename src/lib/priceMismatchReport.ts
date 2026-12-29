@@ -25,7 +25,7 @@ export const MISMATCH_PRESETS: { key: MismatchPreset; label: string }[] = [
 export const CANT_TELL = "Can't tell";
 export const isCounted = (r: PriceMismatchRow): r is CountedRow => !r.possible_prices;
 const hasReason = (r: PriceMismatchRow) => Boolean(r.reason?.trim());
-/** Only where a reason was asked: with no known quoted price, none is. */
+/** Counted lines without a reason, also where nobody was asked for one. With no known quoted price, a reason is never asked. */
 export const noReasonGiven = (r: PriceMismatchRow) => isCounted(r) && !hasReason(r);
 
 /** The strip and the total row: charged under the quote (negative), over it, net (= their sum), lines with no reason. Lines with no known quoted price are only in `notCounted`. */

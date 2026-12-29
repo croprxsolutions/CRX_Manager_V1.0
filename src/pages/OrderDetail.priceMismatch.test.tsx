@@ -61,7 +61,7 @@ import OrderDetail from './OrderDetail';
 
 const orderData = {
   row_version: 1, id: 'ord-2210', order_number: 'ORD-2210', status: 'confirmed', customer_id: 'cust-1', booking_draw: false,
-  order_date: '2026-12-23', total_price: 2145, order_name: null, notes: '', created_at: '2026-12-23T00:00:00Z',
+  order_date: '2026-12-23', total_price: 2145, order_name: null, notes: '', created_at: '2026-12-23T00:00:00Z', salesman_id: 'user-1',
 };
 const meso = {
   id: 'line-meso', order_id: 'ord-2210', product_id: 'prod-meso', product_name: 'Mesotrione 4SC', vendor: 'BASF', unit_size: 'gal',
@@ -96,7 +96,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.role = 'sales_rep';
     H.lookup.mockResolvedValue(QUOTE);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'update_order_items'
-      ? { data: savedReceipt, error: null } : { data: null, error: null }));
+      ? { data: savedReceipt, error: null } : { data: name === 'get_admin_cost_fields' ? {} : null, error: null }));
   });
 
   it('no lookup while only reading the order', async () => {
@@ -230,6 +230,49 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
     return finish;
   }
+
+  it.each([
+    ['the order\'s rep is someone else', 'sales_rep', 'user-2', false],
+    ['an order without a rep', 'sales_rep', null, false],
+    ['an admin', 'admin', 'user-2', true],
+  ])('only an admin or the order\'s own rep is asked for a reason: %s', async (_label, role, salesman, asked) => {
+    H.role = role;
+    setUp({ ...orderData, salesman_id: salesman });
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
+    // The note itself stays for everyone who edits.
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
+    fireEvent.click(pageSave());
+    if (asked) {
+      expect(await screen.findByRole('textbox', { name: /^Reason for/ }, { timeout: 3000 })).toBeInTheDocument();
+      expect(saveCalls()).toHaveLength(0);
+      return;
+    }
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
+    expect(saveCalls()).toHaveLength(1);
+    expect(screen.queryByRole('textbox', { name: /^Reason for/ })).toBeNull();
+    expect(mockRpc.mock.calls.some(([name]) => name === 'set_price_mismatch_reasons')).toBe(false);
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
+  });
+
+  it('a reason typed for a refused save never goes with a later save that asks for none', async () => {
+    const finish = await saveWithReason(0);
+    await act(async () => { finish({ data: null, error: { message: 'refused' } }); });
+    mockRpc.mockClear();
+    mockToast.mockClear();
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'update_order_items' ? { ...savedReceipt, order_id: 'ord-2211' } : name === 'set_price_mismatch_reasons' ? 0 : null, error: null }));
+    mockFrom.mockImplementation((table: string) => buildChain(table === 'orders' ? { data: { ...orderData, id: 'ord-2211', order_number: 'ORD-2211', salesman_id: 'user-2' }, error: null }
+      : table === 'order_items' ? { data: [{ ...meso, id: 'line-2211', order_id: 'ord-2211' }], error: null } : { data: [], error: null }));
+    fireEvent.click(screen.getByRole('link', { name: 'Another order' }));
+    expect((await screen.findAllByText(/ORD-2211/, undefined, { timeout: 3000 })).length).toBeGreaterThan(0);
+    await edit();
+    fireEvent.click(pageSave());
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'set_price_mismatch_reasons')).toEqual([]);
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
+  });
 
   it('a reason the database did not keep: the order is saved and the screen says the reason is not', async () => {
     const finish = await saveWithReason(0);

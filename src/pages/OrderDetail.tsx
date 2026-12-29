@@ -220,7 +220,7 @@ export default function OrderDetail() {
   // order to return quantity to the booking, then draw again.
   const canEdit = (role === 'admin' || role === 'sales_rep') && order?.status !== 'fulfilled' && order?.status !== 'cancelled' && order?.status !== 'partially_fulfilled' && !order?.booking_draw && !itemCostsFailed;
   // T1.4: while editing (only then are the prices editable), a line priced off the customer's presented quote gets a
-  // note with "Use $X" and one optional reason at save. Admin and sales rep only; booking-draw orders are never checked.
+  // note with "Use $X" (admin and sales rep) and one optional reason at save (admin or the order's own rep); booking-draw orders are never checked.
   // A rush line still pricing_pending is priced by Finalize Pricing, never here. Every Edit order opens a new
   // session: the answers from an earlier edit are thrown away and asked again (R74).
   const [editSession, setEditSession] = useState(0);
@@ -795,8 +795,13 @@ export default function OrderDetail() {
       )
     : products;
 
-  // The price prompt comes first; the save and its conflict and below-cost checks follow unchanged.
-  const handleSaveEdits = () => mismatchPrompt.beforeSave(() => { void saveEditsNow(); });
+  // The price prompt comes first; the save and its conflict and below-cost checks follow unchanged. Only an admin or the
+  // order's own rep may give a reason (Taha, 30 Dec; set_price_mismatch_reasons keeps no other), so nobody else is asked,
+  // and a reason left from an earlier refused save is dropped, never sent with this one.
+  const handleSaveEdits = () => {
+    if (isAdmin || (profile && order?.salesman_id === profile.id)) mismatchPrompt.beforeSave(() => { void saveEditsNow(); });
+    else { mismatchPrompt.takeReasons(); void saveEditsNow(); }
+  };
 
   const saveEditsNow = async () => {
     if (!profile) return;

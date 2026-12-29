@@ -92,10 +92,10 @@ function resave(q, p, price, tag, { confirmed = false, header = {} } = {}) {
   return as(ADMIN, `SELECT public.save_quote('${q}', ${lit({ ...h, ...header })}, ${lit(sections)}, '${ADMIN}', 't14-resave-${tag}-${RUN}');`);
 }
 /** A New Order direct sale by `uid` of `qty` units at `price` dollars; returns { order, line } or { error }. */
-function direct(uid, p, price, tag, unit = 'gal', qty = 2) {
+function direct(uid, p, price, tag, unit = 'gal', qty = 2, rep = null) {
   const items = [{ product_id: p, product_name: `[T14] ${tag}`, quantity: qty, price_per_unit: price, unit_cost: 5, unit_size: unit }];
   const r = as(uid, `SELECT 'ORDER=' || (public.create_direct_order(p_customer_id => '${customer}', p_order_date => CURRENT_DATE,
-    p_order_name => '[T14] ${tag}', p_items => ${lit(items)}, p_performed_by => '${uid}', p_idempotency_key => 't14-order-${tag}-${RUN}') ->> 'order_id');`);
+    p_order_name => '[T14] ${tag}', p_items => ${lit(items)}, p_performed_by => '${uid}', p_idempotency_key => 't14-order-${tag}-${RUN}'${rep ? `, p_salesman_id => '${rep}'` : ''}) ->> 'order_id');`);
   if (r.status !== 0) return { error: err(r), stderr: r.stderr };
   const order = /ORDER=([0-9a-f-]{36})/.exec(r.stdout)[1];
   return { order, line: scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`), stderr: r.stderr };
@@ -227,7 +227,7 @@ function main() {
   const reasonRows = (line) => scalar(`SELECT count(*) FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${line}' AND new_values ->> 'kind' = 'quote_price_reason';`);
   check('1 the order line keeps the $8.50 quote; the rep gives a reason and it stays', () => {
     assert.equal(kept(o1.line), 850);
-    assert.equal(reasons(REP2, [why(o1.line, 'Guess')], 'other'), 0, 'another rep: not the pricer, not the order\'s rep');
+    assert.equal(reasons(REP2, [why(o1.line, 'Guess')], 'other'), 0, 'another rep: not the order\'s own rep');
     assert.equal(reasons(REP, [why(o1.line, 'Asked against $9.00', 725, 900)], 'quoted'), 0, 'the screen showed another quoted price than the one kept');
     assert.match(err(as(REP, `SELECT public.set_price_mismatch_reasons('[]'::jsonb, '${REP}', NULL);`)), /IDEMPOTENCY_KEY_REQUIRED/);
     assert.match(String(reasons(REP, [{ line_id: o1.line, reason: 'x', charged_cents: 725 }], 'shape')), /PRICE_MISMATCH_REASONS_INVALID/, 'no quoted price sent');
@@ -432,6 +432,34 @@ function main() {
     const o = direct(REP, p, 7.25, 'p11b');
     assert.equal(reasons(ADMIN, [why(o.line, 'Agreed by phone')], 'p11b-admin'), 1);
     assert.equal(reasons(REP, [why(o.line, 'Late')], 'p11b-rep'), 0);
+  });
+  check('11b the order went to another rep: the earlier rep cannot give the reason, not even the first one; the order\'s own rep can', () => {
+    const p = product('p11c');
+    quote('q11c', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p11c');
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.orders SET salesman_id = '${REP2}' WHERE id = '${o.order}'; COMMIT;`);
+    assert.equal(reasons(REP, [why(o.line, 'Not my order now')], 'p11c-earlier-rep'), 0);
+    assert.equal(reasonRows(o.line), '0');
+    assert.equal(reasons(REP2, [why(o.line, 'Volume deal')], 'p11c-own-rep'), 1);
+  });
+  check('11c Office enters the order, for a named rep or with no rep: it saves without a warning and is listed with no reason; Office gives none', () => {
+    for (const rep of [REP2, null]) {
+      const tag = rep ? 'p11d-rep' : 'p11d-none';
+      const p = product(tag);
+      quote(`q-${tag}`, p, 8.5);
+      const o = direct(OFFICE, p, 7.25, tag, 'gal', 2, rep);
+      assert.equal(o.error, undefined);
+      assert.doesNotMatch(o.stderr, /WARNING/);
+      assert.equal(scalar(`SELECT COALESCE(salesman_id::text, 'none') FROM public.orders WHERE id = '${o.order}';`), rep ?? 'none');
+      assert.equal(kept(o.line), 850);
+      const inv = deliver(o.order, tag);
+      ok(post(inv, tag), 'post');
+      const r = reportRow(invoiceLine(inv, p));
+      assert.deepEqual([r.difference_cents, r.actor_user_id, r.reason], [-125, OFFICE, null]);
+      assert.match(String(reasons(OFFICE, [why(o.line, 'x')], `${tag}-office`)), /^ERR NOT_AUTHORIZED/);
+      assert.equal(reasons(REP, [why(o.line, 'x')], `${tag}-other`), 0);
+      assert.equal(reasons(rep ?? ADMIN, [why(o.line, 'Volume deal')], `${tag}-given`), 1);
+    }
   });
   check('12 $7.25 with a reason, then $8.00, then $7.25 left blank: the old reason does not come back; the new pricing takes its own', () => {
     const p = product('p12');
@@ -860,7 +888,7 @@ function main() {
     assert.equal(partial('p19x', 0, 5, 0, 100).row, null, 'billed in full at the quoted price');
   });
   check('19f less than one unit: a whole-cent amount that fits the bill\'s own unit price is billed at that price', () => {
-    // The rep's order price, a new unit price from the admin on the draft bill, then a delivery in full.
+    // The rep's order price, a delivery in full, then a new unit price from the admin on the draft bill.
     const small = (tag, quoted, price, bill, qty) => {
       const p = product(tag);
       quote(`q-${tag}`, p, quoted);
@@ -934,15 +962,15 @@ function main() {
     assert.equal(kept(o.line), keeps);
   });
 
-  if (!RED) check('9d a failing lookup when a typed line is re-priced: the kept price stays', () => {
+  if (!RED) check('9d a failing lookup when a typed line is re-priced: the kept price stays, under the person who re-priced it', () => {
     const p = product('p9d');
     quote('q9d', p, 8.5);
     const o = direct(REP, p, 7.25, 'p9d');
     const r = psql(`BEGIN; ${claims(ADMIN)} ALTER FUNCTION public._quote_price_for_line_20270502(uuid, uuid, text, uuid) RENAME TO t14_lookup_gone;
       UPDATE public.order_items SET price_per_unit = 7 WHERE id = '${o.line}';
-      SELECT 'KEPT=' || quoted_price_cents FROM public.order_item_quote_prices WHERE order_item_id = '${o.line}'; ROLLBACK;`, { allowFailure: true });
+      SELECT 'KEPT=' || quoted_price_cents || ' BY=' || priced_by FROM public.order_item_quote_prices WHERE order_item_id = '${o.line}'; ROLLBACK;`, { allowFailure: true });
     assert.match(r.stderr, /WARNING:\s+QUOTE_PRICE_NOT_KEPT/);
-    assert.match(r.stdout, /KEPT=850/, r.stderr);
+    assert.ok(r.stdout.includes(`KEPT=850 BY=${ADMIN}`), `${r.stdout}\n${r.stderr}`);
   });
 
   if (!RED) check('9c a failing unit comparison: the line still saves, with a warning', () => {

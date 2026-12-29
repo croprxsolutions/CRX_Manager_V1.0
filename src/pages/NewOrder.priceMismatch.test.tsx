@@ -174,6 +174,18 @@ describe('NewOrder price mismatch (T1.4)', () => {
 
   const reasonBox = () => screen.findByRole('textbox', { name: 'Reason for Clethodim 2EC price' }, { timeout: 3000 });
 
+  it('a sales rep on their own new order is asked too, and the reason is sent', async () => {
+    H.role = 'sales_rep';
+    H.saveReasons.mockClear();
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await pressCreate();
+    fireEvent.change(await reasonBox(), { target: { value: 'Matched a competitor' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save order' }));
+    await waitFor(() => expect(H.saveReasons).toHaveBeenCalledWith('ord-1', [expect.objectContaining({ reason: 'Matched a competitor' })], 'u1', []), { timeout: 3000 });
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+  });
+
   it('a line off the quote: one optional reason is asked first; Back sends nothing; Save creates exactly what it sends today, then sends the reason', async () => {
     renderWithDraft(7.25);
     await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
@@ -343,15 +355,23 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(H.calls.some((c) => c.name === 'set_price_mismatch_reasons')).toBe(false);
   });
 
-  it('Office: no lookup at all and no note', async () => {
+  it.each([['for a rep', 'rep-1'], ['with no rep', undefined]])('Office, an order %s: no lookup, no note, no reason asked, and the order saves without a warning', async (_label, rep) => {
     H.role = 'office';
+    H.saveReasons.mockClear();
     renderWithDraft(7.25);
+    if (!rep) fireEvent.click(await screen.findByRole('button', { name: 'Pick another customer' }));
+    // Past the 300 ms pause before a lookup, so a lookup for Office would have shown by now.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
+    await act(async () => { await new Promise((r) => setTimeout(r, 450)); });
     await pressCreate();
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    expect((creates()[0].args as { p_salesman_id?: string }).p_salesman_id).toBe(rep);
+    expect(H.saveReasons).not.toHaveBeenCalled();
     await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(H.toast.mock.calls.filter(([kind]) => kind === 'warning' || kind === 'error')).toEqual([]);
   });
 
   it('a failed lookup shows no note and never blocks the save', async () => {

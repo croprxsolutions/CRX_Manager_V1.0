@@ -27,10 +27,10 @@
 --      such a failure and not a wait.
 --   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents, quoted_cents}], performed_by, key): the
 --      optional reason for an ORDER line, written to financial_audit_log (admin reads only; kind quote_price_reason) with
---      the pricing it explains. The first reason for a pricing stays; nobody replaces it. It may come from the person who set
---      that price, the order's current rep, or an admin, while the line is still at the price sent, its kept quoted price is
---      the one the screen showed, and the two differ; other entries count 0. Admin and sales reps only: the count would
---      tell Office that a price is off its quote.
+--      the pricing it explains. The first reason for a pricing stays; nobody replaces it. It may come only from an admin or
+--      the order's current rep, while the line is still at the price sent, its kept quoted price is the one the screen
+--      showed, and the two differ; other entries count 0. Office is refused: the count would tell Office that a price is
+--      off its quote.
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
 --      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
@@ -60,7 +60,7 @@
 --   proves which prices were printed in it. A line saved in doubt keeps its list until its price, product or unit changes.
 --   A return after billing does not reduce the quantity. On a very small part delivery the whole cents can fit both the unit
 --   price and the order's price: the unit price counts. When only the order was re-priced after the bill was drafted and the
---   delivery was then completed in full, the bill keeps its price and the line is listed without a person or reason. An invoice line with no order line, or for another product than
+--   delivery was then completed in full, the bill keeps its price; if that is off the quote, the line is listed without a person or reason. An invoice line with no order line, or for another product than
 --   its order line, is not compared. If keeping the price fails (a WARNING), the line's earlier row, if any, stays until the
 --   line is priced again. Deleting an order line waits like any delete with a foreign key while another session holds a
 --   strong lock on the new table.
@@ -518,7 +518,7 @@ BEGIN
     JOIN public.order_items oi ON oi.id = t.line_id
     JOIN public.orders o ON o.id = oi.order_id
     JOIN public.order_item_quote_prices k ON k.order_item_id = oi.id
-   WHERE (v_role = 'admin' OR k.priced_by = v_actor OR o.salesman_id = v_actor)
+   WHERE (v_role = 'admin' OR o.salesman_id = v_actor)  -- only an admin or the order's own rep (Taha, 30 Dec)
      AND round(oi.price_per_unit * 100)::bigint = t.charged AND k.quoted_price_cents = t.quoted AND t.quoted <> t.charged
      AND NOT EXISTS (SELECT 1 FROM public.financial_audit_log a
                       WHERE a.entity_type = 'order' AND a.entity_id = o.id AND a.new_values ->> 'kind' = 'quote_price_reason'

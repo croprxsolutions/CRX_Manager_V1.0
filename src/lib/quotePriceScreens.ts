@@ -96,7 +96,7 @@ async function threeTries<T>(work: () => Promise<T>): Promise<T> {
 
 /**
  * Saves the reasons typed for an order's lines. set_price_mismatch_reasons keeps the first reason for a line's pricing,
- * from the person who set the price, the order's rep or an admin, while the line is still at that price and that quoted
+ * from an admin or the order's own rep, while the line is still at that price and that quoted
  * price. A save returns no line ids, so new lines are read back and matched by product and price, then by quantity; the
  * unit only breaks ties, because the database may rewrite it to the stock unit. Lines alike in all of these get their
  * reasons only when each has the same one; otherwise nobody can say whose it is, and none is sent: never a guess.

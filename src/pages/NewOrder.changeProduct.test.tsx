@@ -12,6 +12,7 @@ const H = vi.hoisted(() => {
   const products = [
     product('p-gly', 'Glyphosate 5.5', 'gal', 3.2, 4.25), product('p-atr', 'Atrazine 4L', 'gal', 4.05, 5.45),
     { ...product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), tier3_price: 19 }, product('p-non', 'Nameless 1', 'gal', 2, null),
+    { ...product('p-blank', 'ZZ Blank Unit (fake)', '', 2, 3), inventory_unit: 'Gal' },
   ];
   const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: null };
   function builder(rows: unknown): unknown {
@@ -351,9 +352,48 @@ describe('New Order: Change product (T1.6)', () => {
     renderPage([JUGS, ATR], true, 'cust-1');
     await change(2, 'Atrazine 4L', 'Glyphosate 5.5');
     expect(screen.getByText('Also on line 1: 70 gal together on this order.')).toBeInTheDocument();
+  });
+
+  it('Change product on a rush order asks about the unit the quantity was typed in, not the one shown', async () => {
+    renderPage([JUGS], true, 'cust-1');
+    await change(1, 'Glyphosate 5.5', 'Atrazine 4L');
+    expect(screen.getByText('Check the quantity: the unit size was 2.5 gal, now gal.')).toBeInTheDocument();
+    expect(screen.queryByText(/a rush order uses/)).toBeNull();
+  });
+
+  it('... and says nothing when the new product is sold in that typed unit', async () => {
+    renderPage([JUGS], true, 'cust-1');
     await change(1, 'Glyphosate 5.5', 'Dicamba DGA 4');
-    expect(screen.getByText('Check the quantity: the unit size was gal, now 2.5 gal.')).toBeInTheDocument();
-    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
+    expect(screen.getByText('Was Glyphosate 5.5. Quantity kept. Priced later.')).toBeInTheDocument();
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  it('a price typed for the old unit does not stay when the rush order\'s quantity moves the line to the product\'s unit', async () => {
+    renderPage([{ ...JUGS, price_per_unit: 50, price_override: 50 }], true, 'cust-1');
+    await screen.findByText(JUGS_NOTE);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '25' } });
+    fireEvent.click(rushBox());
+    expect(boxes('Price per unit')).toEqual(['4.25']);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create Order' })[0]);
+    await waitFor(() => expect(H.sent.some((c) => c.name === 'create_direct_order_with_credit_notice')).toBe(true), { timeout: 3000 });
+    expect((H.sent.find((c) => c.name === 'create_direct_order_with_credit_notice')!.args as { p_items: unknown[] }).p_items)
+      .toEqual([expect.objectContaining({ product_id: 'p-gly', quantity: 25, unit_size: 'gal', price_per_unit: 4.25 })]);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.anything()), { timeout: 3000 });
+  });
+
+  it('a typed price stays when the units are the same; rush ticked and unticked sends the line as it was', async () => {
+    renderPage([{ ...JUGS, unit_size: 'Gal', price_per_unit: 4, price_override: 4 }], true, 'cust-1');
+    await waitFor(() => expect(units()).toEqual(['gal']));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '25' } });
+    fireEvent.click(rushBox());
+    expect(boxes('Price per unit')).toEqual(['4']);
+    expect(units()).toEqual(['Gal']);
+  });
+
+  it('a product with no unit size shows its stock unit, which is what the database saves', async () => {
+    renderPage([{ ...JUGS, product_id: 'p-blank', product_name: 'ZZ Blank Unit (fake)', unit_size: 'gal' }], true, 'cust-1');
+    await waitFor(() => expect(units()).toEqual(['Gal']));
+    expect(screen.queryByText(/a rush order uses/)).toBeNull();
   });
 
   it('the draft keeps the changed line and nothing about the change itself', async () => {

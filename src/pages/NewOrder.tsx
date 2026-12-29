@@ -63,7 +63,7 @@ import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { bookingForProduct } from '../lib/bookingLines';
-import { rushUnitText } from '../lib/changeProductText';
+import { ownUnit, rushUnitText } from '../lib/changeProductText';
 import { useLineNotices } from '../components/orders/useLineNotices';
 import { useChangeProduct } from '../components/orders/useChangeProduct';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
@@ -565,9 +565,11 @@ export default function NewOrder() {
   };
 
   const updateItem = (key: string, field: keyof LocalItem, value: string | number | null) => {
-    // On a rush order a quantity is typed against the unit shown, the product's own: a unit typed before no longer counts.
-    const product = priceLater && field === 'quantity' ? productFor(items.find((item) => item._key === key)?.product_id ?? '') : undefined;
-    updateItemFields(key, { [field]: value, ...(product && { unit_size: product.unit_size || null }) });
+    // On a rush order a quantity is typed against the unit shown, the product's own: another unit typed before, and a
+    // price typed for it, no longer count.
+    const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
+    const moved = line?.unit_size && rushUnitFor(line) ? { unit_size: line.unit_size, price_override: null } : {};
+    updateItemFields(key, { [field]: value, ...moved });
   };
 
   // Opens a product picker, or says why it cannot open yet.
@@ -1069,8 +1071,9 @@ export default function NewOrder() {
   // The lines as shown. A rush order saves each number in the product's own unit, so its lines show that unit (null: not
   // known). `items` keeps what was typed, for when the order becomes a normal one again.
   const pickedItems = items.filter((i) => i.product_id)
-    .map((i) => (priceLater ? { ...i, unit_size: productFor(i.product_id)?.unit_size || null } : i));
-  const rushUnitFor = (line: LocalItem) => (priceLater ? rushUnitText(items.find((i) => i._key === line._key)?.unit_size, line.unit_size) : null);
+    .map((i) => (priceLater ? { ...i, unit_size: ownUnit(productFor(i.product_id)) } : i));
+  const typedUnitOf = (line: LocalItem) => items.find((i) => i._key === line._key)?.unit_size?.trim() || line.unit_size;
+  const rushUnitFor = (line: LocalItem) => (priceLater ? rushUnitText(typedUnitOf(line), line.unit_size) : null);
   const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {
@@ -1081,7 +1084,7 @@ export default function NewOrder() {
   // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
   const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
-  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, replace: replaceProduct, toast,
+  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, typedUnitOf, replace: replaceProduct, toast,
     tierPriceOf: (product) => (isTierPriceMissing(product, customerTier) ? null : getTierPrice(product, customerTier)) });
   const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor, rushUnitFor });
   // Order totals

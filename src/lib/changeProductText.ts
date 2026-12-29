@@ -43,6 +43,10 @@ const sameUnit = (a: string | null | undefined, b: string | null | undefined) =>
 export const unitChangedText = (was: string | null | undefined, now: string | null | undefined): string | null =>
   (sameUnit(was, now) ? null : `Check the quantity: the unit size was ${unit(was)}, now ${unit(now)}.`);
 
+/** The unit the database saves for a line sent without one: the product's unit size, else its stock unit. */
+export const ownUnit = (product: { unit_size: string | null; inventory_unit?: string | null } | undefined): string | null =>
+  product?.unit_size?.trim() || product?.inventory_unit?.trim() || null;
+
 /** On a rush order, when the line's unit size is not the product's own (`own` null: unknown or blank): the number is saved as it is, in the product's unit. */
 export function rushUnitText(typed: string | null | undefined, own: string | null): string | null {
   if (!typed?.trim() || sameUnit(typed, own)) return null;

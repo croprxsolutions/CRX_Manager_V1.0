@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { lineCents } from '../../lib/quotePriceScreens';
-import { alsoOnText, changedText, unitChangedText, type ChangeViewer, type ChangingLine } from '../../lib/changeProductText';
+import { alsoOnText, changedText, ownUnit, unitChangedText, type ChangeViewer, type ChangingLine } from '../../lib/changeProductText';
 import type { Product } from '../../types';
 import LineNote from './LineNote';
 import type { NewOrderLine } from './NewOrderLineParts';
@@ -9,6 +9,8 @@ interface Args extends ChangeViewer {
   /** The lines with a product, in line order (line N = index + 1). */
   lines: NewOrderLine[];
   customerId: string;
+  /** The unit the line's quantity was typed in: on a rush order the line shows the product's own instead. */
+  typedUnitOf: (line: NewOrderLine) => string | null;
   /** The new product's tier price, or null when it has none. */
   tierPriceOf: (product: Product) => number | null;
   /** Puts the product on the line at its tier price; the quantity stays. */
@@ -51,8 +53,8 @@ export function useChangeProduct(a: Args) {
     const other = a.lines.findIndex((l, i) => i !== at && l.product_id === product.id) + 1;
     a.replace(line._key, product);
     setNotes((prev) => new Map(prev).set(line._key, {
-      stamp: stampOf(line._key, product.id, line.quantity, product.unit_size),
-      unit: unitChangedText(line.unit_size, product.unit_size),
+      stamp: stampOf(line._key, product.id, line.quantity, a.priceLater ? ownUnit(product) : product.unit_size),
+      unit: unitChangedText(a.typedUnitOf(line), a.priceLater ? ownUnit(product) : product.unit_size),
       was: line, tierPrice: a.tierPriceOf(product), customerId: a.customerId,
     }));
     if (other) {

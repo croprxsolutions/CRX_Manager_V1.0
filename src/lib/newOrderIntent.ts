@@ -103,7 +103,7 @@ export function isNewOrderRequest(value: unknown, operation: NewOrderOperation):
     && hasRequestFacts(r);
 }
 
-/** Every field the saved draft stores (line keys ignored), so two forms compare equal only when nothing differs. */
+/** Every field the saved draft stores (line keys and the unit a kept quantity was typed in ignored: neither is sent), so two forms compare equal only when nothing differs. */
 export function newOrderFormSignature(form: {
   customerId: string;
   orderName: string;
@@ -117,7 +117,7 @@ export function newOrderFormSignature(form: {
 }): string {
   return JSON.stringify([
     form.customerId, form.orderName, form.orderDate, form.requestedDeliveryDate, form.customerPoNumber,
-    form.notes, form.priceLater, form.salesRepId ?? null, form.items.map((item) => ({ ...item, _key: '' })),
+    form.notes, form.priceLater, form.salesRepId ?? null, form.items.map((item) => ({ ...item, _key: '', typed_unit: undefined })),
   ]);
 }
 

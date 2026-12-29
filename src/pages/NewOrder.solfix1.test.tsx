@@ -286,6 +286,44 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(createButton()).toBeEnabled();
   });
 
+  // Sol, last round (MED 8): only a line the order will send, and only the press still in force, hold Create.
+  it('a check on a line with no quantity does not hold the other lines; it does once a quantity is typed', async () => {
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line({ quantity: 0, total_price: 0, profit: 0 }), glyLine]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    const answer = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => answer.promise);
+    fireEvent.click(use);
+    expect(createButton()).toBeEnabled();
+    fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Quantity' })[0], { target: { value: '3' } });
+    expect(screen.getAllByRole('button', { name: 'Checking price…' })[0]).toBeDisabled();
+    await act(async () => { answer.resolve(quoted); });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+  });
+
+  it('a price typed and put back during a check has cancelled that check: Create does not wait for it', async () => {
+    const answer = await startCheck();
+    fireEvent.change(priceBox(), { target: { value: '6' } });
+    fireEvent.change(priceBox(), { target: { value: '5.45' } });
+    expect(createButton()).toBeEnabled();
+    await act(async () => { answer.resolve(quoted); });
+    expect(priceBox()).toHaveValue(5.45);
+  });
+
+  // Sol, last round (MED 9): the answer belongs to the line and price, so a quantity typed meanwhile does not hide it.
+  it('Use, a layout switch and a quantity typed before the answer: the line still says the price was not changed', async () => {
+    atWidth(1280);
+    const answer = await startCheck();
+    await resizeTo(900);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '11' } });
+    await act(async () => { answer.resolve(quoted); });
+    expect(await screen.findByText(NOT_CHANGED)).toBeInTheDocument();
+    expect(priceBox()).toHaveValue(5.45);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '12' } });
+    await waitFor(() => expect(screen.queryByText(NOT_CHANGED)).toBeNull());
+  });
+
   // R3 MED: two checks open across a layout switch; the older one answers last.
   it('an older check cannot replace the message of a newer one after the layout switched', async () => {
     atWidth(1280);

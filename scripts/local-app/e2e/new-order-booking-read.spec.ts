@@ -43,7 +43,7 @@ async function readBookings(page: Page, email: string, password: string) {
   const answer = page.waitForResponse((r) => r.url().includes('/rest/v1/quotes?') && r.url().includes(customerId));
   const bookings = page.evaluate(async (id) => {
     const module = '/src/lib/openBookings.ts';
-    return (await import(/* @vite-ignore */ module)).fetchOpenBookings(id);
+    return (await import(/* @vite-ignore */ module)).fetchOpenBookings(id, true);
   }, customerId);
   expect((await answer).status()).toBe(200);
   return bookings;

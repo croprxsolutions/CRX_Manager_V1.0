@@ -40,7 +40,7 @@ describe('fetchOpenBookings', () => {
       { id: 'quote-3', quote_number: 'Q-1003', status: 'sent' },
     ], error: null });
 
-    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([
+    await expect(fetchOpenBookings('customer-1', true)).resolves.toEqual([
       { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: ['p1', 'p2'] },
       { id: 'quote-2', quote_number: 'Q-1002', status: 'revised', product_ids: [] },
       { id: 'quote-3', quote_number: 'Q-1003', status: 'sent', product_ids: [] },
@@ -57,16 +57,22 @@ describe('fetchOpenBookings', () => {
     const error = new Error('canceling statement due to statement timeout');
     mockOrder.mockResolvedValueOnce({ data: null, error });
     mockOrder.mockResolvedValueOnce({ data: [{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent' }], error: null });
-    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: [] }]);
+    await expect(fetchOpenBookings('customer-1', true)).resolves.toEqual([{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: [] }]);
     expect(mockSelect).toHaveBeenLastCalledWith('id, quote_number, status');
     expect(mockCaptureException).toHaveBeenCalledWith(error, expect.any(Object));
+  });
+
+  it('without the products (Quick Delivery) it reads the bookings alone, once (Sol, last round MED 10)', async () => {
+    mockOrder.mockResolvedValueOnce({ data: [{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent' }], error: null });
+    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([{ id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: [] }]);
+    expect(mockSelect.mock.calls).toEqual([['id, quote_number, status']]);
   });
 
   it('returns an empty list and reports an error', async () => {
     const error = new Error('Unable to load quotes');
     mockOrder.mockResolvedValue({ data: null, error });
 
-    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([]);
+    await expect(fetchOpenBookings('customer-1', true)).resolves.toEqual([]);
     expect(mockCaptureException).toHaveBeenCalledWith(error, expect.any(Object));
   });
 });

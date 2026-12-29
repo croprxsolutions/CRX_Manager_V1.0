@@ -6,7 +6,7 @@ import { formatUSD } from '../../lib/money';
 import { netColor, type ProductStock } from '../../lib/inventoryPositionLookup';
 import type { Product } from '../../types';
 
-/** A New Order line, as the page keeps it, saves it in its draft and sends it (no screen-only fields here). */
+/** A New Order line, as the page keeps it, saves it in its draft and sends it (`typed_unit` and `notes` are never sent). */
 export interface NewOrderLine {
   _key: string;
   product_id: string;
@@ -16,6 +16,8 @@ export interface NewOrderLine {
   price_override: number | null;
   unit_cost: number;
   unit_size: string | null;
+  /** The unit the quantity was typed in, while a change of product has left it another than the line's; an edit of the quantity or unit ends it. */
+  typed_unit?: string | null;
   /** From drafts of the page before T1.6 only: no order stores it, so no box offers it. */
   notes: string | null;
   profit: number;
@@ -101,21 +103,23 @@ export function PriceBox({ item, tierPrice, priceLater, typePrice, updateItemFie
   const tier = formatUSD(tierPrice);
   return (
     <div className="min-w-0">
-      <div className="flex items-center gap-1">
-        <NumberBox
-          key={item.product_id ?? ''}
-          step="any"
-          min={0}
-          disabled={priceLater}
-          value={item.price_per_unit || ''}
-          onText={(text) => typePrice(item, text ? parseFloat(text) : 0)}
-          aria-label="Price per unit"
-          aria-describedby={describedBy}
-          // A stated $0 tier price shows as 0.00, not as a missing price.
-          placeholder="0.00"
-          className={`${BOX} tabular-nums ${edited ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
-        />
-        {edited && (
+      {/* The box has the column to itself and no arrows, so a price such as 1234.56 shows in full at every width. */}
+      <NumberBox
+        key={item.product_id ?? ''}
+        step="any"
+        min={0}
+        disabled={priceLater}
+        value={item.price_per_unit || ''}
+        onText={(text) => typePrice(item, text ? parseFloat(text) : 0)}
+        aria-label="Price per unit"
+        aria-describedby={describedBy}
+        // A stated $0 tier price shows as 0.00, not as a missing price.
+        placeholder="0.00"
+        className={`${BOX} tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none ${edited ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
+      />
+      {edited && (
+        <div className="flex items-center justify-between gap-1">
+          <p className="min-w-0 text-xs text-amber-700">Edited from tier {tier}</p>
           <button
             type="button"
             onClick={() => updateItemFields(item._key, { price_override: null })}
@@ -125,9 +129,8 @@ export function PriceBox({ item, tierPrice, priceLater, typePrice, updateItemFie
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
           </button>
-        )}
-      </div>
-      {edited && <p className="mt-1 text-xs text-amber-700">Edited from tier {tier}</p>}
+        </div>
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { lineCents, quoteNoteKind, type QuoteLookupLine } from '../../lib/quoteP
 import type { OpenBooking } from '../../lib/openBookings';
 import type { QuotePriceForLine } from '../../lib/quotePriceMismatch';
 import type { NewOrderLine } from './NewOrderLineParts';
+import { useLatestRef } from '../../hooks/useLatestRef';
 
 interface LineNoticeArgs {
   /** The lines with a product. */
@@ -21,7 +22,7 @@ interface LineNoticeArgs {
   typePrice: (item: NewOrderLine, dollars: number) => void;
   /** The message under a line whose product was changed, or null; it comes first. */
   changeNoteFor: (item: NewOrderLine) => ReactNode;
-  /** On a rush order, that the line's unit size is not the product's own, or null; it comes before everything else. */
+  /** On a rush order, that the product cannot be on one, or that the line's unit size is not the product's own; or null. It comes before everything else. */
   rushUnitFor: (item: NewOrderLine) => string | null;
 }
 
@@ -49,12 +50,15 @@ export function useLineNotices(a: LineNoticeArgs) {
 
   // The note whose Use was pressed last, per line: a press starts with null, and an older note's late answer is dropped.
   const speaker = useRef(new Map<string, object>());
+  const quantities = useLatestRef(new Map(a.lines.map((item) => [item._key, item.quantity])));
   const remember = (item: NewOrderLine) => (message: QuoteNoteMessage | null, from: object) => {
     if (message === null) speaker.current.set(item._key, from);
     else if (speaker.current.get(item._key) !== from) return;
     setMessages((prev) => {
       const next = new Map(prev);
-      if (message) next.set(item._key, { text: message.text, stamp: stampOf(item, message.forCents) });
+      // The answer is about the line's price: a quantity typed since the press does not hide it (the note may be gone, and
+      // this handler then holds the line as it was).
+      if (message) next.set(item._key, { text: message.text, stamp: stampOf({ ...item, quantity: quantities.current.get(item._key) ?? item.quantity }, message.forCents) });
       else next.delete(item._key);
       return next;
     });
@@ -76,7 +80,14 @@ export function useLineNotices(a: LineNoticeArgs) {
     capped.then(settled, settled);
     return capped;
   };
-  const checkingPrice = checks.length > 0 && a.lines.some((item) => checks.some((c) => c.about === aboutOf(item)));
+  // A line changed and changed back has cancelled its press (QuotePriceNote), so its check is dropped for good.
+  const aboutsKey = JSON.stringify(a.lines.map(aboutOf));
+  useEffect(() => {
+    const now = new Set(JSON.parse(aboutsKey) as string[]);
+    setChecks((prev) => (prev.every((c) => now.has(c.about)) ? prev : prev.filter((c) => now.has(c.about))));
+  }, [aboutsKey]);
+  // A line with no quantity is not sent, so its check holds nothing.
+  const checkingPrice = checks.length > 0 && a.lines.some((item) => item.quantity > 0 && checks.some((c) => c.about === aboutOf(item)));
 
   const quoteOrBooking = (item: NewOrderLine): ReactNode => {
     const lookup = { productId: item.product_id, unitSize: item.unit_size };

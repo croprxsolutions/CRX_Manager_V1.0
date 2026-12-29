@@ -13,6 +13,10 @@ const H = vi.hoisted(() => {
     product('p-gly', 'Glyphosate 5.5', 'gal', 3.2, 4.25), product('p-atr', 'Atrazine 4L', 'gal', 4.05, 5.45),
     { ...product('p-dic', 'Dicamba DGA 4', '2.5 gal', 16.9, 21.75), tier3_price: 19 }, product('p-non', 'Nameless 1', 'gal', 2, null),
     { ...product('p-blank', 'ZZ Blank Unit (fake)', '', 2, 3), inventory_unit: 'Gal' },
+    { ...product('p-blanklb', 'ZZ Blank Pounds', '', 2, 3), inventory_unit: 'Lb' },
+    product('p-lb1', 'ZZ Pound One', 'lb', 2, 3), product('p-lb2', 'ZZ Pound Two', 'Lb', 2, 3),
+    { ...product('p-jug', 'ZZ Jug', '2.5 gal', 2, 3), inventory_unit: 'Gal' },
+    { ...product('p-each', 'ZZ Each', 'Unit', 2, 3), inventory_unit: 'Ea' },
   ];
   const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: null };
   function builder(rows: unknown): unknown {
@@ -396,12 +400,110 @@ describe('New Order: Change product (T1.6)', () => {
     expect(screen.queryByText(/a rush order uses/)).toBeNull();
   });
 
-  it('the draft keeps the changed line and nothing about the change itself', async () => {
+  // Sol, last round (HIGH): the unit the quantity was typed in was forgotten at the second change.
+  const TYPED = line('k1', 'p-gly', 'Glyphosate 5.5', { quantity: 10 });
+  const typeQuantity = (value: string) => fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value } });
+  const WAS_GAL = /^Check the quantity: the unit size was gal, now lb\.$/i;
+  it('a second and a third change still ask about the unit the quantity was typed in', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    await change(1, 'ZZ Pound One', 'ZZ Pound Two');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    expect(screen.getByText(/^Was ZZ Pound One/)).toBeInTheDocument();
+    await change(1, 'ZZ Pound Two', 'ZZ Pound One');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+  });
+
+  it('changed back to a product in the typed unit, there is nothing to ask; the first product back too', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    await change(1, 'ZZ Pound One', 'Glyphosate 5.5');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    await change(1, 'Glyphosate 5.5', 'Atrazine 4L');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  it('a quantity typed between two changes is in the unit then shown', async () => {
+    renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    typeQuantity('12');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    await change(1, 'ZZ Pound One', 'ZZ Pound Two');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    await change(1, 'ZZ Pound Two', 'Glyphosate 5.5');
+    expect(screen.getByText('Check the quantity: the unit size was Lb, now gal.')).toBeInTheDocument();
+  });
+
+  it('products with no package size are compared by their stock units', async () => {
+    renderPage([{ ...TYPED, product_id: 'p-blank', product_name: 'ZZ Blank Unit (fake)', unit_size: null }]);
+    await change(1, 'ZZ Blank Unit (fake)', 'ZZ Blank Pounds');
+    expect(screen.getByText('Check the quantity: the unit size was Gal, now Lb.')).toBeInTheDocument();
+    fireEvent.click(rushBox());
+    expect(screen.getByText('Check the quantity: the unit size was Gal, now Lb.')).toBeInTheDocument();
+    expect(screen.getByText(/^Was ZZ Blank Unit/)).toBeInTheDocument();
+    fireEvent.click(rushBox());
+    await change(1, 'ZZ Blank Pounds', 'Glyphosate 5.5');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  it('the question is still there in a restored draft, after another change too, and goes with an edit', async () => {
+    const page = renderPage([TYPED]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    await waitFor(() => expect(localStorage.getItem('crx_form_draft_new-order')).toContain('p-lb1'), { timeout: 5000 });
+    page.unmount();
+    render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+    expect(await screen.findByText(WAS_GAL)).toBeInTheDocument();
+    await change(1, 'ZZ Pound One', 'ZZ Pound Two');
+    expect(screen.getByText(WAS_GAL)).toBeInTheDocument();
+    typeQuantity('80');
+    await waitFor(() => expect(screen.queryByText(/Check the quantity/)).toBeNull());
+  });
+
+  it('a line with no quantity yet asks nothing, whatever is typed after the change', async () => {
+    renderPage([{ ...TYPED, quantity: 0 }]);
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    typeQuantity('80');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+  });
+
+  it('what is asked is never sent with the order', async () => {
+    renderPage([TYPED], false, 'cust-1');
+    await change(1, 'Glyphosate 5.5', 'ZZ Pound One');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create Order' })[0]);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.anything()), { timeout: 3000 });
+    const { args } = H.sent.find((c) => c.name === 'create_direct_order_with_credit_notice')!;
+    expect(Object.keys((args as { p_items: object[] }).p_items[0]).sort()).toEqual(['price_per_unit', 'product_id', 'product_name', 'quantity', 'unit_cost', 'unit_size']);
+  });
+
+  // Sol, last round (MED 3): the database saves a rush line in the stock unit, and refuses a package label that is another unit.
+  it('a rush order for a product packaged in another unit than it is stocked in shows the stock unit and says it cannot be saved', async () => {
+    renderPage([{ ...TYPED, product_id: 'p-jug', product_name: 'ZZ Jug', unit_size: '2.5 gal' }], true, 'cust-1');
+    const refused = "ZZ Jug can't be on a rush order: its unit size is 2.5 gal, but it is stocked in Gal. Make it a normal order, with the quantity and unit size in Gal.";
+    expect(await screen.findByText(refused)).toBeInTheDocument();
+    expect(units()).toEqual(['Gal']);
+    fireEvent.click(rushBox());
+    expect(screen.queryByText(refused)).toBeNull();
+    expect(units()).toEqual(['2.5 gal']);
+  });
+
+  it('Ea and Unit are one unit, as in the database: no message, and a typed price stays when the rush quantity is edited', async () => {
+    renderPage([{ ...TYPED, product_id: 'p-each', product_name: 'ZZ Each', unit_size: 'Unit', price_per_unit: 2.5, price_override: 2.5 }], true, 'cust-1');
+    await waitFor(() => expect(units()).toEqual(['Ea']));
+    expect(screen.queryByText(/a rush order|Check the quantity/)).toBeNull();
+    typeQuantity('12');
+    fireEvent.click(rushBox());
+    expect(boxes('Price per unit')).toEqual(['2.5']);
+  });
+
+  it('the draft keeps the changed line and, of the change itself, only the unit the quantity was typed in', async () => {
     renderPage([ATR]);
     await change(1, 'Atrazine 4L', 'Dicamba DGA 4');
     await waitFor(() => expect(localStorage.getItem('crx_form_draft_new-order')).toContain('p-dic'), { timeout: 5000 });
     const saved = localStorage.getItem('crx_form_draft_new-order') ?? '';
     expect(saved).not.toMatch(/Was Atrazine|p-atr/);
-    expect(Object.keys(JSON.parse(saved).data.items[0]).sort()).toEqual(Object.keys(ATR).sort());
+    expect(Object.keys(JSON.parse(saved).data.items[0]).sort()).toEqual([...Object.keys(ATR), 'typed_unit'].sort());
+    expect(JSON.parse(saved).data.items[0].typed_unit).toBe('gal');
   });
 });

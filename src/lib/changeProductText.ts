@@ -37,15 +37,28 @@ export function changedText(line: ChangingLine, tierPrice: number | null, v: Cha
 }
 
 const unit = (size: string | null | undefined) => size?.trim() || 'blank';
-/** Spaces and capitals make no other unit, as the database compares them. */
-const sameUnit = (a: string | null | undefined, b: string | null | undefined) => [a, b].map((s) => unit(s).replace(/\s+/g, ' ').toLowerCase()).every((s, _, all) => s === all[0]);
+// The two pairs of names unit_conversions gives one size (_unit_matches_stock_unit); a pair added there and not here only asks once too often.
+const ONE_UNIT: Record<string, string> = { unit: 'ea', 'fl oz': 'oz' };
+/** Spaces, capitals and a second name (Ea and Unit, oz and fl oz) make no other unit, as the database compares them. */
+export const sameUnit = (a: string | null | undefined, b: string | null | undefined): boolean => {
+  const [x, y] = [a, b].map((s) => unit(s).replace(/\s+/g, ' ').toLowerCase()).map((s) => ONE_UNIT[s] ?? s);
+  return x === y;
+};
 /** The same quantity can mean another amount in another unit size, so it is asked about. Null: the unit size is the same. */
 export const unitChangedText = (was: string | null | undefined, now: string | null | undefined): string | null =>
   (sameUnit(was, now) ? null : `Check the quantity: the unit size was ${unit(was)}, now ${unit(now)}.`);
 
-/** The unit the database saves for a line sent without one: the product's unit size, else its stock unit. */
-export const ownUnit = (product: { unit_size: string | null; inventory_unit?: string | null } | undefined): string | null =>
-  product?.unit_size?.trim() || product?.inventory_unit?.trim() || null;
+interface ProductUnits { unit_size: string | null; inventory_unit?: string | null }
+/** The unit the database saves for a line sent without one: the stock unit, else the unit size (_enforce_line_stock_unit). */
+export const ownUnit = (product: ProductUnits | undefined): string | null =>
+  product?.inventory_unit?.trim() || product?.unit_size?.trim() || null;
+
+/** A rush line is saved with the product's unit size, and the database refuses one that is not the stock unit. Early warning only. */
+export function rushRefusedText(product: (ProductUnits & { product_name: string }) | undefined): string | null {
+  const own = ownUnit(product);
+  if (!product?.unit_size?.trim() || sameUnit(product.unit_size, own)) return null;
+  return `${product.product_name} can't be on a rush order: its unit size is ${product.unit_size.trim()}, but it is stocked in ${own}. Make it a normal order, with the quantity and unit size in ${own}.`;
+}
 
 /** On a rush order, when the line's unit size is not the product's own (`own` null: unknown or blank): the number is saved as it is, in the product's unit. */
 export function rushUnitText(typed: string | null | undefined, own: string | null): string | null {

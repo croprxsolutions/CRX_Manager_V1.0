@@ -63,7 +63,7 @@ import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { bookingForProduct } from '../lib/bookingLines';
-import { ownUnit, rushUnitText } from '../lib/changeProductText';
+import { ownUnit, rushRefusedText, rushUnitText, sameUnit, unitChangedText } from '../lib/changeProductText';
 import { useLineNotices } from '../components/orders/useLineNotices';
 import { useChangeProduct } from '../components/orders/useChangeProduct';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
@@ -474,7 +474,7 @@ export default function NewOrder() {
     let cancelled = false;
     setOpenBookings([]);
     setOpenBookingsDismissed(false);
-    fetchOpenBookings(customerId).then((bookings) => {
+    fetchOpenBookings(customerId, true).then((bookings) => {
       if (!cancelled) setOpenBookings(bookings);
     });
 
@@ -568,8 +568,8 @@ export default function NewOrder() {
     // On a rush order a quantity is typed against the unit shown, the product's own: another unit typed before, and a
     // price typed for it, no longer count.
     const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
-    const moved = line?.unit_size && rushUnitFor(line) ? { unit_size: line.unit_size, price_override: null } : {};
-    updateItemFields(key, { [field]: value, ...moved });
+    const moved = line?.unit_size && priceLater && enteredUnitOf(line) && !sameUnit(enteredUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
+    updateItemFields(key, { [field]: value, ...moved, typed_unit: undefined });
   };
 
   // Opens a product picker, or says why it cannot open yet.
@@ -616,8 +616,13 @@ export default function NewOrder() {
   };
 
   // T1.6 Change product: the line stays where it is with its quantity; the rest is the new product's.
-  const replaceProduct = (key: string, product: Product) => updateItemFields(key, {
-    product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null });
+  // The quantity is still in the unit it was typed in, however often the product changes, until one of the two is edited.
+  const replaceProduct = (key: string, product: Product) => {
+    const line = items.find((item) => item._key === key);
+    const typed = line && line.quantity > 0 ? typedUnitOf(line) : undefined;
+    const kept = typed !== undefined && !sameUnit(typed, product.unit_size?.trim() || ownUnit(product)) ? typed : undefined;
+    updateItemFields(key, { product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null, typed_unit: kept });
+  };
 
   // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).
   const closePicker = (firstAddedKey: string | null) => {
@@ -1072,8 +1077,13 @@ export default function NewOrder() {
   // known). `items` keeps what was typed, for when the order becomes a normal one again.
   const pickedItems = items.filter((i) => i.product_id)
     .map((i) => (priceLater ? { ...i, unit_size: ownUnit(productFor(i.product_id)) } : i));
-  const typedUnitOf = (line: LocalItem) => items.find((i) => i._key === line._key)?.unit_size?.trim() || line.unit_size;
-  const rushUnitFor = (line: LocalItem) => (priceLater ? rushUnitText(typedUnitOf(line), line.unit_size) : null);
+  const enteredUnitOf = (line: LocalItem) => items.find((i) => i._key === line._key)?.unit_size?.trim() || null;
+  const typedUnitOf = (line: LocalItem) => (line.typed_unit !== undefined ? line.typed_unit : enteredUnitOf(line) || ownUnit(productFor(line.product_id)));
+  const unitTextFor = (line: LocalItem) => (line.typed_unit !== undefined && line.quantity > 0
+    ? unitChangedText(line.typed_unit, line.unit_size?.trim() || ownUnit(productFor(line.product_id))) : null);
+  // A changed line's own message (unitTextFor) already asks, by the unit the quantity was typed in.
+  const rushUnitFor = (line: LocalItem) => (!priceLater ? null
+    : rushRefusedText(productFor(line.product_id)) ?? (line.typed_unit === undefined ? rushUnitText(enteredUnitOf(line), line.unit_size) : null));
   const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {
@@ -1084,7 +1094,7 @@ export default function NewOrder() {
   // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
   const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
-  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, typedUnitOf, replace: replaceProduct, toast,
+  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, enteredUnitOf, unitTextFor, replace: replaceProduct, toast,
     tierPriceOf: (product) => (isTierPriceMissing(product, customerTier) ? null : getTierPrice(product, customerTier)) });
   const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor, rushUnitFor });
   // Order totals

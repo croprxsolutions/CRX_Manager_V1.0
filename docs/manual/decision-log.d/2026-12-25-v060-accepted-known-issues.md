@@ -122,7 +122,7 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 
 **Condition.** No product is marked as a no-cost item until the fix is live. The database does not enforce that. Read-only on live, before and after the update, expected 0 (it also works before the file adds the column): `SELECT count(*) FROM public.products p WHERE (to_jsonb(p) ->> 'no_cost_item')::boolean IS TRUE;`
 
-**Taha, on file 17 and its wider reach:** OPEN
+**Taha, on file 17 and its wider reach, on items 18 and 19 below, and on the extra case in `20270502010000` below (Claude Code session, 2026-12-29 22:49 UTC, answering "Do you accept the four points (three for file 17, one for file 19) for v0.6.0 only, with batch stock off and no product marked as no-cost until the fixes are live", together with a question about a message to Mason and one about a different change):** "yes to all"
 
 **Mason, on the wider reach:** OPEN
 
@@ -131,13 +131,13 @@ What Mason had been told by then: A, and of B that `review_status` and `reviewed
 - **Item 18:** someone who loses the role or the account while their own quote conversion or booking draw waits for another row, such as a stock or product row, still gets that one through, with its order, commission and booked stock.
 - **Item 19:** a repeated "duplicate quote" request, sent just as its 24-hour receipt is cleared, makes a second draft copy. The screens can't cause it.
 
-**Taha, on items 18 and 19:** OPEN
+**Taha, on items 18 and 19 (same question, 2026-12-29 22:49 UTC):** "yes to all"
 
 **Mason, on items 18 and 19:** OPEN
 
 **One more case in `20270502010000` (2026-12-29):** Sol's review of #4761 listed it as a MED that was there before that change. If the tank with the carryover that is too large also has a leftover, the actual use shown for the products added fresh to it can be too high, its 5 percent flag can be wrong or missing, and the office could pick that figure as the amount to bill. Item 15 now includes it. Batch jobs only, and none can be invoiced yet; batch stock stays off until it is fixed.
 
-**Taha, on this case:** OPEN
+**Taha, on this case (same question, 2026-12-29 22:49 UTC):** "yes to all"
 
 **Mason, on this case:** OPEN
 

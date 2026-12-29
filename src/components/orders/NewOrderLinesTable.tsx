@@ -2,10 +2,9 @@ import { Fragment } from 'react';
 import { formatUSD } from '../../lib/money';
 import { ProductOptionDetails } from '../products/ProductOptionPresentation';
 import {
-  LineActions, NotesBox, PriceBox, ProductSubline, QuantityBox, RemoveButton, TierWarning, UnitCostBox, UnitSizeBox,
+  ChangeProductButton, PriceBox, ProductSubline, QuantityBox, RemoveButton, TierWarning, UnitCostBox, UnitSizeBox,
   type NewOrderLine, type NewOrderLinesProps,
 } from './NewOrderLineParts';
-import { useOpenNotes } from './useOpenNotes';
 
 const TH = 'px-1.5 py-2 text-left text-xs font-medium uppercase tracking-wider text-secondary';
 const TD = 'px-1.5 py-2 align-top';
@@ -27,11 +26,9 @@ function columns({ isAdmin, isFieldStaff }: NewOrderLinesProps) {
 interface RowProps extends NewOrderLinesProps {
   item: NewOrderLine;
   n: number;
-  notesOpen: boolean;
-  onOpenNotes: (key: string) => void;
 }
 
-function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
+function LineRow({ item, n, ...p }: RowProps) {
   const notice = p.noticeFor(item);
   const prices = !p.isFieldStaff;
   return (
@@ -40,10 +37,10 @@ function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
       <td className={`${TD} min-w-0`}>
         <p className="truncate text-sm font-medium text-nav-dark" title={item.product_name}>{item.product_name}</p>
         <ProductSubline product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
-        <LineActions item={item} n={n} onChangeProduct={p.onChangeProduct} onOpenNotes={p.priceLater || notesOpen ? null : onOpenNotes} />
+        <ChangeProductButton item={item} n={n} onChangeProduct={p.onChangeProduct} />
       </td>
       <td className={TD}><QuantityBox item={item} updateItem={p.updateItem} describedBy={notice?.id} /></td>
-      <td className={TD}><UnitSizeBox item={item} updateItem={p.updateItem} /></td>
+      <td className={TD}><UnitSizeBox item={item} priceLater={p.priceLater} updateItem={p.updateItem} /></td>
       {prices && (
         <td className={TD}>
           <PriceBox item={item} tierPrice={p.tierPriceFor(item)} priceLater={p.priceLater} typePrice={p.typePrice} updateItemFields={p.updateItemFields} describedBy={notice?.id} />
@@ -59,11 +56,10 @@ function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
   );
 }
 
-/** The full-width row under a line: the package details (four deep in the narrow Product column), the tier warning, the booking or quote notice and the notes box. */
-function BelowRow({ item, span, notesOpen, ...p }: NewOrderLinesProps & { item: NewOrderLine; span: number; notesOpen: boolean }) {
+/** The full-width row under a line: the package details (four deep in the narrow Product column), the tier warning and the line's messages. */
+function BelowRow({ item, span, ...p }: NewOrderLinesProps & { item: NewOrderLine; span: number }) {
   const notice = p.noticeFor(item);
   const product = p.productFor(item.product_id);
-  const notes = notesOpen && !p.priceLater;
   return (
     <tr>
       <td />
@@ -71,7 +67,6 @@ function BelowRow({ item, span, notesOpen, ...p }: NewOrderLinesProps & { item: 
         {product && <ProductOptionDetails product={product} />}
         <TierWarning text={p.tierWarningFor(item)} />
         {notice && <div id={notice.id}>{notice.node}</div>}
-        {notes && <NotesBox item={item} updateItem={p.updateItem} />}
       </td>
     </tr>
   );
@@ -79,7 +74,6 @@ function BelowRow({ item, span, notesOpen, ...p }: NewOrderLinesProps & { item: 
 
 /** T1.6, 1024 px and up: the lines as a table with the quote page's columns. */
 export default function NewOrderLinesTable(props: NewOrderLinesProps) {
-  const notes = useOpenNotes();
   const heads = columns(props);
   return (
     <div className="overflow-x-auto">
@@ -95,8 +89,8 @@ export default function NewOrderLinesTable(props: NewOrderLinesProps) {
       <tbody>
         {props.items.map((item, i) => (
           <Fragment key={item._key}>
-            <LineRow {...props} item={item} n={i + 1} notesOpen={notes.isOpen(item)} onOpenNotes={notes.open} />
-            <BelowRow {...props} item={item} span={heads.length + 1} notesOpen={notes.isOpen(item)} />
+            <LineRow {...props} item={item} n={i + 1} />
+            <BelowRow {...props} item={item} span={heads.length + 1} />
           </Fragment>
         ))}
       </tbody>

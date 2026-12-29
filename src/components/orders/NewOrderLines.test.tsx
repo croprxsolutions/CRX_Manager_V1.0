@@ -1,7 +1,7 @@
 // T1.6: New Order's lines as a table from 1024 px up and as cards below. Fake data only.
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import NewOrderLines from './NewOrderLines';
 import type { NewOrderLine, NewOrderLinesProps } from './NewOrderLineParts';
 import type { Product } from '../../types';
@@ -30,9 +30,8 @@ function setWidth(w: number) {
 }
 afterEach(() => { delete (window as { matchMedia?: unknown }).matchMedia; });
 
-function Harness({ isAdmin = true, onItems }: { isAdmin?: boolean; onItems?: (items: NewOrderLine[]) => void }) {
-  const [items, setItems] = useState(LINES);
-  const set = (next: NewOrderLine[]) => { setItems(next); onItems?.(next); };
+function Harness({ isAdmin = true, priceLater = false, lines = LINES }: { isAdmin?: boolean; priceLater?: boolean; lines?: NewOrderLine[] }) {
+  const [items, setItems] = useState(lines);
   const props: NewOrderLinesProps = {
     items,
     productFor: (id) => PRODUCTS[id] as Product | undefined,
@@ -42,8 +41,8 @@ function Harness({ isAdmin = true, onItems }: { isAdmin?: boolean; onItems?: (it
     noticeFor: () => null,
     isAdmin,
     isFieldStaff: false,
-    priceLater: false,
-    updateItem: (key, field, value) => set(items.map((i) => (i._key === key ? { ...i, [field]: value } : i))),
+    priceLater,
+    updateItem: (key, field, value) => setItems(items.map((i) => (i._key === key ? { ...i, [field]: value } : i))),
     typePrice: vi.fn(),
     updateItemFields: vi.fn(),
     removeItem: vi.fn(),
@@ -108,13 +107,26 @@ describe('NewOrderLines', () => {
     expect(screen.queryByLabelText('Unit cost')).toBeNull();
   });
 
-  it.each([1280, 390])('at %i: + Note opens the notes box and the typed text reaches the line', (w) => {
+  // No order stores a line's note, so nothing here offers to take one (Taha, 2026-12-29); the order has its own Notes box.
+  it.each([1280, 390])('at %i: no line offers a note, also one whose old draft holds one', (w) => {
     setWidth(w);
-    const onItems = vi.fn();
-    render(<Harness onItems={onItems} />);
-    expect(screen.queryByRole('textbox', { name: 'Notes for Glyphosate 5.5' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '+ Note for Glyphosate 5.5' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Notes for Glyphosate 5.5' }), { target: { value: 'Deliver to the north shed' } });
-    expect(onItems.mock.lastCall?.[0][0].notes).toBe('Deliver to the north shed');
+    render(<Harness lines={[line({ notes: 'old note' })]} />);
+    expect(screen.getByRole('button', { name: /^Change product on line 1/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Note/ })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /^Notes for/ })).toBeNull();
+  });
+
+  it.each([1280, 390])('at %i: a rush order shows the unit size and takes no typing; a normal order takes it', (w) => {
+    setWidth(w);
+    const { unmount } = render(<Harness priceLater lines={[line({}), line({ _key: 'k2', unit_size: null })]} />);
+    const [own, unknown] = screen.getAllByLabelText('Unit size');
+    expect(own).toBeDisabled();
+    expect(own).toHaveValue('gal');
+    expect(own).toHaveAttribute('title', "A rush order uses the product's own unit size.");
+    expect(unknown).toHaveValue('');
+    expect(unknown).toHaveAttribute('placeholder', 'Own unit');
+    unmount();
+    render(<Harness />);
+    expect(screen.getAllByLabelText('Unit size')[0]).toBeEnabled();
   });
 });

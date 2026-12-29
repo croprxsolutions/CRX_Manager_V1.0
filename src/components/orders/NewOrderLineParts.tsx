@@ -16,6 +16,7 @@ export interface NewOrderLine {
   price_override: number | null;
   unit_cost: number;
   unit_size: string | null;
+  /** From drafts of the page before T1.6 only: no order stores it, so no box offers it. */
   notes: string | null;
   profit: number;
   net_margin: number;
@@ -131,13 +132,16 @@ export function PriceBox({ item, tierPrice, priceLater, typePrice, updateItemFie
   );
 }
 
-export function UnitSizeBox({ item, updateItem }: { item: NewOrderLine; updateItem: NewOrderLinesProps['updateItem'] }) {
+/** A rush order's request carries no unit size and the database saves the product's own, so there the box only shows it (`item` holds it, or null when unknown). */
+export function UnitSizeBox({ item, priceLater, updateItem }: { item: NewOrderLine; priceLater: boolean; updateItem: NewOrderLinesProps['updateItem'] }) {
   return (
     <Input
       aria-label="Unit size"
       value={item.unit_size || ''}
       onChange={(e) => updateItem(item._key, 'unit_size', e.target.value)}
-      placeholder="e.g., 2.5 gal"
+      disabled={priceLater}
+      title={priceLater ? "A rush order uses the product's own unit size." : undefined}
+      placeholder={priceLater ? 'Own unit' : 'e.g., 2.5 gal'}
       className="h-11 lg:h-10 lg:px-2!"
     />
   );
@@ -172,34 +176,12 @@ export function RemoveButton({ item, removeItem }: { item: NewOrderLine; removeI
   );
 }
 
-const TEXT_BUTTON = 'inline-flex min-h-11 min-w-11 lg:min-h-10 items-center whitespace-nowrap rounded-lg text-[13px] font-medium text-crx-green hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
-
-/** "Change product", and "+ Note" while the line has no notes box (`onOpenNotes` null: open already, or a rush order). */
-export function LineActions({ item, n, onChangeProduct, onOpenNotes }: { item: NewOrderLine; n: number; onChangeProduct: (key: string) => void; onOpenNotes: ((key: string) => void) | null }) {
+export function ChangeProductButton({ item, n, onChangeProduct }: { item: NewOrderLine; n: number; onChangeProduct: (key: string) => void }) {
   return (
-    <span className="inline-flex gap-4">
-      <button type="button" id={`order-line-change-${item._key}`} onClick={() => onChangeProduct(item._key)} aria-label={`Change product on line ${n}: ${item.product_name}`} className={TEXT_BUTTON}>
-        Change product
-      </button>
-      {onOpenNotes && (
-        <button type="button" onClick={() => onOpenNotes(item._key)} aria-label={`+ Note for ${item.product_name}`} className={TEXT_BUTTON}>
-          + Note
-        </button>
-      )}
-    </span>
-  );
-}
-
-// Hidden in rush/price-later mode: create_rush_order never stores line notes, so typed text would be lost (Codex round 4).
-export function NotesBox({ item, updateItem }: { item: NewOrderLine; updateItem: NewOrderLinesProps['updateItem'] }) {
-  return (
-    <Input
-      aria-label={`Notes for ${item.product_name}`}
-      value={item.notes || ''}
-      onChange={(e) => updateItem(item._key, 'notes', e.target.value)}
-      placeholder="Item notes..."
-      className="min-h-11 lg:min-h-10"
-    />
+    <button type="button" id={`order-line-change-${item._key}`} onClick={() => onChangeProduct(item._key)} aria-label={`Change product on line ${n}: ${item.product_name}`}
+      className="inline-flex min-h-11 min-w-11 lg:min-h-10 items-center whitespace-nowrap rounded-lg text-[13px] font-medium text-crx-green hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green">
+      Change product
+    </button>
   );
 }
 

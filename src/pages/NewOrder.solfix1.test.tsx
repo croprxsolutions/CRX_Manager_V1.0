@@ -376,14 +376,13 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
   });
 
   // R3 MED: a draft from the page before T1.6 can hold a line with a quantity and a note but no product yet.
-  it('a pick that fills an old draft\'s line with no product keeps its typed quantity and note, at the tier price', async () => {
+  it('a pick that fills an old draft\'s line with no product keeps its typed quantity, at the tier price', async () => {
     renderPage([line({ _key: 'k0', product_id: '', product_name: '', quantity: 7, price_per_unit: 9, notes: 'old note', total_price: 63 })]);
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add products' })[0]).toBeEnabled(), { timeout: 3000 });
     fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ }));
     expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(7);
-    expect(screen.getByRole('textbox', { name: 'Notes for Glyphosate 5.5' })).toHaveValue('old note');
     expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(4.25);
     // The next pick is a fresh line: nothing carries over twice.
     fireEvent.click(within(dialog).getByRole('button', { name: /^Atrazine 4L/ }));
@@ -398,7 +397,6 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ }));
     expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(7);
-    expect(screen.getByRole('textbox', { name: 'Notes for Glyphosate 5.5' })).toHaveValue('old note');
   });
 
   it('a failed stock read shows no stock figures, never a 0 nobody read', async () => {

@@ -138,7 +138,6 @@ describe('New Order: Change product (T1.6)', () => {
     expect(boxes('Price per unit')).toEqual(['4.25', '21.75']);
     expect(boxes('Unit cost')).toEqual(['3.2', '16.9']);
     expect((screen.getAllByRole('textbox', { name: 'Unit size' })[1] as HTMLInputElement).value).toBe('2.5 gal');
-    expect(screen.getByRole('textbox', { name: 'Notes for Dicamba DGA 4' })).toHaveValue('Split between the two north fields');
     expect(screen.queryByText('Edited from tier $21.75')).toBeNull();
     expect(screen.getAllByText('$1,305.00').length).toBeGreaterThan(0);
     const quantity = screen.getAllByRole('spinbutton', { name: 'Quantity' })[1];
@@ -276,7 +275,7 @@ describe('New Order: Change product (T1.6)', () => {
     expect(screen.getByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
   });
 
-  it('a rush order: Priced later, no price figure and no words about the note', async () => {
+  it('a rush order: Priced later and no price figure', async () => {
     renderPage([ATR], true);
     const dialog = await openChange(1, 'Atrazine 4L');
     expect(dialog).toHaveTextContent('Replacing Atrazine 4L. Keeps quantity (60). Unit size and cost will change. Priced later.');
@@ -284,7 +283,6 @@ describe('New Order: Change product (T1.6)', () => {
     expect(await screen.findByText('Was Atrazine 4L. Quantity kept. Priced later.')).toBeInTheDocument();
   });
 
-  // Their orders are always priced later, and those store no line notes.
   it('field staff see no price words in the picker or in the message', async () => {
     H.role = 'driver';
     renderPage([ATR]);
@@ -293,6 +291,69 @@ describe('New Order: Change product (T1.6)', () => {
     expect(dialog).not.toHaveTextContent(/price|cost|\$/i);
     fireEvent.click(row(dialog, 'Glyphosate 5.5'));
     expect(await screen.findByText('Was Atrazine 4L. Quantity kept.')).toBeInTheDocument();
+  });
+
+  // A rush order saves the number in the product's own unit, whatever was typed; live saved 10 "2.5 gal" as 10 gal.
+  const JUGS = line('k1', 'p-gly', 'Glyphosate 5.5', { quantity: 10, unit_size: '2.5 gal' });
+  const JUGS_NOTE = "Check the quantity: a rush order uses the product's own unit, gal, not 2.5 gal.";
+  const rushBox = () => screen.getByRole('checkbox', { name: /price later/i });
+  const units = () => screen.getAllByLabelText('Unit size').map((b) => (b as HTMLInputElement).value);
+
+  it('rush ticked after a unit was typed: the line shows the product\'s own unit, keeps the number and says so; unticked, the typed unit is back', async () => {
+    renderPage([JUGS], false, 'cust-1');
+    await screen.findByLabelText('Unit size');
+    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
+    fireEvent.click(rushBox());
+    expect(units()).toEqual(['gal']);
+    expect(screen.getByLabelText('Unit size')).toBeDisabled();
+    expect(boxes('Quantity')).toEqual(['10']);
+    const message = screen.getByText(JUGS_NOTE).closest('[role="status"]') as HTMLElement;
+    expect(message.className).toContain('bg-amber-50');
+    expect(document.getElementById(screen.getByRole('spinbutton', { name: 'Quantity' }).getAttribute('aria-describedby') ?? '')).toContainElement(message);
+    fireEvent.click(rushBox());
+    expect(units()).toEqual(['2.5 gal']);
+    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
+  });
+
+  it('a quantity typed on the rush order is in the unit shown: the message goes and the typed unit does not come back', async () => {
+    renderPage([JUGS], true, 'cust-1');
+    expect(await screen.findByText(JUGS_NOTE)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '25' } });
+    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '10' } });
+    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
+    fireEvent.click(rushBox());
+    expect(units()).toEqual(['gal']);
+  });
+
+  it('a rush order sends the product and the number only, as before', async () => {
+    renderPage([JUGS], true, 'cust-1');
+    await screen.findByText(JUGS_NOTE);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create Order' })[0]);
+    await waitFor(() => expect(H.sent.some((c) => c.name === 'create_rush_order')).toBe(true), { timeout: 3000 });
+    expect((H.sent.find((c) => c.name === 'create_rush_order')!.args as { p_items: unknown[] }).p_items).toEqual([{ product_id: 'p-gly', qty: 10 }]);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.anything()), { timeout: 3000 });
+  });
+
+  it('no message when the unit differs only in capitals or spaces, or when none was typed', async () => {
+    renderPage([{ ...JUGS, unit_size: ' Gal ' }, { ...JUGS, _key: 'k2', unit_size: null }], true, 'cust-1');
+    await waitFor(() => expect(units()).toEqual(['gal', 'gal']));
+    expect(screen.queryByText(/a rush order uses/)).toBeNull();
+  });
+
+  it('a product no longer in the list: no unit is shown as if it were saved, and the message says it may differ', async () => {
+    renderPage([{ ...JUGS, product_id: 'p-gone', product_name: 'ZZ Gone (fake)' }], true, 'cust-1');
+    expect(await screen.findByText("Check the quantity: a rush order uses the product's own unit, which may not be 2.5 gal.")).toBeInTheDocument();
+    expect(units()).toEqual(['']);
+  });
+
+  it('on a rush order the messages of Change product use the units shown', async () => {
+    renderPage([JUGS, ATR], true, 'cust-1');
+    await change(2, 'Atrazine 4L', 'Glyphosate 5.5');
+    expect(screen.getByText('Also on line 1: 70 gal together on this order.')).toBeInTheDocument();
+    await change(1, 'Glyphosate 5.5', 'Dicamba DGA 4');
+    expect(screen.getByText('Check the quantity: the unit size was gal, now 2.5 gal.')).toBeInTheDocument();
+    expect(screen.queryByText(JUGS_NOTE)).toBeNull();
   });
 
   it('the draft keeps the changed line and nothing about the change itself', async () => {

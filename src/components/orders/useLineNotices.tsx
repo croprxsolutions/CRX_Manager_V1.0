@@ -21,6 +21,8 @@ interface LineNoticeArgs {
   typePrice: (item: NewOrderLine, dollars: number) => void;
   /** The message under a line whose product was changed, or null; it comes first. */
   changeNoteFor: (item: NewOrderLine) => ReactNode;
+  /** On a rush order, that the line's unit size is not the product's own, or null; it comes before everything else. */
+  rushUnitFor: (item: NewOrderLine) => string | null;
 }
 
 /**
@@ -100,11 +102,12 @@ export function useLineNotices(a: LineNoticeArgs) {
   };
 
   const noticeFor = (item: NewOrderLine): { id: string; node: ReactNode } | null => {
+    const rushUnit = a.rushUnitFor(item);
     const changed = a.changeNoteFor(item);
     const notice = quoteOrBooking(item);
-    if (!changed && !notice) return null;
-    // Always the same two places, so a changed-product message that goes never remounts the quote note mid-press.
-    return { id: `order-line-notice-${item._key}`, node: <div className="space-y-2">{changed}{notice}</div> };
+    if (!rushUnit && !changed && !notice) return null;
+    // Always the same places, so a changed-product message that goes never remounts the quote note mid-press.
+    return { id: `order-line-notice-${item._key}`, node: <div className="space-y-2">{rushUnit && <LineNote tone="amber" role="status"><p className="font-semibold">{rushUnit}</p></LineNote>}{changed}{notice}</div> };
   };
 
   return { noticeFor, checkingPrice };

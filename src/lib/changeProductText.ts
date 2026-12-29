@@ -43,6 +43,12 @@ const sameUnit = (a: string | null | undefined, b: string | null | undefined) =>
 export const unitChangedText = (was: string | null | undefined, now: string | null | undefined): string | null =>
   (sameUnit(was, now) ? null : `Check the quantity: the unit size was ${unit(was)}, now ${unit(now)}.`);
 
+/** On a rush order, when the line's unit size is not the product's own (`own` null: unknown or blank): the number is saved as it is, in the product's unit. */
+export function rushUnitText(typed: string | null | undefined, own: string | null): string | null {
+  if (!typed?.trim() || sameUnit(typed, own)) return null;
+  return `Check the quantity: a rush order uses the product's own unit, ${own?.trim() ? `${own.trim()}, not` : 'which may not be'} ${typed.trim()}.`;
+}
+
 /** The other lines with the changed line's product; the sum only when every one has the same unit size. A quantity below 0 is not ordered, so it is not counted. */
 export function alsoOnText(line: { quantity: number; unit_size: string | null }, others: { n: number; quantity: number; unit_size: string | null }[]): string | null {
   if (others.length === 0) return null;

@@ -63,6 +63,7 @@ import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { bookingForProduct } from '../lib/bookingLines';
+import { rushUnitText } from '../lib/changeProductText';
 import { useLineNotices } from '../components/orders/useLineNotices';
 import { useChangeProduct } from '../components/orders/useChangeProduct';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
@@ -563,9 +564,10 @@ export default function NewOrder() {
     });
   };
 
-  // Legacy single-field update (for notes, unit_size, etc.)
   const updateItem = (key: string, field: keyof LocalItem, value: string | number | null) => {
-    updateItemFields(key, { [field]: value });
+    // On a rush order a quantity is typed against the unit shown, the product's own: a unit typed before no longer counts.
+    const product = priceLater && field === 'quantity' ? productFor(items.find((item) => item._key === key)?.product_id ?? '') : undefined;
+    updateItemFields(key, { [field]: value, ...(product && { unit_size: product.unit_size || null }) });
   };
 
   // Opens a product picker, or says why it cannot open yet.
@@ -611,7 +613,7 @@ export default function NewOrder() {
     return { key, line: (at >= 0 ? items.slice(0, at) : items).filter((item) => item.product_id).length + 1 };
   };
 
-  // T1.6 Change product: the line stays where it is with its quantity and note; the rest is the new product's.
+  // T1.6 Change product: the line stays where it is with its quantity; the rest is the new product's.
   const replaceProduct = (key: string, product: Product) => updateItemFields(key, {
     product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null });
 
@@ -1063,8 +1065,12 @@ export default function NewOrder() {
     new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(n);
 
   // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
-  const pickedItems = items.filter((i) => i.product_id);
   const productFor = (productId: string) => products.find((p) => p.id === productId);
+  // The lines as shown. A rush order saves each number in the product's own unit, so its lines show that unit (null: not
+  // known). `items` keeps what was typed, for when the order becomes a normal one again.
+  const pickedItems = items.filter((i) => i.product_id)
+    .map((i) => (priceLater ? { ...i, unit_size: productFor(i.product_id)?.unit_size || null } : i));
+  const rushUnitFor = (line: LocalItem) => (priceLater ? rushUnitText(items.find((i) => i._key === line._key)?.unit_size, line.unit_size) : null);
   const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
   // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
   const tierWarningFor = (item: LocalItem) => {
@@ -1077,7 +1083,7 @@ export default function NewOrder() {
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
   const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, replace: replaceProduct, toast,
     tierPriceOf: (product) => (isTierPriceMissing(product, customerTier) ? null : getTierPrice(product, customerTier)) });
-  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor });
+  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor, rushUnitFor });
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.

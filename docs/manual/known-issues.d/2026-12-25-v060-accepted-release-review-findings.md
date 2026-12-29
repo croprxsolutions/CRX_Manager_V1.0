@@ -43,6 +43,10 @@
 
    None of the three is new: the rule before v0.6.0 was wider. This file narrows them and closes none of them. **Live had 0 blend tickets on 2026-12-29** (in the file's record in `docs/reference/migrations.d/`); it is read again right before the file is applied, and any ticket stops the update. **No blend tickets on live until this is fixed or Mason decides otherwise**; the database does not enforce that. Mason's answer so far covers A without the Jobs page and, of B, the review status and reviewer. Found by reading, not tested. Fix: hold the profile rows while checking and refuse any other isolation level (A); let only the approve, reject, undo-approval and billing functions change those columns, with a line for every change (B); ask again after the write (C). With two-session tests.
 
+**Also in `20270501220000`, ordinary items for the next release (2026-12-29, not part of the accepted list; same hold):**
+- LOW: if a ticket is moved to another job while it is being filed, two filings can lock the ticket and its new job in opposite order. Postgres then refuses one of them, and nothing of that one is saved. Not tested, found by review. Fix: start again with the right job first, with a two-session test.
+- LOW in one review, MED in another: a direct change of a product line and a quote price pick on the same line can lock the line and its ticket in opposite order, with the same result. Not tested, found by review. Fix: lock the ticket before the line in both, with a two-session test.
+
 **Review tooling, found while listing these (same hold):**
 - The apply reviewers are not told which release or pull request they are checking, and the proof does not record it. Fix: pass both to the reviewers and store them in the proof.
 - The restamp carry copies a clean review to a renumbered file without knowing that the review relied on a one-release exception. Fix: refuse the carry when it did.

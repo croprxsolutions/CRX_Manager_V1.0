@@ -243,6 +243,7 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
   it('a failed check gives Create back with the reason on screen; nothing was sent', async () => {
     const before = creates().length;
     const answer = await startCheck();
+    expect(screen.getAllByRole('button', { name: 'Checking price…' })[0]).toBeDisabled();
     await act(async () => { answer.reject(new Error('fake outage')); });
     await waitFor(() => expect(createButton()).toBeEnabled());
     expect(screen.getByText("Couldn't check the quote. Try again.")).toBeInTheDocument();
@@ -250,20 +251,39 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     expect(creates()).toHaveLength(before);
   });
 
-  it('a check that never answers gives Create back after 10 seconds', async () => {
+  it('a check with no answer in 10 seconds has failed: Create comes back, and a late answer changes nothing', async () => {
     H.bookings = [];
     H.lookup.mockResolvedValue(quoted);
     renderPage([line()]);
     const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
-    H.lookup.mockImplementationOnce(() => new Promise(() => {}));
+    const answer = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => answer.promise);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       fireEvent.click(use);
-      act(() => { vi.advanceTimersByTime(9_900); });
+      await act(async () => { vi.advanceTimersByTime(9_900); });
       expect(screen.getAllByRole('button', { name: 'Checking price…' })[0]).toBeDisabled();
-      act(() => { vi.advanceTimersByTime(200); });
+      await act(async () => { vi.advanceTimersByTime(200); });
+      await act(async () => { vi.advanceTimersByTime(1); });
       expect(createButton()).toBeEnabled();
     } finally { vi.useRealTimers(); }
+    expect(screen.getByText("Couldn't check the quote. Try again.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' })).toBeEnabled();
+    await act(async () => { answer.resolve(quoted); });
+    expect(priceBox()).toHaveValue(5.45);
+  });
+
+  // Create waits only while the answer could still change a price on the order.
+  it.each([
+    ['the order becomes a rush order', () => fireEvent.click(screen.getByRole('checkbox', { name: /price later/i }))],
+    ['the line is removed', () => fireEvent.click(screen.getAllByRole('button', { name: 'Remove Atrazine 4L' })[0])],
+    ['another price is typed', () => fireEvent.change(priceBox(), { target: { value: '6' } })],
+  ])('Create does not wait for a running check once %s', async (_what, change) => {
+    const answer = await startCheck();
+    change();
+    expect(createButton()).toBeEnabled();
+    await act(async () => { answer.resolve(quoted); });
+    expect(createButton()).toBeEnabled();
   });
 
   // R3 MED: two checks open across a layout switch; the older one answers last.

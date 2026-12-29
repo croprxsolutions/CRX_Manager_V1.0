@@ -218,7 +218,7 @@ test.each([
 test('reserves both proof routes from the normal app rewrite and policy', () => {
   const config = JSON.parse(readFileSync(new URL('../../vercel.json', import.meta.url), 'utf8'));
   const appHeaders = config.headers.filter((entry) => entry.source === config.rewrites[0].source);
-  assert.equal(appHeaders.length, 3);
+  assert.equal(appHeaders.length, 4);
   for (const rule of [config.rewrites[0], ...appHeaders]) {
     const source = new RegExp('^' + rule.source + '$');
     for (const path of ['/', '/fields', '/maps-step0', '/api/maps-step01', '/api/maps-step0/other', '/api/maps-step0-drawing']) {
@@ -234,10 +234,10 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   assert.match(drawingHeaders.find((entry) => entry.key === 'Content-Security-Policy')?.value ?? '',
     /worker-src 'self';.*connect-src 'self' https:\/\/basemap\.nationalmap\.gov https:\/\/api\.mapbox\.com;/);
   const policyOf = (entry) => entry.headers.find((header) => header.key === 'Content-Security-Policy')?.value;
-  const staging = appHeaders.find((entry) => entry.has);
+  const [staging, dev] = appHeaders.filter((entry) => entry.has);
   const other = appHeaders.find((entry) => entry.missing);
   assert.equal(policyOf(appHeaders.find((entry) => !entry.has && !entry.missing)), undefined);
-  assert.deepEqual(staging.has, other.missing);
+  assert.deepEqual([...staging.has, ...dev.has], other.missing);
   const [{ type, value }] = staging.has;
   assert.equal(type, 'host');
   const hostPattern = new RegExp(value);
@@ -250,6 +250,16 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   assert.equal(policyOf(staging).replace(googleAccess, ''), policyOf(other));
   assert.doesNotMatch(policyOf(other), /tile\.googleapis\.com/);
   assert.doesNotMatch(policyOf(other), /places\.googleapis\.com/);
+  // The Dev address reaches only the CRX Dev database, and no other address reaches that one.
+  const devHost = new RegExp(dev.has[0].value);
+  assert.equal(devHost.test('crx-manager-v1-0-git-dev-mason-wells-projects.vercel.app'), true);
+  for (const name of ['croprxsolutions.app', 'staging.croprxsolutions.app', 'crx-manager-v1-0-git-dev-other.vercel.app']) {
+    assert.equal(devHost.test(name), false);
+  }
+  const databasesOf = (entry) => [...new Set([...policyOf(entry).matchAll(/([a-z]{20})\.supabase\.co/g)].map((match) => match[1]))];
+  assert.deepEqual(databasesOf(dev), ['duqbejgonfvkqdkyzupk']);
+  assert.ok(!databasesOf(staging).includes('duqbejgonfvkqdkyzupk'));
+  assert.ok(!databasesOf(other).includes('duqbejgonfvkqdkyzupk'));
 });
 
 function startBrowserProbe(fetch, Image) {

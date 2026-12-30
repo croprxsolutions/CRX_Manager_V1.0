@@ -23,7 +23,10 @@
 15. **LOW.** After a reload, the notice about an earlier order that went through is gone (as today).
 16. **LOW.** `new-order-booking-read.spec.ts` calls the read helper, not the page.
 17. **LOW.** On a line whose product has left the catalog, the reset button shows a $0.00 tier price; pressing it keeps the typed price (as today).
-18. **HIGH, in place before this change.** The low-stock warning counts each line on its own, so one product on two lines can pass the free stock with no warning (as today, in the database function). The order, its prices and the stock held are right; a shortage never blocks an order.
+18. **HIGH, in place before this change.** The low-stock warning counts each line on its own, so one product on two lines can pass the free stock with no warning (as today, in the database function). The order, its prices and the stock held are right; a shortage never blocks an order. Example: 100 free, two lines of 60: no warning.
+    - **What to do until it is fixed:** when one product is on two lines, add the two quantities yourself and compare them with Net.
+    - **Fix:** the database function adds up a product's lines before it compares them with the free stock.
+    - **Accepted as a known issue if this page joins v0.6.0:** Taha: yes, 2026-12-30. Mason: OPEN.
 19. **LOW.** With no tier price in the catalog, an edited price says "Edited from tier $0.00"; the picker says "No tier price".
 20. **LOW.** Closing the picker from the empty page without a pick moves focus to the other Add products button.
 21. **LOW.** `tests/e2e/edge-cases.spec.ts` (zero quantity) finds no quantity box on an empty new order, so it checks nothing until it adds a product first.

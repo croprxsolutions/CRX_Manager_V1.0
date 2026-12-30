@@ -54,6 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the rename reads git history
           persist-credentials: false
       - name: Compare only (DEV_DB_JOB is not "on")
         if: vars.DEV_DB_JOB != 'on'
@@ -64,8 +65,9 @@ jobs:
           echo "::notice::Read-only run: nothing is applied until DEV_DB_JOB is \"on\" in the dev-db environment."
           node .github/scripts/db-apply.mjs drift
       # ALLOW_OUT_OF_ORDER as on staging: Dev gets staging's migrations with older stamps than its own, so an
-      # older file applies after the newer ones, with a warning. No RENAME_RESTAMPS (staging only): a restamped
-      # migration stops the run before anything is written.
+      # older file applies after the newer ones, with a warning. RENAME_RESTAMPS as on staging: when a migration
+      # Dev already ran comes back from staging under a newer stamp, its ledger row is renamed, not run again.
+      # That works only if the same PR deletes the old file; the stamp check above asks for it.
       # This repository's logs are public, and a DETAIL line can quote a row, so those lines are dropped.
       - name: Apply new migrations
         if: vars.DEV_DB_JOB == 'on'
@@ -73,6 +75,7 @@ jobs:
         env:
           DB_URL: ${{ secrets.DEV_DB_URL }}
           ALLOW_OUT_OF_ORDER: '1'
+          RENAME_RESTAMPS: '1'
         run: node .github/scripts/db-apply.mjs apply 2>&1 | sed '/DETAIL:/d'
       - name: Ledger drift check
         if: vars.DEV_DB_JOB == 'on'

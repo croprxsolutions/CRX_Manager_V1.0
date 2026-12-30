@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   DatePicker as RacDatePicker,
   Label,
   Group,
   DateInput,
   DateSegment,
+  DateFieldStateContext,
   Button,
   Popover,
   Dialog,
@@ -37,6 +38,11 @@ interface DatePickerProps {
   error?: string;
   disabled?: boolean;
   presets?: DatePreset[];
+  /** True while some part (month, day or year) is blank. The field keeps its last whole date until every part is
+   *  blank, so a form that acts on `value` should hold off while this is true. A parent that resets `value` to the
+   *  same date while the picker stays mounted does not refill a blank part; remount it (a `key`) to reset.
+   *  ponytail: only the Statement dialog opts in and it unmounts on close; add a reset hook if a form needs one. */
+  onIncompleteChange?: (incomplete: boolean) => void;
 }
 
 // The business runs on Chicago time. Plain calendar days only: no JS Date ever touches the value.
@@ -50,6 +56,22 @@ function safeParse(v: string | null | undefined): CalendarDate | null {
   } catch {
     return null;
   }
+}
+
+// Reads the field's own segments (only DateInput's children can) and reports when a part is blank. It reports only
+// when that changes, from a layout effect so the form knows before the next click, and keeps the latest callback in a
+// ref so an inline callback that sets form state cannot loop.
+function IncompleteWatch({ onChange }: { onChange: (incomplete: boolean) => void }) {
+  const state = useContext(DateFieldStateContext);
+  const incomplete = !!state?.segments.some((s) => s.isEditable && s.isPlaceholder);
+  const latest = useRef(onChange);
+  useLayoutEffect(() => {
+    latest.current = onChange;
+  });
+  useLayoutEffect(() => {
+    latest.current(incomplete);
+  }, [incomplete]);
+  return null;
 }
 
 const navBtn =
@@ -66,6 +88,7 @@ export default function DatePicker({
   error,
   disabled,
   presets,
+  onIncompleteChange,
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
   // RAC's Group drops aria-invalid (it only sets data-invalid), so set it directly like Dropdown does.
@@ -75,17 +98,30 @@ export default function DatePicker({
     else groupRef.current?.removeAttribute('aria-invalid');
   }, [error]);
 
-  const date = safeParse(value);
+  // Same day, same object: the field compares by reference and would snap a half-typed date back on any redraw.
+  // Only a form that holds off while a part is blank (onIncompleteChange) keeps the blank; any other form keeps the
+  // snap-back, so after a redraw the box shows the date it will save.
+  // Picking the day it already holds (after a part was blanked) bumps `refill`, so the field gets a fresh object and
+  // fills the blank part in again.
+  const [refill, setRefill] = useState(0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- refill only forces a fresh object for the same value
+  const stableDate = useMemo(() => safeParse(value), [value, refill]);
+  const emit = (next: string | null) => {
+    if (onIncompleteChange && next !== null && next === value) setRefill((n) => n + 1);
+    onChange(next);
+  };
+  const date = onIncompleteChange ? stableDate : safeParse(value);
   const min = safeParse(minValue);
   const max = safeParse(maxValue);
   const todayChicago = today(BUSINESS_TZ);
-  const activePreset = presets?.find((p) => p.value === value);
+  const [blank, setBlank] = useState(false);
+  const activePreset = blank ? undefined : presets?.find((p) => p.value === value);
 
   return (
     <I18nProvider locale="en-US">
     <RacDatePicker
       value={date}
-      onChange={(d) => onChange(d ? d.toString() : null)}
+      onChange={(d) => emit(d ? d.toString() : null)}
       minValue={min ?? undefined}
       maxValue={max ?? undefined}
       placeholderValue={todayChicago}
@@ -115,10 +151,18 @@ export default function DatePicker({
         </Button>
         <DateInput className="flex-1 min-w-0 flex items-center">
           {(segment) => (
-            <DateSegment
-              segment={segment}
-              className="px-0.5 rounded outline-none tabular-nums data-[placeholder]:text-gray-500 data-[focused]:bg-crx-green data-[focused]:text-white"
-            />
+            <>
+              <DateSegment
+                segment={segment}
+                className="px-0.5 rounded outline-none tabular-nums data-[placeholder]:text-gray-500 data-[focused]:bg-crx-green data-[focused]:text-white"
+              />
+              {segment.type === 'year' && onIncompleteChange && <IncompleteWatch
+                  onChange={(incomplete) => {
+                    setBlank(incomplete);
+                    onIncompleteChange(incomplete);
+                  }}
+                />}
+            </>
           )}
         </DateInput>
         {activePreset && (
@@ -147,7 +191,7 @@ export default function DatePicker({
                   type="button"
                   disabled={blocked}
                   onClick={() => {
-                    onChange(p.value);
+                    emit(p.value);
                     setOpen(false);
                   }}
                   className={`h-11 md:h-10 px-2.5 rounded-full border text-xs font-medium outline-none disabled:text-gray-300 disabled:line-through disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 ${

@@ -22,6 +22,14 @@ describe('EnvBanner', () => {
     }
   });
 
+  it('marks Dev without claiming test data, and warns when it is not on the CRX Dev database', () => {
+    const { unmount } = render(<EnvBanner env="dev" supabaseUrl="https://duqbejgonfvkqdkyzupk.supabase.co" />);
+    expect(screen.getByText('DEV · not the live app')).toBeInTheDocument();
+    unmount();
+    render(<EnvBanner env="dev" supabaseUrl="https://rhyzpcqhnizqbxphqdkr.supabase.co" />);
+    expect(screen.getByText('DEV · check which database this uses')).toBeInTheDocument();
+  });
+
   it('shows nothing on production', () => {
     const { container } = render(<EnvBanner env="production" />);
     expect(container).toBeEmptyDOMElement();

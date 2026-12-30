@@ -196,11 +196,11 @@ It also said: "I'd send you each one here the same day, and you can still say no
 
 **The page reload in item 20, asked by name:** Taha's message to Mason of 2026-12-30 07:09 UTC said: "That also matters after a reload: the page then starts a new request, so sending again makes a second delivery straight away, also on live today." Mason's answer above names it: "or after a page reload". It is the same on live today and needs its own fix, because the request then has a new key.
 
-**Taha, on the page reload by name:** OPEN
+**Taha, on the page reload by name (Claude Code session, 2026-12-30, about 14:15 UTC, answering "Do you accept these cases for v0.6.0 only", together with a question about a message to Mason):** "yes accept them all". The question named the page reload, the class below, and the one change that was already waiting when someone's access is removed.
 
 **A class for new findings (2026-12-30, v0.6.0 only).** **Mason (Slack DM, 2026-12-30 14:05 UTC, sent through Mason's Claude):** "For v0.6.0 only, I accept any new finding that needs rare split-second timing, a 24-hour receipt that has already run out, or a database mode the app doesn't use. You don't need to ask me about those first. Please add this to #4761 once, in whatever wording the reviews need, and fix them in the next release. I still want to stop for anything that exposes data, or that could get money or stock wrong in normal use."
 
-**Taha, on the class:** OPEN
+**Taha, on the class, with the one waiting change (same question, about 14:15 UTC):** "yes accept them all"
 
 How the reviewer lists apply it: only to the 23 files of v0.6.0, each by name and SHA-256, and the reviewer must name which of the three the finding needs and why it can't happen without it. "A database mode the app doesn't use" means Repeatable Read or Serializable. One change that was already waiting when someone's role, access or account was taken away counts as timing; reading data that someone shouldn't see never does. A finding also keeps its severity when it gives lasting access, when it can make the update itself fail or damage data, and when the reviewer isn't sure. The entries above keep their own conditions, such as the live counts.
 

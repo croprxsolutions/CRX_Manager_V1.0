@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for field job billing, PR 1 (the math and the preview; writes no invoice):
- * supabase/migrations/20270502150000_field_billing_preview.sql.
+ * supabase/migrations/20270504060000_field_billing_preview.sql.
  * Contract: docs/plans/field-application/CONTRACT-field-billing.md; expected cents: SCENARIOS.md and scenarios-calc.py.
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a container with no
@@ -24,7 +24,7 @@ if (process.env.FIELDBILL_CONTAINER) process.env.UNDO_PATHS_CONTAINER = process.
 const H = await import('./undo-paths/harness.mjs');
 const { attempt, applyAsOneMessage, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } = H;
 
-const CANDIDATE = '20270502150000_field_billing_preview.sql';
+const CANDIDATE = '20270504060000_field_billing_preview.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-preview-reverse.sql');
 const KEEP = Boolean(process.env.FIELDBILL_CONTAINER);
 // Beside the checkout, outside the repository, like the 2.2 proof.

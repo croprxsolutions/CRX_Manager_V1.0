@@ -23,7 +23,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_25_REVERSE: 20270502010000 is not applied here';
   END IF;
   IF to_regprocedure('public.preview_field_job_invoices(uuid)') IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_25_REVERSE: the billing preview (20270502150000) uses these functions. Run field-billing-preview-reverse.sql first.';
+    RAISE EXCEPTION 'FIELD_25_REVERSE: the billing preview (20270504060000) uses these functions. Run field-billing-preview-reverse.sql first.';
   END IF;
   -- Sol r2: replace only the 2.5 bodies this file reverses; a later migration that changed one of them must be
   -- reversed or reconciled first, or this would silently erase its fix.

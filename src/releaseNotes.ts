@@ -10,7 +10,7 @@ export const releaseNotes: ReleaseNotes = {
   "date": "2026-12-30",
   "items": [
     "Spray records show \"Being corrected\" while the office is fixing them, and Lot Trace finds every record in long results and follows its page switch.",
-    "Admins can mark a new $0 product, such as water, as a no-cost item so it can go on quotes, orders, invoices and spray jobs at $0.",
+    "The new \"Mark as no-cost item\" button on a $0 product is on hold. Please don't mark any product, water included, until a later release says you can.",
     "Sales reps can change, review and file only their own blend tickets and the shared ones; admins can change any.",
     "Nothing changes. This fixes one unreliable test.",
     "The \"Skip to main content\" keyboard link no longer clears a form you are filling in.",

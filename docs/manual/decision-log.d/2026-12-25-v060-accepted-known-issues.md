@@ -160,7 +160,7 @@ The second reviewer has not read `20270429160000` and `20270502010000` in this r
 
 **Mason, on these two (same message, 2026-12-29 23:45 UTC, about a minute after Mason had sent the text of both findings):** "yes, I accept all three for v0.6.0 only, with the fixes in the next release:", "File 15: the repeated quick delivery right when its receipt expires." and "File 1: the comparison choice saved over a change made in the older screen."
 
-**Taha, on these two:** OPEN, not answered yet.
+**Taha, on these two and the three points below (Claude Code session, 2026-12-30, about 00:23 UTC, answering "Do you accept the file 1 and file 15 problems with these additions for v0.6.0 only", together with a question about messages to Mason):** "yes accept both"
 
 **Three points that the review text doesn't name, by reading the code:**
 
@@ -168,7 +168,9 @@ The second reviewer has not read `20270429160000` and `20270502010000` in this r
 - **Item 11, part D:** in the same old transaction, all four comparison editors, the two older ones too, can save a product that stopped qualifying meanwhile, for example because its generic mark was turned off. The comparison checks again each time it is read, so it shows the choice with its problem and doesn't calculate with it. The older editors did the same before this file.
 - **Item 11, all parts:** the same holds in a Serializable transaction, not only in Repeatable Read, when the other admin's change was an ordinary one.
 
-They are named so that a review doesn't take them for something new. **Taha:** OPEN. **Mason:** OPEN, not asked yet.
+They are named so that a review doesn't take them for something new. Taha's answer is above.
+
+**Mason, on these three points (asked by name in a Slack DM from Taha, 2026-12-30 00:23 UTC):** OPEN, not answered yet.
 
 **Why:** an early run of the release's two apply reviewers on staging `f34cf913a` (2026-12-25) reported one HIGH in each of three v0.6.0 migrations. By reading the code, no app screen can cause #4368 or #4350, and for #4487 the only way in from a screen is Delete on the Blend Tickets page; changing acres, customer or field this way takes a request made outside the app's screens. #4368 and #4350 write no wrong money, stock, quantity or acreage figure (#4350 could attach label values and an EPA number to the wrong job or product, and only the database owner can do it). *Corrected on 2026-12-29: that is right for #4368 only. For #4350, a wrong maximum label rate can be kept in an office note; see the correction for #4350 above; the label fill at the update, the whole warning and the stored copies are separate cases, described above. And for #4487 this covers the waiting change only: the blend ticket retry above can start from the ticket page and the Blend Tickets list.* #4487 can, through one change that was already waiting when access was taken away; the next change is refused, a billed or filed ticket stays locked, and the migration is stricter than the rule it replaces. The files are already on staging, so they cannot be edited, and the apply gate accepts only a CLEAN report.
 

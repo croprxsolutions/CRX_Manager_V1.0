@@ -54,6 +54,16 @@ describe('initSentry', () => {
     );
   });
 
+  it('labels the Dev site dev and leaves every other build as it was', async () => {
+    import.meta.env.VITE_SENTRY_DSN = 'https://abc@o123.ingest.sentry.io/456';
+    const { initSentry } = await import('./sentry');
+    for (const [appEnvValue, expected] of [['dev', 'dev'], ['staging', import.meta.env.MODE], ['production', import.meta.env.MODE]]) {
+      import.meta.env.VITE_APP_ENV = appEnvValue;
+      initSentry();
+      expect(mockInit.mock.lastCall?.[0].environment).toBe(expected);
+    }
+  });
+
   it('includes ignoreErrors list', async () => {
     import.meta.env.VITE_SENTRY_DSN = 'https://abc@o123.ingest.sentry.io/456';
     const { initSentry } = await import('./sentry');

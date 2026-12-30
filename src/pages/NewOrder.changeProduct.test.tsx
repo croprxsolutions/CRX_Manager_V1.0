@@ -522,9 +522,31 @@ describe('New Order: Change product (T1.6)', () => {
     expect(await sentUnit()).toEqual([[10, 'Gal']]);
   });
 
-  it('Create pressed with the box still empty (a tap can leave it focused) sends the product\'s own unit size', async () => {
+  // A tap on Create can leave the box focused: the unit coming back later is not an edit, so no second copy of the order stays.
+  it('Create pressed with the box still empty sends its unit, and leaving the box afterwards changes nothing', async () => {
     await openJug();
+    fireEvent.focus(unitBox());
     typeUnit('');
+    expect(unitBox()).toHaveValue('');
+    const sent = sentUnit();
+    fireEvent.blur(unitBox());
+    expect(unitBox()).toHaveValue('2.5 gal');
+    expect(await sent).toEqual([[10, '2.5 gal']]);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Order created successfully'), { timeout: 3000 });
+    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.anything());
+  });
+
+  it('a unit typed by hand, deleted key by key and still empty at Create: the unit it held is sent', async () => {
+    renderPage([{ ...TYPED, unit_size: '2.5 gal' }], false, 'cust-1');
+    await changeButton(1, 'Glyphosate 5.5');
+    fireEvent.focus(unitBox());
+    for (const left of ['2.5', '2', '']) typeUnit(left);
+    expect(await sentUnit()).toEqual([[10, '2.5 gal']]);
+  });
+
+  it('an older draft whose box is empty goes out as the product\'s own unit size', async () => {
+    renderPage([{ ...JUG, unit_size: null }], false, 'cust-1');
+    await changeButton(1, 'ZZ Jug');
     expect(await sentUnit()).toEqual([[10, '2.5 gal']]);
   });
 

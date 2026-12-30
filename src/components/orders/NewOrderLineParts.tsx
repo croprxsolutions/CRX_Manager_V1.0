@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-react';
 import Input from '../ui/Input';
 import NumberBox from '../quotes/NumberBox';
@@ -137,15 +137,21 @@ export function PriceBox({ item, tierPrice, priceLater, typePrice, updateItemFie
 
 /** A rush order's request carries no unit size and the database saves the product's own, so there the box only shows it (`item` holds it, or null when unknown). */
 export function UnitSizeBox({ item, priceLater, updateItem }: { item: NewOrderLine; priceLater: boolean; updateItem: NewOrderLinesProps['updateItem'] }) {
-  // An emptied box takes its unit back when it is left: without a unit the quantity would be another amount (Mason, 30 Dec).
+  // Without a unit the quantity would be another amount (Mason, 30 Dec): emptying clears only what is shown. The line keeps
+  // the unit it held when the box was entered, and the box shows it again when it is left.
   const before = useRef<string | null>(null);
+  const [emptied, setEmptied] = useState(false);
   return (
     <Input
       aria-label="Unit size"
-      value={item.unit_size || ''}
-      onChange={(e) => updateItem(item._key, 'unit_size', e.target.value)}
+      value={emptied && !priceLater ? '' : item.unit_size || ''}
+      onChange={(e) => {
+        const blank = !e.target.value.trim();
+        setEmptied(blank);
+        updateItem(item._key, 'unit_size', blank ? before.current : e.target.value);
+      }}
       onFocus={() => { before.current = item.unit_size; }}
-      onBlur={() => { if (!item.unit_size?.trim() && before.current?.trim()) updateItem(item._key, 'unit_size', before.current); }}
+      onBlur={() => setEmptied(false)}
       disabled={priceLater}
       title={priceLater ? "A rush order uses the product's own unit size." : undefined}
       placeholder={priceLater ? 'Own unit' : 'e.g., 2.5 gal'}

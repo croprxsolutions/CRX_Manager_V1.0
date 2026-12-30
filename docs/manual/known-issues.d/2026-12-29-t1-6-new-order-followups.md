@@ -30,7 +30,7 @@
 19. **LOW.** With no tier price in the catalog, an edited price says "Edited from tier $0.00"; the picker says "No tier price".
 20. **LOW.** Closing the picker from the empty page without a pick moves focus to the other Add products button.
 21. **LOW.** `tests/e2e/edge-cases.spec.ts` (zero quantity) finds no quantity box on an empty new order, so it checks nothing until it adds a product first.
-22. **FIXED before this page went out (Mason, 2026-12-30).** An emptied unit size box let 10 of 2.5 gal be saved as 10 Gal with no message. Now an emptied box takes its unit back when it is left, and one still empty goes out as the product's own unit size, so the database refuses a wrong unit. **What is left:** when a rep types the stock unit over it and leaves the quantity, the line asks "Check the quantity", but Create still works.
+22. **FIXED before this page went out (Mason, 2026-12-30).** An emptied unit size box let 10 of 2.5 gal be saved as 10 Gal with no message. Now emptying clears only what is shown: the line keeps its unit, the box shows it again when it is left, and the database refuses a wrong unit. A line from an older draft with no unit goes out as the product's own unit size. **What is left:** when a rep types the stock unit over it and leaves the quantity, the line asks "Check the quantity", but Create still works.
 23. **LOW.** A changed line whose unit is typed by hand, then changed again to a product in the first unit, asks nothing the second time.
 24. **LOW.** A unit size with two spaces inside gives a rush message in which both units look the same.
 25. **MED.** When products or stock are loaded again and the older request fails late, its error message can still show although the page is right (as today).

@@ -5,17 +5,23 @@ import { fetchAllRowsForIds, pageWithList } from './pagedRead';
 /** A field with its owner; crew read the owner's name through customers_crew, as every role may. */
 const FIELD = 'field:fields(field_name, customer_id, customer:customers_crew(farm_name))';
 /** What an application_records read asks for to use the functions below. */
-export const RECORD_FIELDS_SELECT = `${FIELD}, application_record_fields(id, sort_order, ${FIELD})` as const;
+export const RECORD_FIELDS_SELECT = `${FIELD}, application_record_fields(id, sort_order, acres, ${FIELD})` as const;
 
 interface OwnedField { field_name?: string | null; customer_id?: string | null; customer?: { farm_name?: string | null } | null }
 export interface RecordWithFields {
   field?: OwnedField | null;
-  application_record_fields?: Array<{ id: string; sort_order: number | null; field?: OwnedField | null }> | null;
+  application_record_fields?: Array<{ id: string; sort_order: number | null; acres?: number | string | null; field?: OwnedField | null }> | null;
 }
 
-/** Every field of a record, in its saved order. An old record has only its own field_id. A field this person may not read is empty. */
+/**
+ * Every field a record says was sprayed, in its saved order. A field filed at 0 acres was skipped and is left out, unless no field of
+ * the record has more: older records filed a blank plan as 0. A record without a list has only its own field_id. A field this person
+ * may not read is empty. The Application Logbooks go by the same rule (_logbook_record_fields).
+ */
 export function recordFields(record: RecordWithFields): OwnedField[] {
-  const lines = [...(record.application_record_fields ?? [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id));
+  const filed = record.application_record_fields ?? [];
+  const anySprayed = filed.some((line) => Number(line.acres) > 0);
+  const lines = filed.filter((line) => !(anySprayed && line.acres != null && Number(line.acres) === 0)).sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id));
   return (lines.length > 0 ? lines.map((line) => line.field) : [record.field]).map((field) => field ?? {});
 }
 

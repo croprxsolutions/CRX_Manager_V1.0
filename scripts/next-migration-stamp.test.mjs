@@ -67,6 +67,8 @@ assert.equal(hotfixStamp({ mainTop: "20270109100030", ceiling: "20270109100100" 
   assert.match(staleStampWarning({ added, seen: [{ stamp: "20261102130000", source: "open PR #9" }], prNumber: 7, now: NOW }), /only if that PR merges first/);
   // Its own PR and worktrees never count; neither does an older stamp.
   assert.equal(staleStampWarning({ added, seen: [...own, { stamp: "20261102130000", source: "worktree C:/y" }, { stamp: "20261101000000", source: "origin/staging" }], prNumber: 7, now: NOW }), null);
+  // A later stamp on Dev has not landed, so it never asks for a restamp.
+  assert.equal(staleStampWarning({ added, seen: [...own, { stamp: "20261102130000", source: "Dev branch" }], prNumber: 7, now: NOW }), null);
   assert.equal(staleStampWarning({ added: [], seen, prNumber: 7, now: NOW }), null);
 }
 console.log("next-migration-stamp tests passed");

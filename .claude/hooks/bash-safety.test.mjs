@@ -47,6 +47,11 @@ function eq(a, b, m) { assert.equal(a, b, m); pass++; }
   ok(blocked("cd ../other && gh pr create --base main --fill", "hotfix/x"), "after cd the checkout's branch is not trusted");
   ok(blocked("gh pr edit 12 --base main"), "retarget onto main blocked");
   ok(!blocked("gh pr edit 12 --base staging"), "retarget onto staging allowed");
+  ok(!blocked("gh pr create --base Dev --fill"), "field PR into Dev allowed");
+  ok(!blocked("gh pr edit 12 --base Dev"), "retarget onto Dev allowed");
+  ok(!blocked("gh api repos/o/r/pulls -f base=Dev -f head=x"), "REST PR into Dev allowed");
+  ok(blocked("gh pr create --base dev --fill"), "dev is not the Dev branch");
+  ok(blocked("gh pr create --base Develop --fill"), "a name that only starts with Dev blocked");
   ok(!blocked("gh pr edit 12 --title x"), "edit without base allowed");
   ok(!blocked("gh pr view 12 --json baseRefName"), "other pr subcommands untouched");
   ok(!blocked("rg -n 'gh pr create --base main' docs"), "searching for the text is not a PR");

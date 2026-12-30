@@ -57,6 +57,12 @@ import {
   serializeAutoDraftEnabled,
 } from '../lib/autoDraftSetting';
 import {
+  PRINT_MANUFACTURER_SETTING_KEY,
+  DEFAULT_PRINT_MANUFACTURER,
+  parsePrintManufacturer,
+  serializePrintManufacturer,
+} from '../lib/orderPrintOptions';
+import {
   LABEL_RATE_GUARDRAIL_MODE_KEY,
   DEFAULT_GUARDRAIL_MODE,
   parseGuardrailMode,
@@ -210,6 +216,7 @@ interface SettingsForm {
   salesTaxRate: string;
   fuelSurcharge: FuelSurchargeConfig;
   autoDraftEnabled: boolean;
+  printManufacturer: boolean;
   guardrailMode: GuardrailMode;
   sheetConfig: ApplicatorSheetCustomConfig;
   preNoticeTemplate: PreNotificationTemplate;
@@ -229,6 +236,7 @@ function toSettingValues(f: SettingsForm): Record<string, string> {
     sales_tax_rate: f.salesTaxRate,
     fuel_surcharge: serializeFuelSurchargeConfig(f.fuelSurcharge),
     [AUTO_DRAFT_SETTING_KEY]: serializeAutoDraftEnabled(f.autoDraftEnabled),
+    [PRINT_MANUFACTURER_SETTING_KEY]: serializePrintManufacturer(f.printManufacturer),
     [LABEL_RATE_GUARDRAIL_MODE_KEY]: serializeGuardrailMode(f.guardrailMode),
     applicator_sheet_custom: serializeCustomConfig(f.sheetConfig),
     pre_application_notice_template: JSON.stringify({ subject: f.preNoticeTemplate.subject, body: f.preNoticeTemplate.body }),
@@ -240,6 +248,7 @@ const GROUP_KEYS = {
   company: ['company_name', 'company_phone', 'company_email', 'company_address'],
   fuel: ['fuel_surcharge'],
   autoDraft: [AUTO_DRAFT_SETTING_KEY],
+  orderPrinting: [PRINT_MANUFACTURER_SETTING_KEY],
   defaults: ['default_quote_valid_days', 'ar_reminder_days', 'default_tier'],
   salesTax: ['sales_tax_rate'],
   guardrail: [LABEL_RATE_GUARDRAIL_MODE_KEY],
@@ -408,6 +417,9 @@ export default function SettingsPage() {
   // §4: Auto-draft invoice on job completion — OFF by default (never auto-posts).
   const [autoDraftEnabled, setAutoDraftEnabled] = useState<boolean>(DEFAULT_AUTO_DRAFT_ENABLED);
   const [savingAutoDraft, setSavingAutoDraft] = useState(false);
+  // T1.5: Manufacturer column on order summary and pick list PDFs — ON by default.
+  const [printManufacturer, setPrintManufacturer] = useState<boolean>(DEFAULT_PRINT_MANUFACTURER);
+  const [savingOrderPrinting, setSavingOrderPrinting] = useState(false);
   // §5: Label-rate guardrail mode — WARN by default (never blocks a save).
   const [guardrailMode, setGuardrailMode] = useState<GuardrailMode>(DEFAULT_GUARDRAIL_MODE);
   const [savingGuardrail, setSavingGuardrail] = useState(false);
@@ -464,7 +476,7 @@ export default function SettingsPage() {
 
   const values = toSettingValues({
     companyName, companyPhone, companyEmail, companyAddress, defaultValidDays, arReminderDays, defaultTier, salesTaxRate,
-    fuelSurcharge, autoDraftEnabled, guardrailMode, sheetConfig, preNoticeTemplate, postNoticeTemplate,
+    fuelSurcharge, autoDraftEnabled, printManufacturer, guardrailMode, sheetConfig, preNoticeTemplate, postNoticeTemplate,
   });
   const changedKeys = (group: SettingsGroup) =>
     savedValues === null ? [] : GROUP_KEYS[group].filter((key) => values[key] !== savedValues[key]);
@@ -505,6 +517,8 @@ export default function SettingsPage() {
       fuelSurcharge: parseFuelSurchargeConfig(map['fuel_surcharge']),
       // §4: blank/absent/anything-but-'true' => OFF (the safe default).
       autoDraftEnabled: parseAutoDraftEnabled(map[AUTO_DRAFT_SETTING_KEY]),
+      // T1.5: blank/absent/anything-but-'false' => ON (the shipped default).
+      printManufacturer: parsePrintManufacturer(map[PRINT_MANUFACTURER_SETTING_KEY]),
       // §5: blank/absent/anything-but-'block' => WARN (the safe default; never blocks).
       guardrailMode: parseGuardrailMode(map[LABEL_RATE_GUARDRAIL_MODE_KEY]),
       // #9: blank/absent => standard CRX header + all optional columns shown.
@@ -523,6 +537,7 @@ export default function SettingsPage() {
     setSalesTaxRate(loaded.salesTaxRate);
     setFuelSurcharge(loaded.fuelSurcharge);
     setAutoDraftEnabled(loaded.autoDraftEnabled);
+    setPrintManufacturer(loaded.printManufacturer);
     setGuardrailMode(loaded.guardrailMode);
     setSheetConfig(loaded.sheetConfig);
     setPreNoticeTemplate(loaded.preNoticeTemplate);
@@ -703,6 +718,25 @@ export default function SettingsPage() {
       toast('error', sanitizeError(errUnknown));
     }
     setSavingAutoDraft(false);
+  };
+
+  const saveOrderPrinting = async () => {
+    setSavingOrderPrinting(true);
+    try {
+      await saveSetting(PRINT_MANUFACTURER_SETTING_KEY, serializePrintManufacturer(printManufacturer));
+      markSaved(GROUP_KEYS.orderPrinting);
+      toast('success', `Manufacturer column ${printManufacturer ? 'on' : 'off'} for order PDFs`);
+      if (profile) {
+        logActivity({
+          event: 'settings_updated',
+          description: `Manufacturer column on order summary and pick list PDFs ${printManufacturer ? 'on' : 'off'}`,
+          performedBy: profile.id,
+        });
+      }
+    } catch (errUnknown: unknown) {
+      toast('error', sanitizeError(errUnknown));
+    }
+    setSavingOrderPrinting(false);
   };
 
   const saveGuardrailMode = async () => {
@@ -1095,6 +1129,7 @@ export default function SettingsPage() {
   // Phones: the first section with unsaved changes (page order) gets the pinned Save; it runs that section's own Save.
   const phoneSave = settingsReady ? [
     billingM4Enabled() && isDirty('salesTax') && { label: 'Save sales tax', saving: savingSalesTax, onClick: saveSalesTax },
+    isDirty('orderPrinting') && { label: 'Save order printing', saving: savingOrderPrinting, onClick: saveOrderPrinting },
     isDirty('autoDraft') && { label: 'Save invoice drafts', saving: savingAutoDraft, onClick: saveAutoDraft },
     isDirty('fuel') && { label: 'Save fuel surcharge', saving: savingFuel, onClick: saveFuelSurcharge },
     isDirty('defaults') && { label: 'Save defaults', saving: savingDefaults, onClick: saveDefaults },
@@ -1260,6 +1295,28 @@ export default function SettingsPage() {
             </Row>
           </SubPart>
         )}
+
+        {/* T1.5: the Manufacturer column on order summary and pick list PDFs. */}
+        <SubPart
+          title="Order printing"
+          help="Order summary and pick list. Bulk prints from the Orders list always follow this. For one order, Print › Print with options can change it for that print. Quotes keep their own column picker."
+          dirty={isDirty('orderPrinting')}
+          saveButton={<SaveButton label="Save order printing" dirty={isDirty('orderPrinting')} saving={savingOrderPrinting} onClick={saveOrderPrinting} />}
+        >
+          <Row label="Manufacturer" htmlFor="print-manufacturer">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                id="print-manufacturer"
+                type="checkbox"
+                checked={printManufacturer}
+                onChange={(e) => setPrintManufacturer(e.target.checked)}
+                disabled={savingOrderPrinting}
+                className={CHECK_CLASS}
+              />
+              Include the manufacturer column on order PDFs
+            </label>
+          </Row>
+        </SubPart>
 
         {/* §4: Auto-invoice on job completion (DRAFTS ONLY — never auto-posts). */}
         <SubPart

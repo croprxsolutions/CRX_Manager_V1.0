@@ -566,7 +566,7 @@ export default function NewOrder() {
     // On a rush order a quantity is typed against the unit shown, the product's own: another unit typed before, and a
     // price typed for it, no longer count.
     const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
-    const moved = line?.unit_size && priceLater && enteredUnitOf(line) && !sameUnit(enteredUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
+    const moved = line?.unit_size && priceLater && !sameUnit(orderUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
     // Another unit size makes the typed quantity another amount, so the unit it was typed in is kept (Mason, 30 Dec).
     const typedIn = field === 'unit_size' ? pickedItems.find((item) => item._key === key && item.quantity > 0) : undefined;
     updateItemFields(key, { [field]: value, ...moved, ...(field === 'quantity' && { typed_unit: undefined }), ...(typedIn && { typed_unit: typedUnitOf(typedIn) }) });
@@ -978,9 +978,9 @@ export default function NewOrder() {
     const form: OrderFormFields = {
       customerId, orderDate, orderName, notes, customerPoNumber,
       salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
-      // The database reads a line without a unit in the stock unit, so an emptied box goes out with the unit its quantity
-      // was typed in, else the product's own unit size: a wrong one is refused, not saved as another amount.
-      items: items.map((i) => (i.unit_size?.trim() ? i : { ...i, unit_size: i.typed_unit || productFor(i.product_id)?.unit_size || null })),
+      // The database reads a line without a unit in the stock unit, so a box still empty goes out as the product's own
+      // unit size: a wrong unit is refused, not saved as another amount.
+      items: items.map((i) => (i.unit_size?.trim() ? i : { ...i, unit_size: productFor(i.product_id)?.unit_size || null })),
     };
     const facts = {
       version: 1 as const,
@@ -1079,9 +1079,11 @@ export default function NewOrder() {
   const pickedItems = items.filter((i) => i.product_id)
     .map((i) => (priceLater ? { ...i, unit_size: ownUnit(productFor(i.product_id)) } : i));
   const enteredUnitOf = (line: LocalItem) => items.find((i) => i._key === line._key)?.unit_size?.trim() || null;
-  const typedUnitOf = (line: LocalItem) => (line.typed_unit !== undefined ? line.typed_unit : enteredUnitOf(line) || ownUnit(productFor(line.product_id)));
+  // The unit a normal order's line is saved in: an empty box counts as the product's own unit size, and without one as its stock unit.
+  const orderUnitOf = (line: LocalItem) => enteredUnitOf(line) || productFor(line.product_id)?.unit_size?.trim() || ownUnit(productFor(line.product_id));
+  const typedUnitOf = (line: LocalItem) => (line.typed_unit !== undefined ? line.typed_unit : orderUnitOf(line));
   const unitTextFor = (line: LocalItem) => (line.typed_unit !== undefined && line.quantity > 0
-    ? unitChangedText(line.typed_unit, line.unit_size?.trim() || ownUnit(productFor(line.product_id))) : null);
+    ? unitChangedText(line.typed_unit, priceLater ? line.unit_size : orderUnitOf(line)) : null);
   // A changed line's own message (unitTextFor) already asks, by the unit the quantity was typed in.
   const rushUnitFor = (line: LocalItem) => (!priceLater ? null
     : rushRefusedText(productFor(line.product_id)) ?? (unitTextFor(line) ? null : rushUnitText(enteredUnitOf(line), line.unit_size)));

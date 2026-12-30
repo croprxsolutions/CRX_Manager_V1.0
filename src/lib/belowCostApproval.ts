@@ -48,6 +48,8 @@ function parseDetail(raw: string): BelowCostApprovalDetail | null {
       const quantity = typeof row.quantity === 'number' && Number.isFinite(row.quantity) ? row.quantity : null;
       return price !== null && cost !== null && shortfall !== null && quantity !== null
         ? [{
+            line_id: nullableString(row.line_id),
+            product_id: nullableString(row.product_id),
             product_name: nullableString(row.product_name),
             unit_price_cents: price,
             locked_unit_cost_cents: cost,
@@ -170,6 +172,11 @@ export interface BelowCostApprovalOptions {
   isCurrent?: () => boolean;
   /** Closes this request's open prompt when its screen leaves. */
   signal?: AbortSignal;
+  /**
+   * F7 (Mason, 2026-12-25): the reason already typed in this sitting, when it covers every line of this refusal; the
+   * save is then sent again with it and no prompt opens. Asked once per save: a list that changed again is prompted.
+   */
+  reuseReason?: (detail: BelowCostApprovalDetail | null) => string | null;
 }
 
 /**
@@ -178,6 +185,113 @@ export interface BelowCostApprovalOptions {
  */
 export function reasonBoundToShownList(reason: string, detail: BelowCostApprovalDetail | null): string {
   return detail?.shown ? `${reason} [shown:${detail.shown}]` : reason;
+}
+
+/** The reason as the admin typed it, without the marker reasonBoundToShownList added for `detail`. */
+export function reasonAsTyped(bound: string, detail: BelowCostApprovalDetail | null): string {
+  const marker = reasonBoundToShownList('', detail);
+  return marker && bound.endsWith(marker) ? bound.slice(0, -marker.length) : bound;
+}
+
+/**
+ * F7 (Mason, 2026-12-25): what one admin approved in one sitting on one booking: the lines of the last quote save,
+ * under the reason typed for them. It lives only in the open screen, so a page reload asks again. The database still
+ * checks for an admin and logs its own approval row on every save.
+ */
+export interface BelowCostSitting {
+  quoteId: string;
+  customerId: string;
+  userId: string;
+  reason: string;
+  /** By saved quote line id. */
+  lines: ReadonlyMap<string, { productId: string; priceCents: number; costCents: number; quantity: number }>;
+}
+type SittingScope = Pick<BelowCostSitting, 'quoteId' | 'customerId' | 'userId'>;
+type ListedLine = BelowCostLine & { line_id: string; product_id: string };
+
+/** The refusal's lines when it names every one exactly and has a fingerprint to answer; otherwise null. */
+function exactLines(detail: BelowCostApprovalDetail | null): ListedLine[] | null {
+  return detail?.shown && detail.more_count === 0 && detail.lines.length > 0
+    && detail.lines.every((line): line is ListedLine => !!line.line_id && !!line.product_id && line.per === 'unit')
+    ? detail.lines as ListedLine[]
+    : null;
+}
+
+const sameSitting = (sitting: BelowCostSitting | null, scope: SittingScope): sitting is BelowCostSitting => !!sitting
+  && sitting.quoteId === scope.quoteId && sitting.customerId === scope.customerId && sitting.userId === scope.userId;
+
+/** The sitting's reason for the next quote save: every listed line is one it approved, at the same price and cost, for no more units. */
+export function sittingReasonForSave(
+  sitting: BelowCostSitting | null,
+  scope: SittingScope,
+  detail: BelowCostApprovalDetail | null,
+): string | null {
+  const lines = exactLines(detail);
+  if (!lines || !sameSitting(sitting, scope)) return null;
+  return lines.every((line) => {
+    const approved = sitting.lines.get(line.line_id);
+    return !!approved && approved.productId === line.product_id && approved.priceCents === line.unit_price_cents
+      && approved.costCents === line.locked_unit_cost_cents && line.quantity <= approved.quantity;
+  }) ? sitting.reason : null;
+}
+
+/**
+ * The sitting's reason for an order made from the quote. An order line does not name its quote line, so every saved
+ * quote line it could be (same product and price) must be approved at its cost, and together the order's lines may
+ * take no more units than were approved.
+ */
+export function sittingReasonForOrder(
+  sitting: BelowCostSitting | null,
+  scope: SittingScope,
+  detail: BelowCostApprovalDetail | null,
+  savedLines: Iterable<{ id: string; productId: string; price: number }>,
+): string | null {
+  const lines = exactLines(detail);
+  if (!lines || !sameSitting(sitting, scope)) return null;
+  const quoteLines = [...savedLines];
+  return lines.every((line) => {
+    const sources = quoteLines.filter((saved) => saved.productId === line.product_id
+      && Math.round(saved.price * 100) === line.unit_price_cents);
+    const approved = sources.map((saved) => sitting.lines.get(saved.id));
+    if (approved.length === 0 || !approved.every((a) => a && a.priceCents === line.unit_price_cents
+      && a.costCents === line.locked_unit_cost_cents)) return false;
+    const ordered = lines.filter((other) => other.product_id === line.product_id
+      && other.unit_price_cents === line.unit_price_cents).reduce((sum, other) => sum + other.quantity, 0);
+    return ordered <= approved.reduce((sum, a) => sum + (a?.quantity ?? 0), 0);
+  }) ? sitting.reason : null;
+}
+
+/**
+ * The sitting after a quote save: exactly the lines that save was approved for, so a line whose price or cost moved
+ * away in between is asked about again. `reused` is the sitting whose reason this save was sent with (null when the
+ * admin typed one): its approved quantities stand. A line saved for the first time got its id only now, so it is
+ * matched by product, price and quantity, and left out (asked again) when that is not certain.
+ */
+export function sittingAfterSave(
+  scope: SittingScope,
+  approval: { reason: string; detail: BelowCostApprovalDetail; reused: BelowCostSitting | null } | null,
+  savedLines: Array<{ id: string; productId: string; price: number; units: number | null; isNew: boolean }>,
+): BelowCostSitting | null {
+  const listed = approval && exactLines(approval.detail);
+  if (!approval || !listed) return null;
+  const lines = new Map<string, { productId: string; priceCents: number; costCents: number; quantity: number }>();
+  const add = (id: string, line: ListedLine) => lines.set(id, {
+    productId: line.product_id, priceCents: line.unit_price_cents, costCents: line.locked_unit_cost_cents,
+    quantity: approval.reused?.lines.get(id)?.quantity ?? line.quantity,
+  });
+  const known = new Set(savedLines.filter((saved) => !saved.isNew).map((saved) => saved.id));
+  const unnamed = listed.filter((line) => !known.has(line.line_id));
+  listed.filter((line) => known.has(line.line_id)).forEach((line) => add(line.line_id, line));
+  for (const line of unnamed) {
+    const alike = unnamed.filter((other) => other.product_id === line.product_id
+      && other.unit_price_cents === line.unit_price_cents && other.quantity === line.quantity);
+    const made = savedLines.filter((saved) => saved.isNew && saved.productId === line.product_id
+      && Math.round(saved.price * 100) === line.unit_price_cents && saved.units === line.quantity);
+    if (made.length === alike.length && alike.every((other) => other.locked_unit_cost_cents === line.locked_unit_cost_cents)) {
+      made.forEach((saved) => add(saved.id, line));
+    }
+  }
+  return { ...scope, reason: approval.reason, lines };
 }
 
 /** Add a fresh approval reason using the authoritative wrapper's exact transport. */

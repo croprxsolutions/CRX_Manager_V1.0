@@ -81,7 +81,10 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { BookingDrawTotals, type DrawRow } from '../components/quotes/BookingDrawLines';
 import { bookedExtraAllowed, buildDrawRow, firmDoneMaybeLeft, priceMoved, type DrawLine } from '../lib/bookingDrawPicker';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
-import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
+import {
+  BelowCostApprovalHandledError, isBelowCostApprovalHandledError, reasonAsTyped, sittingAfterSave, sittingReasonForOrder,
+  sittingReasonForSave, withBelowCostReason, type BelowCostApprovalDetail, type BelowCostSitting,
+} from '../lib/belowCostApproval';
 import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit, pdfLineRate } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, typedQuantityNotes, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
@@ -1357,6 +1360,9 @@ function QuoteBuilder() {
     price: number;
     todayApplied?: boolean;
   }>());
+  // F7 (Mason, 2026-12-25): the below-cost lines the last save of this quote was approved for, and the reason typed.
+  // Lives only in this open screen; a save whose outcome is unknown, an order, a restore or a reload clears it.
+  const belowCostSittingRef = useRef<BelowCostSitting | null>(null);
   // The render-side copy of savedLineIdsRef, set with it on load and on each save. A line added and
   // saved since the page loaded has no local id, so the price lock names it from here.
   const [savedLineIdByKey, setSavedLineIdByKey] = useState<ReadonlyMap<string, { id: string; productId: string; price: number }>>(new Map());
@@ -1414,6 +1420,7 @@ function QuoteBuilder() {
   const routeQuoteIdRef = useRef<string | null>(id ?? null);
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
+    if (belowCostSittingRef.current?.quoteId !== id) belowCostSittingRef.current = null;
     rolloverOpeningRef.current += 1;
     // A Book and draw all question asked about the quote the rep left must not book the one now open (Luna).
     setConfirmBookAsOrderOpen(false);
@@ -2240,6 +2247,7 @@ function QuoteBuilder() {
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
     suppressDirtyUntilReloadSettlesRef.current = true;
+    belowCostSittingRef.current = null;
     let installedSnapshot = false;
     try {
       // Commission-split conflicts already exist in production, before the
@@ -3638,6 +3646,11 @@ function QuoteBuilder() {
     const acresFilledAtSend = sectionAcresFilled;
     const tierUndoAtSend = useTierUndoRef.current;
     const levelSent = (sec: LocalSection) => JSON.stringify([sec.confidence ?? null, sec.confidence_reviewed === true]);
+    const lineIdsAtSend = new Set([...savedLineIdsRef.current.values()].map((line) => line.id));
+    const sittingAtSend = belowCostSittingRef.current;
+    let belowCostApproval: Parameters<typeof sittingAfterSave>[1] = null;
+    // The refusal the next reason answers, and the sitting that reason comes from (null: the admin is typing one).
+    let answering = null as { detail: BelowCostApprovalDetail | null; reused: BelowCostSitting | null } | null;
     const levelsAtSend = new Map(sections.map((sec) => [sec._key, { key: levelSent(sec), confidence: sec.confidence ?? null }]));
     try {
       // Which record, and which editing session of it, this request belongs to —
@@ -3675,6 +3688,9 @@ function QuoteBuilder() {
       const runSave: typeof runWithBelowCostApproval = auto
         ? async (attempt) => attempt(null, null)
         : runWithBelowCostApproval;
+      // Set again only by an answer that says what was saved: a lost reply may have stored another price (F7).
+      belowCostSittingRef.current = null;
+      const keepSitting = () => { if (!editingSessionChanged()) belowCostSittingRef.current = sittingAtSend; };
       const { data, error } = await runSave((reason) => {
         // `reason` is non-null ONLY on the post-approval retry, so this never
         // touches the first send.
@@ -3694,6 +3710,9 @@ function QuoteBuilder() {
           say('error', `Quote ${quoteNumberAtSend || 'you were editing'} was not saved. The below-cost approval finished after you left that quote, so it was not applied. Reopen the quote and save again.`);
           throw new BelowCostApprovalHandledError();
         }
+        if (reason !== null && answering?.detail) {
+          belowCostApproval = { reason: reasonAsTyped(reason, answering.detail), detail: answering.detail, reused: answering.reused };
+        }
         return supabase.rpc('save_quote', withBelowCostReason('save_quote', {
           p_quote_id: quoteIdAtSend as string,
           p_quote_payload: quotePayload as Json,
@@ -3701,7 +3720,25 @@ function QuoteBuilder() {
           p_performed_by: profile.id,
           p_idempotency_key: idemKey,
         }, reason));
+      }, {
+        reuseReason: (detail) => {
+          const again = quoteIdAtSend && !editingSessionChanged()
+            ? sittingReasonForSave(sittingAtSend, { quoteId: quoteIdAtSend, customerId, userId: profile.id }, detail)
+            : null;
+          answering = { detail, reused: sittingAtSend };
+          return again;
+        },
+        // Called just before the prompt opens; its box still starts empty.
+        initialReason: (detail) => {
+          answering = { detail, reused: null };
+          return null;
+        },
+      }).catch((err: unknown) => {
+        // Going back from the prompt saved nothing.
+        if (isBelowCostApprovalHandledError(err)) keepSitting();
+        throw err;
       });
+      if (error && isDefinitiveRpcRejection(error)) keepSitting();
 
       // The editing session this save belonged to is gone. Quote A's failure is
       // not quote B's, so neither the stale-write recovery dialog nor a bare error
@@ -3850,6 +3887,10 @@ function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
+        belowCostSittingRef.current = sittingAfterSave(
+          { quoteId: savedQuoteId, customerId, userId: profile.id }, belowCostApproval,
+          [...savedLineIds].map(([key, line]) => ({ ...line, units: sentLineProducts.get(key)?.units ?? null, isNew: !lineIdsAtSend.has(line.id) })),
+        );
         // A saved fill counts as the rep's acres: the section box no longer refills it.
         setSectionAcresFilled((prev) => new Map([...prev].filter(([key, acres]) =>
           !sentLineProducts.has(key) || acresFilledAtSend.get(key) !== acres)));
@@ -4960,6 +5001,7 @@ function QuoteBuilder() {
       return;
     }
     const restoreAttempt = getRestoreVersionAttempt(versionId);
+    belowCostSittingRef.current = null;
     let restoreResponse;
     try {
       restoreResponse = await runWithBelowCostApproval((reason) => restoreQuoteVersionWithRowVersion(
@@ -5276,6 +5318,17 @@ function QuoteBuilder() {
     }
   };
 
+  // F7: an order from this quote may be sent with the reason typed for its last save. An order that needs a reason uses
+  // that one up, so two orders never share an approval; units over what is booked were never on the quote, so it asks.
+  const orderReasonOptions = (forQuoteId: string, overBooked = false) => ({
+    reuseReason: (detail: BelowCostApprovalDetail | null) => {
+      const sitting = belowCostSittingRef.current;
+      belowCostSittingRef.current = null;
+      return overBooked ? null : sittingReasonForOrder(
+        sitting, { quoteId: forQuoteId, customerId, userId: profile?.id ?? '' }, detail, savedLineIdsRef.current.values());
+    },
+  });
+
   const handleDrawDown = async (resume?: PendingRetry<DrawRequestLine[]>) => {
     if (!id) return;
     const drawQuoteId = id;
@@ -5357,7 +5410,7 @@ function QuoteBuilder() {
         // KI-190: the booking version the dialog was prepared from. A booking that another
         // draw or an edit changed since is refused (QUOTE_STALE_WRITE), as Whole Convert does.
         p_expected_row_version: sendVersion,
-      }, reason)));
+      }, reason)), orderReasonOptions(id, drawPayload.some((line) => line.extra_price !== undefined)));
       if (error) throw error;
       const result = assertRpcResult<{ status: string; order_id?: string; order_number?: string; warnings?: string[]; fully_drawn?: boolean; extra_order_id?: string; extra_order_number?: string }>(data, 'draw_down_quote');
       drawDownIdem.resetKeyFor(drawScope);
@@ -5651,7 +5704,7 @@ function QuoteBuilder() {
           p_idempotency_key: idemKey,
           p_expected_row_version: expectedRowVersion,
         }, reason),
-      ));
+      ), orderReasonOptions(savedId));
 
       if (error) throw error;
 

@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   createBelowCostReasonMemo,
   parseBelowCostApprovalError,
+  reasonAsTyped,
   reasonBoundToShownList,
+  sittingAfterSave,
+  sittingReasonForOrder,
+  sittingReasonForSave,
   stripBelowCostApprovalNote,
   withBelowCostReason,
+  type BelowCostApprovalDetail,
+  type BelowCostLine,
 } from './belowCostApproval';
 
 const detail = {
@@ -78,8 +84,8 @@ describe('parseBelowCostApprovalError', () => {
     };
     const result = parseBelowCostApprovalError({ message: `BELOW_COST_REASON_REQUIRED:${JSON.stringify(listed)}` })?.detail;
     expect(result?.lines).toEqual([
-      { product_name: 'Atrazine 4L', unit_price_cents: 1050, locked_unit_cost_cents: 1225, quantity: 10, line_shortfall_cents: 1750, per: 'unit' },
-      { product_name: 'Fee', unit_price_cents: 4000, locked_unit_cost_cents: 4500, quantity: 1, line_shortfall_cents: 500, per: 'line' },
+      { line_id: 'line-1', product_id: 'product-1', product_name: 'Atrazine 4L', unit_price_cents: 1050, locked_unit_cost_cents: 1225, quantity: 10, line_shortfall_cents: 1750, per: 'unit' },
+      { line_id: null, product_id: null, product_name: 'Fee', unit_price_cents: 4000, locked_unit_cost_cents: 4500, quantity: 1, line_shortfall_cents: 500, per: 'line' },
     ]);
     expect(result?.more_count).toBe(8); // 5 beyond the list + 3 entries the screen cannot show exactly
     expect(result?.total_shortfall_cents).toBe(9999);
@@ -203,5 +209,104 @@ describe('createBelowCostReasonMemo', () => {
     reasonFor('k1', 'First');
     expect(reasonFor('k1', 'Second')).toBe('Second');
     expect(reasonFor('k1', null)).toBe('Second');
+  });
+});
+
+describe('the reason typed once in a sitting (F7, Mason 2026-12-25)', () => {
+  const scope = { quoteId: 'q1', customerId: 'c1', userId: 'admin1' };
+  const line = (line_id: string | null, patch: Partial<BelowCostLine> = {}): BelowCostLine => ({
+    line_id, product_id: 'p1', product_name: 'Roundup', unit_price_cents: 1000, locked_unit_cost_cents: 1200, quantity: 10,
+    line_shortfall_cents: 2000, per: 'unit', ...patch,
+  });
+  const listed = (lines: BelowCostLine[], patch: Partial<BelowCostApprovalDetail> = {}): BelowCostApprovalDetail => ({
+    ...parsed, lines, shown: 'a'.repeat(32), ...patch,
+  });
+  const saved = (id: string, patch: Partial<{ productId: string; price: number; units: number | null; isNew: boolean }> = {}) => ({
+    id, productId: 'p1', price: 10, units: 10, isNew: false, ...patch,
+  });
+  const approve = (lines: BelowCostLine[], savedLines = lines.map((l) => saved(l.line_id!))) =>
+    sittingAfterSave(scope, { reason: 'price match', detail: listed(lines), reused: null }, savedLines);
+  const sitting = approve([line('l1')]);
+
+  it('covers the same line at the same price and cost, for the same or fewer units', () => {
+    expect(sittingReasonForSave(sitting, scope, listed([line('l1')]))).toBe('price match');
+    expect(sittingReasonForSave(sitting, scope, listed([line('l1', { quantity: 9.5 })]))).toBe('price match');
+  });
+
+  it.each([
+    ['more units', scope, listed([line('l1', { quantity: 10.0001 })])],
+    ['a price one cent lower', scope, listed([line('l1', { unit_price_cents: 999 })])],
+    ['a price one cent higher', scope, listed([line('l1', { unit_price_cents: 1001 })])],
+    ['another cost', scope, listed([line('l1', { locked_unit_cost_cents: 1201 })])],
+    ['another product on the line', scope, listed([line('l1', { product_id: 'p2' })])],
+    ['another line with the same terms', scope, listed([line('l2')])],
+    ['one covered line and one new one', scope, listed([line('l1'), line('l2')])],
+    ['another customer', { ...scope, customerId: 'c2' }, listed([line('l1')])],
+    ['another quote', { ...scope, quoteId: 'q2' }, listed([line('l1')])],
+    ['another user', { ...scope, userId: 'admin2' }, listed([line('l1')])],
+    ['a list with lines not shown', scope, listed([line('l1')], { more_count: 1 })],
+    ['a list with no fingerprint', scope, listed([line('l1')], { shown: null })],
+    ['a line the database did not name', scope, listed([line(null)])],
+    ['no list', scope, listed([])],
+    ['no detail', scope, null],
+  ])('asks for %s', (_label, who, detail) => {
+    expect(sittingReasonForSave(sitting, who, detail)).toBeNull();
+    expect(sittingReasonForSave(null, who, detail)).toBeNull();
+  });
+
+  it('keeps only the lines of the last save, and the units first approved', () => {
+    const both = approve([line('l1'), line('l2')]);
+    const smaller = sittingAfterSave(scope, { reason: 'price match', detail: listed([line('l1', { quantity: 4 })]), reused: both }, [saved('l1'), saved('l2')]);
+    expect(sittingReasonForSave(smaller, scope, listed([line('l1')]))).toBe('price match');
+    expect(sittingReasonForSave(smaller, scope, listed([line('l2')]))).toBeNull();
+    // A reason typed for four units covers four.
+    const typedForFour = approve([line('l1', { quantity: 4 })]);
+    expect(sittingReasonForSave(typedForFour, scope, listed([line('l1')]))).toBeNull();
+    expect(sittingAfterSave(scope, null, [saved('l1')])).toBeNull();
+  });
+
+  it('names a line saved for the first time only when it is certain which one it is', () => {
+    const covers = (state: ReturnType<typeof approve>, id: string) => sittingReasonForSave(state, scope, listed([line(id)])) !== null;
+    // The refused try listed ids that were rolled back; the saved lines have new ones.
+    const first = approve([line('gone-1'), line('gone-2')], [saved('n1', { isNew: true }), saved('n2', { isNew: true })]);
+    expect([covers(first, 'n1'), covers(first, 'n2')]).toEqual([true, true]);
+    // Two alike lines were saved but only one was below cost: neither is taken as approved.
+    const unsure = approve([line('gone-1')], [saved('n1', { isNew: true }), saved('n2', { isNew: true })]);
+    expect([covers(unsure, 'n1'), covers(unsure, 'n2')]).toEqual([false, false]);
+    // Alike lines at two costs, or stored with other units: asked again.
+    const costs = approve([line('gone-1'), line('gone-2', { locked_unit_cost_cents: 1300 })], [saved('n1', { isNew: true }), saved('n2', { isNew: true })]);
+    expect(covers(costs, 'n1')).toBe(false);
+    expect(covers(approve([line('gone-1')], [saved('n1', { isNew: true, units: 12 })]), 'n1')).toBe(false);
+    // An older line with the same terms that was not listed is never the new one.
+    const beside = approve([line('gone-1')], [saved('l9'), saved('n1', { isNew: true })]);
+    expect([covers(beside, 'n1'), covers(beside, 'l9')]).toEqual([true, false]);
+  });
+
+  describe('for an order from the quote', () => {
+    const order = (lines: BelowCostLine[], quoteLines = [saved('l1')], state = sitting, who = scope) =>
+      sittingReasonForOrder(state, who, listed(lines), quoteLines);
+
+    it('covers order lines of approved quote lines, up to the units approved together', () => {
+      expect(order([line('o1')])).toBe('price match');
+      const two = approve([line('l1'), line('l2')]);
+      expect(order([line('o1'), line('o2')], [saved('l1'), saved('l2')], two)).toBe('price match');
+      expect(order([line('o1'), line('o2', { quantity: 10.5 })], [saved('l1'), saved('l2')], two)).toBeNull();
+      expect(order([line('o1', { quantity: 6 }), line('o2', { quantity: 6 })])).toBeNull();
+    });
+
+    it.each([
+      ['another price', () => order([line('o1', { unit_price_cents: 900 })])],
+      ['another cost', () => order([line('o1', { locked_unit_cost_cents: 1300 })])],
+      ['another product', () => order([line('o1', { product_id: 'p2' })])],
+      ['a quote line it could be that was not approved', () => order([line('o1')], [saved('l1'), saved('l2')])],
+      ['another customer', () => order([line('o1')], undefined, undefined, { ...scope, customerId: 'c2' })],
+      ['no sitting', () => order([line('o1')], undefined, null)],
+    ])('asks for %s', (_label, reason) => { expect(reason()).toBeNull(); });
+  });
+
+  it('takes the marker off again, and nothing the admin typed', () => {
+    const detailShown = listed([line('l1')]);
+    expect(reasonAsTyped(reasonBoundToShownList('price match', detailShown), detailShown)).toBe('price match');
+    expect(reasonAsTyped('price match', null)).toBe('price match');
   });
 });

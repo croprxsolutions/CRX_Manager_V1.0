@@ -44,6 +44,33 @@ function refuseWithoutPrompt(
   }
 }
 
+/** The attempt's answer and the error in it; a thrown below-cost refusal counts as an answer. */
+async function answerOf<T>(attempt: () => PromiseLike<T>): Promise<{ result: T; responseError: unknown }> {
+  let result: T;
+  try {
+    result = await attempt();
+  } catch (error: unknown) {
+    if (!parseBelowCostApprovalError(error)) throw error;
+    result = { error } as T;
+  }
+  const responseError = result && typeof result === 'object' && 'error' in result
+    ? (result as { error?: unknown }).error
+    : null;
+  return { result, responseError };
+}
+
+/** A sent reason was refused: say the list changed since, or stop when it did not. */
+function sayListChanged(
+  now: BelowCostApprovalDetail | null, approved: BelowCostApprovalDetail | null, product: string, toast: Toast,
+) {
+  // Only a different fingerprint means the list changed; the same one (or none) would just ask again forever.
+  if (!now?.shown || now.shown === approved?.shown) {
+    toast('error', `The below-cost approval was not accepted for ${product}. Nothing was saved.`);
+    throw new BelowCostApprovalHandledError();
+  }
+  toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
+}
+
 export function BelowCostApprovalProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
   const [detail, setDetail] = useState<BelowCostApprovalDetail | null>(null);
@@ -91,17 +118,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
     // Loops only while an admin approves each new list: a retry whose list changed since the prompt
     // is refused with the new list (#2617, "refuse if changed"), and that list is shown again.
     for (;;) {
-      let result: T;
-      try {
-        result = await attempt(reason, detail);
-      } catch (error: unknown) {
-        if (!parseBelowCostApprovalError(error)) throw error;
-        result = { error } as T;
-      }
-
-      const responseError = result && typeof result === 'object' && 'error' in result
-        ? (result as { error?: unknown }).error
-        : null;
+      const { result, responseError } = await answerOf(() => attempt(reason, detail));
       const parsed = parseBelowCostApprovalError(responseError);
       if (!parsed) return result;
       // A late answer for a screen that has left neither toasts nor takes over the prompt of the one on screen.
@@ -109,15 +126,10 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
 
       const product = parsed.detail?.product_name || 'this product';
       refuseWithoutPrompt(parsed, product, toast, options);
-      if (reason) {
-        // Only a different fingerprint means the list changed; the same one (or none) would just ask again forever.
-        if (!parsed.detail?.shown || parsed.detail.shown === detail?.shown) {
-          toast('error', `The below-cost approval was not accepted for ${product}. Nothing was saved.`);
-          throw new BelowCostApprovalHandledError();
-        }
-        toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
-      }
-      const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '', options?.signal);
+      if (reason) sayListChanged(parsed.detail, detail, product, toast);
+      const again: string | null = reason ? null : options?.reuseReason?.(parsed.detail) ?? null;
+      if (again) toast('info', 'Using the below-cost reason you typed earlier in this sitting.');
+      const typed = again ?? await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '', options?.signal);
       if (!typed) throw new BelowCostApprovalHandledError();
       // An approval confirmed after its save's screen left never retries that save.
       assertStillCurrent(options);

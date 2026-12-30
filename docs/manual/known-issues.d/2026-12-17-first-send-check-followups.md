@@ -10,7 +10,7 @@
 - **MED: after `quoting-release-reverse.sql`, the new per-acre figures stay stored** until each quote is saved again.
 - **LOW: Mark as presented shows the general failure for `ROLLOVER_ALREADY_ROLLED`**, not the database's message.
 - **LOW: `quote_is_rollover_draft` checks the role, not Quotes page access.** It returns yes or no only.
-- **LOW: Email asks again for a below-cost reason already approved at Save**, because it saves first (browser test by Mason's agents, 2026-12-17).
+- **LOW: Email asks again for a below-cost reason already approved at Save**, because it saves first (browser test by Mason's agents, 2026-12-17). Fixed 2026-12-26 for a line that has not changed since that save (`docs/changelog.d/2026-12-26-below-cost-reason-once-per-sitting.md`).
 - **LOW: when a price moved, the warning and "Reload this quote before saving?" show together** (same test).
 - **LOW: the hand-price question says "A duplicated quote copies them" on a fresh quote too** (same test).
 - **LOW: Escape on the hand-price question also closes the preview under it.** Nothing is sent.

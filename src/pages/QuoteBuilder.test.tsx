@@ -281,7 +281,7 @@ vi.mock('../lib/db', async () => {
 });
 
 // The signed-in role; a test may change it to re-run the reference load (a role change does).
-const authState = vi.hoisted(() => ({ role: 'admin', denied: [] as string[] }));
+const authState = vi.hoisted(() => ({ id: 'user-1', role: 'admin', denied: [] as string[] }));
 
 // The credit line (To-Do 1.8) has its own tests; its RPC would consume these tests' save_quote answers.
 // The saved tier re-read (KI-105) answers Tier 1, like the fixtures' customers; a test overrides it.
@@ -293,7 +293,7 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: mockReadAssignedTier }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, denied_pages: authState.denied, full_name: 'Test Admin' }, role: authState.role, deniedPages: authState.denied }),
+  useAuth: () => ({ profile: { id: authState.id, role: authState.role, denied_pages: authState.denied, full_name: 'Test Admin' }, role: authState.role, deniedPages: authState.denied }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -6824,6 +6824,7 @@ describe('QuoteBuilder', () => {
       belowCostApproval?: boolean;
       suspendOn?: string;
       startOnNewQuote?: boolean;
+      secondCustomer?: boolean;
     } = {},
   ) {
     const byId = new Map(fixtures.map((f) => [f.quote.id, f]));
@@ -6861,7 +6862,8 @@ describe('QuoteBuilder', () => {
           return { data: fixture ? [fixture.item] : [], error: null };
         case 'customers':
           return {
-            data: [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }],
+            data: [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true, ...(options.startOnNewQuote ? { default_commission_split: { splits: [{ recipient: 'Test Admin', percentage: 100 }] } } : {}) },
+              ...(options.secondCustomer ? [{ id: 'customer-2', farm_name: 'Second Acres', assigned_tier: 1, is_active: true }] : [])],
             error: null,
           };
         case 'products':
@@ -7642,6 +7644,396 @@ describe('QuoteBuilder', () => {
       (call) => call[0] === 'error' && String(call[1]).includes('Q-AAA-1'),
     )!;
     expect(refusalMessage).toMatch(/was not saved/i);
+  });
+  // F7 (Mason, 2026-12-25): within one sitting on one booking, the reason already typed answers the next save or
+  // order with the same line, price, cost and customer, for no more units.
+  describe('a below-cost reason is asked for once in a sitting (F7)', () => {
+    type SentLine = { id: string | null; client_key: string; product_id: string; price_per_unit: number; total_units_needed: number };
+    type SaveArgs = { p_quote_id: string | null; p_quote_payload: { customer_id: string }; p_sections: Array<{ below_cost_reason?: string; items: SentLine[] }> };
+    /** The database's side: product-1 costs `cost`; a line under it is refused with its list until the reason names that list. */
+    const world = { cost: 12, orderQuantity: 2, orderPrice: 10, booked: 0, loseReply: false, refuse: '', refuseOrder: '' };
+    const saves: SaveArgs[] = [];
+    const orders: Array<Record<string, unknown>> = [];
+    const hex = (text: string) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(32, '0');
+    const refusal = (operation: string, lines: Array<{ line_id: string; price: number; quantity: number }>) => {
+      const listed = lines.map((l) => ({
+        operation, line_id: l.line_id, product_id: 'product-1', product_name: 'Product', per: 'unit', quantity: l.quantity,
+        unit_price_cents: Math.round(l.price * 100), locked_unit_cost_cents: world.cost * 100,
+        line_shortfall_cents: Math.round((world.cost - l.price) * 100 * l.quantity),
+      }));
+      const shown = hex(JSON.stringify(listed.map((l) => [l.unit_price_cents, l.locked_unit_cost_cents, l.quantity])));
+      return { shown, error: { code: 'P0001', message: `BELOW_COST_REASON_REQUIRED:${JSON.stringify({ operation, product_name: 'Product', lines: listed, more_count: 0, shown })}` } };
+    };
+    let fresh = 0;
+    let version = 3;
+    let stored: { row_version?: number } = {};
+    let storedLine: { id: string } = { id: '' };
+    const database = async (name: string, args: unknown) => {
+      if (name === 'save_quote') {
+        const sent = args as SaveArgs;
+        saves.push(sent);
+        if (world.refuse) { const message = world.refuse; world.refuse = ''; return { data: null, error: { code: 'P0001', message } }; }
+        if (world.loseReply) { world.loseReply = false; return { data: null, error: { message: 'Failed to fetch' } }; }
+        const items = sent.p_sections.flatMap((sec) => sec.items).map((item) => ({ ...item, line_id: item.id ?? `made-${++fresh}` }));
+        const below = items.filter((item) => item.price_per_unit < world.cost)
+          .map((item) => ({ line_id: item.line_id, price: item.price_per_unit, quantity: item.total_units_needed }));
+        const { shown, error } = refusal('save_quote', below);
+        if (below.length && !sent.p_sections[0].below_cost_reason?.endsWith(`[shown:${shown}]`)) return { data: null, error };
+        stored.row_version = version += 1;
+        if (!sent.p_quote_id) storedLine.id = items[0].line_id;
+        return { data: { quote_id: sent.p_quote_id ?? 'quote-a', row_version: version,
+          item_ids: Object.fromEntries(items.map((item) => [item.client_key, item.line_id])) }, error: null };
+      }
+      if (name === 'generate_quote_number') return { data: 'Q-AAA-1', error: null };
+      if (name === 'get_booking_draw_lines') {
+        return { data: [{ quote_item_id: 'item-quote-a', product_id: 'product-1', level: 'firm', price: 10, units_left: world.booked || world.orderQuantity, prior_units: 0, prior_money: 0, draw_position: 1 }], error: null };
+      }
+      if (name === 'draw_down_quote' || name === 'convert_quote_to_order') {
+        orders.push(args as Record<string, unknown>);
+        // The price and quantity rules answer before the below-cost check, which runs when the order commits.
+        if (world.refuseOrder) { const message = world.refuseOrder; world.refuseOrder = ''; return { data: null, error: { code: 'P0001', message } }; }
+        const { shown, error } = refusal(name, [{ line_id: `order-line-${++fresh}`, price: world.orderPrice, quantity: world.orderQuantity }]);
+        return String((args as { p_below_cost_reason?: string }).p_below_cost_reason ?? '').endsWith(`[shown:${shown}]`)
+          ? { data: { status: 'created', order_id: 'order-1', order_number: 'ORD-1', fully_drawn: true }, error: null }
+          : { data: null, error };
+      }
+      return { data: null, error: null };
+    };
+    const quoteA = (patch: Record<string, unknown> = {}) => {
+      const fixture = withRowVersion(makeSwitchFixture('quote-a', 'Q-AAA-1'), 3);
+      stored = Object.assign(fixture.quote, patch);
+      storedLine = fixture.item;
+      return fixture;
+    };
+    const prompt = () => screen.queryByLabelText(/Approval reason/i);
+    const reasonOf = (save: SaveArgs) => save.p_sections[0].below_cost_reason ?? null;
+    const savedToasts = () => mockToast.mock.calls.filter(([kind, text]) => kind === 'success' && /saved/i.test(String(text))).length;
+    async function save(edit: string) {
+      await makeAnEdit(edit);
+      fireEvent.click(await screen.findByRole('button', { name: /^Save/ }));
+      await flushPendingWork();
+    }
+    async function firstApprovedSave() {
+      expect(await screen.findAllByText('Q-AAA-1')).not.toHaveLength(0);
+      await save('first');
+      await approveBelowCost();
+      await waitFor(() => expect(savedToasts()).toBe(1));
+      expect(saves).toHaveLength(2);
+    }
+    async function setPrice(price: string) {
+      const box = await screen.findByLabelText('Price per unit');
+      fireEvent.change(box, { target: { value: price } });
+      fireEvent.blur(box);
+    }
+
+    beforeEach(() => {
+      Object.assign(world, { cost: 12, orderQuantity: 2, orderPrice: 10, booked: 0, loseReply: false, refuse: '', refuseOrder: '' });
+      saves.length = 0; orders.length = 0; fresh = 0; version = 3; authState.id = 'user-1';
+      mockRpc.mockImplementation(database);
+    });
+
+    it('sends the typed reason again on the next save, tied to that save\'s own list', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      await save('second');
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(prompt()).not.toBeInTheDocument();
+      // The database still refuses first, then takes the reason for exactly the list it sent.
+      expect(saves).toHaveLength(4);
+      expect(reasonOf(saves[2])).toBeNull();
+      expect(reasonOf(saves[3])).toMatch(/^matched a competitor quote \[shown:[0-9a-f]{32}\]$/);
+      expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/below-cost reason/i));
+    });
+
+    it('asks again when the price changes, and again when the first price is put back after a save', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      await setPrice('9');
+      await save('nine');
+      expect(prompt()).toBeInTheDocument();
+      await approveBelowCost();
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      await setPrice('10');
+      await save('ten again');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('asks again when a save that needed no approval came between', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      world.cost = 8;
+      await save('cost went down');
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      world.cost = 12;
+      await save('cost went back');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('asks again when the cost changes', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      world.cost = 13;
+      await save('second');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('asks again after another quote was opened', async () => {
+      const b = withRowVersion(makeSwitchFixture('quote-b', 'Q-BBB-2'), 11);
+      const router = renderQuoteSwitch([quoteA(), b], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      await goToQuote(router, 'quote-b');
+      expect(await screen.findAllByText('Q-BBB-2')).not.toHaveLength(0);
+      await goToQuote(router, 'quote-a');
+      expect(await screen.findAllByText('Q-AAA-1')).not.toHaveLength(0);
+      await flushPendingWork();
+      await save('back on A');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('asks again when a save in between got no answer', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      world.loseReply = true;
+      await save('lost');
+      await save('after the lost one');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('keeps a new quote\'s reason through the reload that follows its first save', async () => {
+      const router = renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true, startOnNewQuote: true });
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add one' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Select product/ }));
+      const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+      fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getByText('Product', { selector: 'div' }));
+      fireEvent.change(await screen.findByLabelText('Quantity'), { target: { value: '2' } });
+      await setPrice('10');
+      fireEvent.click(screen.getByRole('button', { name: /^Save/ }));
+      await flushPendingWork();
+      await approveBelowCost();
+      await waitFor(() => expect(savedToasts()).toBe(1));
+      expect(saves[1].p_quote_id).toBeNull();
+      await goToQuote(router, 'quote-a');
+      expect(await screen.findAllByText('Q-AAA-1')).not.toHaveLength(0);
+      await flushPendingWork();
+      await save('second');
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(prompt()).not.toBeInTheDocument();
+      expect(saves[3].p_sections[0].items[0].id).toBe('made-2');
+    });
+
+    it('asks about a copied line, then covers both', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      fireEvent.click((await screen.findAllByRole('button', { name: /^Actions for section/ }))[0]);
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Duplicate section/ }));
+      await save('copied');
+      expect(prompt()).toBeInTheDocument();
+      await approveBelowCost();
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(saves.at(-1)!.p_sections).toHaveLength(2);
+      await save('after the copy');
+      await waitFor(() => expect(savedToasts()).toBe(3));
+      expect(prompt()).not.toBeInTheDocument();
+    });
+
+    it('asks when the customer changed', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true, secondCustomer: true });
+      await firstApprovedSave();
+      fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Second' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Second Acres/ }));
+      await flushPendingWork();
+      await save('another customer');
+      expect(saves).toHaveLength(3);
+      expect(saves[2].p_quote_payload.customer_id).toBe('customer-2');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('asks when another admin is signed in', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      authState.id = 'user-2';
+      await save('another admin');
+      expect(saves).toHaveLength(3);
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('covers only the units a newly typed reason was for, not an older larger amount', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      const setUnits = (units: string) => {
+        const box = screen.getAllByLabelText('Quantity')[0];
+        fireEvent.change(box, { target: { value: units } });
+        fireEvent.blur(box);
+      };
+      setUnits('1');
+      fireEvent.click((await screen.findAllByRole('button', { name: /^Actions for section/ }))[0]);
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Duplicate section/ }));
+      await save('fewer units and a copy');
+      await approveBelowCost();
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(saves.at(-1)!.p_sections[0].items[0].total_units_needed).toBe(1);
+      setUnits('2');
+      await save('the first amount again');
+      expect(saves.at(-1)!.p_sections[0].items[0].total_units_needed).toBe(2);
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    it('keeps the reason when the database refuses a save for something else', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      world.refuse = 'Something else is wrong';
+      await save('refused');
+      await save('after the refusal');
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(prompt()).not.toBeInTheDocument();
+    });
+
+    it('asks again after a changed quote was reloaded on the page', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      world.refuse = 'QUOTE_STALE_WRITE: quote changed after this page opened';
+      await save('stale');
+      fireEvent.click(await screen.findByRole('button', { name: 'Reload Quote' }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload Quote' })).not.toBeInTheDocument());
+      // The page takes edits again two frames after a reload; frames asked for now run after its own.
+      await act(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }));
+      const sent = saves.length;
+      await save('after the reload');
+      await waitFor(() => expect(saves.length).toBe(sent + 1));
+      expect(await screen.findByLabelText(/Approval reason/i)).toBeInTheDocument();
+    });
+
+    it('asks for an order that takes more than is booked, whatever the total', async () => {
+      // One unit left on the booking; the order takes two, one of them never on the quote.
+      world.booked = 1;
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      await createOrder('2');
+      expect((orders[0].p_draws as unknown[])[0]).toHaveProperty('extra_price');
+      expect(prompt()).toBeInTheDocument();
+      expect(orders).toHaveLength(1);
+    });
+
+    it('keeps the reason when the admin goes back from a new prompt', async () => {
+      renderQuoteSwitch([quoteA()], {}, { belowCostApproval: true });
+      await firstApprovedSave();
+      await setPrice('9');
+      await save('nine');
+      fireEvent.click(await screen.findByRole('button', { name: 'Go back' }));
+      await flushPendingWork();
+      await setPrice('10');
+      await save('ten');
+      await waitFor(() => expect(savedToasts()).toBe(2));
+      expect(prompt()).not.toBeInTheDocument();
+    });
+
+    async function createOrder(quantity?: string) {
+      const button = await screen.findByRole('button', { name: 'Create order' });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      const dialog = await screen.findByRole('dialog', { name: /^Create order from/ });
+      await waitFor(() => expect(within(dialog).queryByText(/Loading booking balance/)).not.toBeInTheDocument());
+      if (quantity) fireEvent.change(within(dialog).getByRole('textbox', { name: 'Quantity to order for Product' }), { target: { value: quantity } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
+      await flushPendingWork();
+    }
+    async function firstApprovedSentSave() {
+      expect(await screen.findAllByText('Q-AAA-1')).not.toHaveLength(0);
+      await makeAnEdit('first');
+      fireEvent.click(await screen.findByRole('button', { name: /^Save/ }));
+      await flushPendingWork();
+      await approveBelowCost();
+      await waitFor(() => expect(saves).toHaveLength(2));
+      await flushPendingWork();
+    }
+
+    it('answers a whole-booking order too', async () => {
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+      fireEvent.click(screen.getByRole('menuitem', { name: /Convert whole booking/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Draw the whole booking/ });
+      const button = within(dialog).getByRole('button', { name: 'Create order' });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(orders).toHaveLength(2));
+      expect(prompt()).not.toBeInTheDocument();
+      expect(orders[0]).not.toHaveProperty('p_below_cost_reason');
+      expect(orders[1].p_below_cost_reason).toMatch(/^matched a competitor quote \[shown:[0-9a-f]{32}\]$/);
+    });
+
+    it('answers the order made from the booking, once', async () => {
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      await createOrder();
+      await waitFor(() => expect(orders).toHaveLength(2));
+      expect(prompt()).not.toBeInTheDocument();
+      expect(orders[0]).not.toHaveProperty('p_below_cost_reason');
+      expect(orders[1].p_below_cost_reason).toMatch(/^matched a competitor quote \[shown:[0-9a-f]{32}\]$/);
+      expect(orders[1].p_idempotency_key).toBe(orders[0].p_idempotency_key);
+      // The order used it up: the next save asks.
+      await save('after the order');
+      expect(prompt()).toBeInTheDocument();
+    });
+
+    // T1.2 (#4687): after expiry only the quantity that was sent keeps its price.
+    it('an order refused for being over the quantity sent does not use the reason up', async () => {
+      world.refuseOrder = 'QUOTE_RESEND_REQUIRED: Product (Corn program) was sent for 1 at $10 and now says 2. This quote\'s prices ended Dec 01, 2026, so only what was sent keeps that price. Set that line back to 1 and save. Then order the rest at today\'s price ($11).';
+      world.orderQuantity = 1;
+      world.booked = 2;
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      await createOrder();
+      const dialog = screen.getByRole('dialog', { name: /^Create order from/ });
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('A line is over the quantity that was sent.');
+      expect(prompt()).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the quote' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
+      // Set back to the quantity sent: fewer units than the reason was typed for, so the save does not ask.
+      const units = screen.getAllByLabelText('Quantity')[0];
+      fireEvent.change(units, { target: { value: '1' } });
+      fireEvent.blur(units);
+      await save('set back');
+      await waitFor(() => expect(saves).toHaveLength(4));
+      expect(prompt()).not.toBeInTheDocument();
+      world.booked = 1;
+      await createOrder('1');
+      await waitFor(() => expect(orders).toHaveLength(3));
+      expect(prompt()).not.toBeInTheDocument();
+      expect(orders[2].p_below_cost_reason).toMatch(/^matched a competitor quote \[shown:[0-9a-f]{32}\]$/);
+    });
+
+    it('an order that also takes the rest at today\'s price asks once, and sends the same lines again with the reason', async () => {
+      world.booked = 1;
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      await createOrder('2');
+      expect((orders[0].p_draws as unknown[])[0]).toMatchObject({ quantity: 2, extra_price: { choice: 'today' } });
+      // The prompt opens over the Create order window, so it is named here (approveBelowCost expects one dialog).
+      const box = await screen.findByLabelText(/Approval reason/i);
+      const ask = box.closest('[role="dialog"]') as HTMLElement;
+      await waitFor(() => expect(ask).toContainElement(document.activeElement as HTMLElement));
+      fireEvent.change(box, { target: { value: 'matched a competitor quote' } });
+      fireEvent.click(within(ask).getByRole('button', { name: /Approve and Retry/i }));
+      await waitFor(() => expect(orders).toHaveLength(2));
+      expect(orders[1].p_draws).toEqual(orders[0].p_draws);
+      expect(orders[1].p_below_cost_reason).toMatch(/^matched a competitor quote \[shown:/);
+      expect(prompt()).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['more units than were approved', { orderQuantity: 3 }],
+      ['another price', { orderPrice: 9 }],
+    ])('asks for an order with %s', async (_label, patch) => {
+      Object.assign(world, patch);
+      renderQuoteSwitch([quoteA({ status: 'revised' })], {}, { belowCostApproval: true });
+      await firstApprovedSentSave();
+      await createOrder();
+      expect(prompt()).toBeInTheDocument();
+      expect(orders).toHaveLength(1);
+    });
   });
   describe('header and actions (Quotes UI redesign)', () => {
     function renderAtStatus(status: string, isPlanned = true, orders: unknown[] = []) {

@@ -6062,6 +6062,9 @@ export interface BelowCostApprovalDetail {
 }
 
 export interface BelowCostLine {
+  /** The document line and product the database judged; null when not sent. */
+  line_id: string | null;
+  product_id: string | null;
   product_name: string | null;
   unit_price_cents: number;
   locked_unit_cost_cents: number;

@@ -7,6 +7,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 
 const rpc = vi.fn();
 
+let reuseReason: (() => string | null) | undefined;
 function Harness() {
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const [result, setResult] = useState('idle');
@@ -22,7 +23,7 @@ function Harness() {
               'duplicate_quote',
               { p_source_quote_id: 'quote-1' },
               reason,
-            )));
+            )), { reuseReason });
             if (!response.error) setResult('saved');
           } catch {
             setResult('handled');
@@ -84,7 +85,7 @@ const reasonError = {
 };
 
 describe('BelowCostApprovalProvider', () => {
-  beforeEach(() => { rpc.mockReset(); current = true; });
+  beforeEach(() => { rpc.mockReset(); current = true; reuseReason = undefined; });
 
   const renderCurrent = () => render(
     <ToastProvider>
@@ -311,6 +312,35 @@ describe('BelowCostApprovalProvider', () => {
     expect(screen.getByText(/was not accepted for Roundup|was not accepted for Atrazine 4L/)).toBeInTheDocument();
     expect(screen.queryByText(/changed since you approved/)).not.toBeInTheDocument();
     expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a reason the screen already has for this list, with no prompt, and says so (F7)', async () => {
+    reuseReason = () => 'typed earlier';
+    rpc.mockResolvedValueOnce({ data: null, error: listError(SHOWN_A, ['Roundup']) });
+    rpc.mockResolvedValueOnce({ data: { quote_id: 'quote-2' }, error: null });
+    renderHarness();
+
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(screen.getByText('saved')).toBeInTheDocument());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(rpc.mock.calls[1][0].p_below_cost_reason).toBe(`typed earlier [shown:${SHOWN_A}]`);
+    expect(screen.getByText(/you typed earlier in this sitting/)).toBeInTheDocument();
+  });
+
+  it('prompts, with an empty box, when the list changed after a reused reason was sent (F7)', async () => {
+    reuseReason = () => 'typed earlier';
+    rpc.mockResolvedValueOnce({ data: null, error: listError(SHOWN_A, ['Roundup']) });
+    rpc.mockResolvedValueOnce({ data: null, error: listError(SHOWN_B, ['Roundup', 'Atrazine 4L']) });
+    rpc.mockResolvedValueOnce({ data: { quote_id: 'quote-2' }, error: null });
+    renderHarness();
+
+    fireEvent.click(screen.getByText('Save'));
+    expect(await screen.findByText('Atrazine 4L')).toBeInTheDocument();
+    expect(screen.getByLabelText('Approval reason (required)')).toHaveValue('');
+    expect(rpc).toHaveBeenCalledTimes(2);
+    await approve('second look');
+    await waitFor(() => expect(screen.getByText('saved')).toBeInTheDocument());
+    expect(rpc.mock.calls[2][0].p_below_cost_reason).toBe(`second look [shown:${SHOWN_B}]`);
   });
 
   it('shows the admin-required toast and never retries', async () => {

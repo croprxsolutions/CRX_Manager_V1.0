@@ -31,9 +31,9 @@ describe('BelowCostApprovalModal — every below-cost line in the save (pricing 
     operation: 'save_invoice',
     unit_price_cents: 300,
     lines: [
-      { product_name: 'Atrazine 4L', unit_price_cents: 300, locked_unit_cost_cents: 500, quantity: 10, line_shortfall_cents: 2000, per: 'unit' },
-      { product_name: 'Roundup', unit_price_cents: 1000, locked_unit_cost_cents: 1050, quantity: 2.5005, line_shortfall_cents: 125, per: 'unit' },
-      { product_name: 'Application fee', unit_price_cents: 4000, locked_unit_cost_cents: 4500, quantity: 1, line_shortfall_cents: 500, per: 'line' },
+      { line_id: null, product_id: null, product_name: 'Atrazine 4L', unit_price_cents: 300, locked_unit_cost_cents: 500, quantity: 10, line_shortfall_cents: 2000, per: 'unit' },
+      { line_id: null, product_id: null, product_name: 'Roundup', unit_price_cents: 1000, locked_unit_cost_cents: 1050, quantity: 2.5005, line_shortfall_cents: 125, per: 'unit' },
+      { line_id: null, product_id: null, product_name: 'Application fee', unit_price_cents: 4000, locked_unit_cost_cents: 4500, quantity: 1, line_shortfall_cents: 500, per: 'line' },
     ],
     more_count: 0,
     total_shortfall_cents: 2625,

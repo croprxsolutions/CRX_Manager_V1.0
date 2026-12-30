@@ -186,11 +186,11 @@ It also said: "I'd send you each one here the same day, and you can still say no
 - **`20270430160000` (item 20, now wider):** the review named a repeat whose receipt a payment clears before the first lookup; item 20 covered only the moment between the two lookups. By reading the code, it needs less than the earlier answers were asked about. Once the 24 hours are over, the function removes the expired receipt itself, so no payment and no exact moment is needed. With no receipt left, a repeat with changed details is not refused either. The result is the one already described: a second order with its delivery, commission, reserved stock and draft invoice, and the stock leaves twice if both deliveries are completed. It is the same on live today, but normal use of the screen can lead to it, so the rule above does not cover it, and both are asked by name.
 - **`20270502010000` (item 21, new):** a pass can be removed after its correction has finished, in a transaction that keeps an old picture of the data. By reading the code, the same holds for eight more functions that need an open correction once the job is closed or invoiced. Two of them can't be reached in v0.6.0, because no batch job can be invoiced yet. One moves stock: most tank corrections fail by themselves then, but some go through. The app can't cause it: no app request can open such a transaction for a change, and no screen starts or finishes a correction. So normal use can't lead to a wrong figure either, and nobody gets access through the app that they shouldn't have. By our reading it meets both conditions of the rule above. It is still asked by name, because it can leave the spray record different from the job and one of the functions moves stock, so it needs its own one-time exception. That holds only while batch stock is off and live has 0 batch jobs.
 
-**Taha, on item 20 as widened:** OPEN
+**Taha, on item 20 as widened (Claude Code session, 2026-12-30, about 07:09 UTC, answering "Do you accept files 15 and 19 for v0.6.0", together with a question about messages to Mason; file 15 is `20270430160000`, file 19 is `20270502010000`):** "yes"
 
 **Mason, on item 20 as widened:** OPEN
 
-**Taha, on item 21:** OPEN
+**Taha, on item 21 (same question, about 07:09 UTC):** "yes"
 
 **Mason, on item 21:** OPEN
 

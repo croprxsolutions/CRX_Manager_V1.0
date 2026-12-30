@@ -94,9 +94,13 @@ export function sectionDrawnBlockReason(a: {
  * Toast copy after "Use today's prices". Totals are the page's own rounded totals; only formatted here.
  * `skippedCount`: lines whose product has no catalog price for the tier, so they kept their price.
  */
-export function todaysPricesMessage(a: { changedCount: number; skippedCount?: number; beforeTotal: number; afterTotal: number; tier: number }): { title: string; body: string } {
-  const { changedCount: n, skippedCount: k = 0, beforeTotal, afterTotal, tier } = a;
-  const skipped = k === 0 ? '' : `${k} ${k === 1 ? 'line has no catalog price and keeps its price' : 'lines have no catalog price and keep their price'}`;
+export function todaysPricesMessage(a: { changedCount: number; skippedCount?: number; keptCount?: number; beforeTotal: number; afterTotal: number; tier: number }): { title: string; body: string } {
+  const { changedCount: n, skippedCount: k = 0, keptCount = 0, beforeTotal, afterTotal, tier } = a;
+  const skipped = [
+    k > 0 && `${k} ${k === 1 ? 'line has no catalog price and keeps its price' : 'lines have no catalog price and keep their price'}`,
+    // Expired quote: Firm lines and lines on a pass with a scheduled job (Mason, 2026-12-25).
+    keptCount > 0 && `${keptCount} Firm or scheduled-job ${keptCount === 1 ? 'line keeps its' : 'lines keep their'} quoted price`,
+  ].filter(Boolean).join('. ');
   if (n === 0) return { title: skipped || `Prices already match today's Tier ${tier} prices`, body: 'Nothing changed.' };
   return {
     title: `${n} ${n === 1 ? 'line now uses' : 'lines now use'} today's Tier ${tier} prices`,

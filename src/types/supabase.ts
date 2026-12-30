@@ -20597,6 +20597,7 @@ export type Database = {
         Args: { p_quote_id: string }
         Returns: {
           draw_position: number
+          keeps_price: boolean
           // Manual catalog overlay: NULL is a Just quoting line (20270503010000).
           level: string | null
           price: number

@@ -1,23 +1,23 @@
 ## 2026-12-24 — Create order from a booking: follow-ups after T1.2 (job-locked pass after expiry, refusal detail, picker timing, rollback)
 
-**Severity:** MED (items 1-8, 10-13, 15, 19, 22 and 23); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
-**Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
+**Severity:** MED (items 1-6, 8, 10-13, 15, 19, 22, 23, 26, 28, 29, 32-34); HIGH, in place before this change (item 9, its own file); LOW (items 7, 14, 16-18, 20, 21, 25, 27, 30, 31 and 35). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
+**Owner:** unassigned (items 1, 2, 3, 4, 8, 9 and 28 need a business rule; 28 is accepted for now, see the item). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; items 1 and 7 were rewritten on 2026-12-25 for the rule decided that day; every item below is a named deferral).
 
 An order made from a booking bills the quote's saved price while the quote is in date; after its expiry date, an
-order is refused until the quote is updated and re-sent when a line's price has moved or was saved and not sent.
+order is refused until the quote is updated and re-sent when a line it takes has a moved price or a price saved
+and not sent. Firm lines, and lines on a pass with a scheduled job, keep the price last sent for the quantity last sent.
 Extra quantity at today's price bills the price the rep saw in the picker. Two exceptions, both named: a browser tab left open from
 before the release sends no price with extra quantity, so that one order bills today's price at the moment it is
 saved, as before T1.2; and item 9. The other items are about work being blocked, messages, and timing on the screen.
 
 ### Rules to decide
 
-1. **MED — TOP FOLLOW-UP — After expiry, a pass with a scheduled spray job can be neither ordered nor re-priced.**
-   An existing rule freezes prices on a pass that has a job that is not cancelled. T1.2's rule says that after the
-   printed expiry date a moved price must be updated and re-sent before an order. On a pass with a job and a moved
-   price the two rules block each other: the order is refused, and saving the new price is refused. Until decided:
-   cancel the job, update and re-send the quote, then schedule the job again. A job that is already on a field load
-   cannot be cancelled, so for such a pass there is no workaround until the rule is decided. The rule to decide: is a pass with a
-   job exempt from the re-send rule (its price is already committed), or may its price be updated after expiry?
+1. **MED — To confirm: what counts as the quantity sent.** Decided 2026-12-25: after expiry a Firm pass, and a pass
+   whose job was scheduled by the expiry date, keep their price with no re-send. Decided 2026-12-28: a job scheduled, or
+   a pass marked Firm, after that date does not keep it; Schedule job now asks for a re-send as Create order does.
+   Decided 2026-12-29: the kept price is for the quantity last sent; more takes today's price. To confirm: the same for a
+   line raised in date and never sent again, and for a pass with a scheduled job (both built that way). A pass that
+   already has a job is locked: it cannot be re-priced until the job is cancelled, and a job on a field load cannot be.
 2. **MED — Convert whole booking is limited to admins on the screens only.** The Quote Builder and the Quotes list
    show it to admins only. The database still accepts a sales rep's request (it refuses field roles), as it did before T1.2, so a browser tab left
    open from before the release can still convert a whole booking, Maybe lines included.
@@ -29,6 +29,33 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
    its pass only when the pass is Firm or Maybe, so a Firm pass of the same product can show its hold short until
    it is ordered. Nothing is billed twice.
 
+28. **MED — A Firm line sent again after expiry, then raised, goes at the old price in full.** Example: 10 were sent at
+   $12 and the quote's prices ended. The quote is sent again, so it has a new expiry date. The line is then raised to
+   100. Until the new date all 100 are ordered at $12, not only the 10, because the booking is in date again and the
+   price rule does not run. The same for a job: with part of a line already ordered, a job after such a send takes the
+   whole line at the quoted price. **Taha accepted this for T1.2 (2026-12-29); Mason is asked after the release.** The
+   question: should the quantity first sent still limit the old price after the quote is sent again?
+29. **MED — A line raised in date on a pass with a job holds up the whole quote after expiry.** The pass is locked, so
+   the line cannot be set back and the quote cannot be sent again. The message says to put the rest on a new
+   quote, or to cancel the job; on a pass that was not Firm by the expiry date that ends the kept price, and it says so.
+   While the job stays, what remains of the quantity sent cannot be ordered at its price. A completed job cannot be cancelled, so there only the new quote is left, also for what remains
+   of the quantity sent. Lines on other passes that keep their price can still be ordered.
+30. **LOW — The picker does not say in advance that a line is over the quantity sent.** It shows the whole line at the
+   quoted price; the database refuses when the order is made, and the picker then shows what to do.
+31. **LOW — The check on an order line reads the booked line's quantity, not the order line's own.** Create order never
+   writes more than is left on the booked line. No screen writes these rows directly.
+32. **MED — A job that is already scheduled is changed on the job itself.** Its lines, quantities and prices are its own,
+   so a quantity raised there after the quote's expiry date is not asked about the quote. As before this change.
+33. **MED — A job takes a pass's whole lines, also when part is already ordered.** After expiry the quantity already
+   ordered counts, so when the total would be over the quantity sent, the message says to lower the line or use a new pass. In date it goes
+   as before.
+34. **MED — A price refusal can cover the Not saved box on a phone when it came while that box was up.** It is always
+   shown, because it is the newest answer. Until it is closed with its X, it also stays over the box when a later save
+   is refused. Nothing wrong is saved. A refusal that was there first gives way to the box and comes back after it.
+35. **LOW — A price refusal can be cleared by another quote's late answer.** Mark quote A as presented, open quote B
+   and have a job refused there: when A's late "was marked as presented" arrives, it takes the place of B's refusal.
+   Other success messages already do the same. Trying the job again shows the refusal again.
+
 ### Checks and messages
 
 5. **MED — An order linked to a quote directly is checked less strictly than Convert and Create order for very old
@@ -36,10 +63,10 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
    of the trusted ones sent to the current customer, which the other two paths do.
 6. **MED — A hand-set price below a list price that never moved is refused after expiry with a misleading message.**
    It says the price "is now" the list price. The refusal is by the rule; the wording should say the quote has
-   expired and must be re-sent.
-7. **MED — After expiry, one moved price anywhere on the quote blocks every order from it.** By the whole-quote
-   re-send rule, a moved price on another product's Just quoting line stops an order for an unchanged Firm product
-   until the quote is re-sent.
+   expired and must be re-sent. Schedule job asks the same. The rule to decide: does a hand-set price end with the quote
+   when the list price has not moved? Today it does, for orders and jobs; a Firm line is not affected.
+7. **LOW — A Create order screen left open past midnight on the expiry date.** Which lines keep their price is read
+   when the screen opens, so a Firm line is then shown as needing a re-send. Opening the screen again clears it.
 8. **MED — A line with thousandths left cannot be drawn to exactly zero.** An existing rule limits a draw quantity
    to two decimals. When a delivery leaves 0.875 on a line, the picker offers 0.87 and 0.005 stays on the booking.
    The rule to decide: let a draw equal a line's exact remainder, or stop deliveries leaving thousandths.
@@ -73,6 +100,20 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
     number. No real order is that size; the input should refuse it.
 18. **LOW — The rollback script checks function bodies and the trigger, not grants or settings.** If a later
     migration changes only who may run one of these functions, the rollback would not notice.
+
+### From the review of the kept-price rule (2026-12-25)
+
+24. **Closed 2026-12-29.** Only Create order marks an order as a booking order.
+25. **LOW — Sent versions from before this change do not record which pass a line was on.** For those, the pass must
+    still have its name and place. So a Firm pass renamed since loses its kept price (send again, or name it back),
+    and where two passes had the same name and place, a line moved between them can count as kept at the price it was
+    sent at. The next send clears both.
+26. **MED — A Firm price changed while the quote was in date, saved and not sent again, is not kept after expiry.** In
+    date such an order needs no re-send (2026-10-27). After the date the line counts as not sent at that price, so it
+    waits for a send, and if nothing was ordered the nightly job closes the booking and frees its stock, as it does
+    today. The rule to decide: does a price change recorded in date also keep after expiry?
+27. **LOW — Going back to an earlier version clears the levels of the passes.** The passes are made again with no level,
+    so nothing is kept until they are marked Firm and the quote is sent before its date.
 
 ### From round 5 (the refusal detail fix)
 

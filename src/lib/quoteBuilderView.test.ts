@@ -104,6 +104,9 @@ describe('todaysPricesMessage', () => {
       title: '2 lines have no catalog price and keep their price',
       body: 'Nothing changed.',
     });
+    expect(todaysPricesMessage({ ...t, changedCount: 0, keptCount: 1 }).title).toBe('1 Firm or scheduled-job line keeps its quoted price');
+    expect(todaysPricesMessage({ ...t, changedCount: 3, skippedCount: 1, keptCount: 2 }).body)
+      .toContain('1 line has no catalog price and keeps its price. 2 Firm or scheduled-job lines keep their quoted price.');
     expect(todaysPricesMessage({ ...t, changedCount: 0, skippedCount: 1 }).title).toBe('1 line has no catalog price and keeps its price');
     expect(todaysPricesMessage({ ...t, changedCount: 3, skippedCount: 1 })).toEqual({
       title: "3 lines now use today's Tier 1 prices",

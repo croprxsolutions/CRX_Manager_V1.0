@@ -6,6 +6,35 @@
   has a different catalog price for the quote's tier, Convert and Create order stop, and so does sending the quote
   again at the old prices. The message names the product and both prices; "Use today's prices", save and send
   clears it (Mason, 2026-10-14). An unchanged price orders as before.
+- What keeps its price after the expiry date, with no re-send (Mason, 2026-12-25): a line on a Firm pass, and a line
+  on a pass with a scheduled spray job. The pass must have been Firm, or have had its job, by the expiry date (that day
+  included), and the line must still be on that pass, at the price last sent, for the customer it was sent to. A completed job counts; a cancelled or
+  deleted one does not: the same jobs that already lock a pass's prices. "Use today's prices" leaves those lines alone
+  and says how many.
+- The kept price is for the quantity last sent (Mason, 2026-12-29). A line raised above it after the date, or raised in
+  date and never sent, stops the order, Convert and the next send while today's price is another. The message names
+  the quantity sent and what to set the line back to; when more than that is already ordered or on a job, it names
+  that figure. The rest is then ordered at today's price: Create order puts it on its separate order. When nothing of
+  the quantity sent is left to order, the rest goes on a new line and the quote is sent. A pass with a job is locked, so
+  the message says to put the rest on a new quote, or to cancel that job first. Example: 10 sent
+  at $12, 100 wanted, today $15: 10 at $12 and 90 at $15, $1,470 together. "Use today's prices" leaves such a line alone.
+  Those are two orders, so when customers share the bill, the split is set on both, as for any extra quantity.
+- Schedule job follows the same rules after the expiry date, for the lines on its pass (Mason, 2026-12-28). A moved price
+  is updated and sent first; a Firm line keeps its price for the quantity last sent. A job takes the whole line, so what
+  is already ordered from it counts, and the message says to lower the line or use a new pass. A job scheduled by the expiry date, a price
+  that has not moved, and a quote in date go as before.
+- The nightly job no longer closes a sent booking that has such a Firm line. It used to close every booking past its
+  date with nothing ordered, no live spray job and not planned, which would have ended the Firm price the next
+  morning. The booking now stays open until it is ordered or closed by hand, with its stock reserved as for a
+  part-ordered booking (each hold keeps its own end date), and its rep gets
+  the "Booking past its date" alert once. A booking with no such line still closes overnight.
+- Each version sent now records which pass each line was on, so a line moved onto a Firm pass later does not take the
+  Firm rule with it, and a Firm pass that is renamed or moved keeps it.
+- The check is for the lines an order takes. Create order stops only when the order takes a line whose price has
+  moved, so the Firm lines can be ordered while another line waits for its re-send. Convert takes every line, so
+  every line is checked.
+- After the expiry date, extra quantity (more than is left on the booking) is not sold at a booked price that is no
+  longer today's; today's price is offered.
 - Saving is not sending: after the expiry date, a line whose price was changed and saved but not sent again also
   stops Convert and Create order ("...'s price was changed after it was last sent"), even when the saved price is
   today's price. Sending the quote again clears it, and that message asks only for the re-send.
@@ -58,8 +87,14 @@
   prices must be re-sent. Ask the office."
 - An order linked to a quote waits for a save of that quote in progress and is checked against what was saved, and
   every new sent version, whoever records it, now meets the "update to today's prices first" rule, not only the
-  Send button. Changes to or removal of a version by the server key stay outside this rule, as before.
+  Send button. The version stored must also carry the prices saved on the quote for every line still to order.
+  Changes to or removal of a version by the server key stay outside this rule, as before.
 - Accepting an expired quote is checked at the tier it is saved with.
+- What booking an order was made from, and for which customer, is set when the order is made and stays as it
+  is, like the internal id of an order or quote. No screen changes. Notes, dates, planned and
+  the rest of the order header are edited as before. After the expiry date a line keeps its price only for the
+  customer it was sent to, on the order as well as on the quote.
+- Only Create order marks an order as a booking order. No screen changes. A Firm line whose quantity is zero no longer keeps an expired booking, and its stock, open.
 - Rolling back: roll the app back before the database (the new screen needs the new database functions). The
   rollback script refuses unless every function and trigger it removes is the one this migration made.
 - Migration `20270503010000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

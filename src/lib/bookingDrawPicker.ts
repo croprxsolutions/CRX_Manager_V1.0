@@ -19,6 +19,8 @@ export interface DrawLine {
   /** Units and dollars already billed at this price: the database rounds the line's running total. */
   priorUnits: Exact;
   priorMoney: Exact;
+  /** After the expiry date the line keeps its quoted price: a Firm pass, or a pass with a scheduled job (Mason, 2026-12-25). */
+  keepsPrice: boolean;
 }
 
 export interface DrawRow {
@@ -79,6 +81,8 @@ function text(a: Dec): string {
 const num = (a: Dec) => Number(text(a));
 /** The largest quantity a draw accepts (two decimals, 20261106110000) that is not more than `a`. */
 const downToHundredths = (a: Dec): Dec => (a.s <= 2 ? a : { n: a.n / 10n ** BigInt(a.s - 2), s: 2 });
+/** The quantity as typed (two decimals at most); blank, zero, mistyped or unticked orders nothing. */
+const typedQty = (row: DrawRow): Dec => (row.checked && drawQuantity(row.qty) ? dec(row.qty) : ZERO);
 const levelRank = (l: DrawLevel) => (l === 'firm' ? 0 : l === 'maybe' ? 1 : 2);
 
 /**
@@ -119,21 +123,29 @@ export interface RowAmounts {
 }
 
 /**
- * After the quote expired: a line of this product still to order is priced differently from today's stated catalog
- * price. The database then refuses any order from the quote until it is updated and re-sent
- * (_expired_quote_moved_price). A line billed in full is not checked, as there (Sol r2 MED 5).
+ * After the quote expired: this row's quantity (unticked: the one ticking it brings back or fills in) takes a line whose price is not
+ * today's stated catalog price and which does not keep its price. The database then refuses the order until the
+ * quote is updated and re-sent (_expired_quote_moved_price), asking line by line as here.
  */
 export function priceMoved(row: DrawRow): boolean {
-  return row.todayPrice != null && row.lines.some((l) => dec(l.unitsLeft).n > 0n && l.price !== row.todayPrice);
+  let want = row.checked || Number(row.qty) > 0 ? typedQty({ ...row, checked: true }) : dec(levelLeft(row));
+  return row.lines.some((line) => {
+    const take = least(dec(line.unitsLeft), notBelowZero(want));
+    want = minus(want, take);
+    return take.n > 0n && !line.keepsPrice && row.todayPrice != null && line.price !== row.todayPrice;
+  });
 }
+
+/** Extra over the booking can take the booked price: not after the expiry date once it is no longer today's. */
+export const bookedExtraAllowed = (row: DrawRow, expired: boolean) =>
+  !expired || row.todayPrice == null || row.bookedPrice === row.todayPrice;
 
 /**
  * What a row adds to the order, as the database will bill it: the quantity is spread over the lines in draw order,
  * each up to what it has left, and a line bills its running total at its price less what it already billed.
  */
 export function rowAmounts(row: DrawRow): RowAmounts {
-  // The quantity as typed (two decimals at most); blank, zero, mistyped or unticked orders nothing.
-  const typed = row.checked && drawQuantity(row.qty) ? dec(row.qty) : ZERO;
+  const typed = typedQty(row);
   const remaining = row.lines.reduce((sum, line) => plus(sum, dec(line.unitsLeft)), ZERO);
   const within = least(typed, remaining);
   const over = remaining.n > 0n ? minus(typed, within) : ZERO;

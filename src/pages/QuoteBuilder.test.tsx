@@ -266,6 +266,7 @@ vi.mock('../lib/db', async () => {
       QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY', ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
       ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE', ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
       DRAW_EXTRA_PRICE_CHANGED: 'DRAW_EXTRA_PRICE_CHANGED',
+      QUOTE_UPDATE_PRICES_REQUIRED: 'QUOTE_UPDATE_PRICES_REQUIRED',
     },
     rpcCodeDetail: (error: { message?: string }, code: string) => (
       hasRpcCode(error, code) ? (error.message ?? '').slice(code.length + 1).trim() : null
@@ -730,7 +731,7 @@ describe('QuoteBuilder', () => {
       return;
     }
     if (scenario === 'denied') {
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/^Job .*scheduled from/)));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/^Job .*scheduled from/), { key: 'price-refusal' }));
       expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
       return;
     }
@@ -961,6 +962,76 @@ describe('QuoteBuilder', () => {
     await act(async () => { answerJob({ data: { customer_id: null, job_number: 'J-9' }, error: null }); });
     const announced = mockToast.mock.calls.some(([, message]) => /^Job J-9 scheduled from/.test(String(message)));
     expect(announced).toBe(!cameBack);
+  });
+
+  // After a quote's prices end (20270503010000) the refusal stays until closed, and names only steps this person can do.
+  describe('a price refusal on the quote', () => {
+    const REFUSAL = 'Product (Products) was sent for 10 at $10 and now says 100. This quote\'s prices ended Dec 01, 2026, so only what was sent keeps that price. Set that line back to 10 and save. Then order the rest at today\'s price ($11).';
+    const CUT = 'Product (Products) was sent for 10 at $10 and now says 100. Prices ended Dec 01, 2026. Set that line back to 10 and save. Then order the rest at today\'s $11.';
+    const STAYS = { sticky: true, key: 'price-refusal' };
+    const serve = (status: 'sent' | 'revised', over: Record<string, unknown>, refuse: string, code = 'QUOTE_RESEND_REQUIRED') => {
+      const fixture = makeQuoteFixture(status, 7);
+      const quote = { ...fixture.quote, is_planned: true, salesman_id: 'user-1', ...over };
+      const section = { ...fixture.section, field_id: 'field-1' };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
+          : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+            : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === refuse ? { data: null, error: { message: `${code}: ${REFUSAL}` } }
+        : { data: name === 'save_quote' ? { quote_id: quote.id, row_version: 8 } : null, error: null }));
+      renderQuoteBuilder(quote.id);
+    };
+    const schedule = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));
+    };
+
+    it.each([
+      ['sent', 'user-1', 'Press Revise quote first. '],
+      ['revised', 'user-1', ''],
+      ['sent', 'other-user', 'Ask the rep who made this quote or an admin: only they can change and send this quote. '],
+      ['revised', 'other-user', 'Ask the rep who made this quote or an admin: only they can change and send this quote. '],
+    ] as const)('Schedule job, the booking rep, %s quote made by %s', async (status, creator, lead) => {
+      authState.role = 'sales_rep';
+      serve(status, { created_by: creator }, 'create_job_from_quote_section');
+      await schedule();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `Q-version-test: ${lead}${CUT}`, STAYS));
+    });
+
+    it('Schedule job on a phone says where Revise quote is', async () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(max-width: 767px)', media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }));
+      try {
+        serve('sent', {}, 'create_job_from_quote_section');
+        await schedule();
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `Q-version-test: Press Revise quote first (under the "..." menu). ${CUT}`, STAYS));
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('Convert whole booking', async () => {
+      serve('sent', { created_at: new Date().toISOString() }, 'convert_quote_to_order');
+      const opener = await screen.findByRole('button', { name: 'Create order' });
+      await waitFor(() => expect(opener).toBeEnabled());
+      fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+      fireEvent.click(screen.getByRole('menuitem', { name: /Convert whole booking/ }));
+      const confirm = within(await screen.findByRole('dialog', { name: /Draw the whole booking/ })).getByRole('button', { name: 'Create order' });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      fireEvent.click(confirm);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `Q-version-test: Press Revise quote first. ${CUT}`, STAYS));
+    });
+
+    it.each([['sent', 'Email to grower', 'Press Revise quote first. '], ['revised', 'Mark as presented', '']] as const)('sending a %s quote: %s', async (status, button, lead) => {
+      URL.createObjectURL = vi.fn(() => 'blob:quote');
+      URL.revokeObjectURL = vi.fn();
+      serve(status, {}, 'create_quote_version', 'QUOTE_UPDATE_PRICES_REQUIRED');
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const send = await screen.findByRole('button', { name: button });
+      await waitFor(() => expect(send).toBeEnabled());
+      fireEvent.click(send);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `Q-version-test: ${lead}${CUT}`, STAYS));
+    });
   });
 
   it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
@@ -2465,12 +2536,13 @@ describe('QuoteBuilder', () => {
       const dialog = await openDrawAndEnter('1', { expired: true });
       expect(within(dialog).getByText('Now $11.00: update and re-send the quote first')).toBeInTheDocument();
       expect(within(dialog).getByRole('alert')).toHaveTextContent(/choose "Use today's prices", save and send the quote again/);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(/^Press Revise quote first\./);
       expect(within(dialog).queryByRole('button', { name: 'Create order' })).not.toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: 'Re-send the quote first' }));
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
     });
 
-    it('after the database refuses, a tick does not bring Create order back; opening the picker again does', async () => {
+    it('after the database refuses, the refusal stays until the ticks or quantities change, or the picker is opened again', async () => {
       const refusal = 'This quote\'s prices ended Dec 01, 2026 and Product is now $11 (quoted $10). Choose "Use today\'s prices", save and send the quote again, then try again.';
       const fixture = configureDrawDownFixture({ message: `QUOTE_RESEND_REQUIRED: ${refusal}` });
       await submitOneUnitDraw(fixture.quote.id);
@@ -2478,12 +2550,14 @@ describe('QuoteBuilder', () => {
       expect(await within(dialog).findByText(/^Prices changed since this quote was sent/)).toBeInTheDocument();
       const drawCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'draw_down_quote').length;
       expect(drawCalls()).toBe(1);
-      // The refusal is about the quote, not about what is ticked: unticking, ticking and a new quantity leave it.
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Order Product' }));
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Order Product' }));
-      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Quantity to order for Product' }), { target: { value: '2' } });
-      expect(within(dialog).getByText(/^Prices changed since this quote was sent/)).toBeInTheDocument();
       expect(within(dialog).queryByRole('button', { name: 'Create order' })).not.toBeInTheDocument();
+      expect(within(dialog).getByText(/To order the other lines now, untick that line or lower its quantity/)).toBeInTheDocument();
+      // The refusal is about the lines the order took (2026-12-25): another quantity can be sent, and is asked again.
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Quantity to order for Product' }), { target: { value: '2' } });
+      expect(within(dialog).queryByText(/^Prices changed since this quote was sent/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
+      expect(await within(dialog).findByText(/^Prices changed since this quote was sent/)).toBeInTheDocument();
+      expect(drawCalls()).toBe(2);
       // Its own action closes the picker; the next open reads the booking again and starts without the refusal.
       fireEvent.click(within(dialog).getByRole('button', { name: 'Re-send the quote first' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
@@ -2492,7 +2566,28 @@ describe('QuoteBuilder', () => {
       expect(await within(again).findByRole('textbox', { name: 'Quantity to order for Product' })).toHaveValue('2');
       expect(within(again).queryByText(/^Prices changed since this quote was sent/)).not.toBeInTheDocument();
       expect(within(again).getByRole('button', { name: 'Create order' })).toBeInTheDocument();
-      expect(drawCalls()).toBe(1);
+      expect(drawCalls()).toBe(2);
+    });
+
+    // Mason, 2026-12-29: after expiry only the quantity that was sent keeps its price.
+    it('a line raised above what was sent: the refusal says to set it back, not to re-send, and keeps the rep\'s quantity', async () => {
+      const refusal = 'Product (Corn program) was sent for 10 at $10 and now says 100. This quote\'s prices ended Dec 01, 2026, so only what was sent keeps that price. Set that line back to 10 and save. Then order the rest at today\'s price ($11).';
+      const fixture = configureDrawDownFixture({ message: `QUOTE_RESEND_REQUIRED: ${refusal}` });
+      await submitOneUnitDraw(fixture.quote.id);
+      const dialog = screen.getByRole('dialog', { name: /^Create order from/ });
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent('A line is over the quantity that was sent.');
+      // The fixture's quote is sent, so locked: the steps start with Revise quote.
+      expect(alert).toHaveTextContent('Press Revise quote first. No order was made.');
+      expect(alert).toHaveTextContent('Product (Corn program) was sent for 10 at $10 and now says 100. Prices ended Dec 01, 2026. Set that line back to 10 and save. Then order the rest at today\'s $11.');
+      expect(alert).toHaveTextContent('To order the other lines now, untick that line. Choose "Back to the quote" to keep your ticks and quantities');
+      expect(within(dialog).queryByText(/re-send/i)).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Create order' })).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the quote' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
+      fireEvent.click(screen.getAllByRole('button', { name: 'Create order' })[0]);
+      const again = await screen.findByRole('dialog', { name: /^Create order from/ });
+      expect(await within(again).findByRole('textbox', { name: 'Quantity to order for Product' })).toHaveValue('1');
     });
 
     it('after the screen\'s own price check, Re-send the quote first keeps the rep\'s quantities for next time (Sol r1 MED 8)', async () => {
@@ -2514,7 +2609,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       // The price the rep was shown goes with the choice: the database refuses the order if today's price is no longer it.
       await waitFor(() => expect(sentDraws()).toEqual([{ product_id: 'product-1', quantity: 3, extra_price: { choice: 'today', price: '11' } }]));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('ORD-2')));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('ORD-2'), { key: 'price-refusal' }));
     });
 
     // Sol r3 MED 5: the catalog moved between opening the picker and Create order.
@@ -2537,7 +2632,7 @@ describe('QuoteBuilder', () => {
         : tables(table)));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', refusal));
-      expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+      expect(mockToast.mock.calls.some(([type]) => type === 'success')).toBe(false);
       const again = await screen.findByRole('dialog', { name: /^Create order from/ });
       expect(await within(again).findByText(/\$15\.00 today/)).toBeInTheDocument();
       expect(within(again).getByRole('textbox', { name: 'Quantity to order for Product' })).toHaveValue('3');
@@ -2547,7 +2642,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(within(again).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(draws).toHaveLength(2));
       expect(draws[1]).toEqual([{ product_id: 'product-1', quantity: 3, extra_price: { choice: 'today', price: '15' } }]);
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('ORD-2')));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('ORD-2'), { key: 'price-refusal' }));
     });
 
     // Sol r3 LOW 15: only "Re-send the quote first" keeps the quantities.
@@ -2581,7 +2676,7 @@ describe('QuoteBuilder', () => {
         : { data: null, error: null }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed since you opened it')));
-      expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+      expect(mockToast.mock.calls.some(([type]) => type === 'success')).toBe(false);
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
       expect(await screen.findByText('Reload this quote before saving?')).toBeInTheDocument();
     });
@@ -2735,6 +2830,32 @@ describe('QuoteBuilder', () => {
     const twoLines = [{ ...template.item, total_units_needed: 20 },
       { ...template.item, id: 'item-2', sort_order: 1, total_units_needed: 20, price_per_unit: 25, total_price: 500 }];
 
+    it('after expiry, a Firm line that keeps its price is ordered; ticking past it into a moved line stops the order (Mason, 2026-12-25)', async () => {
+      const dialog = await openPicker({ items: twoLines, quote: { expires_at: '2020-01-01' },
+        lines: [drawLine(1, { units_left: 20, keeps_price: true }), drawLine(2, { level: 'maybe', units_left: 20, keeps_price: false })],
+        products: [{ ...template.product, tier1_price: 15 }] });
+      expect(qtyBox(dialog)).toHaveValue('20');
+      expect(within(dialog).getByText(/Lines on a pass that was Firm, or had a scheduled job, by that date keep their quoted price/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Create order' })).toBeEnabled();
+      fireEvent.change(qtyBox(dialog), { target: { value: '25' } });
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(/A ticked line's price has changed since/);
+      expect(within(dialog).queryByRole('button', { name: 'Create order' })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Re-send the quote first' })).toBeInTheDocument();
+    });
+
+    it('after expiry, an unticked product whose price moved does not stop an order for the ticked Firm product', async () => {
+      const second = { ...template.product, id: 'product-2', product_name: 'Second', tier1_price: 15 };
+      const dialog = await openPicker({ quote: { expires_at: '2020-01-01' },
+        items: [template.item, { ...template.item, id: 'item-2', product_id: 'product-2', product: second, sort_order: 1 }],
+        products: [{ ...template.product, tier1_price: 15 }, second],
+        lines: [drawLine(1, { keeps_price: true }), drawLine(2, { product_id: 'product-2', level: 'maybe', keeps_price: false })] });
+      expect(within(dialog).getByText('Now $15.00: update and re-send the quote first')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('draw_down_quote', expect.anything()));
+      expect(sentDraws()).toEqual([expect.objectContaining({ product_id: 'product-1', quantity: 2 })]);
+    });
+
     it('shows what the database will bill after a void, from its per-line read (Sol r2 HIGH 4)', async () => {
       // 20 at $10 then 20 at $25: the first 20 were ordered and voided, 5 of the second line are still billed.
       const dialog = await openPicker({ items: twoLines,
@@ -2801,7 +2922,7 @@ describe('QuoteBuilder', () => {
       fireEvent.change(qtyBox(dialog), { target: { value: '1' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
       await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'check_customer_credit_limit')).toBe(true));
-      expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created'));
+      expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created'), { key: 'price-refusal' });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
       fireEvent.click(screen.getAllByRole('button', { name: 'Create order' })[0]);
@@ -2846,7 +2967,7 @@ describe('QuoteBuilder', () => {
         expect(qtyBox(dialog)).toHaveValue('2');
         fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
         await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success',
-          'Order ORD-1 created: 1 product. All Firm lines are ordered. Maybe lines are still on the booking.'));
+          'Order ORD-1 created: 1 product. All Firm lines are ordered. Maybe lines are still on the booking.', { key: 'price-refusal' }));
       });
 
       it('Firm still left: stays open for the rest, as before', async () => {
@@ -2854,7 +2975,7 @@ describe('QuoteBuilder', () => {
         fireEvent.change(qtyBox(dialog), { target: { value: '1' } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Create order' }));
         await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success',
-          'Order ORD-1 created: 1 product. Q-version-test stays open for the rest.'));
+          'Order ORD-1 created: 1 product. Q-version-test stays open for the rest.', { key: 'price-refusal' }));
       });
     });
 
@@ -2928,7 +3049,7 @@ describe('QuoteBuilder', () => {
       // jump to the order belong to the screen the rep has left.
       it('during the credit check: the admins are told, with no warning on the other quote and no jump to the order', async () => {
         await drawOnAThenJump('check_customer_credit_limit');
-        expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created'));
+        expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created'), { key: 'price-refusal' });
         await waitFor(() => expect(mockNotifyCreditLimitExceeded).toHaveBeenCalledWith('Farm', 900, 500, 'customer-1'));
         expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('Credit limit warning'));
         expect(mockNavigate).not.toHaveBeenCalledWith('/orders/order-1');
@@ -2937,7 +3058,7 @@ describe('QuoteBuilder', () => {
 
       it('while the order was being made: the order is announced and its credit check still runs for the admins', async () => {
         await drawOnAThenJump('draw_down_quote');
-        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created')));
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Order ORD-1 created'), { key: 'price-refusal' }));
         await waitFor(() => expect(mockNotifyCreditLimitExceeded).toHaveBeenCalledWith('Farm', 900, 500, 'customer-1'));
         expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('Credit limit warning'));
         expect(mockNavigate).not.toHaveBeenCalledWith('/orders/order-1');
@@ -5029,8 +5150,9 @@ describe('QuoteBuilder', () => {
     await act(async () => { await router.navigate(`/quotes/${other.id}/edit`); });
     await screen.findByDisplayValue('Other products');
     finishVersion(reply);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(level, message));
-    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('marked as presented'));
+    // It went through: it takes the place of an earlier price refusal. A lost reply does not.
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(level, message, ...(level === 'info' ? [{ key: 'price-refusal' }] : [])));
+    expect(mockToast.mock.calls.some(([type, message]) => type === 'success' && String(message).includes('marked as presented'))).toBe(false);
     expect(screen.queryByRole('button', { name: 'Revise quote' })).not.toBeInTheDocument();
     expect(screen.queryByText('Reload Quote')).not.toBeInTheDocument();
   });
@@ -5085,7 +5207,7 @@ describe('QuoteBuilder', () => {
       expect.stringContaining('email was NOT sent'),
     ));
     expect(mockSendEmail).not.toHaveBeenCalled();
-    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'));
+    expect(mockToast.mock.calls.some(([type, message]) => type === 'success' && String(message).includes('Quote emailed'))).toBe(false);
 
     recoveryReadMode = 'tokenless';
     fireEvent.click(screen.getByRole('button', { name: 'Reload Quote' }));
@@ -5147,7 +5269,7 @@ describe('QuoteBuilder', () => {
       expect.objectContaining({ expires_at: new Date(2026, 10, 25).toISOString() }),
       expect.anything(),
     );
-    expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'));
+    expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'), { key: 'price-refusal' });
   });
 
   it('does not email the quote when the expiry its send stored cannot be read', async () => {
@@ -5242,7 +5364,7 @@ describe('QuoteBuilder', () => {
       p_idempotency_key: versionCalls[0][1].p_idempotency_key,
       p_expected_row_version: 7,
     }));
-    expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'));
+    expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'), { key: 'price-refusal' });
   });
 
   // Reader r1: "did NOT go" is said only when the email step certainly failed. A reply that never came does not say.
@@ -5938,6 +6060,45 @@ describe('QuoteBuilder', () => {
       );
     });
 
+    // Mason, 2026-12-25: after expiry a Firm line, or a line on a pass with a scheduled job, keeps its price.
+    // The fixture's pass has no level, so a line the database calls Maybe matches it.
+    it.each([
+      ['as saved', 10, 10, 'info', '1 Firm or scheduled-job line keeps its quoted price. Nothing changed.'],
+      ['with a price typed since', 11, 12, 'success', "1 line now uses today's Tier 1 prices. Total went from $22.00 to $24.00. Save draft to keep it."],
+    ])('Use today\'s prices and a line the database says keeps its price, %s', async (_what, shown, after, tone, message) => {
+      const { quote } = configureLockedQuote();
+      const replies = mockRpc.getMockImplementation();
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'get_booking_draw_lines'
+        ? Promise.resolve({ data: [{ quote_item_id: 'item-1', product_id: 'product-1', level: 'maybe', price: 10, units_left: 2,
+          prior_units: 0, prior_money: 0, draw_position: 1, keeps_price: true }], error: null })
+        : replies?.(name, args) ?? Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilder(quote.id);
+      const price = await screen.findByRole('spinbutton', { name: 'Price per unit' });
+      await waitFor(() => expect(price).toBeEnabled());
+      if (shown !== 10) fireEvent.change(price, { target: { value: String(shown) } });
+      mockToast.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: "Use today's prices" }));
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith(tone, message));
+      expect(price).toHaveValue(after);
+    });
+
+    it('Use today\'s prices changes nothing when the database cannot say which lines keep their price', async () => {
+      const { quote } = configureLockedQuote();
+      const replies = mockRpc.getMockImplementation();
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'get_booking_draw_lines'
+        ? Promise.resolve({ data: null, error: { message: 'read failed' } })
+        : replies?.(name, args) ?? Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilder(quote.id);
+      const price = await screen.findByRole('spinbutton', { name: 'Price per unit' });
+      await waitFor(() => expect(price).toBeEnabled());
+      mockToast.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: "Use today's prices" }));
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('so nothing changed')));
+      expect(price).toHaveValue(10);
+    });
+
     // Sol r2 MED 12: the page's product list can be older than the catalog; the picker reads it fresh, and so does this.
     it('Use today\'s prices takes the catalog price as it is now, not as this page loaded it', async () => {
       const { quote } = configureLockedQuote();
@@ -6313,7 +6474,7 @@ describe('QuoteBuilder', () => {
     fireEvent.click(convertButton);
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/orders/order-4'));
-    expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining('whole booking was already drawn'));
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining('whole booking was already drawn'), { key: 'price-refusal' });
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
     expect(mockTrackBusinessEvent).not.toHaveBeenCalled();
     expect(mockSendOrderConfirmedEmail).not.toHaveBeenCalled();
@@ -6558,6 +6719,7 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(
       'warning',
       expect.stringContaining('save-protection version could not be confirmed'),
+      { key: 'price-refusal' }, // it was marked as presented, so an earlier price refusal is over
     ));
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('quote was frozen'));
     fireEvent.click(screen.getByRole('button', { name: /Keep editing/i }));
@@ -6570,7 +6732,7 @@ describe('QuoteBuilder', () => {
     ));
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('quote was frozen'));
     expect(mockRpc).not.toHaveBeenCalledWith('convert_quote_to_order', expect.anything());
-    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('marked as presented'));
+    expect(mockToast.mock.calls.some(([type, message]) => type === 'success' && String(message).includes('marked as presented'))).toBe(false);
   });
 
   // ── Route changes must never save the quote the operator left ─────────────
@@ -9138,6 +9300,8 @@ describe('QuoteBuilder', () => {
       expect(problems).toHaveTextContent('has no products');
       expect(screen.getByRole('dialog', { name: 'Preview and send' })).toBeInTheDocument();
       expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+      // The same list on the page: an open price refusal gives way to it (Toast.tsx).
+      expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveAttribute('data-over-notes');
     });
 
     it('a refused Save quote keeps the preview open and lists why there, each item jumping to its box', async () => {

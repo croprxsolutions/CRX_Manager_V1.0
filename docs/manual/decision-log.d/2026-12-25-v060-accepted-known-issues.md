@@ -1,0 +1,100 @@
+## 2026-12-25 — v0.6.0: release apply reviews report ten known issues as tracked MEDs
+
+**Decision (Mason, 2026-12-28, Slack DM):** "*Three rare findings (#4368, #4487, #4350):* OK to list them as known issues and fix them in the next release."
+
+**Taha (2026-12-28, chat):** "yes to all". The question asked to accept these three known issues for v0.6.0 by number (#4368, #4487 and #4350), and also about sending messages.
+
+**Correction for #4487 only (2026-12-28):** both answers above were given to a description that said none of the three could write a wrong acreage figure. That was wrong for #4487: the one waiting change can carry the ticket's acres, customer or field, and so reach a later spray record, order or invoice.
+
+**Mason, on the corrected description (Slack DM, 2026-12-28):** "Yes I am ok with still releasing , thank you". The question: "Are you OK to release on Tuesday with this as a known issue, and fix it in the next release? Your review rules never let a finding that can change a money or acreage figure through, so this would be a one-time exception for this one finding, in v0.6.0 only."
+
+**Taha, on the corrected description (chat, 2026-12-28):** "yes go ahead". The question: "Do you accept the blend ticket issue (#4487) for v0.6.0, knowing it could affect a later spray record, order or invoice, and should I send card #299 to Mason now?"
+
+**Delete, found later (2026-12-28):** neither answer above was asked about this. A Delete from the Blend Tickets page that was already waiting when access was taken away can also still go through. The ticket then disappears from the list and could be missed for billing. It stays in the database and can be brought back, and a ticket already billed, filed or linked to an order can't be deleted this way. Both were asked again.
+
+**Mason, on the Delete case (Slack DM, 2026-12-29):** "Yes, my OK still stands on #4487 with the delete case included. Thank you! Mason". The question: "Does your OK still stand with this included?"
+
+**Taha, on the Delete case (chat, 2026-12-28):** "yes, send #302 to Mason now and continue without me". The question: "Do you still accept #4487 for v0.6.0 with the Delete case included, and should I send card #302 to Mason now?"
+
+**Four more findings (2026-12-29):** the release apply reviews reported one HIGH each in four other v0.6.0 migrations: purchase order reading after a role change (#3878), a replaced label counted as current (#4314), a delivery retry after its receipt expires (#4301) and a license entered during a dispatch (#4327).
+
+**Mason, on those four (Slack DM, 2026-12-29):** "yes, I accept all four as known issues, for v0.6.0 only, fixed in the next release." And: "For #4301 it's a one-time exception, because it can change delivery quantities." The final scope is narrower: the quantity case is in the single delivery edit, and `20270501090000` in the same release removes it, so with all 23 files in only the date of a group reschedule can be put back.
+
+**Ticket photos, part of #4487 (2026-12-29):** a change to a stored ticket photo that was already waiting when someone lost admin access can also still replace or remove it. No screen or server function changes these photos, the rule before v0.6.0 had the same gap, and a stored photo cannot be restored from the database backup.
+
+**Correction for #4314 (2026-12-29):** the answer above was given to a description that said it only affects matches in Brand vs Generic. It reaches further: a label review or a brand or generic choice saved there can rest on it, and on a product's chemistry it hides the hint to recheck the label and refuses a recheck with the same digits. No selling price, quote, order, invoice or stock figure uses it.
+
+**Correction for #4350 (2026-12-29):** the first answers were not asked about this. If a kept label record were moved to another job or product, the over-the-label warning could be missing or wrong, because it would use the wrong maximum rate, and an office note saved then would keep that rate for good. The warning blocks neither closing nor billing, and no screen or function can move the record.
+
+**Taha, on the four findings, the photos and the label maximum (chat, 2026-12-29):** "And yeah, you can say I accept all the 6 as noun issues and go ahead with all the recommended steps." The message was dictated; "noun" stands for "known". The question: "Do you accept all six as known issues for v0.6.0 only (#3878, #4314 as corrected, #4301, #4327, the ticket photos in #4487, and the label maximum in #4350), and may I send card #304 to Mason now?"
+
+**Blend ticket retry, also #4487 (2026-12-29):** found in a practice run of the reviews, after the answers above, so nobody was asked about it before. If the same request is sent again just as its 24-hour receipt expires and is cleared, four blend ticket functions run it as a new save without the owner check. A sales rep who has lost the ticket since could put back its older field list, customers and planned acres, which a later invoice or spray record would use, set its billing mark again (no app screen calls that function), or approve or reject it again. This can write a wrong acreage or customer, so it needs its own one-time exception. The four are `save_blend_ticket_fields`, `update_blend_ticket_billing_status`, `batch_approve_blend_tickets` and `batch_reject_blend_tickets` (`20270501220000`). A repeated `save_blend_ticket` is refused as out of date.
+
+**The same step elsewhere in v0.6.0 (2026-12-29, all 23 files read):** `create_quick_delivery` (`20270430160000`): a repeat at that moment makes a second order with its delivery, draft invoice and reserved stock. `submit_purchase_order` and `cancel_purchase_order` (`20270429170100`): the repeat is refused or changes nothing. `assign_job_applicator`, `dispatch_job_locations` and `undispatch_job_locations` (`20270430110100`): an older applicator or crew could be put back. `duplicate_quote` (its body is in `20270501100000`): a second copy of the quote, out of reach of the screens. `batch_reschedule_deliveries` (`20270429220200`): already accepted under #4301. Apart from that last one, none of these skips an access or safety check: the repeat does what every repeat does by design once its receipt has expired, and all of them are the same before v0.6.0. No other function in the 23 files has this step once all of them are in.
+
+**Taha, on the blend ticket retry (chat, 2026-12-29):** "yes accept it, send #305 to Mason and continue without me". The question: "Do you accept the blend ticket retry in #4487 as a known issue for v0.6.0 only, and may I send card #305 to Mason now?"
+
+**Mason, on the last four questions (Slack DM, 2026-12-29):** "yes to all four, for v0.6.0 only, fixed in the next release". They add that their agent put the four questions to them, and that their exact words to it were "Approve all four and send Taha the answer". One by one:
+
+- **The corrected #4314:** "my OK still stands with the wider reach you described (label reviews, brand or generic choices, and the recheck hint)." The question: "Does your OK for v0.6.0 still stand?"
+- **The ticket photos in #4487:** "yes, include it." The question: "Are you OK to include this in #4487, for v0.6.0 only, and fix it in the next release?"
+- **The maximum label rate in #4350:** "my OK still stands with the label record case included, as a one-time exception." The question: "Because a maximum rate is a regulated figure, I'd list it as a one-time exception. Is your OK for v0.6.0 still good with this included?"
+- **The blend ticket retry in #4487:** "yes, I accept it too, as a one-time exception, for the four functions you listed, including the older field list with its customers and planned acres, the billing mark, and approving or rejecting again." The question: "Because it can change planned acres and the billing mark, I'd list it as a one-time exception. Do you accept it too?"
+
+**The label fill at the update, a separate case in #4350 (2026-12-29):** found in the reviews of the final list, after the answers above, so nobody was asked about it before. When `20270430090000` is applied, each kept label record that already exists gets its product's label values as they are that day, also when the product's EPA number has changed since the spraying. The over-the-label warning uses that maximum rate, so on such a job it could be wrong or missing, and an office note saved then would keep that rate. Only a job on the batch stock path can reach that warning, and a job's path never changes. Live had none on 2026-12-29 at 02:33:25 UTC (read-only: batch stock off, 0 batch jobs, 0 sprayed segments, 0 kept label records). The acceptance holds only while live has 0 batch jobs: the same count is read again right before this file is applied, and any batch job stops the update. The fix is due in the next release and before batch stock is turned on.
+
+**Taha, on the label fill (chat, 2026-12-29):** "yes". The question: "May I run the two read-only queries (batch jobs and row security) on Mason's live database (rhyzpcqhnizqbxphqdkr) and, only if both results are right, record that you accept the file 7 issue for v0.6.0 only and send card #306 to Mason?" Both results were right. File 7 is `20270430090000`.
+
+**Mason, on the label fill (Slack DM, 2026-12-29):** "Yes i accept it". The question: "It only holds while live has 0 batch jobs. Your agent would run the same count again right before file 7, and if it finds even one, the update stops there. Do you accept it too?"
+
+**The whole over-the-label warning, and the kept label copies (#4350, 2026-12-29):** the next review accepted the label fill but found two more ways into the same weakness, so the whole path was read once. The answers above were not asked about this, and it is wider:
+
+- **A. The warning on batch jobs.** It can use the wrong maximum rate, so it can be missing or wrong, and an office note can keep that rate. Known-issues entry item 9 lists every case found. Condition: batch stock stays off until the fix is live.
+- **B. The stored copies.** From this release on, every sprayed or finished job keeps a copy of its label values, which can be from before or after the actual spraying and cannot be changed afterwards. Nothing in v0.6.0 shows or uses them, apart from the maximum rate in A. Condition: nothing starts using them until the timing is fixed and the copies already kept are dealt with.
+
+The warning itself is in `20270502010000` (#4479). Its own review was already clean; it is named in the list for part A only, in case it has to run again. The question to Mason says so.
+
+**Taha, on A and B (chat, 2026-12-29):** "yes accept both, send #307 and #308 to Mason now". The question: "Do you accept parts A and B for v0.6.0 only, on those conditions and with file 19 named in the list, and may I send cards #307 and #308 to Mason now?" File 19 is `20270502010000`; #307 and #308 are numbers of messages to Mason, not pull requests.
+
+**Mason, on A and B (Slack DM, 2026-12-29, sent through his Claude):** "yes, I accept both parts, A and B, for v0.6.0 only, as a one-time exception, on the two conditions you gave:
+
+- Batch stock stays off until the fix is live.
+- Nothing else starts using the saved label copies until the timing is fixed and the ones already saved are dealt with.
+
+For the record, my exact words to my agent were: "yes accept both and send Taha the answer"."
+
+The question, after a list of the cases in A and a description of B: "Do you accept both parts for v0.6.0 only, as a one-time exception?" It also said, about `20270502010000`: "Its review is already clean, but I'd name that file in the list too, for this one issue only, in case it has to run again."
+
+**Three more in the blend ticket file, also #4487 (2026-12-29):** the release review of `20270501220000` reported one new HIGH and left one check open, after the answers above. The whole file was then read once for everything those points can reach, which made both wider and added a third. Known-issues entry item 10 has the full list:
+
+- **A. Old access.** In a transaction that keeps an old picture of the data and is still open when someone's access is taken away, that person can keep changing tickets until it ends: approval, customer, acres, quantities, prices, billing mark, photos, and filing with its spray record and stock. A ticket filed meanwhile could still be changed. By reading the code, no app request can open such a transaction for a change.
+- **B. Approval and billing mark.** Someone who may change a ticket can change its approval, reviewer, status and billing mark directly, without a reason and without an activity or audit line. A ticket could then be missed for billing, or be billed and filed without a real approval.
+- **C. One request already past its check.** One filing (spray record and stock), price pick (price), or directly added, changed or removed product or field line (product, quantity, unit, rate, lot, acres) that is waiting when access is taken away still completes. For filing a batch job's ticket, access includes the Jobs page, here and in A. This small part can happen through the app's own screens.
+
+None is new: the rule before v0.6.0 was wider. The file narrows them and closes none. Each can lead to a wrong billing, stock, quantity or acreage figure, so each needs its own one-time exception. Conditions: the fix is in the next release; live has 0 blend tickets, read again right before the file is applied, and any ticket stops the update; no blend tickets are used on live until the fix or until Mason decides otherwise; and this list is merged only after both Taha and Mason have said yes by name to everything in it, in their own words, with both answers quoted here.
+
+The five functions that ask for access again after they write (approve, reject, save, save fields, billing mark) are not a gap of this kind: access taken away after the second check finds all changes already made, the same as a save that came just before. It is in the list as a plain fact.
+
+**Adding a stored ticket photo (item 2, found 2026-12-29):** a practice review of `20270501220000` reported a new HIGH on `blend_ticket_images_insert`. Item 2 named only replacing and removing a photo. A photo that someone is adding while their admin access is taken away can still be stored. It can't replace a photo, it writes no money, stock, quantity or acreage figure, and no screen or server function adds photos to this store. The rule before v0.6.0 was wider.
+
+**Correction to item 8 (2026-12-29):** the text both accepted said the active user, role and page are still checked on such a repeat. They are checked before the repeated save, not again after it.
+
+The question to both named five parts: A, B and C as above, D for the photo addition and E for the correction to item 8.
+
+**Taha, on A to E (Claude Code session, 2026-12-29 11:57 Dubai, answering "Do you accept A, B, C, D and E for v0.6.0 only, on the three conditions?"):** "Accept A to E"
+
+**Mason's first message on file 18, `20270501220000` (Slack DM, 2026-12-29 05:28 UTC, sent through Mason's Claude):** "I accept skipping the file 18 findings and any others so we can get this release out faster."
+
+What Mason had been told by then: A, and of B that `review_status` and `reviewed_by` can be changed directly. The answer covers those. Mason had not been told about C, about the Jobs page in A, or about the rest of B (review date, ticket status, billing mark, and what they can lead to), so that message is not counted for them; Mason was asked again.
+
+**Mason, on A to E (Slack DM, 2026-12-29 12:52 UTC, sent through Mason's Claude, answering "Do you accept A, B, C, D and E as known issues for v0.6.0 only, on these three conditions, with A, B and C as one-time exceptions?"):** "Hi Taha, yes, I accept everything on file 18: A, B, C, D and E, for v0.6.0 only and on your three conditions, with A, B and C as one-time exceptions. Live still had 0 blend tickets just before 5 AM Central, and my agent will read that again right before file 18. It's ready to review file 18 as soon as you say the release PR has refreshed. Mason"
+
+**Why:** an early run of the release's two apply reviewers on staging `f34cf913a` (2026-12-25) reported one HIGH in each of three v0.6.0 migrations. By reading the code, no app screen can cause #4368 or #4350, and for #4487 the only way in from a screen is Delete on the Blend Tickets page; changing acres, customer or field this way takes a request made outside the app's screens. #4368 and #4350 write no wrong money, stock, quantity or acreage figure (#4350 could attach label values and an EPA number to the wrong job or product, and only the database owner can do it). *Corrected on 2026-12-29: that is right for #4368 only. For #4350, a wrong maximum label rate can be kept in an office note; see the correction for #4350 above; the label fill at the update, the whole warning and the stored copies are separate cases, described above. And for #4487 this covers the waiting change only: the blend ticket retry above can start from the ticket page and the Blend Tickets list.* #4487 can, through one change that was already waiting when access was taken away; the next change is refused, a billed or filed ticket stays locked, and the migration is stricter than the rule it replaces. The files are already on staging, so they cannot be edited, and the apply gate accepts only a CLEAN report.
+
+**What this implies:** the two apply reviewer charters list the ten defects by object and file, for these eight migrations only; the reviewer must first confirm from its own packet that it has the exact file (by name and SHA-256), that the packet holds v0.6.0's whole set of 23 migrations and nothing newer, and that the file is not recorded as applied live. If any of that cannot be confirmed, the finding keeps its real severity, and a file moved into a hotfix or given a new number never qualifies. When all of that is confirmed, a matching finding is MED tagged KNOWN-ISSUE and tracked in `docs/manual/known-issues.d/2026-12-25-v060-accepted-release-review-findings.md`. This is the route v0.5.0 used (#4146). Every other finding keeps its severity, and one that can write or keep a wrong money, stock, quantity or acreage figure is never covered, with seven one-time exceptions for v0.6.0 only: that one waiting change in #4487, the repeated blend ticket calls in #4487, the three further blend ticket gaps in #4487 (item 10, parts A, B and C, one each), the label values in #4350 (parts A and B of item 9), and the repeated delivery edit in #4301, which `20270501090000` in the same release already fixes. The list is emptied when v0.6.0 ships, and the open fixes go into the next release.
+
+**Limits, stated openly:** the script that starts the reviewers does not tell them which release they are checking, so they confirm it from the files instead.
+- Before v0.6.0 is live, a hotfix cut from `main` has none of the 23 files (checked 2026-12-28), so the exception cannot apply to it.
+- After v0.6.0 is live, the apply gate refuses any of the eight files under its own number, because a newer migration is already applied (checked 2026-12-28 for `20270501220000`). A later release also has newer files, so the exception does not apply there either.
+- The restamp carry in `scripts/write-apply-proofs-lib.mjs` can still copy a clean review to a renumbered, byte-identical file for 24 hours without asking the reviewers again. Tracked in the known-issues entry.
+- So, until the list is emptied: no hotfix with any of these eight files, and no renumbering of them.

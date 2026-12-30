@@ -79,7 +79,7 @@ import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostField
 import { formatUSD, formatCents, quantityTimesDollarsCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { BookingDrawTotals, type DrawRow } from '../components/quotes/BookingDrawLines';
-import { buildDrawRow, firmDoneMaybeLeft, priceMoved, type DrawLine } from '../lib/bookingDrawPicker';
+import { bookedExtraAllowed, buildDrawRow, firmDoneMaybeLeft, priceMoved, type DrawLine } from '../lib/bookingDrawPicker';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit, pdfLineRate } from '../lib/quoteCalc';
@@ -111,7 +111,7 @@ import { preferredQuoteNotes } from '../lib/quoteNotes';
 import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
-import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
+import { isRaisedLineRefusal, PRICE_REFUSAL_KEY, PRICE_REFUSAL_TOAST, refusalLead, refusalSteps, resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import HelpTip from '../components/ui/HelpTip';
 import Dropdown from '../components/ui/Dropdown';
@@ -674,14 +674,25 @@ function todayTierPrice(product: Product | undefined, fresh: Partial<Product> | 
 type BookingDrawLineRow = Database['public']['Functions']['get_booking_draw_lines']['Returns'][number];
 
 /**
+ * The booking's lines as the database draws them. Read page by page past the 1,000-row cap, as the builder reads its
+ * lines: a failed or changing read fails whole, so nothing works from part of a booking (Sol r3 MED 11).
+ */
+async function readBookingDrawLines(quoteId: string): Promise<BookingDrawLineRow[]> {
+  const res = await fetchAllRows<BookingDrawLineRow>((from, to) => pageWithList(
+    supabase.rpc('get_booking_draw_lines', { p_quote_id: quoteId }, { count: 'exact' }).order('draw_position').range(from, to)));
+  if (res.error) throw res.error;
+  return assertRpcResult<BookingDrawLineRow[]>(res.data, 'get_booking_draw_lines');
+}
+
+/**
  * The Create order picker's rows (T1.2): one per booked product, from the database's own per-line read
  * (get_booking_draw_lines), in the quote's own order (F9), with the rep's earlier ticks when kept.
  */
 function buildPickerRows(p: {
   drawLines: BookingDrawLineRow[]; products: Product[]; freshPrice: Map<string, Partial<Product>>;
-  sections: LocalSection[]; tier: number; kept: Map<string, DrawRow>;
+  sections: LocalSection[]; tier: number; kept: Map<string, DrawRow>; expired: boolean;
 }): DrawRow[] {
-  const { drawLines, products, freshPrice, sections, tier, kept } = p;
+  const { drawLines, products, freshPrice, sections, tier, kept, expired } = p;
   // The quote is saved (checked before the read), so the page's lines are the booked lines, in quote order. They give
   // what the read does not: a product's place in the quote and its booked total. The price extra quantity can take
   // comes from the read's own lines (buildDrawRow), as the database picks it.
@@ -696,6 +707,7 @@ function buildPickerRows(p: {
       level: l.level === 'firm' || l.level === 'maybe' ? l.level : null,
       // The quantities and dollars exactly as the database sent them: the picker never rounds them (Sol r3 MED 3).
       price: Number(l.price), unitsLeft: l.units_left, priorUnits: l.prior_units, priorMoney: l.prior_money,
+      keepsPrice: l.keeps_price,
     };
     byProduct.set(l.product_id, [...(byProduct.get(l.product_id) ?? []), line]);
   });
@@ -713,9 +725,10 @@ function buildPickerRows(p: {
         todayPrice: todayTierPrice(product, freshPrice.get(productId), tier),
       });
       const before = kept.get(productId);
-      // A kept "today's price" choice does not outlive the catalog price it named (Sol r2 MED 14).
+      // A kept "today's price" choice does not outlive the catalog price it named (Sol r2 MED 14), nor a kept
+      // "booked price" one the quote's expiry.
       return before
-        ? { ...row, checked: before.checked, qty: before.qty, extraPrice: row.todayPrice == null ? 'booked' : before.extraPrice }
+        ? { ...row, checked: before.checked, qty: before.qty, extraPrice: row.todayPrice == null ? 'booked' : bookedExtraAllowed(row, expired) ? before.extraPrice : 'today' }
         : row;
     })
     .sort((a, b) => place(a.product_id) - place(b.product_id));
@@ -1853,7 +1866,8 @@ function QuoteBuilder() {
     quoteVersionRecoveryRequiredRef.current = true;
     staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
     setStaleSaveOpen(true);
-    toast('warning', `The quote was ${action}, but its save-protection version could not be confirmed. Refresh before editing, revising, or converting it.`);
+    toast('warning', `The quote was ${action}, but its save-protection version could not be confirmed. Refresh before editing, revising, or converting it.`,
+      ...(action === 'presented' ? [{ key: PRICE_REFUSAL_KEY }] as const : [] as const)); // presented after all: an earlier refusal is over
     // No scope in the dep list, and none needed: this opener records the module
     // constant NON_SAVE_RECOVERY, which cannot go stale in a closure. Stamping a
     // scope here is what needed the dependency — and was the wrong thing to stamp.
@@ -2364,6 +2378,16 @@ function QuoteBuilder() {
   }, [id, fetchQuote, fetchReferenceData, isEditing]);
 
   const selectedCustomer = customerRow && customerRow.id === customerId ? customerRow : undefined;
+  // Who reads a price refusal: only an admin or the quote's creator may change its quantities and send it (the server's rule).
+  const refusalReader = {
+    locked: currentStatus === 'sent',
+    mayRevise: isAdmin || (!!profile?.id && loadedQuoteOwner?.quoteId === quoteId && loadedQuoteOwner?.createdBy === profile.id),
+    creatorName: staff.find((p) => p.id === loadedQuoteOwner?.createdBy)?.full_name?.trim(),
+    isPhone, canEmail: !!selectedCustomer?.email, canOpenJobs,
+  };
+  // It stays on screen, maybe over another quote by then, so it names this one.
+  const showPriceRefusal = (message: string) =>
+    toast('error', `${quoteNumber}: ` + refusalLead(message, refusalReader) + refusalSteps(message, refusalReader), PRICE_REFUSAL_TOAST);
   const tierApplied = !!selectedCustomer && appliedTierCustomerId === customerId;
   const assignedTier = selectedCustomer?.assigned_tier ?? null;
   const tierMismatch = assignedTier != null && tier !== assignedTier;
@@ -2634,6 +2658,8 @@ function QuoteBuilder() {
   // "Use today's prices" for the whole quote (Mason, 2026-10-14): every line, manual prices included, takes today's
   // tier price, read from the catalog now, as the Create order picker reads it (Sol r2 MED 12). A line whose
   // product states no catalog price for the tier keeps its price: there is nothing to update it to (Sol r2 MED 13).
+  // After the expiry date a line that keeps its quoted price (Firm, or on a pass with a scheduled job: Mason,
+  // 2026-12-25) is left alone; the database says which.
   // A price change means the quote must be sent again.
   const applyTodaysPricesToAllLines = async () => {
     if (!referenceDataReady) {
@@ -2643,8 +2669,12 @@ function QuoteBuilder() {
     const forQuote = id;
     const run = (todaysPricesRunRef.current += 1);
     let fresh: Map<string, Partial<Product>>;
+    let drawLines: BookingDrawLineRow[];
     try {
-      fresh = await readTodayPrices(sections.flatMap((sec) => sec.items.map((item) => item.product_id)));
+      [fresh, drawLines] = await Promise.all([
+        readTodayPrices(sections.flatMap((sec) => sec.items.map((item) => item.product_id))),
+        id ? readBookingDrawLines(id) : [],
+      ]);
     } catch (error: unknown) {
       if (run !== todaysPricesRunRef.current) return;
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'read_todays_prices' } });
@@ -2660,9 +2690,17 @@ function QuoteBuilder() {
       const product = item.product || products.find((pr) => pr.id === item.product_id);
       return product && { ...product, ...fresh.get(product.id) };
     };
+    // The database answers for the saved line: one changed on screen since (product, price or level) is repriced.
+    const keptLines = new Map(drawLines.filter((line) => line.keeps_price).map((line) => [line.quote_item_id, line]));
+    const keptKeys = new Set(sections.flatMap((sec) => sec.items.filter((item) => {
+      const line = item.id ? keptLines.get(item.id) : undefined;
+      return !!line && line.product_id === item.product_id && samePrice(line.price, item.price_per_unit)
+        && (line.level === 'firm') === (sec.confidence === 'firm');
+    }).map((item) => item._key)));
+    const keepsPrice = (item: LocalItem) => keptKeys.has(item._key);
     const repriced = (item: LocalItem) => {
       const product = todayProduct(item);
-      return !!item.product_id && !(product && isTierPriceMissing(product, tier));
+      return !!item.product_id && !keepsPrice(item) && !(product && isTierPriceMissing(product, tier));
     };
     // A new choice: send it again even where an earlier one was saved.
     sections.forEach((sec) => sec.items.filter(repriced).forEach((item) => {
@@ -2684,8 +2722,13 @@ function QuoteBuilder() {
     const changedCount = after.flatMap((sec) => sec.items)
       .filter((item, i) => Math.round(item.price_per_unit * 100) !== Math.round(beforeLines[i].price_per_unit * 100))
       .length;
-    const skippedCount = beforeLines.filter((item) => !!item.product_id && !repriced(item)).length;
-    const message = todaysPricesMessage({ changedCount, skippedCount, beforeTotal: totals.totalPrice, afterTotal: quoteTotals(after).totalPrice, tier });
+    // A kept line already at today's price is not worth a word.
+    const keptCount = beforeLines.filter((item) => {
+      const today = todayTierPrice(todayProduct(item), undefined, tier);
+      return keepsPrice(item) && today != null && !samePrice(today, item.price_per_unit);
+    }).length;
+    const skippedCount = beforeLines.filter((item) => !!item.product_id && !keepsPrice(item) && !repriced(item)).length;
+    const message = todaysPricesMessage({ changedCount, skippedCount, keptCount, beforeTotal: totals.totalPrice, afterTotal: quoteTotals(after).totalPrice, tier });
     toast(changedCount > 0 ? 'success' : 'info', `${message.title}. ${message.body}`);
   };
 
@@ -4654,9 +4697,9 @@ function QuoteBuilder() {
       if (emailStillShown()) resetCreateVersionAttempt();
       else retireVersionKey();
       if (result.deduplicated) {
-        toast('info', 'This quote was already emailed (duplicate send skipped).');
+        toast('info', 'This quote was already emailed (duplicate send skipped).', { key: PRICE_REFUSAL_KEY });
       } else {
-        toast('success', `Quote emailed to ${selectedCustomer.email}`);
+        toast('success', `Quote emailed to ${selectedCustomer.email}`, { key: PRICE_REFUSAL_KEY });
       }
       if (emailStillShown()) await loadQuoteEmailStatus(quoteNumber);
       await logActivity({
@@ -4682,6 +4725,8 @@ function QuoteBuilder() {
         staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
         setStaleSaveOpen(true);
         toast('error', 'The quote changed and the email was NOT sent. Reload the quote, then review and send it again.');
+      } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_UPDATE_PRICES_REQUIRED)) {
+        showPriceRefusal(sanitizeError(err));
       } else {
         toast('error', sanitizeError(err));
       }
@@ -4766,7 +4811,7 @@ function QuoteBuilder() {
       // Committed for the quote the rep left: retire its key and log it, but leave the open quote's screen alone.
       const markedAfterLeaving = async () => {
         retireVersionKey();
-        toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`);
+        toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`, { key: PRICE_REFUSAL_KEY });
         await logQuotePresented(ver.version_number, savedId, profile.id);
         return false;
       };
@@ -4791,7 +4836,7 @@ function QuoteBuilder() {
       fetchVersions();
       await logQuotePresented(ver.version_number, savedId, profile.id);
       if (rowVersionConfirmed) {
-        toast('success', `Quote marked as presented (version ${ver.version_number})`);
+        toast('success', `Quote marked as presented (version ${ver.version_number})`, { key: PRICE_REFUSAL_KEY });
       }
       // Book-as-Order chains from this boolean. A committed sent transition
       // with an unconfirmed token must stop before customer/order conversion,
@@ -4823,6 +4868,8 @@ function QuoteBuilder() {
       staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
       setStaleSaveOpen(true);
       toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
+    } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_UPDATE_PRICES_REQUIRED)) {
+      showPriceRefusal(sanitizeError(err));
     } else {
       toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
     }
@@ -5031,11 +5078,11 @@ function QuoteBuilder() {
       // #3866 (Mason, 2026-12-14): the booking's rep may schedule without the Job Schedule page;
       // such a user stays on the booking and is told the job number instead of opening a page they can't.
       if (canOpenJobs) {
-        toast('success', `Job scheduled from "${sec.section_name}"`);
+        toast('success', `Job scheduled from "${sec.section_name}"`, { key: PRICE_REFUSAL_KEY });
         navigate(`/jobs/${result.job_id}`);
       }
       const noNumber = () => {
-        if (!canOpenJobs && sameVisit()) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+        if (!canOpenJobs && sameVisit()) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`, { key: PRICE_REFUSAL_KEY });
       };
       void (async () => {
         try {
@@ -5047,7 +5094,7 @@ function QuoteBuilder() {
           if (createdJobError) { noNumber(); return; }
           if (!canOpenJobs && sameVisit()) {
             setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
-            toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
+            toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`, { key: PRICE_REFUSAL_KEY });
           }
           void warnIfOverCreditLimit(createdJob.customer_id, toast);
         } catch {
@@ -5060,8 +5107,8 @@ function QuoteBuilder() {
         toast('error', 'Job not scheduled. Match Price unit and quantity to each product’s stock unit. If the saved quantity unit is wrong, ask the office to review the line. Check the price and quantity before saving and resending changes.');
       } else {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
-        toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err)
-          : hasRpcCode(err, RpcErrorCodes.QUOTE_NOT_YOUR_BOOKING) ? "Only this booking's rep or an admin can schedule a job from it."
+        if (hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) showPriceRefusal(resendRequiredMessage(err));
+        else toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_NOT_YOUR_BOOKING) ? "Only this booking's rep or an admin can schedule a job from it."
           : sanitizeError(err));
       }
     }
@@ -5081,7 +5128,15 @@ function QuoteBuilder() {
   // Sol r3 MED 8: the send refuses a picked expiry date that has passed (QUOTE_EXPIRY_IN_PAST), so say it beforehand.
   const pickedExpiryPassed = !!chosenExpiryDate && chosenExpiryDate.slice(0, 10) < todayInBusinessTz();
   // Mason, 2026-10-14: a moved price is re-sent before it is billed, so the picker stops before the server would.
-  const drawPriceMoved = drawExpired && !drawLoading && drawRows.some(priceMoved);
+  // Only a ticked line is ordered, so only that stops the order (2026-12-25).
+  const drawPriceMoved = drawExpired && !drawLoading && drawRows.some((row) => row.checked && priceMoved(row));
+  // Mason, 2026-12-29: a line raised above the quantity sent is set back on the quote; re-sending it is refused too.
+  const drawRaisedLine = !!drawRefusal && isRaisedLineRefusal(drawRefusal);
+  // The database refuses the lines an order takes, so another tick or quantity is a new question (2026-12-25).
+  const changeDrawRows = (rows: DrawRow[]) => {
+    setDrawRows(rows);
+    setDrawRefusal(null);
+  };
   const drawExpiryDate = drawExpiresAt
     ? parseLocalDate(drawExpiresAt.slice(0, 10)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
     : null;
@@ -5118,16 +5173,12 @@ function QuoteBuilder() {
       // What each booked line has left and has already billed, worked out by the database exactly as a draw bills
       // it (get_booking_draw_lines): job reservations, voided and cancelled orders are already in it, so the
       // picker's balance and totals are the server's own (Sol r2 HIGH 4).
-      // Read page by page past the 1,000-row cap, as the builder reads its lines: a failed or changing read fails
-      // whole, so the picker never opens on part of a booking (Sol r3 MED 11).
-      const linesRes = await fetchAllRows<BookingDrawLineRow>((from, to) => pageWithList(
-        supabase.rpc('get_booking_draw_lines', { p_quote_id: id }, { count: 'exact' }).order('draw_position').range(from, to)));
-      if (linesRes.error) throw linesRes.error;
-      const drawLines = assertRpcResult<BookingDrawLineRow[]>(linesRes.data, 'get_booking_draw_lines');
+      const drawLines = await readBookingDrawLines(id);
       // Today's price is read now, not from the page's product list: the order is made at the catalog price of the
       // moment (Luna r1 MED 4).
       const freshPrice = await readTodayPrices(drawLines.map((line) => line.product_id));
-      const rows = buildPickerRows({ drawLines, products, freshPrice, sections, tier, kept });
+      const rows = buildPickerRows({ drawLines, products, freshPrice, sections, tier, kept,
+        expired: !!loadedExpiresAt && loadedExpiresAt.slice(0, 10) < todayInBusinessTz() });
       setDrawRows(rows);
       setDrawSnapshot({ quoteId: id, rowVersion: loadedRowVersion, expiresAt: loadedExpiresAt });
       loaded = true;
@@ -5323,7 +5374,7 @@ function QuoteBuilder() {
           // re-sent draw is not what the picker shows now, so it keeps the plain wording.
           : !resume && firmDoneMaybeLeft(drawRows) ? ' All Firm lines are ordered. Maybe lines are still on the booking.'
           : ` ${quoteNumber} stays open for the rest.`)
-        + (result.extra_order_number ? ` The amount over the booking is order ${result.extra_order_number}.` : ''));
+        + (result.extra_order_number ? ` The amount over the booking is order ${result.extra_order_number}.` : ''), { key: PRICE_REFUSAL_KEY });
       if (result.warnings && result.warnings.length > 0) {
         result.warnings.forEach((w) => toast('warning', `Inventory: ${w}`));
       }
@@ -5611,9 +5662,9 @@ function QuoteBuilder() {
       }
       const alreadyConverted = result.status === 'already_converted';
       if (alreadyConverted) {
-        toast('info', 'The whole booking was already drawn. Opening the existing order.');
+        toast('info', 'The whole booking was already drawn. Opening the existing order.', { key: PRICE_REFUSAL_KEY });
       } else {
-        toast('success', `Order ${result.order_number || ''} created`);
+        toast('success', `Order ${result.order_number || ''} created`, { key: PRICE_REFUSAL_KEY });
       }
       const shouldFireConversionSideEffects = !alreadyConverted
         && !firedConvertSideEffects.current.has(result.order_id);
@@ -5695,7 +5746,7 @@ function QuoteBuilder() {
         }
 
         if (createdOrderId) {
-          toast('success', 'The order was created. Opening it');
+          toast('success', 'The order was created. Opening it', { key: PRICE_REFUSAL_KEY });
           setIsDirty(false);
           skipUnsavedPromptRef.current = true;
           navigate(`/orders/${createdOrderId}`);
@@ -5727,7 +5778,7 @@ function QuoteBuilder() {
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
         toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
-        toast('error', resendRequiredMessage(error));
+        showPriceRefusal(resendRequiredMessage(error));
       } else if (hasRpcCode(error, RpcErrorCodes.COST_BASIS_REQUIRED)) {
         // A line saved before quote-time costs were recorded has none. Convert no longer
         // re-saves the quote, so it is no longer stamped on the way (KI-12).
@@ -8193,7 +8244,7 @@ function QuoteBuilder() {
                 Cancel
               </Button>
               {drawRefusal || drawPriceMoved ? (
-                <Button onClick={() => { keepDrawPickRef.current = true; setShowDrawModal(false); }} className="min-h-11 w-full sm:w-auto">Re-send the quote first</Button>
+                <Button onClick={() => { keepDrawPickRef.current = true; setShowDrawModal(false); }} className="min-h-11 w-full sm:w-auto">{drawRaisedLine ? 'Back to the quote' : 'Re-send the quote first'}</Button>
               ) : (
                 <Button
                   onClick={() => handleDrawDown()}
@@ -8212,15 +8263,16 @@ function QuoteBuilder() {
             </p>
             {drawRefusal && (
               <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-red-800 text-sm">
-                <p className="font-medium">Prices changed since this quote was sent: re-send the quote first.</p>
-                <p>No order was made. {drawRefusal} Choose "Re-send the quote first" to keep your ticks and quantities for when you come back.</p>
+                <p className="font-medium">{drawRaisedLine ? 'A line is over the quantity that was sent.' : 'Prices changed since this quote was sent: re-send the quote first.'}</p>
+                <p>{refusalLead(drawRefusal, refusalReader)}No order was made. {refusalSteps(drawRefusal, refusalReader)} To order the other lines now, untick that line{drawRaisedLine ? '' : ' or lower its quantity'}. Choose "{drawRaisedLine ? 'Back to the quote' : 'Re-send the quote first'}" to keep your ticks and quantities for when you come back.</p>
               </div>
             )}
             {drawExpired && !drawLoading && (
               <div role={drawPriceMoved ? 'alert' : undefined}
                 className={drawPriceMoved ? 'bg-red-50 border border-red-200 rounded-lg p-3 text-red-800 text-sm' : 'bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800 text-sm'}>
-                This quote's prices ended {drawExpiryDate}. Lines are ordered at their quoted prices while those still match today's.
-                {drawPriceMoved && ' A price on this quote has changed since: choose "Use today\'s prices", save and send the quote again before ordering from it.'}
+                {drawPriceMoved && !drawRefusal && refusalLead('', refusalReader)}
+                This quote's prices ended {drawExpiryDate}. Lines on a pass that was Firm, or had a scheduled job, by that date keep their quoted price for the quantity last sent. Other lines keep it only while it matches today's.
+                {drawPriceMoved && ' A ticked line\'s price has changed since: untick it or lower its quantity, or choose "Use today\'s prices", save and send the quote again before ordering it.'}
                 {drawPriceMoved && pickedExpiryPassed && ' The expiry date picked for this quote has passed: under "Expires", pick a later date or the season end before sending it.'}
               </div>
             )}
@@ -8264,7 +8316,7 @@ function QuoteBuilder() {
             {drawLoading ? (
               <p className="text-sm text-secondary">Loading booking balance…</p>
             ) : (
-              <BookingDrawLines rows={drawRows} onChange={setDrawRows} drawing={drawing} stacked={isPhone} expired={drawExpired} />
+              <BookingDrawLines rows={drawRows} onChange={changeDrawRows} drawing={drawing} stacked={isPhone} expired={drawExpired} />
             )}
           </div>
         </Modal>
@@ -8578,7 +8630,7 @@ function QuoteBuilder() {
       />
 
       {saveProblems.length > 0 && (
-        <div role="region" aria-label="Problems to fix before saving"
+        <div role="region" aria-label="Problems to fix before saving" data-over-notes
           className={`sticky z-20 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 shadow-lg ${hasBottomBar ? 'bottom-[calc(7.5rem+env(safe-area-inset-bottom))]' : 'bottom-4'}`}>
           <div className="flex items-center justify-between gap-3">
             <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
@@ -8593,7 +8645,7 @@ function QuoteBuilder() {
       {/* Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
           It sits in the page flow, so it never covers the last content. */}
       {hasBottomBar && (
-        <div data-testid="quote-bottom-bar" className="sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex gap-2 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
+        <div data-testid="quote-bottom-bar" data-bottom-bar className="sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex gap-2 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
           {showSaveDraft && saveDraftButton('flex-1')}
           {greenAction && <div className="flex flex-[1.4] [&>*]:w-full">{greenAction}</div>}
         </div>

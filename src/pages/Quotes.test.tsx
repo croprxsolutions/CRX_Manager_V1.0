@@ -8,11 +8,11 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, rpcs: [] as string[], role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, toast: vi.fn(), approval: [] as Array<{ isCurrent?: () => boolean } | undefined> }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, rpcs: [] as string[], role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, convertError: null as string | null, toast: vi.fn(), approval: [] as Array<{ isCurrent?: () => boolean } | undefined> }));
 
 // A query that ignores its filters and answers with the table's rows.
-function fixedQuery(rows: unknown): Record<string, unknown> {
-  const reply = { data: rows, error: null, count: Array.isArray(rows) ? rows.length : null };
+function fixedQuery(rows: unknown, error: unknown = null): Record<string, unknown> {
+  const reply = { data: rows, error, count: Array.isArray(rows) ? rows.length : null };
   const q: Record<string, unknown> = new Proxy({}, {
     get(_t, prop) {
       if (prop === 'then') return (resolve: (v: unknown) => unknown) => resolve(reply);
@@ -29,6 +29,7 @@ vi.mock('../lib/db', async () => {
     rpc: (name: string) => {
       H.rpcs.push(name);
       if (name === 'duplicate_quote') H.dupCalls += 1;
+      if (name === 'convert_quote_to_order' && H.convertError) return fixedQuery(null, { message: H.convertError });
       return name === 'duplicate_quote' && H.dup ? H.dup : fixedQuery({ success: true, bookings: [] });
     },
   };
@@ -328,6 +329,21 @@ describe('Quotes list', () => {
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(H.rpcs).toContain('convert_quote_to_order'));
+  });
+
+  it.each([['sent', 'Open Q-TEST-1. Press Revise quote first. '], ['revised', 'Open Q-TEST-1. ']])('a price refusal from the list stays until closed and says where to go (%s)', async (status, lead) => {
+    H.convertError = 'QUOTE_RESEND_REQUIRED: This quote\'s prices ended Dec 01, 2026 and Product is now $11 (quoted $10). Choose "Use today\'s prices", save and send the quote again, then try again.';
+    try {
+      H.tables.quotes = [quote(1, status)];
+      at('/quotes');
+      await screen.findByText('Q-TEST-1');
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Draw whole booking' }));
+      const confirm = await screen.findByRole('button', { name: /^Create order/ });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      fireEvent.click(confirm);
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', `${lead}This quote's prices ended Dec 01, 2026 and Product is now $11 (quoted $10). Choose "Use today's prices", save and send the quote again, then try again.`, { sticky: true, key: 'price-refusal' }));
+    } finally { H.convertError = null; }
   });
 
   it('header checkbox selects only draft, sent and revised rows', async () => {

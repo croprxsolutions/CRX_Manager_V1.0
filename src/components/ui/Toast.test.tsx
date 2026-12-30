@@ -130,6 +130,60 @@ describe('ToastProvider + useToast', () => {
     expect(screen.queryByText('Stays put')).not.toBeInTheDocument();
   });
 
+  it('a toast with a key takes the place of the last one with that key, and is announced again', () => {
+    function Keyed() {
+      const { toast } = useToast();
+      return (
+        <>
+          <button onClick={() => toast('error', 'Job not scheduled', { sticky: true, key: 'refusal' })}>Refuse</button>
+          <button onClick={() => toast('success', 'Job scheduled', { key: 'refusal' })}>Succeed</button>
+          <button onClick={() => toast('success', 'Changes saved')}>Save</button>
+        </>
+      );
+    }
+    render(<ToastProvider><Keyed /></ToastProvider>);
+    fireEvent.click(screen.getByText('Refuse'));
+    const first = screen.getByRole('alert');
+    fireEvent.click(screen.getByText('Save'));
+    expect(screen.getByRole('alert')).toBe(first);
+    fireEvent.click(screen.getByText('Refuse'));
+    // A new alert element, so a screen reader reads it again; never two of the same.
+    expect(screen.getByRole('alert')).not.toBe(first);
+    fireEvent.click(screen.getByText('Succeed'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Job scheduled')).toBeInTheDocument();
+  });
+
+  it('only a price refusal (sticky, with a key) gives way to a box marked data-over-notes, and one answered meanwhile does not come back', () => {
+    const GIVES_WAY = '[body:has([data-over-notes])_&]:hidden';
+    function Kinds() {
+      const { toast } = useToast();
+      return (
+        <>
+          <button onClick={() => toast('error', 'Job not scheduled', { sticky: true, key: 'refusal' })}>Refuse</button>
+          <button onClick={() => toast('success', 'Job scheduled', { key: 'refusal' })}>Succeed</button>
+          <button onClick={() => toast('error', 'Payment refused', { sticky: true })}>Payment</button>
+        </>
+      );
+    }
+    const page = (box: boolean) => <ToastProvider><Kinds />{box && <div data-over-notes>Not saved</div>}</ToastProvider>;
+    const { rerender } = render(page(false));
+    fireEvent.click(screen.getByText('Refuse'));
+    fireEvent.click(screen.getByText('Payment'));
+    const card = (text: string) => screen.getByText(text).parentElement;
+    expect(card('Job not scheduled')).toHaveClass(GIVES_WAY);
+    expect(card('Payment refused')).not.toHaveClass(GIVES_WAY);
+
+    rerender(page(true));
+    // A refusal that comes while the box is up is the newest answer: it is never hidden behind it, whoever sent it.
+    fireEvent.click(screen.getByText('Refuse'));
+    expect(card('Job not scheduled')).not.toHaveClass(GIVES_WAY);
+    fireEvent.click(screen.getByText('Succeed'));
+    expect(card('Job scheduled')).not.toHaveClass(GIVES_WAY);
+    rerender(page(false));
+    expect(screen.queryByText('Job not scheduled')).not.toBeInTheDocument();
+  });
+
   it('drops a sticky toast when the signed-in user changes (sign-out)', () => {
     function StickyTrigger() {
       const { toast } = useToast();

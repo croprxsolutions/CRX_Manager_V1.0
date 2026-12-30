@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteVersion } from '../types';
-import { sentLineState, sentItemsOf, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from './quotePriceLock';
+import { isRaisedLineRefusal, refusalLead, refusalSteps, sentLineState, sentItemsOf, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from './quotePriceLock';
 
 type SentItem = QuoteVersion['snapshot_data']['sections'][number]['items'][number];
 
@@ -96,5 +96,75 @@ describe('quote price lock (mirrors _assert_quote_prices_as_sent)', () => {
     const twoLegacy = version([sentItem({}), sentItem({ product_id: 'p2' })]);
     expect(unsentQuoteChange({ lastSent: twoLegacy, newestVersionNumber: 1, customerId: 'c1', lines: oneLine, priceChanges: [] })).toBe('prices');
     expect(sentItemsOf(twoLegacy)).toHaveLength(2);
+  });
+});
+
+describe('isRaisedLineRefusal (Mason, 2026-12-29)', () => {
+  const start = "Product (Corn program) was sent for 10 at $12 and now says 100. This quote's prices ended Dec 28, 2026, so only what was sent keeps that price. ";
+  it.each([
+    "Set that line back to 10 and save. Then order the rest at today's price ($15).",
+    "Set that line back to 50 (already ordered or on a job) and save. Put the rest on a new line at today's price ($15), then send the quote.",
+    "Its pass has a job, so the line can't change: put the rest on a new quote at today's price ($15), or cancel that job first. Canceling it also ends the $12 price, unless the pass was Firm by that date.",
+  ])('knows the database sentence that ends "%s"', (end) => {
+    expect(isRaisedLineRefusal(start + end)).toBe(true);
+  });
+  it('is not a moved price', () => {
+    expect(isRaisedLineRefusal('This quote\'s prices ended Dec 01, 2026 and Product is now $11 (quoted $10). Choose "Use today\'s prices", save and send the quote again, then try again.')).toBe(false);
+  });
+});
+
+// The texts are the server's own (20270503010000): _expired_quote_raised_line, _orders_refuse_expired_quote_moved_price, _jobs_refuse_expired_quote_price.
+describe('a price refusal, for the person reading it', () => {
+  const raised = 'Product (Corn pass 1) was sent for 10 at $12 and now says 100. This quote\'s prices ended Dec 28, 2026, so only what was sent keeps that price. Set that line back to 10 and save. Put the rest on a new line at today\'s price ($15), then send the quote.';
+  const moved = 'This quote\'s prices ended Dec 28, 2026 and Product is now $15 (quoted $12). Choose "Use today\'s prices", save and send the quote again, then schedule the job.';
+  const sendOnly = 'This quote\'s prices ended Dec 28, 2026 and Product\'s price was changed after it was last sent. Send the quote again, then try again.';
+  const withJob = 'Product (Corn pass 1) was sent for 10 at $12 and now says 100. This quote\'s prices ended Dec 28, 2026, so only what was sent keeps that price. Its pass has a job, so the line can\'t change: put the rest on a new quote at today\'s price ($15), or cancel that job first. Canceling it also ends the $12 price, unless the pass was Firm by that date.';
+  const partOrdered = 'Product (Corn pass 1) was sent for 10 at $12. This quote\'s prices ended Dec 28, 2026, so only what was sent keeps that price. A job takes the whole line and 4 are already ordered or on a job: set that line to 6 and save, then schedule the job. For more, put the rest on a new pass at today\'s price ($15) and send the quote.';
+  const reader = { locked: true, mayRevise: true, isPhone: false, canEmail: true, canOpenJobs: true };
+
+  it('is cut to what is wrong and the next step, and keeps every number', () => {
+    expect(refusalSteps(raised, reader)).toBe('Product (Corn pass 1) was sent for 10 at $12 and now says 100. Prices ended Dec 28, 2026. Set that line back to 10 and save. Put the rest on a new line at today\'s $15, then send the quote.');
+    expect(refusalSteps(partOrdered, reader)).toBe('Product (Corn pass 1) was sent for 10 at $12. Prices ended Dec 28, 2026. 4 are already ordered or on a job: set that line to 6 and save, then schedule the job. For more, put the rest on a new pass at today\'s $15 and send the quote.');
+    expect(refusalSteps(moved, reader)).toBe(moved);
+  });
+
+  it('starts with Revise quote on a locked quote, and says where it is on a phone', () => {
+    expect(refusalLead(raised, reader)).toBe('Press Revise quote first. ');
+    expect(refusalLead(moved, { ...reader, isPhone: true })).toBe('Press Revise quote first (under the "..." menu). ');
+    expect(refusalLead(raised, { ...reader, locked: false })).toBe('');
+  });
+
+  it('names who can when this person may not change or send the quote, locked or not', () => {
+    for (const locked of [true, false]) {
+      expect(refusalLead(raised, { ...reader, locked, mayRevise: false, creatorName: 'Sam Reed' }))
+        .toBe('Ask Sam Reed or an admin: only they can change and send this quote. ');
+      expect(refusalLead(sendOnly, { ...reader, locked, mayRevise: false }))
+        .toBe('Ask the rep who made this quote or an admin: only they can change and send this quote. ');
+    }
+  });
+
+  it('a quote that only needs sending needs no Revise, unless it cannot be emailed', () => {
+    expect(refusalLead(sendOnly, reader)).toBe('');
+    expect(refusalLead(sendOnly, { ...reader, canEmail: false })).toBe('Press Revise quote first. ');
+    // The older lock texts (_assert_quote_prices_as_sent): one only asks for a send too, one also offers Rewind.
+    expect(refusalLead('V3 of this quote was saved before sent versions were protected, so its prices cannot be confirmed. Send the quote to the customer again, then try again.', reader)).toBe('');
+    expect(refusalLead('Product was sent at $12. Send the quote to the customer again (it becomes V4), or rewind it to V3, then try again.', reader)).toBe('Press Revise quote first. '); // Rewind shows only on a revised quote.
+  });
+
+  it('a picked expiry date that has passed must change first, which a locked quote refuses', () => {
+    const datePassed = 'This quote\'s prices ended Dec 28, 2026 and Product\'s price was changed after it was last sent. The expiry date picked for this quote (Dec 28, 2026) has passed: under "Expires", pick a later date or the season end before sending it. Send the quote again, then try again.';
+    expect(refusalLead(datePassed, reader)).toBe('Press Revise quote first. ');
+  });
+
+  it('a pass with a job never says Revise (the line stays locked), and sends a rep without the Jobs page to the office', () => {
+    expect(refusalLead(withJob, reader)).toBe('');
+    expect(refusalLead(withJob, { ...reader, mayRevise: false })).toBe('');
+    expect(refusalSteps(withJob, reader)).toContain('put the rest on a new quote at today\'s $15. Or cancel that job first, if it is not completed.');
+    expect(refusalSteps(withJob, { ...reader, canOpenJobs: false })).toContain('Or ask the office to cancel that job first, if it is not completed.');
+  });
+
+  it('leaves the plain sentence for other logins alone', () => {
+    const office = 'This quote has expired and its prices must be re-sent. Ask the office.';
+    expect(refusalLead(office, { ...reader, mayRevise: false }) + refusalSteps(office, reader)).toBe(office);
   });
 });

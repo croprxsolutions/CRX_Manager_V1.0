@@ -3,7 +3,7 @@ import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { drawQuantity } from '../../lib/quoteBuilderView';
 import { formatCents, formatUSD } from '../../lib/money';
-import { levelLeft, pickerTotals, priceMoved, rowAmounts, type DrawLevel, type DrawRow } from '../../lib/bookingDrawPicker';
+import { bookedExtraAllowed, levelLeft, pickerTotals, priceMoved, rowAmounts, type DrawLevel, type DrawRow } from '../../lib/bookingDrawPicker';
 
 export type { DrawRow } from '../../lib/bookingDrawPicker';
 
@@ -46,12 +46,14 @@ function drawRowCells({ rows, onChange, drawing, stacked, expired }: BookingDraw
     if (a.overUnits <= 0) return null;
     const at = (choice: 'today' | 'booked') => rowAmounts({ ...row, extraPrice: choice }).overCents;
     // No catalog price today is not a $0.00 price: only the booked price is offered (Sol r2 MED 14).
-    const choices = row.todayPrice != null ? (['today', 'booked'] as const) : (['booked'] as const);
+    // After the expiry date a booked price that is no longer today's is not offered for it: the extra was never booked.
+    const choices = row.todayPrice == null ? (['booked'] as const)
+      : bookedExtraAllowed(row, expired) ? (['today', 'booked'] as const) : (['today'] as const);
     return (
       <div className="text-xs text-secondary">
         <p>
           {withUnit(a.overUnits, row.unit)} over what is left. The extra goes on a separate order
-          {' '}({row.todayPrice != null ? `${formatUSD(row.todayPrice)} today` : 'no catalog price today'}, {row.bookedPrice != null ? formatUSD(row.bookedPrice) : 'not set'} booked) at:
+          {' '}({row.todayPrice != null ? `${formatUSD(row.todayPrice)} today` : 'no catalog price today'}, {row.bookedPrice != null ? formatUSD(row.bookedPrice) : 'not set'} booked){row.todayPrice == null || bookedExtraAllowed(row, expired) ? '' : '. The booked price ended with the quote'} at:
         </p>
         <div className="mt-1 flex flex-wrap gap-4">
           {choices.map((choice) => (

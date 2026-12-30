@@ -10,6 +10,14 @@
 // holds where a version is inserted.
 // Round 7 (second pre-staging review): the accept check judges the quote as it will be saved. Round 8: grants on
 // quote_versions are unchanged (registered invariant quote-versions-rpc-owned); a raw service_role INSERT meets the send check.
+// Round 9: after expiry a version is stored only when it carries the prices saved on the quote.
+// Round 10 (Mason, 2026-12-25): after expiry a line on a pass that was Firm, or had a live spray job, by the expiry
+// date keeps the price it was last sent at, with no re-send; the check is made for each line an order takes. The older
+// cases book and set the level today with an expiry of yesterday, so their Firm lines were NOT Firm by the expiry date.
+// Round 13 (pre-staging review): an order's booking mark, quote and customer are set when it is made, like the id of an order or quote;
+// the kept price is for the order's own customer.
+// Round 14 (pre-staging review): only Create order marks an order as a booking order; a Firm line booked at zero keeps no booking open.
+// Round 15 (Mason, 2026-12-29): the kept price is for the quantity last sent; a line raised above it is set back first.
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
 // While writing cases: UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 keeps the database (a passing run leaves it
 // rolled back, so it can be run again; remove it yourself by name). DAE_ALL=1 runs every round-3 case and lists the failures.
@@ -84,10 +92,17 @@ const draw = (q, qty, k = key('draw'), extra) => rpc(REP, `public.draw_down_quot
 const lines = (orderId) => scalar(`SELECT string_agg(trim_scale(total_units_needed) || '@' || trim_scale(price_per_unit) || '=' || trim_scale(total_price),
   ',' ORDER BY sort_order) FROM public.order_items WHERE order_id = '${orderId}';`);
 const orders = (q) => scalar(`SELECT count(*) FROM public.orders WHERE quote_id = '${q}';`);
-/** Every order of the quote's customer, the separate over-draw order (no quote_id) included. */
-const to_regproc = () => scalar(`SELECT concat_ws(',', to_regprocedure('public._expired_quote_moved_price(uuid,boolean,public.quotes)'),
+/** The column grants that rounds 13 and 14 take back and are still there. */
+const headerGrants = () => scalar(`SELECT string_agg(CASE privilege_type WHEN 'INSERT' THEN 'insert ' ELSE '' END || table_name || '.' || column_name, ',' ORDER BY privilege_type DESC, table_name, column_name)
+  FROM information_schema.column_privileges WHERE table_schema = 'public' AND grantee = 'authenticated'
+   AND (privilege_type = 'UPDATE' AND ((table_name = 'orders' AND column_name IN ('id', 'booking_draw', 'quote_id', 'customer_id')) OR (table_name = 'quotes' AND column_name = 'id'))
+     OR privilege_type = 'INSERT' AND table_name = 'orders' AND column_name = 'booking_draw');`);
+const to_regproc = () => scalar(`SELECT concat_ws(',', to_regprocedure('public._expired_quote_moved_price(uuid,boolean,public.quotes,jsonb,uuid)'),
   to_regprocedure('public._expired_quote_moved_price(uuid)'), to_regprocedure('public._booking_draw_tiers(uuid)'),
-  to_regprocedure('public.get_booking_draw_lines(uuid)'), to_regprocedure('public._orders_refuse_expired_quote_moved_price()'));`);
+  to_regprocedure('public.get_booking_draw_lines(uuid)'), to_regprocedure('public._orders_refuse_expired_quote_moved_price()'),
+  to_regprocedure('public._quote_lines_keeping_price(uuid,date)'), to_regprocedure('public._expired_quote_raised_line(uuid,text,public.quotes,uuid)'),
+  to_regprocedure('public._jobs_refuse_expired_quote_price()'));`);
+/** Every order of the quote's customer, the separate over-draw order (no quote_id) included. */
 const customerOrders = (q) => scalar(`SELECT count(*) FROM public.orders WHERE customer_id = (SELECT customer_id FROM public.quotes WHERE id = '${q}');`);
 const convert = (q) => rpc(REP, `public.convert_quote_to_order(p_quote_id => '${q}', p_performed_by => '${REP}',
   p_idempotency_key => '${key('convert')}', p_expected_row_version => (SELECT row_version FROM public.quotes WHERE id = '${q}'))`);
@@ -127,8 +142,8 @@ function jobOn(q, sectionName, qty) {
       FROM public.quotes WHERE id = '${q}';
     INSERT INTO public.job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES ('${id}', '${q}', '${product}', ${qty});`);
 }
-/** Deliver `qty` of an order's line and post the invoice, so the order can be cancelled keeping what it delivered. */
-function deliverAndPost(q, order, qty) {
+/** Deliver `qty` of an order's line, which drafts its invoice (one per payer on a shared order). Returns the delivery. */
+function deliver(q, order, qty) {
   const d = randomUUID();
   psql(`BEGIN; ${claims(ADMIN)}
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, scheduled_date, status, created_by, assigned_driver)
@@ -139,6 +154,11 @@ function deliverAndPost(q, order, qty) {
   must(rpc(ADMIN, `public.confirm_delivery('${d}', '${ADMIN}', '${key('start')}')`), 'start delivery');
   must(rpc(ADMIN, `public.complete_delivery(p_delivery_id => '${d}', p_signed_by => 'No proof — recorded by office', p_performed_by => '${ADMIN}',
     p_quantities => NULL, p_idempotency_key => '${key('done')}', p_evidence => 'no_proof', p_evidence_ref => 'DAE synthetic delivery test')`), 'deliver');
+  return d;
+}
+/** The same, with its one invoice posted, so the order can be cancelled keeping what it delivered. */
+function deliverAndPost(q, order, qty) {
+  const d = deliver(q, order, qty);
   const invoice = scalar(`SELECT id FROM public.invoices WHERE delivery_id = '${d}' AND deleted_at IS NULL AND status = 'draft';`);
   must(rpc(ADMIN, `public.post_invoice('${invoice}', '${scalar(`SELECT public._invoice_post_version('${invoice}');`)}', '${key('post')}')`), 'post the invoice');
 }
@@ -150,18 +170,18 @@ function readLines(uid, q) {
   const out = `${r.stdout}\n${r.stderr}`;
   return { ok: r.status === 0, out, rows: r.status === 0 ? out.split(/\r?\n/).find((l) => l.includes('ROWS|')).split('ROWS|')[1].trim() : null };
 }
-/** The builder's own save of a sent quote as it stands, with `extra` set on every line (a price change is not a send). */
-function saveLines(q, extra) {
+/** The builder's own save of a sent quote as it stands, with `extra` set on every line, or on one pass's lines (a price change is not a send). `add`: new lines at the end of that pass; `passes`: new passes. */
+function saveLines(q, extra, pass, add = [], passes = []) {
   const b = JSON.parse(scalar(`SELECT jsonb_build_object(
       'quote', jsonb_build_object('quote_number', quote_number, 'status', 'revised', 'tier', tier, 'commission_split', commission_split,
         'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days, 'row_version_expected', row_version, 'section_ids_v1', true),
       'sections', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'section_name', s.section_name, 'sort_order', s.sort_order,
           'needed_by_date', s.needed_by_date, 'confidence', s.confidence,
           'items', (SELECT jsonb_agg(jsonb_build_object('id', i.id, 'product_id', i.product_id, 'sort_order', i.sort_order,
-              'calc_mode', i.calc_mode, 'total_units_needed', i.total_units_needed, 'unit_size', i.unit_size) || ${lit(extra)} ORDER BY i.sort_order)
+              'calc_mode', i.calc_mode, 'total_units_needed', i.total_units_needed, 'unit_size', i.unit_size) || ${pass ? `CASE WHEN s.section_name = '${pass}' THEN ${lit(extra)} ELSE jsonb_build_object('price_override', i.price_override) END` : lit(extra)} ORDER BY i.sort_order)${add.length ? ` || CASE WHEN s.section_name = '${pass}' THEN ${lit(add)} ELSE '[]'::jsonb END` : ''}
             FROM public.quote_items i WHERE i.section_id = s.id))) FROM public.quote_sections s WHERE s.quote_id = q.id))
     FROM public.quotes q WHERE q.id = '${q}';`));
-  must(rpc(REP, `public.save_quote('${q}', ${lit(b.quote)}, ${lit(b.sections)}, '${REP}', '${key('save')}')`), 'save the lines');
+  must(rpc(REP, `public.save_quote('${q}', ${lit(b.quote)}, ${lit([...b.sections, ...passes])}, '${REP}', '${key('save')}')`), 'save the lines');
 }
 const failures = [];
 /** step() for a case that runs two sessions at once. */
@@ -448,13 +468,14 @@ try {
     setToday(12);
     const q = bookPasses('read', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10, price: 10 }, { qty: 3 }]]], `${TODAY} + 5`);
     must(draw(q, 10.5), 'a draw, so the rows carry history');
-    const direct = scalar(`SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.draw_position), '[]'::jsonb)::text FROM public._booking_draw_tiers('${q}') t;`);
+    const direct = scalar(`SELECT COALESCE(jsonb_agg(to_jsonb(t) || jsonb_build_object('keeps_price', false) ORDER BY t.draw_position), '[]'::jsonb)::text
+      FROM public._booking_draw_tiers('${q}') t;`);
     const asRep = readLines(REP, q);
     assert.ok(asRep.ok, asRep.out);
     assert.equal(asRep.rows, direct, 'the same rows as _booking_draw_tiers');
     const rows = JSON.parse(asRep.rows);
     assert.deepEqual(Object.keys(rows[0]).sort(),
-      ['draw_position', 'level', 'price', 'prior_money', 'prior_units', 'product_id', 'quote_item_id', 'units_left']);
+      ['draw_position', 'keeps_price', 'level', 'price', 'prior_money', 'prior_units', 'product_id', 'quote_item_id', 'units_left']);
     assert.deepEqual(rows.map((r) => [r.level, r.price, r.units_left, r.prior_units, r.prior_money, r.draw_position]),
       [['firm', 10, 0, 10, 100, 1], ['firm', 12, 2.5, 0.5, 6, 2], ['maybe', 12, 10, 0, 0, 3]]);
     assert.equal(readLines(ADMIN, q).rows, direct, 'an admin too');
@@ -494,8 +515,8 @@ try {
     const drawn = must(draw(q, 5), 'an unchanged price still draws').order_id;
     setToday(15);
     const customer = scalar(`SELECT customer_id FROM public.quotes WHERE id = '${q}';`);
-    // An admin may update an order's header (20261022101000). A row made with no quote, then pointed at one.
-    const relink = (quote, tag) => psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+    // Round 13: an order's quote is set when it is made (proven there), so this is the table owner's update.
+    const relink = (quote, tag) => psql(`BEGIN; ${claims(ADMIN)}
       INSERT INTO public.orders (order_number, customer_id, order_date) VALUES ('DAE-${RUN}-${tag}', '${customer}', ${TODAY});
       UPDATE public.orders SET quote_id = '${quote}' WHERE order_number = 'DAE-${RUN}-${tag}';
       SELECT 'LINKED|' || count(*) FROM public.orders WHERE order_number = 'DAE-${RUN}-${tag}' AND quote_id = '${quote}';
@@ -507,7 +528,7 @@ try {
     assert.match(ok.stdout, /LINKED\|1/, `a quote not yet expired: the update goes through\n${ok.stdout}${ok.stderr}`);
     // Updates that do not move the order to another quote: its notes, its own quote_id written back, taking it
     // off the quote, and a real status change (cancel), all on the expired quote whose price moved.
-    const kept = psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+    const kept = psql(`BEGIN; ${claims(ADMIN)}
       UPDATE public.orders SET notes = 'DAE note' WHERE id = '${drawn}';
       UPDATE public.orders SET quote_id = quote_id, notes = 'DAE note 2' WHERE id = '${drawn}';
       SELECT 'KEPT|' || count(*) FROM public.orders WHERE id = '${drawn}' AND quote_id = '${q}' AND notes = 'DAE note 2';
@@ -737,7 +758,7 @@ try {
     s1.stderr.on('data', (d) => { s1out += d; });
     const s1done = new Promise((resolve) => s1.on('close', resolve));
     const held = () => scalar(`SELECT count(*) FROM pg_stat_activity
-      WHERE query LIKE '%dae-h1-hold%' AND state = 'active' AND pid <> pg_backend_pid();`) === '1';
+      WHERE query LIKE '%dae-h1-hold%' AND wait_event = 'PgSleep' AND pid <> pg_backend_pid();`) === '1';
     for (let i = 0; i < 100 && !held(); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     assert.ok(held(), `session 1 holds the quote\n${s1out}`);
     const started = Date.now();
@@ -822,6 +843,780 @@ try {
     setToday(12);
   });
 
+  // ---- ROUND 9 (pre-staging review of round 8): the send record itself must carry the prices saved on the quote.
+  /** A raw service_role INSERT of a version: the last sent one with `snap` (an SQL expression over v.snapshot_data) and `number`. */
+  const record = (q, snap, { end = 'ROLLBACK', number = 'v.version_number + 1' } = {}) => psql(`BEGIN; SET LOCAL ROLE service_role;
+    INSERT INTO public.quote_versions (quote_id, version_number, sent_by, sent_at, sent_method, snapshot_data)
+      SELECT v.quote_id, ${number}, '${REP}', now(), 'email', ${snap} FROM public.quote_versions v
+       WHERE v.quote_id = '${q}' ORDER BY v.version_number DESC LIMIT 1;
+    ${end};`, { allowFailure: true });
+  const ITEM = '{sections,0,items,0}';
+  const at = (price) => `jsonb_set(v.snapshot_data, '{sections,0,items,0,price_per_unit}', '${price}')`;
+  const STALE = /QUOTE_UPDATE_PRICES_REQUIRED: The version being sent does not carry the prices saved on this quote\. Save the quote, then send it again\./;
+  step('R9: after expiry a send record with stale prices is refused; the current one goes in and the order follows at the new price', () => {
+    setToday(12);
+    const q = book('r9', 10, `${TODAY} - 1`);
+    setToday(15);
+    saveLines(q, { use_todays_price: true, grower_confirmed: true });
+    expire(q);
+    assert.equal(tiers(q), 'firm:10@15', 'the saved price is the catalog price; the last sent version still says $12');
+    for (const [what, snap, opts] of [
+      ['the old prices', 'v.snapshot_data'],
+      ['the old prices under the number of the version last sent', 'v.snapshot_data', { number: 'v.version_number' }],
+      ['no price', at('null')],
+      ['no lines', `jsonb_set(v.snapshot_data, '{sections}', '[]')`],
+      ['the line twice, once at the old price', `jsonb_set(${at(15)}, '{sections,0,items,1}', v.snapshot_data #> '${ITEM}', true)`],
+      ['another product on the line', `jsonb_set(${at(15)}, '{sections,0,items,0,product_id}', '"${randomUUID()}"')`],
+    ]) {
+      const r = record(q, snap, opts);
+      assert.notEqual(r.status, 0, `${what}: the record must be refused\n${r.stdout}${r.stderr}`);
+      assert.match(`${r.stdout}${r.stderr}`, STALE, what);
+    }
+    assert.match(draw(q, 10).out, /QUOTE_RESEND_REQUIRED/, 'still not re-sent: no order');
+    const ok = record(q, at(15), { end: 'COMMIT' });
+    assert.equal(ok.status, 0, `the prices saved on the quote: the record goes in\n${ok.stdout}${ok.stderr}`);
+    // The protected-send mark create_quote_version puts on its own versions; the sent-price check asks for it.
+    psql(`UPDATE public.quote_versions SET restore_trusted_at = now() WHERE quote_id = '${q}' AND restore_trusted_at IS NULL;`);
+    assert.equal(lines(must(draw(q, 10), 'the order after the current record').order_id), '10@15=150', 'ordered at the price sent');
+    // The app's own path from the same state: send, then order.
+    setToday(12);
+    const app = book('r9-app', 10, `${TODAY} - 1`);
+    setToday(15);
+    saveLines(app, { use_todays_price: true, grower_confirmed: true });
+    expire(app);
+    must(send(app), 'the app sends the saved prices');
+    assert.equal(lines(must(draw(app, 10), 'the order after the app send').order_id), '10@15=150');
+    setToday(12);
+  });
+  step('R9: a line billed in full may keep its old price in the record; an in-date quote is not asked', () => {
+    setToday(12);
+    const done = bookPasses('r9-done', [['firm', [{ qty: 10, price: 12 }]], ['maybe', [{ qty: 10, price: 12 }]]], `${TODAY} + 5`);
+    must(draw(done, 10), 'bill the Firm line in full');
+    expire(done);
+    const ok = record(done, at(9));
+    assert.equal(ok.status, 0, `nothing is left to order on that line\n${ok.stdout}${ok.stderr}`);
+    const live = record(book('r9-live', 10, `${TODAY} + 5`), at(9));
+    assert.equal(live.status, 0, `in date: as before this change\n${live.stdout}${live.stderr}`);
+  });
+  await stepAsync('R9: a version built while a quote save is in progress waits for it and is refused when the save changed the price', async () => {
+    setToday(12);
+    const q = book('r9-race', 10, `${TODAY} - 1`);
+    const s1 = spawn('docker', ['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c',
+      `BEGIN;
+      SELECT 1 FROM public.quotes WHERE id = '${q}' FOR UPDATE;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_items SET price_per_unit = 15, price_override = 15, total_price = 15 * total_units_needed WHERE quote_id = '${q}';
+      UPDATE public.products SET tier1_price = 15 WHERE id = '${product}';
+      SELECT pg_sleep(4) /* dae-r9-hold */;
+      COMMIT;`], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    let s1out = '';
+    s1.stdout.on('data', (d) => { s1out += d; });
+    s1.stderr.on('data', (d) => { s1out += d; });
+    const s1done = new Promise((resolve) => s1.on('close', resolve));
+    const held = () => scalar(`SELECT count(*) FROM pg_stat_activity
+      WHERE query LIKE '%dae-r9-hold%' AND wait_event = 'PgSleep' AND pid <> pg_backend_pid();`) === '1';
+    for (let i = 0; i < 100 && !held(); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.ok(held(), `session 1 holds the quote\n${s1out}`);
+    const r = psql(`BEGIN; ${claims(REP)} SET LOCAL ROLE service_role;
+      SELECT public._create_quote_version_owner_impl('${q}', '${REP}', 'presented', NULL);
+      ROLLBACK;`, { allowFailure: true });
+    const saved = await s1done;
+    setToday(12);
+    assert.equal(saved, 0, `session 1's save committed\n${s1out}`);
+    assert.notEqual(r.status, 0, `the version read before the save is refused\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, STALE);
+  });
+
+  // ---- ROUND 10 (Mason, 2026-12-25): what keeps its price after expiry, line by line.
+  /** The quote's levels and jobs were set 10 days ago, and it expired yesterday. */
+  const settle = (q) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.quote_section_confidence_changes SET changed_at = now() - interval '10 days' WHERE quote_id = '${q}';
+    UPDATE public.jobs SET created_at = now() - interval '10 days' WHERE quote_id = '${q}';
+    UPDATE public.quotes SET expires_at = ${TODAY} - 1 WHERE id = '${q}'; COMMIT;`);
+  /** The nightly job, over the given bookings only: the other cases' leftovers are set aside first. */
+  const nightlyFor = (...keep) => {
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET deleted_at = now()
+      WHERE status IN ('sent', 'revised') AND deleted_at IS NULL AND expires_at < CURRENT_DATE AND id NOT IN (${keep.map((q) => `'${q}'`)}); COMMIT;`);
+    psql('SELECT public.auto_expire_quotes();');
+  };
+  /** Seeded edit that skips the save rules: `set` on the lines of one pass. */
+  const seedLines = (q, pass, set) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.quote_items SET ${set} WHERE quote_id = '${q}'
+      AND section_id = (SELECT id FROM public.quote_sections WHERE quote_id = '${q}' AND section_name = '${pass}'); COMMIT;`);
+  const MOVED = /QUOTE_RESEND_REQUIRED: This quote's prices ended .* is now \$15 \(quoted \$12\)/;
+  const refusedDraw = (q, qty, pattern, what, extra) => {
+    const had = customerOrders(q);
+    const r = draw(q, qty, key('r10'), extra);
+    assert.equal(r.ok, false, `${what}: refused`);
+    assert.match(r.out, pattern, what);
+    assert.equal(customerOrders(q), had, `${what}: no order is written`);
+  };
+
+  step('R10: after expiry the Firm line is ordered at its price with no re-send; the other line waits for today\'s price and a send', () => {
+    setToday(12);
+    const q = bookPasses('r10-firm', [[null, [{ qty: 10 }]], ['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    assert.deepEqual(JSON.parse(readLines(REP, q).rows).map((l) => [l.level, l.price, l.keeps_price]), [['firm', 12, true], [null, 12, false]],
+      'the screen is told which line keeps its price');
+    const c = convert(q);
+    assert.equal(c.ok, false, 'Convert takes every line, so it is refused');
+    assert.match(c.out, MOVED);
+    refusedDraw(q, 15, MOVED, 'an order that runs past the Firm 10 into the other line');
+    assert.equal(lines(must(draw(q, 6), 'six of the Firm 10').order_id), '6@12=72');
+    refusedDraw(q, 5, MOVED, 'the Firm 4 left and 1 of the other line');
+    assert.match(send(q).out, /QUOTE_UPDATE_PRICES_REQUIRED: .* is now \$15 \(quoted \$12\)/, 'a send at the old price of the other line is refused');
+    // Today's price saved on the other line only, not sent: the Firm line still goes, the other one waits for the send.
+    saveLines(q, { use_todays_price: true, grower_confirmed: true }, 'Corn program');
+    assert.equal(tiers(q), 'firm:4@12,quoting:10@15');
+    refusedDraw(q, 5, /QUOTE_RESEND_REQUIRED: .*price was changed after it was last sent/, 'saved at $15 but not sent');
+    assert.equal(lines(must(draw(q, 1), 'one more of the Firm line').order_id), '1@12=12');
+    must(send(q), 'send with the Firm line still at $12');
+    assert.equal(drawAsPredicted(q, 8, 'the Firm 3 left and 5 of the other line'), '3@12=36,5@15=75');
+    setToday(12);
+  });
+
+  step('R10: a booking whose lines all keep their price converts, and is sent again, at those prices', () => {
+    setToday(12);
+    const a = bookPasses('r10-conv', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    const b = bookPasses('r10-send', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(a); settle(b);
+    setToday(15);
+    assert.equal(lines(must(convert(a), 'Convert').order_id), '10@12=120');
+    must(send(b), 'send again at the Firm price');
+    setToday(12);
+  });
+
+  step('R10: Firm set after the expiry date does not count, nor does a Firm line given another price or moved in from another pass', () => {
+    setToday(12);
+    const late = bookPasses('r10-late', [['firm', [{ qty: 10 }]]], `${TODAY} - 1`);
+    const wasMaybe = bookPasses('r10-was', [['maybe', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(wasMaybe);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_sections SET confidence = 'firm' WHERE quote_id = '${wasMaybe}';
+      INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, source)
+        SELECT quote_id, id, section_name, 'maybe', 'firm', 'save' FROM public.quote_sections WHERE quote_id = '${wasMaybe}'; COMMIT;`);
+    const other = bookPasses('r10-other', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(other);
+    seedLines(other, 'Corn program', 'price_per_unit = 9, price_override = 9, total_price = 9 * total_units_needed');
+    const into = bookPasses('r10-into', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    must(draw(into, 10), 'the Firm 10 in date');
+    settle(into);
+    seedLines(into, 'Corn program', `section_id = (SELECT id FROM public.quote_sections WHERE quote_id = '${into}' AND section_name = 'Corn program 2')`);
+    setToday(15);
+    for (const [what, q] of [['first set after expiry', late], ['Maybe at expiry, Firm since', wasMaybe], ['a line moved into the Firm pass', into]]) {
+      refusedDraw(q, 5, MOVED, what);
+      assert.match(send(q).out, /QUOTE_UPDATE_PRICES_REQUIRED/, `${what}: not sent at the old price`);
+    }
+    refusedDraw(other, 5, /QUOTE_RESEND_REQUIRED/, 'a Firm line saved at another price');
+    assert.match(send(other).out, /QUOTE_UPDATE_PRICES_REQUIRED: .* is now \$15 \(quoted \$9\)/, 'and it cannot be sent at that price');
+    // Firm at expiry, changed and set back since: it was Firm by the date and is Firm now.
+    setToday(12);
+    const back = bookPasses('r10-back', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(back);
+    psql(`INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, source)
+      SELECT s.quote_id, s.id, s.section_name, x.f, x.t, 'save' FROM public.quote_sections s,
+        (VALUES (1, 'firm', 'maybe'), (2, 'maybe', 'firm')) AS x(n, f, t) WHERE s.quote_id = '${back}' ORDER BY x.n;`);
+    setToday(15);
+    assert.equal(lines(must(draw(back, 5), 'Firm by the date and Firm now').order_id), '5@12=60');
+    setToday(12);
+  });
+
+  step('R10: a pass with a scheduled spray job keeps its price; a cancelled, deleted or later job does not count, a completed one does', () => {
+    const jobSet = (q, set) => psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.jobs SET ${set} WHERE quote_id = '${q}'; COMMIT;`);
+    const withJob = (tag) => {
+      setToday(12);
+      const q = bookPasses(tag, [['maybe', [{ qty: 10 }]], [null, [{ qty: 10 }]]], `${TODAY} + 5`);
+      jobOn(q, 'Corn program', 4);
+      settle(q);
+      setToday(15);
+      return q;
+    };
+    const q = withJob('r10-job');
+    assert.equal(lines(must(draw(q, 6), 'what the job left on its pass').order_id), '6@12=72');
+    refusedDraw(q, 1, MOVED, 'the pass with no job');
+    const done = withJob('r10-jobdone');
+    jobSet(done, `status = 'completed'`);
+    assert.equal(lines(must(draw(done, 6), 'a completed job counts').order_id), '6@12=72');
+    for (const [tag, set] of [['r10-jobcancel', `status = 'cancelled'`], ['r10-jobdel', 'deleted_at = now()'], ['r10-joblate', 'created_at = now()']]) {
+      const no = withJob(tag);
+      jobSet(no, set);
+      refusedDraw(no, 6, MOVED, set);
+    }
+    setToday(12);
+  });
+
+  step('R10: after expiry, extra over the booking is not sold at the Firm price; at today\'s price it is', () => {
+    setToday(12);
+    const q = bookPasses('r10-extra', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    refusedDraw(q, 30, /DRAW_EXTRA_PRICE_CHANGED: The booked price for \[DAE [^\]]+\] Product ended with the quote\./, '20 extra at the booked $12', 'booked');
+    assert.equal(lines(must(draw(q, 30, key('r10'), { choice: 'today', price: '15' }), '20 extra at $15').order_id), '10@12=120');
+    assert.equal(extraLines(q), '20@15=300');
+    setToday(12);
+  });
+
+  step('R10: rows written straight to the tables: each line of a booking order is checked, and so is an order that names no line', () => {
+    setToday(12);
+    const q = bookPasses('r10-raw', [[null, [{ qty: 10 }]], ['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    const item = (pass) => scalar(`SELECT i.id FROM public.quote_items i JOIN public.quote_sections s ON s.id = i.section_id WHERE i.quote_id = '${q}' AND s.section_name = '${pass}';`);
+    const raw = (mark, then) => {
+      const o = randomUUID();
+      const r = psql(`BEGIN; INSERT INTO public.orders (id, order_number, quote_id, customer_id, order_date, booking_draw)
+        SELECT '${o}', '${key('raw')}', id, customer_id, ${TODAY}, ${mark} FROM public.quotes WHERE id = '${q}';
+        ${then(o)} ROLLBACK;`, { allowFailure: true });
+      return { ok: r.status === 0, out: `${r.stdout}${r.stderr}` };
+    };
+    const line = (quoteItem) => (o) => `INSERT INTO public.order_items (order_id, product_id, product_name, price_per_unit, cost_per_unit, total_units_needed,
+      unit_size, total_price, quantity_delivered, quantity_remaining, sort_order, quote_item_id)
+      VALUES ('${o}', '${product}', 'x', 12, 3, 1, 'Gal', 12, 0, 1, 1, ${quoteItem});`;
+    const firm = raw(true, line(`'${item('Corn program 2')}'`));
+    assert.ok(firm.ok, `the Firm line goes in\n${firm.out}`);
+    for (const [what, r] of [['the other line', raw(true, line(`'${item('Corn program')}'`))],
+      ['a line that names no booked line', raw(true, line('NULL'))],
+      ['an ordinary order', raw(false, () => '')],
+      ['a booking order made ordinary', raw(true, (o) => `UPDATE public.orders SET booking_draw = false WHERE id = '${o}';`)]]) {
+      assert.equal(r.ok, false, `${what}: refused`);
+      assert.match(r.out, MOVED, what);
+    }
+    setToday(12);
+  });
+
+  // ---- ROUND 11: a line keeps its price on the pass it was sent on; the nightly job leaves such a booking open.
+  step('R11: a line moved onto the Firm pass is not kept, whatever that pass is called or wherever it sits; a renamed, moved Firm pass still is', () => {
+    const passIs = (q, set) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_sections SET ${set} WHERE quote_id = '${q}' AND section_name = 'Corn program 2'; COMMIT;`);
+    const twoPasses = (tag) => {
+      setToday(12);
+      const q = bookPasses(tag, [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+      settle(q);
+      setToday(15);
+      return q;
+    };
+    for (const [tag, set] of [['r11-name', `section_name = 'Corn program'`], ['r11-place', 'sort_order = 0']]) {
+      const q = twoPasses(tag);
+      const firmPass = scalar(`SELECT id FROM public.quote_sections WHERE quote_id = '${q}' AND section_name = 'Corn program 2';`);
+      seedLines(q, 'Corn program', `section_id = '${firmPass}'`);
+      psql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM public.quote_sections WHERE quote_id = '${q}' AND id <> '${firmPass}'; COMMIT;`);
+      passIs(q, set);
+      refusedDraw(q, 20, MOVED, `${set}: the Firm 10 and the 10 moved in`);
+    }
+    const renamed = twoPasses('r11-renamed');
+    passIs(renamed, `section_name = 'Early post', sort_order = 7`);
+    assert.equal(lines(must(draw(renamed, 10), 'the Firm pass renamed and moved').order_id), '10@12=120');
+    // A version sent before versions recorded each line's pass: the pass must be where and what it was.
+    const forget = (q) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_versions SET snapshot_data = snapshot_data - 'line_passes' WHERE quote_id = '${q}'; COMMIT;`);
+    const old = twoPasses('r11-old');
+    forget(old);
+    assert.equal(lines(must(draw(old, 10), 'an older version, the pass as it was sent').order_id), '10@12=120');
+    const oldRenamed = twoPasses('r11-oldname');
+    forget(oldRenamed);
+    passIs(oldRenamed, `section_name = 'Early post'`);
+    refusedDraw(oldRenamed, 10, MOVED, 'an older version, the pass renamed since');
+    setToday(12);
+  });
+
+  step('R12: the Firm price is kept for the customer it was sent to: with another customer on the quote, today\'s price is asked before a send', () => {
+    setToday(12);
+    const q = bookPasses('r12-cust', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    const first = scalar(`SELECT customer_id FROM public.quotes WHERE id = '${q}';`);
+    const keeps = () => JSON.parse(readLines(REP, q).rows).map((l) => l.keeps_price);
+    const customerIs = (id) => psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET customer_id = '${id}' WHERE id = '${q}'; COMMIT;`);
+    assert.deepEqual(keeps(), [true]);
+    const other = randomUUID();
+    psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${other}', 'ZZ r12-other Farms (fake)');`);
+    customerIs(other);
+    assert.deepEqual(keeps(), [false], 'the screen is told the line does not keep its price for them');
+    assert.match(send(q).out, /QUOTE_UPDATE_PRICES_REQUIRED: .* is now \$15 \(quoted \$12\)/, 'not sent to them at the old price');
+    assert.equal(draw(q, 5, key('r12')).ok, false, 'nor ordered');
+    customerIs(first);
+    // Changed and accepted in one save: judged for the customer the quote will have.
+    const accept = (set) => psql(`BEGIN; ${claims(REP)} UPDATE public.quotes SET ${set}status = 'accepted' WHERE id = '${q}'; ROLLBACK;`, { allowFailure: true });
+    customerIs(first);
+    const both = accept(`customer_id = '${other}', `);
+    assert.notEqual(both.status, 0, 'another customer and accepted in one save: refused');
+    assert.match(both.stderr, MOVED);
+    const plain = accept('');
+    assert.equal(plain.status, 0, `accepted for the customer it was sent to\n${plain.stderr}`);
+    must(send(q), 'the first customer again: sent at the Firm price');
+    setToday(12);
+  });
+
+  // ---- ROUND 13: what an order was made from, and for whom, is set when it is made.
+  step('R13: an order keeps its booking mark, customer and quote; other header updates work', () => {
+    setToday(12);
+    const q = bookPasses('r13-direct', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    const order = must(draw(q, 5), 'the Firm line after expiry').order_id;
+    const other = randomUUID();
+    psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${other}', 'ZZ r13-other Farms (fake)');`);
+    const asStaff = (uid, sql) => {
+      const r = psql(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; ${sql} ROLLBACK;`, { allowFailure: true });
+      return { ok: r.status === 0, out: `${r.stdout}${r.stderr}` };
+    };
+    const [empty, blank] = [randomUUID(), randomUUID()];
+    psql(`INSERT INTO public.orders (id, order_number, customer_id, order_date) VALUES ('${empty}', '${key('r13e')}', '${other}', ${TODAY});
+      INSERT INTO public.quotes (id, quote_number, customer_id, created_by) VALUES ('${blank}', '${key('r13q')}', '${other}', '${REP}');`);
+    const plain = `INSERT INTO public.orders (id, order_number, quote_id, customer_id, order_date) SELECT '${randomUUID()}', '${key('r13')}', NULL, '${other}', ${TODAY};`;
+    for (const uid of [ADMIN, REP]) {
+      for (const [what, sql] of [
+        ['marked as a booking order', `UPDATE public.orders SET booking_draw = true WHERE id = '${order}';`],
+        ['mark taken off', `UPDATE public.orders SET booking_draw = false WHERE id = '${order}';`],
+        ['moved to another customer', `UPDATE public.orders SET customer_id = '${other}' WHERE id = '${order}';`],
+        ['taken off its quote', `UPDATE public.orders SET quote_id = NULL WHERE id = '${order}';`],
+        ['given another id', `UPDATE public.orders SET id = '${randomUUID()}' WHERE id = '${empty}';`],
+        // An id is what lines, versions and orders hang on: an in-date quote must not take an expired quote's.
+        ['a quote given another id', `UPDATE public.quotes SET id = '${randomUUID()}' WHERE id = '${blank}';`],
+        ['a quote given another id by an upsert', `INSERT INTO public.quotes (id, quote_number, customer_id, created_by)
+          SELECT '${randomUUID()}', quote_number, customer_id, created_by FROM public.quotes WHERE id = '${blank}'
+          ON CONFLICT (quote_number) DO UPDATE SET id = EXCLUDED.id;`]]) {
+        const r = asStaff(uid, sql);
+        assert.equal(r.ok, false, `${what}: refused`);
+        assert.match(r.out, /permission denied for table (orders|quotes)/, what);
+      }
+    }
+    const fine = asStaff(ADMIN, `${plain} UPDATE public.orders SET notes = 'DAE r13', is_planned = is_planned, deleted_at = NULL WHERE id = '${order}';
+      SELECT 'NOTED|' || count(*) FROM public.orders WHERE id = '${order}' AND notes = 'DAE r13';`);
+    assert.match(fine.out, /NOTED\|1/, `an admin still makes a plain row and edits the header\n${fine.out}`);
+    const quoteNote = asStaff(REP, `UPDATE public.quotes SET header_notes = 'DAE r13' WHERE id = '${blank}';
+      SELECT 'QNOTED|' || count(*) FROM public.quotes WHERE id = '${blank}' AND header_notes = 'DAE r13';`);
+    assert.match(quoteNote.out, /QNOTED\|1/, `a rep still edits a quote's header\n${quoteNote.out}`);
+    assert.equal(scalar(`SELECT booking_draw || '|' || (customer_id <> '${other}') FROM public.orders WHERE id = '${order}';`), 'true|true');
+    setToday(12);
+  });
+
+  step('R13: the Firm price is for the quote\'s customer: an order row for anyone else is judged at today\'s price', () => {
+    setToday(12);
+    const q = bookPasses('r13-who', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    const other = randomUUID();
+    psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${other}', 'ZZ r13-who-other Farms (fake)');`);
+    const item = scalar(`SELECT id FROM public.quote_items WHERE quote_id = '${q}';`);
+    const row = (customer, mark) => {
+      const o = randomUUID();
+      const r = psql(`BEGIN; INSERT INTO public.orders (id, order_number, quote_id, customer_id, order_date, booking_draw)
+        SELECT '${o}', '${key('r13w')}', id, ${customer}, ${TODAY}, ${mark} FROM public.quotes WHERE id = '${q}';
+        ${mark ? `INSERT INTO public.order_items (order_id, product_id, product_name, price_per_unit, cost_per_unit, total_units_needed,
+          unit_size, total_price, quantity_delivered, quantity_remaining, sort_order, quote_item_id)
+          VALUES ('${o}', '${product}', 'x', 12, 3, 1, 'Gal', 12, 0, 1, 1, '${item}');` : ''} ROLLBACK;`, { allowFailure: true });
+      return { ok: r.status === 0, out: `${r.stdout}${r.stderr}` };
+    };
+    for (const mark of [true, false]) {
+      const own = row('customer_id', mark);
+      assert.ok(own.ok, `the quote's customer, booking order ${mark}\n${own.out}`);
+      const theirs = row(`'${other}'`, mark);
+      assert.equal(theirs.ok, false, `another customer, booking order ${mark}: refused`);
+      assert.match(theirs.out, MOVED);
+    }
+    setToday(12);
+  });
+
+  step('R11: the nightly job leaves a booking with a Firm line that keeps its price open, with its stock, and tells the rep once; others close as before', () => {
+    setToday(12);
+    const held = (q) => scalar(`SELECT count(*) FROM public.inventory_holds WHERE source_id = '${q}' AND is_active;`);
+    const night = (tag, passes, expires = `${TODAY} + 5`) => {
+      const q = bookPasses(tag, passes, expires);
+      if (expires !== `${TODAY} - 1`) settle(q);
+      psql(`BEGIN; SET LOCAL session_replication_role = replica;
+        INSERT INTO public.inventory_holds (product_id, customer_id, quantity, hold_type, source_id, created_by, is_active)
+          SELECT '${product}', customer_id, 1, 'crop_program', id, '${REP}', true FROM public.quotes WHERE id = '${q}'; COMMIT;`);
+      return { q, had: held(q) };
+    };
+    const firm = night('r11-firm', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10 }]]]);
+    const maybe = night('r11-maybe', [['maybe', [{ qty: 10 }]]]);
+    const lateFirm = night('r11-latefirm', [['firm', [{ qty: 10 }]]], `${TODAY} - 1`);
+    const planned = night('r11-planned', [['firm', [{ qty: 10 }]]]);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET is_planned = true WHERE id = '${planned.q}'; COMMIT;`);
+    const status = (q) => scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`);
+    const alerts = (q) => scalar(`SELECT COALESCE(string_agg(title || ': ' || message, ' / '), '') FROM public.notifications WHERE related_entity_id = '${q}';`);
+    nightlyFor(firm.q, maybe.q, lateFirm.q, planned.q);
+    nightlyFor(firm.q, planned.q);
+    assert.equal(status(firm.q), 'sent', 'the Firm booking stays open');
+    assert.equal(held(firm.q), firm.had, 'with its stock');
+    assert.match(alerts(firm.q), /^Booking past its date: Booking \S+ passed its expiry date \([^)]+\) with a Firm line that keeps its price, so it stays open\. Re-check it with the grower\.$/,
+      'one alert, after two runs');
+    for (const [what, b] of [['Maybe only', maybe], ['Firm set after the expiry date', lateFirm]]) {
+      assert.equal(status(b.q), 'expired', `${what}: closed as before`);
+      assert.equal(held(b.q), '0', `${what}: its stock is freed`);
+      assert.match(alerts(b.q), /^Quote expired: Quote \S+ expired$/, what);
+    }
+    assert.equal(status(planned.q), 'sent', 'a planned booking stays open as before');
+    assert.equal(alerts(planned.q), '', 'with no alert, as before');
+    setToday(15);
+    assert.equal(lines(must(draw(firm.q, 10), 'the next day').order_id), '10@12=120');
+    refusedDraw(firm.q, 1, MOVED, 'its Maybe line still waits for a re-send');
+    setToday(12);
+  });
+
+  // ---- ROUND 14.
+  step('R14: only Create order marks an order as a booking order; a plain row, and Create order itself, work', () => {
+    setToday(12);
+    const q = bookPasses('r14-mark', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    const insert = (uid, columns, values) => {
+      const r = psql(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;
+        INSERT INTO public.orders (order_number, customer_id, order_date${columns}) SELECT '${key('r14')}', customer_id, ${TODAY}${values} FROM public.quotes WHERE id = '${q}';
+        ROLLBACK;`, { allowFailure: true });
+      return { ok: r.status === 0, out: `${r.stdout}${r.stderr}` };
+    };
+    for (const uid of [ADMIN, REP]) {
+      for (const [what, columns, values] of [['on the quote', ', quote_id, booking_draw', ', id, true'], ['on no quote', ', booking_draw', ', true']]) {
+        const r = insert(uid, columns, values);
+        assert.equal(r.ok, false, `a booking order row ${what}: refused`);
+        assert.match(r.out, /permission denied for table orders/, what);
+      }
+      const plain = insert(uid, '', '');
+      assert.ok(plain.ok, `a plain row still goes in\n${plain.out}`);
+    }
+    const order = must(draw(q, 5), 'Create order after expiry, the Firm line').order_id;
+    assert.equal(scalar(`SELECT booking_draw::text FROM public.orders WHERE id = '${order}';`), 'true', 'Create order still marks its order');
+    setToday(12);
+  });
+
+  // ---- ROUND 15 (Mason, 2026-12-29): after expiry a line keeps its price for the quantity last sent, not for more.
+  const raise = (q, qty, pass = 'Corn program') => saveLines(q, { total_units_needed: qty }, pass);
+  /** A planned booking, as Schedule job needs. */
+  const planned = (tag, passes) => {
+    const q = bookPasses(tag, passes, `${TODAY} + 5`);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET is_planned = true WHERE id = '${q}'; COMMIT;`);
+    return q;
+  };
+  const wasSent = (sent, now) => `QUOTE_RESEND_REQUIRED: \\[DAE [^\\]]+\\] Product \\(Corn program(?: 2)?\\) was sent for ${sent} at \\$12 and now says ${now}\\. `
+    + "This quote's prices ended [^.]+, so only what was sent keeps that price\\. ";
+  const raisedTo = (sent, now) => new RegExp(`${wasSent(sent, now)}Set that line back to ${sent} and save\\. Then order the rest at today's price \\(\\$15\\)\\.`);
+  /** Nothing sent is left to order: the line goes back to `back`, and the rest needs a line of its own. */
+  const raisedUsed = (sent, now, back) => new RegExp(`${wasSent(sent, now)}Set that line back to ${back}${Number.parseFloat(String(back).replace('\\', '')) > sent ? ' \\(already ordered or on a job\\)' : ''} and save\\. `
+    + "Put the rest on a new line at today's price \\(\\$15\\), then send the quote\\.");
+  const raisedLocked = (sent, now) => new RegExp(`${wasSent(sent, now)}Its pass has a job, so the line can't change: put the rest on a new quote at today's price \\(\\$15\\), or cancel that job first\\. Canceling it also ends the \\$12 price, unless the pass was Firm by that date\\.`);
+
+  step('R15: 10 sent at $12, raised to 100 after expiry, today $15: refused everywhere; set back to 10, 100 is 10 at $12 and 90 at $15 ($1,470)', () => {
+    setToday(12);
+    const q = bookPasses('r15-main', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    raise(q, 100);
+    assert.equal(tiers(q), 'firm:100@12', 'the raise is saved at the quoted price');
+    refusedDraw(q, 100, raisedTo(10, 100), 'all 100');
+    refusedDraw(q, 4, raisedTo(10, 100), 'a part of it');
+    const c = convert(q);
+    assert.equal(c.ok, false, 'Convert is refused');
+    assert.match(c.out, raisedTo(10, 100));
+    const s = send(q);
+    assert.equal(s.ok, false, '100 cannot be sent at $12: it would become the quantity sent');
+    assert.match(s.out, /QUOTE_UPDATE_PRICES_REQUIRED: .* Set that line back to 10 and save\. Put the rest on a new line at today's price \(\$15\), then send the quote\./);
+    assert.deepEqual(JSON.parse(readLines(REP, q).rows).map((l) => l.keeps_price), [true], '"Use today\'s prices" leaves the line at $12, or the 10 sent would lose their price');
+    nightlyFor(q);
+    assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`), 'revised', 'the nightly job leaves the booking open');
+    raise(q, 10);
+    assert.equal(lines(must(draw(q, 100, key('r15'), { choice: 'today', price: '15' }), '100 ordered with the line at 10').order_id), '10@12=120');
+    assert.equal(extraLines(q), '90@15=1350');
+    setToday(12);
+  });
+
+  step('R15: lowered, or lowered and raised again within what was sent, all keep the price; one more than was sent does not', () => {
+    setToday(12);
+    const q = bookPasses('r15-low', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    setToday(15);
+    raise(q, 5);
+    raise(q, 10.01);
+    refusedDraw(q, 1, raisedTo('10', '10\\.01'), 'a hundredth over');
+    raise(q, 8);
+    assert.equal(lines(must(draw(q, 8), 'eight').order_id), '8@12=96');
+    setToday(12);
+  });
+
+  step('R15: the quantity last sent counts: raised and sent in date is covered, raised in date and never sent is not', () => {
+    setToday(12);
+    const [sent, unsent, less] = ['r15-sent', 'r15-unsent', 'r15-less'].map((tag) => bookPasses(tag, [['firm', [{ qty: 10 }]]], `${TODAY} + 5`));
+    raise(sent, 100); must(send(sent), 'send the 100 in date');
+    raise(unsent, 100);
+    raise(less, 100); must(send(less), 'send 100'); raise(less, 20); must(send(less), 'then send 20'); raise(less, 100);
+    [sent, unsent, less].forEach(settle);
+    setToday(15);
+    assert.equal(lines(must(draw(sent, 100), 'all 100 were sent').order_id), '100@12=1200');
+    refusedDraw(unsent, 100, raisedTo(10, 100), 'raised in date, never sent');
+    refusedDraw(less, 100, raisedTo(20, 100), 'the last send was 20');
+    setToday(12);
+  });
+
+  step('R15: what was ordered in date stays: the line goes back to the quantity sent, or to what is already ordered when that is more', () => {
+    setToday(12);
+    const some = bookPasses('r15-some', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    must(draw(some, 6), 'six in date');
+    raise(some, 100);
+    const more = bookPasses('r15-more', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    raise(more, 100);
+    assert.equal(lines(must(draw(more, 50), 'fifty in date').order_id), '50@12=600');
+    const exact = bookPasses('r15-exact', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    raise(exact, 100); // before the order: ordering all of a booking accepts its quote
+    must(draw(exact, 10), 'ten in date');
+    [some, more, exact].forEach(settle);
+    setToday(15);
+    refusedDraw(some, 94, raisedTo(10, 100), 'six ordered of the ten sent');
+    raise(some, 10);
+    assert.equal(lines(must(draw(some, 94, key('r15'), { choice: 'today', price: '15' }), 'the four left and 90 more').order_id), '4@12=48');
+    assert.equal(extraLines(some), '90@15=1350');
+    refusedDraw(more, 50, raisedUsed(10, 100, 50), 'fifty ordered of the ten sent');
+    const newLine = (q, back, rest) => {
+      saveLines(q, { total_units_needed: back }, 'Corn program', [{ product_id: product, sort_order: 1, calc_mode: 'units_direct', total_units_needed: rest, unit_size: 'gal' }]);
+      assert.equal(tiers(q), `firm:0@12,firm:${rest}@15`, 'nothing is left to order at $12, the rest is at $15');
+      must(send(q), 'the quote can be sent again');
+      return lines(must(draw(q, rest), 'and the rest ordered').order_id);
+    };
+    assert.equal(newLine(more, 50, 50), '50@15=750');
+    refusedDraw(exact, 90, raisedUsed(10, 100, 10), 'exactly the ten sent were ordered');
+    assert.equal(newLine(exact, 10, 90), '90@15=1350');
+    setToday(12);
+  });
+
+  step('R15: a pass with a scheduled job follows the same rule, another line is not held up, and each line has its own sent quantity', () => {
+    setToday(12);
+    const job = planned('r15-job', [['firm', [{ qty: 10 }]]]);
+    raise(job, 100); // in date, never sent; with its job on it the pass is locked
+    jobOn(job, 'Corn program', 4);
+    settle(job);
+    const two = bookPasses('r15-two', [['firm', [{ qty: 10 }]], ['firm', [{ qty: 50 }]]], `${TODAY} + 5`);
+    settle(two);
+    setToday(15);
+    refusedDraw(job, 5, raisedLocked(10, 100), 'a job pass');
+    assert.throws(() => raise(job, 10), /SECTION_HAS_JOB_LOCKED/, 'the line cannot be set back while the job is there');
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.jobs SET status = 'cancelled' WHERE quote_id = '${job}';
+      DELETE FROM public.job_product_draws WHERE quote_id = '${job}'; COMMIT;`);
+    refusedDraw(job, 5, raisedTo(10, 100), 'the job cancelled: the Firm line can be set back');
+    raise(job, 10);
+    assert.equal(lines(must(draw(job, 10), 'and ordered').order_id), '10@12=120');
+    raise(two, 40, 'Corn program 2');
+    raise(two, 20);
+    refusedDraw(two, 5, raisedTo(10, 20), 'ten lower on one line does not cover ten more on the other');
+    raise(two, 10);
+    raise(two, 60, 'Corn program 2');
+    assert.equal(lines(must(draw(two, 10), 'the first line only').order_id), '10@12=120', 'an order that takes only the other line goes');
+    refusedDraw(two, 1, raisedTo(50, 60), 'the raised line');
+    setToday(12);
+  });
+
+  step('R15: a quantity last sent blank or as zero keeps no price; one sent with three decimals is what a save rounds it to', () => {
+    setToday(12);
+    const [blank, zero, fine] = ['r15-blank', 'r15-zero', 'r15-fine'].map((tag) => bookPasses(tag, [['firm', [{ qty: 0.88 }]]], `${TODAY} + 5`));
+    for (const [q, units] of [[blank, 'null'], [zero, '0'], [fine, '0.875']]) {
+      psql(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE public.quote_versions SET snapshot_data = jsonb_set(snapshot_data, '{sections,0,items,0,total_units_needed}', '${units}') WHERE quote_id = '${q}'; COMMIT;`);
+    }
+    seedLines(fine, 'Corn program', 'total_units_needed = 0.875');
+    [blank, zero, fine].forEach(settle);
+    setToday(15);
+    refusedDraw(blank, 0.88, MOVED, 'sent blank: update the price and send again');
+    refusedDraw(zero, 0.88, MOVED, 'sent as zero');
+    raise(fine, 0.875);
+    assert.equal(tiers(fine), 'firm:0.88@12', 'a save keeps two places');
+    assert.equal(lines(must(draw(fine, 0.88), 'and it is still what was sent').order_id), '0.88@12=10.56');
+    nightlyFor(blank, zero);
+    assert.equal(scalar(`SELECT string_agg(status, ',') FROM public.quotes WHERE id IN ('${blank}', '${zero}');`), 'expired,expired', 'nothing keeps its price, so the nightly job closes them');
+    setToday(12);
+  });
+
+  step('R15: three decimals taken from a raised line: the figure to set it back to can be saved, and the quote then sent', () => {
+    setToday(12);
+    const q = bookPasses('r15-thou', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    raise(q, 100);
+    const order = must(draw(q, 50), 'fifty in date').order_id;
+    deliverAndPost(q, order, 49.124);
+    must(rpc(ADMIN, `public.cancel_order('${order}', '${ADMIN}', '${key('cancel')}')`), 'cancel what was not delivered');
+    settle(q);
+    setToday(15);
+    refusedDraw(q, 20, raisedUsed(10, 100, '49\\.13'), '49.124 were delivered');
+    raise(q, 49.13);
+    must(send(q), 'the quote can be sent');
+    setToday(12);
+  });
+
+  step('R15: a bill split 60/40 on both orders: 10 at $12 and 90 at $15, and the shares add up to the cent, odd cents too', () => {
+    /** Share 40% of an order with another customer, as the order page does; the order's own customer keeps the rest. */
+    const share = (order, partner) => must(((r) => ({ ok: r.status === 0, out: `${r.stdout}${r.stderr}`, json: null }))(psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+      INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents)
+        VALUES ('${order}', '${partner}', 'ZZ Partner Farms (fake)', 40, 0); COMMIT;`, { allowFailure: true })), 'share the order');
+    /** Deliver the whole order and post both bills: "unit price in cents:cents" for the main customer, then the partner. */
+    const bill = (q, order, qty, partner) => {
+      const d = deliver(q, order, qty);
+      const group = scalar(`SELECT DISTINCT invoice_group_id FROM public.invoices WHERE delivery_id = '${d}' AND deleted_at IS NULL;`);
+      const versions = scalar(`SELECT jsonb_object_agg(id, public._invoice_post_version(id)) FROM public.invoices WHERE invoice_group_id = '${group}';`);
+      must(rpc(ADMIN, `public.post_invoice_group('${group}', '${ADMIN}', '${versions}'::jsonb, '${key('postgroup')}')`), 'post both bills');
+      assert.equal(scalar(`SELECT trim_scale(sum(ii.quantity)) FROM public.invoice_items ii JOIN public.invoices i ON i.id = ii.invoice_id WHERE i.invoice_group_id = '${group}';`),
+        String(qty), 'the two bills carry the whole quantity');
+      return scalar(`SELECT string_agg(ii.unit_price_cents || ':' || ii.extended_cents || '=' || i.total_amount_cents, ',' ORDER BY i.customer_id = '${partner}')
+        FROM public.invoices i JOIN public.invoice_items ii ON ii.invoice_id = i.id WHERE i.invoice_group_id = '${group}' AND i.status = 'posted';`);
+    };
+    for (const { tag, was, now, sent, want, booked, extra } of [
+      { tag: 'r15-split', was: 12, now: 15, sent: 10, want: 100, booked: '1200:7200=7200,1200:4800=4800', extra: '1500:81000=81000,1500:54000=54000' }, // $120 and $1,350: $1,470
+      // 3.33 x $12.37 = $41.19: 24.72 + 16.47. 6.67 x $15.11 = $100.78: 60.47 + 40.31.
+      { tag: 'r15-cents', was: 12.37, now: 15.11, sent: 3.33, want: 10, booked: '1237:2472=2472,1237:1647=1647', extra: '1511:6047=6047,1511:4031=4031' },
+    ]) {
+      setToday(was);
+      const q = bookPasses(tag, [['firm', [{ qty: sent }]]], `${TODAY} + 5`);
+      settle(q);
+      setToday(now);
+      raise(q, want);
+      refusedDraw(q, want, /Set that line back to/, `${tag}: raised`);
+      raise(q, sent);
+      const order = must(draw(q, want, key('r15'), { choice: 'today', price: String(now) }), tag).order_id;
+      const separate = scalar(`SELECT id FROM public.orders WHERE quote_id IS NULL AND customer_id = (SELECT customer_id FROM public.quotes WHERE id = '${q}');`);
+      const partner = randomUUID();
+      psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${partner}', 'ZZ ${tag} Partner Farms (fake)');`);
+      share(order, partner);
+      share(separate, partner);
+      assert.equal(bill(q, order, sent, partner), booked, `${tag}: the booking order bills the sent price`);
+      assert.equal(bill(q, separate, Math.round((want - sent) * 100) / 100, partner), extra, `${tag}: the separate order bills today's price`);
+    }
+    setToday(12);
+  });
+
+  // ---- ROUND 16: Schedule job after the expiry date asks what Create order asks (Mason, 2026-12-28: a job scheduled after it does not keep the price).
+  const schedule = (q, pass = 'Corn program', k = key('sched')) => rpc(REP, `public.create_job_from_quote_section('${q}',
+    (SELECT id FROM public.quote_sections WHERE quote_id = '${q}' AND section_name = '${pass}'), '${REP}', '${k}')`);
+  /** "qty@cents" of the newest job's lines, and its total in cents. */
+  const jobLines = (q) => scalar(`SELECT (SELECT string_agg(trim_scale(c.quantity) || '@' || c.price_per_unit_cents, ',' ORDER BY c.sort_order)
+      FROM public.job_chemicals c WHERE c.job_id = j.id) || '=' || j.total_price_cents
+    FROM public.jobs j WHERE j.quote_id = '${q}' ORDER BY j.created_at DESC LIMIT 1;`);
+  const refusedJob = (q, pattern, what, pass) => {
+    const had = scalar(`SELECT count(*) FROM public.jobs WHERE quote_id = '${q}';`);
+    const r = schedule(q, pass);
+    assert.equal(r.ok, false, `${what}: refused`);
+    assert.match(r.out, pattern, what);
+    assert.equal(scalar(`SELECT count(*) FROM public.jobs WHERE quote_id = '${q}';`), had, `${what}: no job is written`);
+  };
+
+  step('R16: Schedule job after expiry: a moved price is refused until today\'s price is sent; a Firm line, an unmoved price and a quote in date go as before', () => {
+    setToday(12);
+    const [maybe, firm, same, inDate] = [['maybe'], ['firm'], ['maybe'], ['maybe']].map(([level], i) => planned(`r16-${i}`, [[level, [{ qty: 10 }]]]));
+    [maybe, firm, same].forEach(settle);
+    must(schedule(same), 'the price has not moved');
+    assert.equal(jobLines(same), '10@1200=12000');
+    setToday(15);
+    must(schedule(inDate), 'in date: at its quoted price');
+    assert.equal(jobLines(inDate), '10@1200=12000');
+    must(schedule(firm), 'the Firm line keeps its price');
+    assert.equal(jobLines(firm), '10@1200=12000');
+    refusedJob(maybe, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* is now \$15 \(quoted \$12\)\..* Choose "Use today's prices", save and send the quote again, then schedule the job\./, 'a moved price');
+    saveLines(maybe, { use_todays_price: true, grower_confirmed: true });
+    refusedJob(maybe, /QUOTE_RESEND_REQUIRED: .*price was changed after it was last sent\..* Send the quote again, then schedule the job\./, 'saved, not sent');
+    must(send(maybe), 'send it');
+    must(schedule(maybe), 'and schedule');
+    assert.equal(jobLines(maybe), '10@1500=15000');
+    setToday(12);
+  });
+
+  step('R16: a Firm line over the quantity sent is not scheduled at its price; set back, or with the rest on a new line and sent, it is ($1,470)', () => {
+    setToday(12);
+    const [back, both] = ['r16-back', 'r16-both'].map((tag) => planned(tag, [['firm', [{ qty: 10 }]]]));
+    settle(back); settle(both);
+    setToday(15);
+    const over = /was sent for 10 at \$12 and now says 100\..* Set that line back to 10 and save\. Put the rest on a new line at today's price \(\$15\), then send the quote\./;
+    raise(back, 100); raise(both, 100);
+    refusedJob(back, over, 'all 100 at $12');
+    psql(`UPDATE public.quotes SET chosen_expiry_date = ${TODAY} - 1 WHERE id = '${back}';`);
+    refusedJob(back, /then send the quote\. The expiry date picked for this quote \([^)]+\) has passed: under "Expires", pick a later date/, 'the picked date has passed');
+    psql(`UPDATE public.quotes SET chosen_expiry_date = NULL WHERE id = '${back}';`);
+    raise(back, 10);
+    must(schedule(back), 'the ten that were sent');
+    assert.equal(jobLines(back), '10@1200=12000');
+    refusedJob(both, over, 'all 100 at $12');
+    saveLines(both, { total_units_needed: 10 }, 'Corn program', [{ product_id: product, sort_order: 1, calc_mode: 'units_direct', total_units_needed: 90, unit_size: 'gal' }]);
+    must(send(both), 'send ten and ninety');
+    must(schedule(both), 'all 100');
+    assert.equal(jobLines(both), '10@1200,90@1500=147000');
+    setToday(12);
+  });
+
+  step('R16: a job takes the whole line, so what is already ordered from it counts; a new pass at today\'s price is the way on; a job made in date stays', () => {
+    setToday(12);
+    const part = planned('r16-part', [['firm', [{ qty: 10 }]]]);
+    must(draw(part, 4), 'four in date');
+    const early = planned('r16-early', [['maybe', [{ qty: 10 }]]]);
+    const k = key('early');
+    const made = must(schedule(early, 'Corn program', k), 'a job in date').job_id;
+    settle(part); settle(early);
+    setToday(15);
+    assert.equal(must(schedule(early, 'Corn program', k), 'the same request again').job_id, made, 'answers the job it made');
+    assert.equal(jobLines(early), '10@1200=12000', 'and the job is as it was');
+    refusedJob(part, /was sent for 10 at \$12\. This quote's prices ended .*, so only what was sent keeps that price\. A job takes the whole line and 4 are already ordered or on a job: set that line to 6 and save, then schedule the job\. For more, put the rest on a new pass at today's price \(\$15\) and send the quote\./, 'four of the ten are ordered');
+    saveLines(part, { total_units_needed: 6 }, 'Corn program');
+    must(schedule(part), 'six more make the ten that were sent');
+    assert.equal(jobLines(part), '6@1200=7200');
+    setToday(12);
+    const fresh = planned('r16-newpass', [['firm', [{ qty: 10 }]]]);
+    must(draw(fresh, 7), 'seven in date');
+    settle(fresh);
+    setToday(15);
+    refusedJob(fresh, /A job takes the whole line and 7 are already ordered or on a job, so put the job's quantity on a new pass at today's price \(\$15\), send the quote, and schedule the job from that pass\. Create order can still take the 3 left at \$12\./, 'seven of the ten are ordered');
+    saveLines(fresh, { total_units_needed: 8 }, 'Corn program');
+    refusedJob(fresh, /Create order can still take the 1 left at \$12\./, 'lowered to eight: one is left on the line');
+    saveLines(fresh, { total_units_needed: 10 }, 'Corn program', [], [{ section_name: 'Corn program 2', sort_order: 1, needed_by_date: '2027-05-01', confidence: 'maybe',
+      items: [{ product_id: product, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 20, unit_size: 'gal' }] }]);
+    must(send(fresh), 'send the new pass');
+    must(schedule(fresh, 'Corn program 2'), 'the job from the new pass');
+    assert.equal(jobLines(fresh), '20@1500=30000');
+    assert.equal(lines(must(draw(fresh, 3), 'the three left').order_id), '3@12=36');
+    setToday(12);
+  });
+
+  step('R16: as built, both open rules for the owner: a hand-set price below an unmoved list price is asked for after expiry; a re-send starts a new date', () => {
+    setToday(12);
+    const [hand, again] = [planned('r16-hand', [['maybe', [{ qty: 10, price: 11 }]]]), planned('r16-again', [['firm', [{ qty: 10 }]]])];
+    must(draw(again, 4), 'four in date');
+    settle(hand); settle(again);
+    refusedJob(hand, /is now \$12 \(quoted \$11\)/, 'known issue 6: as Create order');
+    setToday(15);
+    refusedJob(again, /A job takes the whole line/, 'four of the ten are ordered');
+    must(send(again), 'sent again as it was');
+    must(schedule(again), 'known issue 28: in date again, so it goes as before');
+    assert.equal(jobLines(again), '10@1200=12000');
+    setToday(12);
+  });
+
+  step('R15: nothing is asked while the price has not moved, and a lower price today counts as moved', () => {
+    setToday(12);
+    const q = bookPasses('r15-same', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(q);
+    raise(q, 100);
+    assert.equal(lines(must(draw(q, 20), 'today is still $12').order_id), '20@12=240');
+    const low = bookPasses('r15-lower', [['firm', [{ qty: 10 }]]], `${TODAY} + 5`);
+    settle(low);
+    raise(low, 100);
+    setToday(9);
+    refusedDraw(low, 100, /Set that line back to 10 and save\. Then order the rest at today's price \(\$9\)\./, 'today is $9');
+    setToday(12);
+  });
+
+  step('R14: a Firm line whose booked quantity is zero does not keep an expired booking and its stock open', () => {
+    setToday(12);
+    const passes = [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10 }]]];
+    const make = (tag, firmUnits) => {
+      const q = bookPasses(tag, passes, `${TODAY} + 5`);
+      settle(q);
+      psql(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE public.quote_items i SET total_units_needed = ${firmUnits} FROM public.quote_sections s
+         WHERE s.id = i.section_id AND s.confidence = 'firm' AND i.quote_id = '${q}';
+        INSERT INTO public.inventory_holds (product_id, customer_id, quantity, hold_type, source_id, created_by, is_active)
+          SELECT '${product}', customer_id, 1, 'crop_program', id, '${REP}', true FROM public.quotes WHERE id = '${q}'; COMMIT;`);
+      return q;
+    };
+    const [zero, some] = [make('r14-zero', 0), make('r14-some', 4)];
+    nightlyFor(zero, some);
+    const after = (q) => scalar(`SELECT q.status || '|' || (SELECT count(*) > 0 FROM public.inventory_holds h WHERE h.source_id = q.id AND h.is_active) FROM public.quotes q WHERE q.id = '${q}';`);
+    assert.equal(after(some), 'sent|true', 'four gallons still Firm: open, with its stock');
+    assert.equal(after(zero), 'expired|false', 'booked quantity zero: closed, its stock is freed');
+  });
+
   // ---- ROLLBACK.
   {
     docker(['cp', REVERSE, `${NAME}:/tmp/dae-reverse.sql`]);
@@ -830,8 +1625,13 @@ try {
     for (const [what, change] of [
       ['the trigger function was changed in place', `CREATE OR REPLACE FUNCTION public._orders_refuse_expired_quote_moved_price() RETURNS trigger
          LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $x$ BEGIN RETURN NEW; END; $x$;`],
-      ['the price check was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false, p_quote public.quotes DEFAULT NULL) RETURNS text
+      ['the price check was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false, p_quote public.quotes DEFAULT NULL, p_sent jsonb DEFAULT NULL, p_item uuid DEFAULT NULL) RETURNS text
          LANGUAGE plpgsql SET search_path TO 'public', 'pg_temp' AS $x$ BEGIN RETURN NULL; END; $x$;`],
+      ['the check on a raised line was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_raised_line(p_quote_id uuid, p_for text DEFAULT 'order', p_quote public.quotes DEFAULT NULL, p_item uuid DEFAULT NULL) RETURNS text
+         LANGUAGE sql STABLE SET search_path TO 'public', 'pg_temp' AS $x$ SELECT NULL::text; $x$;`],
+      ['the job check was changed in place', `CREATE OR REPLACE FUNCTION public._jobs_refuse_expired_quote_price() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $x$ BEGIN RETURN NEW; END; $x$;`],
+      ['the job trigger is switched off', 'ALTER TABLE public.jobs DISABLE TRIGGER trg_jobs_refuse_expired_quote_price;'],
       ['the order trigger was replaced', `DROP TRIGGER trg_orders_refuse_expired_quote_moved_price ON public.orders;
          CREATE TRIGGER trg_orders_refuse_expired_quote_moved_price BEFORE INSERT ON public.orders
            FOR EACH ROW EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();`],
@@ -854,11 +1654,16 @@ try {
   assert.equal(lines(must(draw(back, 10), 'after rollback, price moved').order_id), '10@12=120', 'rolled back: quoted price, no refusal');
   must(send(back), 'rolled back: a re-send at the old prices goes through');
   assert.equal(to_regproc(), '', 'the price check, its trigger function, _booking_draw_tiers and get_booking_draw_lines are gone');
-  assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_orders_refuse_expired_quote_moved_price', 'trg_quotes_refuse_accept_expired_moved_price');`),
-    '0', 'both triggers are gone');
+  assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_jobs_refuse_expired_quote_price', 'trg_orders_refuse_expired_quote_moved_price', 'trg_quotes_refuse_accept_expired_moved_price', 'trg_order_items_refuse_expired_quote_moved_price');`),
+    '0', 'the order, accept, order line and job triggers are gone');
+  assert.equal(headerGrants(), 'orders.booking_draw,orders.customer_id,orders.id,orders.quote_id,quotes.id,insert orders.booking_draw', 'the column grants are given back');
   const back2 = bookPasses('back2', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10, price: 10 }]]], `${TODAY} + 5`);
   assert.equal(lines(must(draw(back2, 10), 'after rollback, Maybe above Firm').order_id), '10@18=180', 'rolled back: page order again');
   setToday(12);
+  const nightBack = book('nightback', 10, `${TODAY} + 5`);
+  settle(nightBack);
+  nightlyFor(nightBack);
+  assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${nightBack}';`), 'expired', 'rolled back: the nightly job closes a Firm booking again');
   console.log('[dae] rollback removes both refusals, the check and the two new functions, and restores page order; a second rollback is refused');
   assert.deepEqual(failures, [], 'round-3 cases failed');
   console.log('BOOKING_DRAW_AFTER_EXPIRY_PROOF_PASS');

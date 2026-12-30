@@ -7,6 +7,49 @@ export function resendRequiredMessage(err: unknown): string {
     || 'This quote changed after it was last sent. Send it to the customer again, or rewind it to the version last sent, then try again.';
 }
 
+/** The refusal of a line raised above the quantity last sent (_expired_quote_raised_line): it says what to do, and a re-send is refused too. */
+export const isRaisedLineRefusal = (message: string) => message.includes('so only what was sent keeps that price. ');
+
+/** The one price refusal on screen: it stays until closed, and the next answer (another refusal, or it worked) takes its place. */
+export const PRICE_REFUSAL_KEY = 'price-refusal';
+export const PRICE_REFUSAL_TOAST = { sticky: true, key: PRICE_REFUSAL_KEY };
+
+/** Who is reading a price refusal, so it only names steps this person can take. */
+export interface RefusalReader {
+  /** The quote is sent: nothing on it changes until Revise quote is pressed. */
+  locked: boolean;
+  /** An admin, or the rep who made the quote: save_quote and create_quote_version let nobody else change its quantities or send it. */
+  mayRevise: boolean;
+  creatorName?: string;
+  /** Revise quote sits under the "..." menu there. */
+  isPhone: boolean;
+  /** With no email address the quote can only be marked as presented, which needs Revise quote. */
+  canEmail: boolean;
+  /** Without the Jobs page the rep cannot cancel a job. */
+  canOpenJobs: boolean;
+}
+
+/** What comes before the steps of a price refusal: Revise quote on a locked quote, or who to ask. */
+export function refusalLead(message: string, reader: RefusalReader): string {
+  // A pass with a job stays locked after Revise, and any rep can make the new quote. Other logins get "Ask the office".
+  if (message.includes('Its pass has a job') || message.endsWith('Ask the office.')) return '';
+  if (!reader.mayRevise) return `Ask ${reader.creatorName || 'the rep who made this quote'} or an admin: only they can change and send this quote. `;
+  // "Expires" can only be changed on a revised quote, so a picked date that has passed is never only a send.
+  const onlySend = /\. Send the quote (?:to the customer )?again, then /.test(message) && !message.includes('The expiry date picked');
+  if (!reader.locked || (onlySend && reader.canEmail)) return '';
+  return `Press Revise quote first${reader.isPhone ? ' (under the "..." menu)' : ''}. `;
+}
+
+/** The server's refusal cut to what is wrong and the next step, every number kept. Words it does not know stay as they are. */
+export function refusalSteps(message: string, reader: Pick<RefusalReader, 'canOpenJobs'>): string {
+  return message
+    .replace(/This quote's prices ended ([^,]+, \d{4}), so only what was sent keeps that price\. /, 'Prices ended $1. ')
+    .replace('A job takes the whole line and ', '')
+    .replace(/at today's price \((\$[\d.]+)\)/, "at today's $1")
+    // The server's "job" includes a completed one, which nobody can cancel.
+    .replace(', or cancel that job first.', `. Or ${reader.canOpenJobs ? '' : 'ask the office to '}cancel that job first, if it is not completed.`);
+}
+
 // The screen's view of the sent-price lock (migration 20261027040000). The database check
 // `_assert_quote_prices_as_sent` stays the authority; these mirror it so the page can say in advance
 // what Convert, Partial Order and Schedule Job will refuse.

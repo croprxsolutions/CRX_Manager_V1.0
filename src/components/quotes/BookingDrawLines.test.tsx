@@ -6,7 +6,7 @@ import { buildDrawRow, type DrawLine } from '../../lib/bookingDrawPicker';
 
 /** One line as get_booking_draw_lines returns it; a row lists its lines in draw order. */
 const line = (unitsLeft: number, price: number, level: DrawLine['level'], priorUnits = 0, priorMoney = 0): DrawLine =>
-  ({ unitsLeft, price, level, priorUnits, priorMoney });
+  ({ unitsLeft, price, level, priorUnits, priorMoney, keepsPrice: false });
 const row = (id: string, name: string, lines: DrawLine[], todayPrice: number | null = 99): DrawRow => buildDrawRow({
   product_id: id, product_name: name, unit: 'gal', lines,
   booked: lines.reduce((s, l) => s + Number(l.unitsLeft) + Number(l.priorUnits), 0), todayPrice,
@@ -73,6 +73,17 @@ describe('Create order picker', () => {
     expect(screen.getByText(/Separate order \(over the booking\)/)).toHaveTextContent('$248.00');
     fireEvent.click(screen.getByRole('radio', { name: /Booked price/ }));
     expect(screen.getByText(/Separate order \(over the booking\)/)).toHaveTextContent('$237.00');
+  });
+
+  it('after the quote expired: a Firm line that keeps its price is not flagged until the quantity runs past it, and extra is at today\'s price only', () => {
+    render(<Harness rows={[row('a', 'Atrazine 4L', [{ ...line(60, 5.2, 'firm'), keepsPrice: true }, line(40, 5.2, 'maybe')], 5.45)]} expired />);
+    expect(screen.queryByText(/update and re-send/)).toBeNull();
+    fireEvent.change(qty('Atrazine 4L'), { target: { value: '70' } });
+    expect(screen.getByText('Now $5.45: update and re-send the quote first')).toBeInTheDocument();
+    fireEvent.change(qty('Atrazine 4L'), { target: { value: '110' } });
+    expect(screen.getAllByRole('radio')).toHaveLength(1);
+    expect(screen.getByRole('radio', { name: /Today's price/ })).toBeChecked();
+    expect(screen.getByText(/The booked price ended with the quote at:/)).toBeInTheDocument();
   });
 
   it('after the quote expired: the quoted price, with a moved price flagged for a re-send', () => {

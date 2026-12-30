@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildDrawRow, firmDoneMaybeLeft, levelLeft, pickerTotals, priceMoved, rowAmounts, type DrawLine, type DrawRow } from './bookingDrawPicker';
+import { bookedExtraAllowed, buildDrawRow, firmDoneMaybeLeft, levelLeft, pickerTotals, priceMoved, rowAmounts, type DrawLine, type DrawRow } from './bookingDrawPicker';
 
 /** One line as get_booking_draw_lines returns it; a test lists a product's lines in draw order. */
 const line = (unitsLeft: number | string, price: number, level: DrawLine['level'], priorUnits: number | string = 0, priorMoney: number | string = 0): DrawLine =>
-  ({ unitsLeft, price, level, priorUnits, priorMoney });
+  ({ unitsLeft, price, level, priorUnits, priorMoney, keepsPrice: false });
 const row = (lines: DrawLine[], patch: Partial<DrawRow> = {}, booked = lines.reduce((s, l) => s + Number(l.unitsLeft) + Number(l.priorUnits), 0)): DrawRow => ({
   ...buildDrawRow({
     product_id: 'p1', product_name: 'Atrazine 4L', unit: 'gal', lines, booked, todayPrice: 5.45,
@@ -112,6 +112,24 @@ describe('rowAmounts', () => {
   it('a line billed in full at an old price does not stop the product\'s other lines (Sol r2 MED 5)', () => {
     expect(priceMoved(row([line(0, 5.2, 'firm', 60, 312), line(40, 5.45, 'firm')]))).toBe(false);
     expect(priceMoved(row([line(0, 5.45, 'firm', 60, 327), line(40, 5.2, 'firm')]))).toBe(true);
+  });
+
+  it('after expiry only the lines the quantity takes are asked, and a line that keeps its price is not (Mason, 2026-12-25)', () => {
+    const lines = [{ ...line(60, 5.2, 'firm'), keepsPrice: true }, line(40, 5.2, 'maybe')];
+    expect(priceMoved(row(lines))).toBe(false);
+    expect(priceMoved(row(lines, { qty: '60.01' }))).toBe(true);
+    expect(priceMoved(row(lines, { qty: '100' }, 100))).toBe(true);
+    expect(priceMoved(row(lines, { checked: false, qty: '' }))).toBe(false);
+    // Unticked with a typed quantity: ticking brings that quantity back.
+    expect(priceMoved(row(lines, { checked: false, qty: '70' }))).toBe(true);
+    expect(priceMoved(row([line(40, 5.2, 'maybe')]))).toBe(true);
+  });
+
+  it('after expiry extra over the booking takes the booked price only while that is today\'s', () => {
+    const r = row([{ ...line(60, 5.2, 'firm'), keepsPrice: true }]);
+    expect([bookedExtraAllowed(r, false), bookedExtraAllowed(r, true)]).toEqual([true, false]);
+    expect(bookedExtraAllowed({ ...r, todayPrice: 5.2 }, true)).toBe(true);
+    expect(bookedExtraAllowed({ ...r, todayPrice: null }, true)).toBe(true);
   });
 
   it('a ticked row fills to its own level, not another level\'s balance (Sol r1 MED 7)', () => {

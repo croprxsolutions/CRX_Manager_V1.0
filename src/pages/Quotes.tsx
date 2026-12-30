@@ -18,7 +18,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { convertQuoteToOrderWithRowVersion } from '../lib/quoteLifecycleRpc';
-import { resendRequiredMessage } from '../lib/quotePriceLock';
+import { PRICE_REFUSAL_KEY, PRICE_REFUSAL_TOAST, refusalLead, refusalSteps, resendRequiredMessage } from '../lib/quotePriceLock';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { QUOTE_COLUMNS } from '../lib/costFields';
 import { quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from '../lib/quoteStatusLabel';
@@ -311,9 +311,9 @@ export default function Quotes() {
       convertQuoteIdem.resetKey();
       const result = data;
       if (result.status === 'already_converted') {
-        toast('info', 'The whole booking was already drawn. Opening the order.');
+        toast('info', 'The whole booking was already drawn. Opening the order.', { key: PRICE_REFUSAL_KEY });
       } else {
-        toast('success', `Order ${result.order_number || ''} created`);
+        toast('success', `Order ${result.order_number || ''} created`, { key: PRICE_REFUSAL_KEY });
       }
       if (result.warnings && result.warnings.length > 0) {
         result.warnings.forEach((w) => toast('warning', `Inventory: ${w}`));
@@ -357,7 +357,10 @@ export default function Quotes() {
         toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         // The sent-price lock (20261027040000): an expected refusal with a plain-English instruction.
-        toast('error', resendRequiredMessage(err));
+        // Only admins convert from here, and an admin may change any quote.
+        const reader = { locked: convertTarget.status === 'sent', mayRevise: true, isPhone, canEmail: true, canOpenJobs: true };
+        const message = resendRequiredMessage(err);
+        toast('error', `Open ${convertTarget.quote_number}. ${refusalLead(message, reader)}${refusalSteps(message, reader)}`, PRICE_REFUSAL_TOAST);
       } else if (hasRpcCode(err, RpcErrorCodes.COST_BASIS_REQUIRED)) {
         toast('error', 'A line on this quote has no recorded cost. Open the quote, revise and save it, then draw the whole booking again.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)

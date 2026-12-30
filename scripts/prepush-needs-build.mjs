@@ -82,7 +82,8 @@ function vitestFiles() {
 // unrelated, the earlier one (main) wins, which lists more files and so runs more checks.
 function newBranchBase(localSha, git) {
   const bases = [];
-  for (const ref of ['origin/main', 'origin/staging', 'origin/Dev']) {
+  // refs/remotes/: a local branch that happens to be named origin/Dev must not stand in for the base.
+  for (const ref of ['refs/remotes/origin/main', 'refs/remotes/origin/staging', 'refs/remotes/origin/Dev']) {
     try { bases.push(git('merge-base', localSha, ref)); } catch { /* ref not fetched here */ }
   }
   if (!bases.length) throw new Error('no base branch');

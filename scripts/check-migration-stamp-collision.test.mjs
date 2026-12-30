@@ -122,11 +122,14 @@ try {
   assert.equal(r.status, 0, "migration identical to origin/staging must pass\n" + r.stdout + r.stderr);
   pass++;
 
-  // The same for a migration that is only in Dev so far.
+  // The same for a migration that is only in Dev so far, on a branch that carries Dev (staging lacks its fork point).
   git(main, "update-ref", "refs/remotes/origin/Dev", "HEAD");
-  git(main, "update-ref", "-d", "refs/remotes/origin/staging");
+  const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  git(main, "update-ref", "refs/remotes/origin/staging", git(main, "commit-tree", "-m", "staging without it", emptyTree).trim());
   r = validate(b);
   assert.equal(r.status, 0, "migration identical to origin/Dev must pass\n" + r.stdout + r.stderr);
+  git(main, "update-ref", "-d", "refs/remotes/origin/staging");
+  assert.notEqual(validate(b).status, 0, "a Dev copy does not count for a branch that is not known to carry Dev");
   git(main, "update-ref", "-d", "refs/remotes/origin/Dev");
   assert.notEqual(validate(b).status, 0, "with neither ref holding it, the stale draft blocks");
   git(main, "update-ref", "refs/remotes/origin/staging", "HEAD");

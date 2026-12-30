@@ -99,6 +99,10 @@ try {
   assert.equal(run(add('docs/dev.md', 'docs on Dev')), 'skip', 'a docs-only branch cut from Dev must not rebuild for the work waiting in Dev');
   assert.equal(run(add('src/dev-more.ts', 'app on Dev')), 'build', 'an app change on a Dev branch still builds');
   assert.equal(run(appOnStaging), 'build', 'a staging branch is unchanged by Dev');
+  const sameName = add('src/dev-again.ts', 'app on Dev again');
+  inRepo('update-ref', 'refs/heads/origin/Dev', sameName);
+  assert.equal(run(sameName), 'build', 'a local branch named origin/Dev never stands in for the base');
+  inRepo('update-ref', '-d', 'refs/heads/origin/Dev');
   inRepo('checkout', '-q', '-b', 'hotfix', mainTip);
   assert.equal(run(add('docs/hotfix.md', 'hotfix docs')), 'skip', 'a docs-only hotfix from main skips');
   assert.equal(run(add('src/fix.ts', 'hotfix app')), 'build', 'an app hotfix from main builds');

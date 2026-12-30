@@ -1,5 +1,7 @@
 # Quote Page Upgrades: run ledger
 
+> **Since 2026-12-30:** new agent work starts from `origin/Dev` and its PRs go into `Dev` (`.claude/commands/ship.md` › Dev). The staging steps below are how this run worked before that.
+
 > Scope and order: [master list v3](../plans/2026-12-07-quote-page-master-list.md) (the only authority). Per-item conditions: [action plan](../plans/2026-12-07-quote-builder-action-plan.md). Live `origin/staging`, merged PRs and the code win over any row here.
 
 **Orchestrator:** Opus. **Started:** 2026-12-10. **Mason's setup (2026-12-10):** Sol 6.2 builds; Opus plans, reviews section by section, and runs compliance, proof and other checks in subagents.

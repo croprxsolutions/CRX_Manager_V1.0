@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseWorktreePorcelain, normPath } from "../.claude/hooks/worktree-awareness-lib.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 
 const DIR = "supabase/migrations";
 const STAMP = /^(\d{14})_.*\.sql$/;
@@ -29,13 +30,15 @@ if (added === null || top === null || porcelain === null) {
   process.exit(0);
 }
 
+// A copy in Dev has landed only for a branch cut from Dev; one moved to staging still meets staging's stamps.
+const landedOn = ["origin/staging", "origin/main", ...(carriesDev((a) => (git(a) ?? "").trim()) ? [DEV_BASE] : [])];
 const mine = added.split("\n").map((p) => p.trim())
   .filter((p) => STAMP.test(p.slice(DIR.length + 1)))
   // An unreadable staged blob stays null, so it never matches and is refused.
   .map((p) => ({ name: p.slice(DIR.length + 1), content: git(["show", `:${p}`])?.replace(/\r\n/g, "\n") ?? null }))
-  // Merging staging or Dev stages its migrations as ADDED; one identical to staging/main/Dev has already landed,
+  // Merging staging or Dev stages its migrations as ADDED; one identical to its base has already landed,
   // so an old draft in a stale worktree must not block it. Unreadable refs fall through to the check.
-  .filter((m) => m.content === null || !["origin/staging", "origin/main", "origin/Dev"].some((ref) => {
+  .filter((m) => m.content === null || !landedOn.some((ref) => {
     const landed = git(["show", `${ref}:${DIR}/${m.name}`]);
     return landed !== null && lf(landed) === m.content;
   }));

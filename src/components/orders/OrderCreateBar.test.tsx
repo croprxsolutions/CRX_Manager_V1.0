@@ -11,6 +11,13 @@ describe('OrderCreateBar', () => {
     expect(onCreate).toHaveBeenCalledTimes(1);
   });
 
+  it('says beside the total how many prices differ from the quote (T1.4), and nothing when none do', () => {
+    const { rerender } = render(<OrderCreateBar placement="inline" totalDollars={1259.5} priceLater={false} saving={false} onCreate={vi.fn()} quoteNote="2 prices differ from the quote; you can still save" />);
+    expect(screen.getByText('2 prices differ from the quote; you can still save')).toBeInTheDocument();
+    rerender(<OrderCreateBar placement="inline" totalDollars={1259.5} priceLater={false} saving={false} onCreate={vi.fn()} />);
+    expect(screen.queryByText(/differ from the quote/)).toBeNull();
+  });
+
   it('is disabled and says Creating while the order saves', () => {
     render(<OrderCreateBar placement="bottom" totalDollars={10} priceLater={false} saving onCreate={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled();

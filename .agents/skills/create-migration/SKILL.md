@@ -192,7 +192,7 @@ Docs updated:
     its final Sol review is clean (Mason's autonomous-landing rule, 2026-09-26;
     CodeRabbit is advisory since 2026-10-19:
     non-destructive = no per-migration ask once the full proof + Sol gate
-    passes; destructive, data-overwriting or access-changing = only after Mason's own `I approve` chat reply for that exact file (`scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply)). NEVER `supabase db push` and
+    passes; destructive, using dynamic SQL, or unreadable = only after Mason's own `yes` or `I approve` chat reply for that exact file (`ship.md` Step 5; `scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply)). NEVER `supabase db push` and
     NEVER the dashboard SQL editor — both bypass the review gate and are blocked.
     After a live apply that changes tables, columns, constraints, or
     status values, refresh the schema registry (/regen-schema-registry).
@@ -201,8 +201,8 @@ Docs updated:
 ## Important Safety Rules
 
 - NEVER modify an existing migration file — only create new ones
-- NEVER apply the migration automatically from this skill — this skill only writes the file. Applying goes through `/migration-review` + migration-apply-guard under Mason's autonomous-landing rule (2026-09-26): non-destructive = full proof + Sol gate, no per-migration ask, after the PR's final reviews are clean; destructive, data-overwriting or access-changing = only after Mason's own `I approve` chat reply for that exact file (`scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply). Never send or relay that reply yourself; only Mason's own message counts.
-- NEVER commit automatically — the user decides when to commit
+- NEVER apply the migration automatically from this skill — this skill only writes the file. Applying goes through `/migration-review` + migration-apply-guard under Mason's autonomous-landing rule (2026-09-26): non-destructive = full proof + Sol gate, no per-migration ask, after the PR's final reviews are clean; destructive, using dynamic SQL, or unreadable = only after Mason's own `yes` or `I approve` chat reply for that exact file (`ship.md` Step 5; `scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply). Never send or relay that reply yourself; only Mason's own message counts.
+- This skill does not commit. Commits follow `ship.md` Step 7.
 - NEVER report a migration verified on `npm run typecheck` alone — typecheck does not read SQL
 - NEVER create a new table without RLS, real policies, and the `updated_at` trigger in the same file
 - NEVER make a read-only function `SECURITY DEFINER` by default; that silently bypasses RLS

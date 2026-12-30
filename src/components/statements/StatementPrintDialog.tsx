@@ -30,6 +30,8 @@ export default function StatementPrintDialog({
   const layoutName = `statement-layout-${useId()}`;
   const [mode, setMode] = useState<'summary' | 'detailed'>('summary');
   const [asOfDate, setAsOfDate] = useState(defaultDate || localToday());
+  // A blank month, day or year: the picker still holds its last whole date, so never print that one (G12).
+  const [dateIncomplete, setDateIncomplete] = useState(false);
   // Every opening starts from the defaults, so a date changed and then cancelled never prints next time.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -37,10 +39,12 @@ export default function StatementPrintDialog({
     if (open) {
       setMode('summary');
       setAsOfDate(defaultDate || localToday());
+      setDateIncomplete(false);
     }
   }
 
   const handleGenerate = () => {
+    if (!asOfDate || dateIncomplete) return; // a click queued before the button turned off
     onGenerate({ mode, as_of_date: asOfDate });
   };
 
@@ -80,9 +84,11 @@ export default function StatementPrintDialog({
             value={asOfDate}
             disabled={loading}
             onChange={(value) => setAsOfDate(value ?? '')}
-            helper="Open invoices, payments and credits up to the end of this day."
+            onIncompleteChange={setDateIncomplete}
+            helper={dateIncomplete ? 'Fill in the whole date to download.' : 'Open invoices, payments and credits up to the end of this day.'}
           />
         </fieldset>
+        <p role="status" className="sr-only">{dateIncomplete ? 'Fill in the whole date to download.' : ''}</p>
 
         <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end md:gap-3">
           <Button variant="ghost" className="min-h-11 md:min-h-0" onClick={onClose} disabled={loading}>Cancel</Button>
@@ -91,7 +97,7 @@ export default function StatementPrintDialog({
             icon={<FileText className="w-4 h-4" />}
             onClick={handleGenerate}
             loading={loading}
-            disabled={!asOfDate}
+            disabled={!asOfDate || dateIncomplete}
           >
             Download PDF
           </Button>

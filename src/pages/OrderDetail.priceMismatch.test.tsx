@@ -210,7 +210,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     await act(async () => { finish({ data: savedReceipt, error: null }); });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_price_mismatch_reasons', expect.objectContaining({
-      p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590 }] })), { timeout: 3000 });
+      p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590, order_version: savedReceipt.row_version }] })), { timeout: 3000 });
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
@@ -287,7 +287,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Another order' }));
     await act(async () => { finish({ data: savedReceipt, error: null }); });
     await waitFor(() => expect(reasonCalls()).toHaveLength(1), { timeout: 3000 });
-    expect(reasonCalls()[0][1]).toMatchObject({ p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590 }] });
+    expect(reasonCalls()[0][1]).toMatchObject({ p_entries: [{ line_id: 'line-meso', reason: 'Price rise', charged_cents: 4850, quoted_cents: 4590, order_version: savedReceipt.row_version }] });
     cleanup();
     mockRpc.mockClear();
     finish = await saveWithReason(1);

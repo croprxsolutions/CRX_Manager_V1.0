@@ -83,11 +83,12 @@ export function usePriceMismatchPrompt(lines: PricedLine[], quoteFor: (line: Quo
   /**
    * Sends the reasons typed for this save, once its order exists; true when all were kept or nothing was typed. Never throws.
    * `existingLineIds`: the order's lines before this save (order edit), never given a new line's reason.
+   * `orderVersion`: the version that save answered (order edit): a reason never goes to a later price.
    */
-  const sendReasons = async (orderId: string, userId: string, existingLineIds: string[] = [], form = '') => {
+  const sendReasons = async (orderId: string, userId: string, existingLineIds: string[] = [], form = '', orderVersion?: number | null) => {
     const typed = takeReasons(form).flatMap(({ line, quotedCents, reason }): OrderLineReason[] => (line.chargedCents === null || !reason.trim() ? []
       : [{ lineId: line.lineId, productId: line.productId, unitSize: line.unitSize, quantity: line.quantity, chargedCents: line.chargedCents, quotedCents, reason }]));
-    return typed.length === 0 ? true : trySaveOrderLineReasons(orderId, typed, userId, existingLineIds);
+    return typed.length === 0 ? true : trySaveOrderLineReasons(orderId, typed, userId, existingLineIds, ...(orderVersion ? [orderVersion] : []));
   };
 
   return { mismatches, beforeSave, dialogProps, takeReasons, sendReasons };

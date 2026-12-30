@@ -107,8 +107,8 @@ describe('usePriceMismatchPrompt', () => {
     act(() => result.current.dialogProps.onSave());
     quotes.byProduct.set('p1', Q(900));
     rerender();
-    await act(async () => { await result.current.sendReasons('o1', 'u1', ['old']); });
-    expect(saveReasons).toHaveBeenCalledWith('o1', [{ lineId: undefined, productId: 'p1', unitSize: 'gal', quantity: 50, chargedCents: 725, quotedCents: 850, reason: 'Matched co-op price' }], 'u1', ['old']);
+    await act(async () => { await result.current.sendReasons('o1', 'u1', ['old'], '', 7); });
+    expect(saveReasons).toHaveBeenCalledWith('o1', [{ lineId: undefined, productId: 'p1', unitSize: 'gal', quantity: 50, chargedCents: 725, quotedCents: 850, reason: 'Matched co-op price' }], 'u1', ['old'], 7);
   });
 
   it('another customer or order: an open prompt closes and the typed text goes', () => {

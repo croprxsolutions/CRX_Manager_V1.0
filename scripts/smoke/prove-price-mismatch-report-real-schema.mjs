@@ -155,7 +155,14 @@ function reportRow(line, uid = ADMIN) {
   return v === '<null>' ? null : JSON.parse(v);
 }
 const why = (line, reason, charged = 725, quoted = 850) => ({ line_id: line, reason, charged_cents: charged, quoted_cents: quoted });
-const reasons = (uid, entries, key) => {
+const orderVersion = (order) => Number(scalar(`SELECT row_version FROM public.orders WHERE id = '${order}';`));
+/** An entry as New Order sends it: that save answers no version. */
+const asNew = (entry) => ({ ...entry, order_version: undefined });
+/** `entries` as order edit sends them, at the order's version now, unless they say otherwise. */
+const atVersion = (entries) => entries.map((e) => ('order_version' in e ? e : { ...e,
+  order_version: Number(scalar(`SELECT o.row_version FROM public.order_items i JOIN public.orders o ON o.id = i.order_id WHERE i.id = '${e.line_id}';`)) }));
+const reasons = (uid, list, key) => {
+  const entries = atVersion(list);
   const r = as(uid, `SELECT 'N=' || public.set_price_mismatch_reasons(${lit(entries)}, '${uid}', 't14-why-${key}-${RUN}');`);
   return r.status === 0 ? Number(/N=(\d+)/.exec(r.stdout)[1]) : `ERR ${err(r)}`;
 };
@@ -173,6 +180,29 @@ const catalog = () => scalar(`SELECT md5(concat_ws('|',
     WHERE c.connamespace = 'public'::regnamespace),
   (SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relrowsecurity),
   (SELECT string_agg(pol.polname || pol.polrelid::regclass::text || COALESCE(pg_get_expr(pol.polqual, pol.polrelid), ''), ',' ORDER BY pol.polname, pol.polrelid::regclass::text) FROM pg_policy pol)));`);
+
+/** `sql` in a database session of its own, beside this one: `waits()` is true once it waits for a lock, false when it ended; `end()` is its output. */
+let sessions = 0;
+function session(sql) {
+  const name = `t14s${sessions += 1}`;
+  docker(['exec', '-i', NAME, 'sh', '-c', `cat > /tmp/${name}.sql`], { input: `SET application_name = '${name}';\n${sql}\n` });
+  docker(['exec', '-d', NAME, 'sh', '-c', `psql -U postgres -d postgres -X -q -A -t -v ON_ERROR_STOP=1 -f /tmp/${name}.sql > /tmp/${name}.out 2>&1; echo SESSION_END >> /tmp/${name}.out`]);
+  const out = () => docker(['exec', NAME, 'sh', '-c', `cat /tmp/${name}.out 2>/dev/null || true`]).stdout;
+  const until = (test, what) => { for (let i = 0; i < 100; i += 1) { const v = test(); if (v !== undefined) return v; scalar('SELECT pg_sleep(0.1);'); } throw new Error(`${name} never ${what}: ${out()}`); };
+  const state = (where) => scalar(`SELECT count(*) FROM pg_stat_activity WHERE application_name = '${name}' AND ${where};`) === '1';
+  return {
+    waits: () => until(() => (out().includes('SESSION_END') ? false : state(`wait_event_type = 'Lock'`) ? true : undefined), 'waited or ended'),
+    sleeps: () => assert.equal(until(() => (out().includes('SESSION_END') ? false : state(`wait_event = 'PgSleep'`) ? true : undefined), 'reached its pause'), true, `${name} ended before its pause: ${out()}`),
+    wake: () => scalar(`SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = '${name}' AND wait_event = 'PgSleep';`),
+    stop: () => scalar(`SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '${name}';`),
+    end: () => until(() => (out().includes('SESSION_END') ? out() : undefined), 'ended'),
+  };
+}
+// A pause another session ends with wake(): cancelled inside its own block, so the transaction and its locks go on.
+const PAUSE = `DO $p$ BEGIN PERFORM pg_sleep(60); EXCEPTION WHEN query_canceled THEN NULL; END $p$;`;
+const signedIn = (uid, sql) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; ${sql} COMMIT;`;
+const reasonSql = (uid, entries, key) => `SELECT 'N=' || public.set_price_mismatch_reasons(${lit(atVersion(entries))}, '${uid}', 't14-why-${key}-${RUN}');`;
+const setActive = (uid, active, key) => `SELECT 'DONE=' || (public.admin_update_profile(target_user_id => '${uid}', new_is_active => ${active}, p_idempotency_key => 't14-active-${key}-${RUN}') ->> 'success');`;
 
 let failures = 0;
 function check(label, fn) {
@@ -982,6 +1012,115 @@ function main() {
     const helpers = scalar(`SELECT count(*) FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role', 'metabase_ro']) r
       WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('_quote_version_proof_20270502', '_quote_possible_prices_20270502') AND has_function_privilege(r, p.oid, 'EXECUTE');`);
     assert.equal(helpers, '0');
+  });
+  // 20-22. A reason stays with the pricing it was typed for, from someone who may give it at that moment.
+  const off = (key) => { const p = product(key); quote(`q${key}`, p, 8.5); return { p, ...direct(REP2, p, 7.25, key) }; };
+  check('20 order edit: a late reason for $7.25 does not go to a later $7.25; the reason sent with the version of its own save does', () => {
+    const o = off('p20');
+    ok(editLine(o.order, o.line, o.p, 7, 'p20-a'), 'to $7.00');
+    const saved = orderVersion(o.order);
+    ok(editLine(o.order, o.line, o.p, 8, 'p20-b'), 'to $8.00');
+    ok(editLine(o.order, o.line, o.p, 7, 'p20-c'), 'back to $7.00');
+    assert.equal(reasons(ADMIN, [{ ...why(o.line, 'The first $7.00', 700), order_version: saved }], 'p20-late'), 0);
+    assert.equal(reasonRows(o.line), '0');
+    assert.equal(reasons(ADMIN, [why(o.line, 'The second $7.00', 700)], 'p20-own'), 1);
+    for (const v of [0, -1, 1.5, '7', true]) assert.match(String(reasons(ADMIN, [{ ...why(o.line, 'x', 700), order_version: v }], `p20-${v}`)), /PRICE_MISMATCH_REASONS_INVALID/, `version ${v}`);
+  });
+  check('20b New Order sends no version: kept while the order is as it was created, not once anything on it changed', () => {
+    const o = off('p20n');
+    ok(editLine(o.order, o.line, o.p, 8, 'p20n-a'), 'to $8.00');
+    ok(editLine(o.order, o.line, o.p, 7.25, 'p20n-b'), 'back to $7.25');
+    assert.equal(reasons(REP2, [asNew(why(o.line, 'The first $7.25'))], 'p20n-late'), 0);
+    assert.equal(reasonRows(o.line), '0');
+    const fresh = off('p20f');
+    assert.equal(reasons(REP2, [asNew(why(fresh.line, 'Just created'))], 'p20f'), 1);
+    // The page's own calls: the create it uses, then its credit notice, then the reason.
+    const page = off('p20p');
+    const r = ok(as(REP2, `SELECT 'ORDER=' || (public.create_direct_order_with_credit_notice(p_customer_id => '${customer}', p_order_date => CURRENT_DATE,
+      p_items => ${lit([{ product_id: page.p, product_name: '[T14] page', quantity: 2, price_per_unit: 7.25, unit_cost: 5, unit_size: 'gal' }])},
+      p_performed_by => '${REP2}', p_idempotency_key => 't14-page-${RUN}') ->> 'order_id');`), 'create as the page does');
+    const pageLine = scalar(`SELECT id FROM public.order_items WHERE order_id = '${/ORDER=([0-9a-f-]{36})/.exec(r)[1]}';`);
+    ok(as(REP2, `SELECT public.send_direct_order_credit_notice('t14-page-${RUN}');`), 'credit notice');
+    assert.equal(reasons(REP2, [asNew(why(pageLine, 'After the page\'s own calls'))], 'p20p'), 1);
+    const forRep = off('p20r');
+    const named = direct(ADMIN, forRep.p, 7.25, 'p20r-named', 'gal', 2, REP2);
+    assert.equal(reasons(REP2, [asNew(why(named.line, 'Created for me'))], 'p20r'), 1, 'the rep is set in the same save');
+  });
+  check('21 Repeatable Read and Serializable are refused: a second first reason could not be seen there', () => {
+    const o = off('p21');
+    for (const level of ['REPEATABLE READ', 'SERIALIZABLE']) {
+      const r = psql(`BEGIN ISOLATION LEVEL ${level}; ${claims(REP2)} SET LOCAL ROLE authenticated; ${reasonSql(REP2, [asNew(why(o.line, level))], `p21-${level[0]}`)} COMMIT;`, { allowFailure: true });
+      assert.match(err(r), /PRICE_MISMATCH_REASONS_READ_COMMITTED_REQUIRED/);
+    }
+    assert.equal(reasonRows(o.line), '0');
+  });
+  check('21b two people at once: one reason stays, and it is the first', () => {
+    const o = off('p21b');
+    const first = session(signedIn(REP2, `${reasonSql(REP2, [why(o.line, 'First')], 'p21b-1')} RESET ROLE; ${PAUSE}`));
+    try {
+      first.sleeps();
+      const second = session(signedIn(ADMIN, reasonSql(ADMIN, [why(o.line, 'Second')], 'p21b-2')));
+      assert.equal(second.waits(), true);
+      first.wake();
+      assert.match(first.end(), /N=1/);
+      assert.match(second.end(), /N=0/);
+    } finally { first.stop(); }
+    assert.equal(scalar(`SELECT string_agg(new_values ->> 'reason', ',') FROM public.financial_audit_log WHERE new_values ->> 'order_item_id' = '${o.line}' AND new_values ->> 'kind' = 'quote_price_reason';`), 'First');
+  });
+  check('22 switched off while the reason waits its turn: switching off waits for the reason, so none is saved after it', () => {
+    const o = off('p22');
+    const turn = session(`BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('set_price_mismatch_reasons', 0)); ${PAUSE} COMMIT;`);
+    try {
+      turn.sleeps();
+      const reason = session(signedIn(REP2, reasonSql(REP2, [why(o.line, 'In time')], 'p22')));
+      assert.equal(reason.waits(), true);
+      const switchOff = session(signedIn(ADMIN, setActive(REP2, false, 'p22-off')));
+      assert.equal(switchOff.waits(), true, 'switched off while the reason was still being saved');
+      turn.wake();
+      assert.match(reason.end(), /N=1/);
+      assert.match(switchOff.end(), /DONE=true/);
+    } finally { turn.stop(); ok(as(ADMIN, setActive(REP2, true, 'p22-on')), 'switch on again'); }
+  });
+  check('22b switched off, or the order given to another rep, a moment before: the reason waits for it and is not saved', () => {
+    const o = off('p22b');
+    const switchOff = session(signedIn(ADMIN, `${setActive(REP2, false, 'p22b-off')} RESET ROLE; ${PAUSE}`));
+    try {
+      switchOff.sleeps();
+      const reason = session(signedIn(REP2, reasonSql(REP2, [why(o.line, 'Too late')], 'p22b')));
+      assert.equal(reason.waits(), true);
+      switchOff.wake();
+      assert.match(reason.end(), /NOT_AUTHORIZED/);
+    } finally { switchOff.stop(); ok(as(ADMIN, setActive(REP2, true, 'p22b-on')), 'switch on again'); }
+    const moved = session(signedIn(ADMIN, `SELECT public.set_order_salesman('${o.order}', '${REP}', ${orderVersion(o.order)}, 't14-move-p22b-${RUN}'); RESET ROLE; ${PAUSE}`));
+    try {
+      moved.sleeps();
+      const reason = session(signedIn(REP2, reasonSql(REP2, [why(o.line, 'Not mine now')], 'p22b-moved')));
+      assert.equal(reason.waits(), true);
+      moved.wake();
+      assert.match(reason.end(), /N=0/);
+    } finally { moved.stop(); }
+    assert.equal(reasonRows(o.line), '0');
+  });
+  check('22c order edit holds the order, a reason waits for it, switching off waits for the reason: all three finish, no deadlock', () => {
+    const o = off('p22c');
+    const v = orderVersion(o.order);
+    // The edit's first lock, held as update_order_items holds it, then the person's profile (the most any save takes there),
+    // while someone waits to change it, then the edit itself.
+    const edit = session(`BEGIN; SELECT 1 FROM public.orders WHERE id = '${o.order}' FOR UPDATE; ${PAUSE}
+      SELECT 1 FROM public.profiles WHERE id = '${REP2}' FOR SHARE; ${claims(REP2)} SET LOCAL ROLE authenticated;
+      SELECT 'SAVED=' || (public.update_order_items('${o.order}', ${lit([{ id: o.line, product_id: o.p, product_name: '[T14] edited', unit_size: 'gal', cost_per_unit: 5, price_per_unit: 8, total_units_needed: 2 }])},
+        '${REP2}', 't14-edit-p22c-${RUN}', ${v}) ->> 'success'); COMMIT;`);
+    try {
+      edit.sleeps();
+      const reason = session(signedIn(REP2, reasonSql(REP2, [why(o.line, 'For $7.25')], 'p22c')));
+      assert.equal(reason.waits(), true);
+      const switchOff = session(signedIn(ADMIN, setActive(REP2, false, 'p22c-off')));
+      assert.equal(switchOff.waits(), true);
+      edit.wake();
+      assert.match(edit.end(), /SAVED=true/);
+      assert.match(reason.end(), /N=0/, 'the price it was typed for is gone');
+      assert.match(switchOff.end(), /DONE=true/);
+    } finally { edit.stop(); ok(as(ADMIN, setActive(REP2, true, 'p22c-on')), 'switch on again'); }
   });
 
   // 9. Never blocks a sale.

@@ -151,6 +151,15 @@ describe('trySaveOrderLineReasons', () => {
     expect(entries()).toEqual([{ line_id: 'b', reason: 'B', charged_cents: 725, quoted_cents: 850 }]);
   });
 
+  it('order edit sends the version its own save left the order at with every reason; New Order has none to send', async () => {
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    await trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'a' }], 'u1', ['a'], 7);
+    expect(entries()).toEqual([{ line_id: 'a', reason: 'B', charged_cents: 725, quoted_cents: 850, order_version: 7 }]);
+    mocks.rpc.mockClear();
+    await trySaveOrderLineReasons('o1', [{ ...reason, lineId: 'a' }], 'u1');
+    expect(entries()).toEqual([{ line_id: 'a', reason: 'B', charged_cents: 725, quoted_cents: 850 }]);
+  });
+
   it('a known line keeps its id; a new line is matched by product and price, never to a line that was there before', async () => {
     mocks.from.mockReturnValue(rowsQuery([
       { ...row, id: 'old' },

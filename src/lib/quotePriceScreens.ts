@@ -101,10 +101,12 @@ async function threeTries<T>(work: () => Promise<T>): Promise<T> {
  * unit only breaks ties, because the database may rewrite it to the stock unit. Lines alike in all of these get their
  * reasons only when each has the same one; otherwise nobody can say whose it is, and none is sent: never a guess.
  * `existingLineIds` are the lines on the order before this save: a new line's reason never goes to one of them.
+ * `orderVersion` is the order's version as the save answered it (order edit): the reasons are kept only while the order is still
+ * at it. New Order's save answers none: its reasons are kept only while the order is as it was created.
  * True when every reason was kept, or there was none; false, never a throw, when one was not.
  */
 export async function trySaveOrderLineReasons(
-  orderId: string, reasons: OrderLineReason[], userId: string, existingLineIds: string[] = [],
+  orderId: string, reasons: OrderLineReason[], userId: string, existingLineIds: string[] = [], orderVersion?: number | null,
 ): Promise<boolean> {
   const typed = reasons.filter((r) => hasVisibleText(r.reason));
   if (typed.length === 0) return true;
@@ -133,7 +135,8 @@ export async function trySaveOrderLineReasons(
     };
     const entries = typed.flatMap((r) => {
       const lineId = r.lineId ?? newLineId(r);
-      return lineId ? [{ line_id: lineId, reason: r.reason.trim(), charged_cents: r.chargedCents, quoted_cents: r.quotedCents }] : [];
+      return lineId ? [{ line_id: lineId, reason: r.reason.trim(), charged_cents: r.chargedCents, quoted_cents: r.quotedCents,
+        ...(orderVersion ? { order_version: orderVersion } : {}) }] : [];
     });
     if (entries.length === 0) return false;
     const key = generateIdempotencyKey('set_price_mismatch_reasons', userId);

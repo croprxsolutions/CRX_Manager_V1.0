@@ -27,11 +27,13 @@
 --      order edit, the two screens that ask (Finalize Pricing, Quick Delivery, a draw, a converted quote, an import do not).
 --      NEVER BLOCKS A SALE: a failed lookup or write is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
 --      such a failure and not a wait.
---   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents, quoted_cents}], performed_by, key): the
+--   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents, quoted_cents, order_version?}], performed_by, key): the
 --      optional reason for an ORDER line, written to financial_audit_log (admin reads only; kind quote_price_reason) with
 --      the pricing it explains. The first reason for a pricing stays; nobody replaces it. It may come only from an admin or
 --      the order's current rep, while the line is still at the price sent, its kept quoted price is the one the screen
---      showed, and the two differ; other entries count 0. Office is refused: the count would tell Office that a price is
+--      showed, and the two differ; other entries count 0. The order must also still be as the save it was typed for left it:
+--      at order_version when sent (order edit), else with no change since it was created that sets updated_at (New Order;
+--      every line change does). READ COMMITTED only. Office is refused: the count would tell Office that a price is
 --      off its quote. The report says "Not asked" for a line with reason_not_asked and no reason, and for every "can't
 --      tell" line without one, else "No reason given".
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
@@ -61,6 +63,7 @@
 --   email can still count for the wrong one, for example when one person saves two versions within the same seconds.
 --   'sent' means the email service took it; nothing records a bounce today. The PDF is made in the browser, so nothing here
 --   proves which prices were printed in it. A line saved in doubt keeps its list until its price, product or unit changes.
+--   Any other change to the order between the save and its reason (a delivery, a new rep) drops the reason too; the screen says so.
 --   A return after billing does not reduce the quantity. On a very small part delivery the whole cents can fit both the unit
 --   price and the order's price: the unit price counts. When only the order was re-priced after the bill was drafted and the
 --   delivery was then completed in full, the bill keeps its price; if that is off the quote, the line is listed without a person or reason. An invoice line with no order line, or for another product than
@@ -498,6 +501,10 @@ BEGIN
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: set_price_mismatch_reasons requires p_idempotency_key' USING ERRCODE = '22023';
   END IF;
+  -- The lock below lets one caller at a time see whether a first reason exists; an older snapshot could miss it.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_READ_COMMITTED_REQUIRED: reasons are saved only in READ COMMITTED transactions' USING ERRCODE = '55000';
+  END IF;
   -- A visible character is needed: spaces of every kind and zero-width marks do not count.
   IF jsonb_typeof(p_entries) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: send a list of {line_id, reason, charged_cents, quoted_cents}' USING ERRCODE = '22023';
@@ -508,16 +515,18 @@ BEGIN
            OR COALESCE(e ->> 'line_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            OR jsonb_typeof(e -> 'charged_cents') IS DISTINCT FROM 'number' OR (e ->> 'charged_cents') !~ '^[0-9]{1,18}$'
            OR jsonb_typeof(e -> 'quoted_cents') IS DISTINCT FROM 'number' OR (e ->> 'quoted_cents') !~ '^[0-9]{1,18}$'
+           OR (e ? 'order_version' AND (jsonb_typeof(e -> 'order_version') <> 'number' OR (e ->> 'order_version') !~ '^[1-9][0-9]{0,17}$'))
            OR jsonb_typeof(e -> 'reason') IS DISTINCT FROM 'string' OR length(btrim(e ->> 'reason')) > 500
            OR (e ->> 'reason') !~ '[^[:space:]\u00a0\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\u3164\ufeff]') THEN
-    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: up to 500 entries {line_id, reason, charged_cents, quoted_cents}, each reason 1-500 characters'
+    RAISE EXCEPTION 'PRICE_MISMATCH_REASONS_INVALID: up to 500 entries {line_id, reason, charged_cents, quoted_cents}, each reason 1-500 characters, order_version a whole number if sent'
       USING ERRCODE = '22023';
   END IF;
 
   v_fp := public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'entries', p_entries));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_price_mismatch_reasons', v_actor, v_fp);
-  -- Checked once the retry lock is held, so a caller deactivated while waiting writes nothing.
-  SELECT role INTO v_role FROM public.profiles WHERE id = v_actor AND is_active AND role IN ('admin', 'sales_rep');
+  -- FOR SHARE holds the caller's role until the reasons are saved, so nobody is deactivated or moved in between. Locks here:
+  -- the key, the profile, this function's own, then the orders; as in create_direct_order, the profile comes before an order.
+  SELECT role INTO v_role FROM public.profiles WHERE id = v_actor AND is_active AND role IN ('admin', 'sales_rep') FOR SHARE;
   IF v_role IS NULL THEN
     RAISE EXCEPTION 'NOT_AUTHORIZED: only an active admin or sales rep can give a reason' USING ERRCODE = '42501';
   END IF;
@@ -526,18 +535,27 @@ BEGIN
   -- One at a time, so two people cannot both give the first reason. Only this function waits here, never a sale.
   -- ponytail: one lock for all reasons; per line if they ever queue.
   PERFORM pg_advisory_xact_lock(hashtextextended('set_price_mismatch_reasons', 0));
+  -- Holds each order's version, rep and prices as read below. A save of the same order waits for this short
+  -- call; a delivery action that takes the order NOWAIT asks to try again instead.
+  PERFORM 1 FROM public.orders o
+   WHERE o.id IN (SELECT oi.order_id FROM public.order_items oi JOIN jsonb_array_elements(p_entries) e ON oi.id = (e ->> 'line_id')::uuid)
+   ORDER BY o.id FOR SHARE;
   INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, actor_role, new_values, description)
   SELECT 'order_updated', 'order', oi.order_id, v_actor, v_role,
          jsonb_build_object('kind', 'quote_price_reason', 'order_item_id', oi.id, 'pricing_id', k.pricing_id, 'charged_cents', t.charged,
            'quoted_price_cents', k.quoted_price_cents, 'reason', t.reason),
          format('Price off the quote on %s. Reason: %s', oi.product_name, t.reason)
     FROM (SELECT DISTINCT ON ((e ->> 'line_id')::uuid) (e ->> 'line_id')::uuid AS line_id, btrim(e ->> 'reason') AS reason,
-                 (e ->> 'charged_cents')::bigint AS charged, (e ->> 'quoted_cents')::bigint AS quoted
+                 (e ->> 'charged_cents')::bigint AS charged, (e ->> 'quoted_cents')::bigint AS quoted, (e ->> 'order_version')::bigint AS order_version
             FROM jsonb_array_elements(p_entries) e) t
     JOIN public.order_items oi ON oi.id = t.line_id
     JOIN public.orders o ON o.id = oi.order_id
     JOIN public.order_item_quote_prices k ON k.order_item_id = oi.id
    WHERE (v_role = 'admin' OR o.salesman_id = v_actor)  -- only an admin or the order's own rep (Taha, 30 Dec)
+     -- Only for the pricing it was typed for: the order is still as that save left it. Order edit sends the version its save
+     -- answered; New Order's save answers none, so there the order's updated_at may not have moved since it was created
+     -- (every change to a line moves it: after_order_items_change).
+     AND CASE WHEN t.order_version IS NULL THEN o.updated_at = o.created_at ELSE o.row_version = t.order_version END
      AND round(oi.price_per_unit * 100)::bigint = t.charged AND k.quoted_price_cents = t.quoted AND t.quoted <> t.charged
      AND NOT EXISTS (SELECT 1 FROM public.financial_audit_log a
                       WHERE a.entity_type = 'order' AND a.entity_id = o.id AND a.new_values ->> 'kind' = 'quote_price_reason'

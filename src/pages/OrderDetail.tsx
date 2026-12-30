@@ -851,7 +851,7 @@ export default function OrderDetail() {
         const confirmed = !error && receipt !== null && receipt.order_id === savingOrderId && receipt.success === true && readRowVersion(receipt.row_version) !== null;
         // Not awaited: the reasons never hold up the saved order. Sent even if another order was opened meanwhile.
         if (confirmed) {
-          void mismatchPrompt.sendReasons(savingOrderId!, profile.id, items.map((i) => i.id)).then((ok) => {
+          void mismatchPrompt.sendReasons(savingOrderId!, profile.id, items.map((i) => i.id), '', readRowVersion(receipt.row_version)).then((ok) => {
             if (!ok) toast('warning', "Order saved. The price reasons didn't save.");
           });
         }

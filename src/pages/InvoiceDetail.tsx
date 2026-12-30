@@ -81,6 +81,8 @@ import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import { INVOICE_COLUMNS, INVOICE_ITEM_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
 import { toSentryError } from '../lib/sentryError';
+import QuotePriceNote from '../components/pricing/QuotePriceNote';
+import { useInvoiceQuotePrices } from '../hooks/useQuotePrices';
 
 interface LineItem {
   id?: string;
@@ -130,6 +132,8 @@ interface LineItem {
   saved_price_cents?: number | null;
   price_change_reason?: string;
   price_reason_error?: boolean;
+  /** T1.4: the order line's quote line, if any, the quote lookup is asked about. */
+  order_quote_item_id?: string | null;
   needs_admin?: boolean;
 }
 
@@ -143,11 +147,12 @@ function dollarsToCents(value: unknown): number | null {
 }
 
 /** The booked (or ordered) price an order-linked line is compared with, and the price it was saved at (decision 8). */
-function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents'> {
+function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents' | 'order_quote_item_id'> {
   const orderLine = row.order_item as { price_per_unit?: unknown; quote_item_id?: unknown } | null | undefined;
   return {
     booked_price_cents: orderLine && row.order_item_id ? dollarsToCents(orderLine.price_per_unit) : null,
     from_booking: Boolean(orderLine?.quote_item_id),
+    order_quote_item_id: typeof orderLine?.quote_item_id === 'string' ? orderLine.quote_item_id : null,
     saved_price_cents: Number.isFinite(Number(row.unit_price_cents)) ? Number(row.unit_price_cents) : null,
   };
 }
@@ -302,6 +307,31 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const takesCharges = isFromScratch || (routeArea !== 'field' && invoice.invoice_type === 'chemical_sale'
     && !!(invoice.order_id || invoice.delivery_id) && !invoice.blend_ticket_id);
   const [items, setItems] = useState<LineItem[]>([]);
+  // Split-billing invoices are managed only from the Split Billing editor; keep this
+  // generic page strictly read-only for them so a save can't cascade away their line
+  // shares (Codex P1 #6). Paired with the hard guard in handleSave.
+  const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
+  const canEdit = isAdminOrRep || isOffice;
+  const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
+  const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
+  // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and stays while it holds text.
+  const showsWhy = (item: LineItem) => rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
+    && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
+  // T1.4: an order-linked chemical-sale line re-priced off its order price gets the quote-price note under its Why box
+  // (admin and sales rep; Office keeps today's wording). Only a line whose Why box shows is checked, so a posted
+  // invoice reads nothing. Lines of a booking draw, or of another customer's order (a split-bill payer's invoice),
+  // are never looked up. Each load or reload of the invoice starts a new session: every answer is asked again (R74).
+  const [quoteSession, setQuoteSession] = useState(0);
+  const { quoteFor, recheck: recheckQuote } = useInvoiceQuotePrices(invoice.customer_id ?? '', items.flatMap((it) => {
+    const ref = referencePrice(it);
+    return ref && it.product_id && it.order_item_id && it.unit_price_cents !== ref.booked && showsWhy(it)
+      ? [{ orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null }] : [];
+  }), isAdminOrRep && routeArea !== 'field' && invoice.invoice_type === 'chemical_sale', quoteSession);
+  const quoteLine = (it: LineItem) => (it.product_id && it.order_item_id
+    ? { orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null } : null);
+  const lineQuote = (it: LineItem) => { const line = quoteLine(it); return line ? quoteFor(line) : undefined; };
+  const lineRecheck = (it: LineItem) => async () => { const line = quoteLine(it); return line ? recheckQuote(line) : null; };
   const [loading, setLoading] = useState(!isNew);
   // The invoice id whose load failed: the editor is replaced by "could not be loaded" (To-Do 10.5),
   // so Save cannot write an empty or another invoice's line list over the real one.
@@ -1099,6 +1129,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // to B) must not take a request number: that would cancel B's load and leave its spinner up.
     if (activeInvoiceIdRef.current !== invoiceId) return;
     const request = ++invoiceLoadSeqRef.current;
+    setQuoteSession(request);
     setLoading(true);
     setLoadFailedId(null);
     try {
@@ -2463,15 +2494,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     });
   };
 
-  // Split-billing invoices are managed only from the Split Billing editor; keep this
-  // generic page strictly read-only for them so a save can't cascade away their line
-  // shares (Codex P1 #6). Paired with the hard guard in handleSave.
-  const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
-  const canEdit = isAdminOrRep || isOffice;
   const showVendors = invoice.invoice_type === 'chemical_sale' && !isFromScratch;
-  const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
-  // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
-  const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
   // Option A: a saved line with no order line, for a product that has an order line on this invoice, keeps its price and
   // quantity (the server refuses a change; desk MED: only this invoice's order lines count); it can still be removed.
   const frozenLine = (item: LineItem) => Boolean(item.id) && !item.order_item_id && !item.charge_type && Boolean(item.product_id)
@@ -3034,12 +3057,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                 <tbody className="block xl:table-row-group">
                   {productRows.map(({ item, idx }) => {
                     const name = item.product_name || item.description;
-                    // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and
-                    // stays while it holds text.
                     const ref = referencePrice(item);
-                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
-                      && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
+                    const showWhy = showsWhy(item);
                     const lineColumns = 4 + (showVendors ? 1 : 0) + (hasTotes ? 1 : 0);
+                    const quote = showWhy ? lineQuote(item) : undefined;
                     return (
                       <Fragment key={idx}>
                       <tr className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-gray-100 px-5 py-4 sm:grid-cols-3 xl:table-row xl:p-0">
@@ -3155,6 +3176,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                                 {item.price_reason_error && <AlertCircle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />}
                                 {item.price_reason_error ? 'Add a reason to save this price.' : 'Logged with your name and both prices.'}
                               </p>
+                              <QuotePriceNote quote={quote} chargedCents={item.unit_price_cents} productName={name} recheck={lineRecheck(item)}
+                                lineKey={JSON.stringify([invoice.customer_id, item.id ?? item.order_item_id, item.product_id, item.unit_size, item.order_quote_item_id, item.price_draft ?? null])}
+                                onUse={(cents) => { updateItem(idx, 'price_draft', null); updateItem(idx, 'unit_price_cents', cents); }} disabled={saving} />
                             </div>
                           </td>
                         </tr>

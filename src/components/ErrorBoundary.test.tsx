@@ -101,4 +101,17 @@ describe('ErrorBoundary', () => {
 
     expect(screen.getByText('Normal content')).toBeInTheDocument();
   });
+
+  // A tab opened before a deploy asks for a file the deploy removed.
+  it.each([true, false])('offers Reload instead of a crash when a part of the app is gone (inline: %s)', (inline) => {
+    function MissingPart(): never {
+      throw new TypeError('Failed to fetch dynamically imported module: https://example.test/assets/JobFieldMap-old.js');
+    }
+    render(<ErrorBoundary inline={inline}><MissingPart /></ErrorBoundary>);
+
+    expect(screen.getByRole('heading', { name: 'Reload to open this part' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    expect(screen.queryByText('This page crashed')).not.toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
+  });
 });

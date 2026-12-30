@@ -502,6 +502,9 @@ export function sanitizeError(error: unknown): string {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();
   }
   if (message === 'BRAND_DOCUMENT_INVALID') return 'Check the document link, state and expiration date, then try again.';
+  // T2.2 Sol r3 (20270505090000): the finance charge refusals carry their own sentence.
+  const financeCharge = /^FINANCE_CHARGE_(?:TODAY_ONLY|BILL_TO_LOCKED|PREVIEW_REQUIRED|PREVIEW_CHANGED):\s*(.+)$/s.exec(message)?.[1];
+  if (financeCharge) return financeCharge.replace(/\p{Cc}+/gu, ' ').trim();
   if (/^PRODUCT_DEACTIVATION_BLOCKED(?::|$)/.test(message)) {
     return message.slice('PRODUCT_DEACTIVATION_BLOCKED'.length).replace(/^:\s*/, '').trim()
       || 'This product cannot be turned off while required work is open. Review its blockers.';

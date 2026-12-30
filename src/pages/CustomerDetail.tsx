@@ -1973,11 +1973,11 @@ export default function CustomerDetail() {
                     {isAdmin && <p className="mt-1 text-xs text-secondary">Saves on its own, right away. Save changes below does not include it.</p>}
                   </div>
                 )}
-                {/* The rate is yearly: generate_finance_charges bills rate / 12 each month. */}
+                {/* The rate is a yearly rate (APR): interest is charged by the day on the overdue balance. */}
                 <AffixField
-                  label="Finance charge rate"
+                  label="Finance charge rate (% APR per year)"
                   id="customer-finance-charge-rate"
-                  after="% a year"
+                  after="%"
                   type="number"
                   min={0}
                   step={0.5}
@@ -1994,6 +1994,7 @@ export default function CustomerDetail() {
                   value={customer.finance_charge_grace_days ?? 0}
                   onChange={(e) => update('finance_charge_grace_days', e.target.value ? parseInt(e.target.value) : 0)}
                 />
+                <p className="sm:col-span-2 -mt-2 text-xs text-secondary">Finance charges wait at least the company's minimum grace (15 days unless changed), even if this is lower.</p>
                 <div className="sm:col-span-2">
                   <Switch
                     label="Charge finance charges"

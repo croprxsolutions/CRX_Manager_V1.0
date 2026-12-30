@@ -170,12 +170,24 @@ BEGIN
     IF v_message <> 'ACTOR_MISMATCH' THEN RAISE; END IF;
   END;
 
-  v_result := public.generate_finance_charges(
-    v_business_date, v_admin, ARRAY[]::uuid[], v_key
-  );
-  v_replay := public.generate_finance_charges(
-    v_business_date, v_admin, ARRAY[]::uuid[], v_key
-  );
+  -- From 20270505090000 (T2.2 Sol r3/r4) the run carries each previewed amount (none for no customers); before it, no total.
+  IF to_regprocedure('public.generate_finance_charges(date,uuid,uuid[],text,jsonb)') IS NOT NULL THEN
+    v_result := public.generate_finance_charges(
+      p_as_of_date => v_business_date, p_performed_by => v_admin, p_customer_ids => ARRAY[]::uuid[],
+      p_idempotency_key => v_key, p_expected_charges => '{}'::jsonb
+    );
+    v_replay := public.generate_finance_charges(
+      p_as_of_date => v_business_date, p_performed_by => v_admin, p_customer_ids => ARRAY[]::uuid[],
+      p_idempotency_key => v_key, p_expected_charges => '{}'::jsonb
+    );
+  ELSE
+    v_result := public.generate_finance_charges(
+      v_business_date, v_admin, ARRAY[]::uuid[], v_key
+    );
+    v_replay := public.generate_finance_charges(
+      v_business_date, v_admin, ARRAY[]::uuid[], v_key
+    );
+  END IF;
   IF v_result IS DISTINCT FROM v_replay THEN
     RAISE EXCEPTION 'SMOKE_FAIL: valid required key did not replay exactly';
   END IF;

@@ -56,6 +56,16 @@ describe('sanitizeError', () => {
     expect(sanitizeError({ message })).toBe(expected);
   });
 
+  // T2.2 Sol r3: the finance charge refusals show their sentence without the code.
+  it.each([
+    ['FINANCE_CHARGE_TODAY_ONLY: Finance charges run as of today. Reload the page and preview again.', 'Finance charges run as of today. Reload the page and preview again.'],
+    ["FINANCE_CHARGE_BILL_TO_LOCKED: A finance charge can't be moved to another customer. Void it and run finance charges again.", "A finance charge can't be moved to another customer. Void it and run finance charges again."],
+    ['FINANCE_CHARGE_PREVIEW_REQUIRED: Reload the page and preview finance charges again.', 'Reload the page and preview finance charges again.'],
+    ['FINANCE_CHARGE_PREVIEW_CHANGED: Balances changed since the preview. Preview again.', 'Balances changed since the preview. Preview again.'],
+  ])('shows the finance charge refusal %s as its sentence', (message, expected) => {
+    expect(sanitizeError({ code: 'P0001', message })).toBe(expected);
+  });
+
   it('explains a refused customer save without exposing database details', () => {
     expect(sanitizeError({ code: '42501', message: 'PAGE_ACCESS_DENIED: customers' }))
       .toBe('You do not have access to Customers. Ask an administrator if you need access');

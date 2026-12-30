@@ -1747,11 +1747,16 @@ describe('CustomerDetail standing discount (billing plan M4b)', () => {
   });
   afterEach(() => { mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' }; });
 
+  it('the grace period field says the company minimum grace (15 days unless changed)', async () => {
+    renderDetail();
+    expect(await screen.findByText("Finance charges wait at least the company's minimum grace (15 days unless changed), even if this is lower.")).toBeInTheDocument();
+  });
+
   it('on live (billing M4 off) the customer has no standing discount box', async () => {
     billingM4.on = false;
     try {
       renderDetail();
-      expect(await screen.findByLabelText('Finance charge rate')).toBeInTheDocument();
+      expect(await screen.findByLabelText('Finance charge rate (% APR per year)')).toBeInTheDocument();
       expect(screen.queryByLabelText('Standing discount')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Save discount' })).not.toBeInTheDocument();
     } finally {
@@ -1861,7 +1866,7 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     const jump = screen.getByRole('navigation', { name: 'Jump to section' });
     expect(within(jump).getAllByRole('link').map((a) => a.textContent).slice(0, 2)).toEqual(['Contact', 'Billing']);
 
-    for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Parent customer', 'Standing discount', 'Finance charge rate', 'Grace period']) {
+    for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Parent customer', 'Standing discount', 'Finance charge rate (% APR per year)', 'Grace period']) {
       expect(within(card).getByLabelText(label)).toBeInTheDocument();
     }
     expect(within(card).getByRole('switch', { name: /charge finance charges/i })).toBeChecked();
@@ -1879,14 +1884,14 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
 
   it('an admin edits every billing field; Save Changes carries all but the discount', async () => {
     const card = await billingCard();
-    for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Standing discount', 'Finance charge rate', 'Grace period']) {
+    for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Standing discount', 'Finance charge rate (% APR per year)', 'Grace period']) {
       expect(within(card).getByLabelText(label)).toBeEnabled();
     }
     fireEvent.change(within(card).getByLabelText('Price tier'), { target: { value: '2' } });
     fireEvent.change(within(card).getByLabelText('Credit limit'), { target: { value: '500' } });
     fireEvent.change(within(card).getByLabelText('Payment terms'), { target: { value: 'Net 15' } });
     fireEvent.change(within(card).getByLabelText('Standing discount'), { target: { value: '4' } });
-    fireEvent.change(within(card).getByLabelText('Finance charge rate'), { target: { value: '12' } });
+    fireEvent.change(within(card).getByLabelText('Finance charge rate (% APR per year)'), { target: { value: '12' } });
     fireEvent.change(within(card).getByLabelText('Grace period'), { target: { value: '5' } });
     fireEvent.click(within(card).getByRole('switch', { name: /charge finance charges/i }));
 
@@ -1909,7 +1914,7 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     for (const label of ['Price tier', 'Credit limit', 'Standing discount']) {
       expect(within(card).getByLabelText(label)).toBeDisabled();
     }
-    for (const label of ['Payment terms', 'Parent customer', 'Finance charge rate', 'Grace period']) {
+    for (const label of ['Payment terms', 'Parent customer', 'Finance charge rate (% APR per year)', 'Grace period']) {
       expect(within(card).getByLabelText(label)).toBeEnabled();
     }
     expect(within(card).getByRole('switch', { name: /charge finance charges/i })).toBeEnabled();
@@ -1917,7 +1922,7 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     expect(within(card).queryByText(/saves on its own/i)).not.toBeInTheDocument();
 
     // Finance charge fields stay editable by anyone who can edit the form, as today.
-    fireEvent.change(within(card).getByLabelText('Finance charge rate'), { target: { value: '12' } });
+    fireEvent.change(within(card).getByLabelText('Finance charge rate (% APR per year)'), { target: { value: '12' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_customer', expect.anything()));
     expect(savedPayload()).toMatchObject({ finance_charge_rate: 12, assigned_tier: 1, credit_limit_cents: 2500000 });

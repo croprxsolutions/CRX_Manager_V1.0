@@ -1495,7 +1495,6 @@ export default function ARaging() {
       <FinanceChargePreviewModal
         open={showFinanceChargePreview}
         onClose={() => setShowFinanceChargePreview(false)}
-        asOfDate={asOfDate}
         onSuccess={handleFinanceChargeSuccess}
       />
 

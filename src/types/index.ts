@@ -5463,6 +5463,8 @@ export interface FinanceChargePreview {
   charge_amount_cents: number;
   finance_charge_enabled: boolean;
   open_credit_cents: number;
+  prepay_available_cents: number;
+  base_amount_cents: number;
 }
 
 // Sprint 17: Year-End Customer Summary

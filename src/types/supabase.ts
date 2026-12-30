@@ -5072,6 +5072,51 @@ export type Database = {
           },
         ]
       }
+      finance_charge_coverage: {
+        Row: {
+          charged_through: string
+          counted_from: string
+          created_at: string
+          days: number
+          finance_charge_id: string
+          invoice_id: string
+          net_cents: number
+        }
+        Insert: {
+          charged_through: string
+          counted_from: string
+          created_at?: string
+          days: number
+          finance_charge_id: string
+          invoice_id: string
+          net_cents: number
+        }
+        Update: {
+          charged_through?: string
+          counted_from?: string
+          created_at?: string
+          days?: number
+          finance_charge_id?: string
+          invoice_id?: string
+          net_cents?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "finance_charge_coverage_finance_charge_id_fkey"
+            columns: ["finance_charge_id"]
+            isOneToOne: false
+            referencedRelation: "finance_charges"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "finance_charge_coverage_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       finance_charges: {
         Row: {
           amount_cents: number
@@ -17367,8 +17412,10 @@ export type Database = {
         Args: {
           p_as_of_date: string
           p_customer_ids?: string[]
+          p_expected_charges?: Json
           p_idempotency_key?: string
           p_performed_by: string
+          p_today_only?: boolean
         }
         Returns: Json
       }
@@ -20503,6 +20550,7 @@ export type Database = {
         Args: {
           p_as_of_date: string
           p_customer_ids?: string[]
+          p_expected_charges?: Json
           p_idempotency_key?: string
           p_performed_by: string
         }
@@ -22172,6 +22220,7 @@ export type Database = {
         Args: { p_as_of_date: string }
         Returns: {
           account_number: string
+          base_amount_cents: number
           charge_amount_cents: number
           charge_rate: number
           customer_id: string
@@ -22181,6 +22230,7 @@ export type Database = {
           grace_days: number
           open_credit_cents: number
           overdue_balance_cents: number
+          prepay_available_cents: number
         }[]
       }
       preview_fix_delivery: { Args: { p_delivery_id: string }; Returns: Json }

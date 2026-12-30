@@ -21,6 +21,7 @@ DECLARE
   v_balance bigint;
   v_preview_balance bigint;
   v_preview_charge bigint;
+  v_expected_charge bigint;
   v_err text;
   v_finance_key text := 'smk-finance-' || v_suffix;
   v_future_key text := 'smk-finance-future-' || v_suffix;
@@ -38,23 +39,9 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: active admin required';
   END IF;
 
-  SELECT gs::date INTO v_as_of
-  FROM generate_series(
-    (now() AT TIME ZONE 'America/Chicago')::date,
-    (now() AT TIME ZONE 'America/Chicago')::date - 365,
-    interval '-1 day'
-  ) AS gs
-  WHERE NOT EXISTS (
-    SELECT 1
-    FROM public.accounting_periods ap
-    WHERE gs::date BETWEEN ap.period_start AND ap.period_end
-      AND ap.status = 'closed'
-  )
-  ORDER BY gs DESC
-  LIMIT 1;
-  IF v_as_of IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: no open finance-charge date available';
-  END IF;
+  -- Finance charges run as of today (20270505090000, T2.2 Sol r3: the public preview and run take today only); a closed
+  -- month around today is opened below, inside this rolled-back transaction.
+  v_as_of := (now() AT TIME ZONE 'America/Chicago')::date;
   v_future := (now() AT TIME ZONE 'America/Chicago')::date + 1;
   -- M7 (20270319130000): this chain back-dates rows (earliest v_as_of - 40). If a month it touches is closed, open it
   -- inside this rolled-back transaction, so the chain proves the same thing as before. Nothing here is committed.
@@ -118,7 +105,7 @@ BEGIN
     invoice_date, due_date, total_amount_cents, created_by
   ) VALUES (
     'SMK-FIN-SOURCE-' || v_suffix, v_customer, 'chemical_sale', 'draft',
-    v_as_of - 40, v_as_of - 10, 100000, v_admin
+    v_as_of - 40, v_as_of - 20, 100000, v_admin
   ) RETURNING id INTO v_source_invoice;
   UPDATE public.invoices
   SET status = 'posted', posted_by = v_admin, posted_at = now()
@@ -130,7 +117,8 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
     IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'FUTURE_FINANCE_CHARGE_DATE:%' THEN
+    -- FINANCE_CHARGE_TODAY_ONLY from 20270505090000 (today only); FUTURE_FINANCE_CHARGE_DATE before it
+    IF v_err NOT LIKE 'FUTURE_FINANCE_CHARGE_DATE:%' AND v_err NOT LIKE 'FINANCE_CHARGE_TODAY_ONLY:%' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong future-preview error: %', v_err;
     END IF;
   END;
@@ -143,7 +131,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
     IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'FUTURE_FINANCE_CHARGE_DATE:%' THEN
+    IF v_err NOT LIKE 'FUTURE_FINANCE_CHARGE_DATE:%' AND v_err NOT LIKE 'FINANCE_CHARGE_TODAY_ONLY:%' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong future-generation error: %', v_err;
     END IF;
   END;
@@ -159,17 +147,33 @@ BEGIN
     INTO v_preview_balance, v_preview_charge
   FROM public.preview_finance_charges(v_as_of)
   WHERE customer_id = v_customer;
-  IF v_preview_balance <> 100000 OR v_preview_charge <> 1000 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: preview balance/charge expected 100000/1000, got %/%',
-      v_preview_balance, v_preview_charge;
+  -- With 20270505090000 (T2.2): 12% APR x 20 days late (past the 15-day default grace) on $1,000.00 = ROUND(657.53)
+  -- = 658. Before it (a database that has not applied it yet): 12% / 12 on $1,000.00 = 1000.
+  v_expected_charge := CASE WHEN to_regprocedure('public._finance_charge_base_20261224(uuid,date)') IS NOT NULL
+                            THEN 658 ELSE 1000 END;
+  IF v_preview_balance IS DISTINCT FROM 100000 OR v_preview_charge IS DISTINCT FROM v_expected_charge THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: preview balance/charge expected 100000/%, got %/%',
+      v_expected_charge, v_preview_balance, v_preview_charge;
   END IF;
 
-  v_result := public.generate_finance_charges(
-    v_as_of, v_admin, ARRAY[v_customer], v_finance_key
-  );
-  v_replay := public.generate_finance_charges(
-    v_as_of, v_admin, ARRAY[v_customer], v_finance_key
-  );
+  -- From 20270505090000 (T2.2 Sol r3/r4) the run carries each previewed amount; before it, no total.
+  IF to_regprocedure('public.generate_finance_charges(date,uuid,uuid[],text,jsonb)') IS NOT NULL THEN
+    v_result := public.generate_finance_charges(
+      p_as_of_date => v_as_of, p_performed_by => v_admin, p_customer_ids => ARRAY[v_customer],
+      p_idempotency_key => v_finance_key, p_expected_charges => jsonb_build_object(v_customer, v_preview_charge::text)
+    );
+    v_replay := public.generate_finance_charges(
+      p_as_of_date => v_as_of, p_performed_by => v_admin, p_customer_ids => ARRAY[v_customer],
+      p_idempotency_key => v_finance_key, p_expected_charges => jsonb_build_object(v_customer, v_preview_charge::text)
+    );
+  ELSE
+    v_result := public.generate_finance_charges(
+      v_as_of, v_admin, ARRAY[v_customer], v_finance_key
+    );
+    v_replay := public.generate_finance_charges(
+      v_as_of, v_admin, ARRAY[v_customer], v_finance_key
+    );
+  END IF;
   IF (v_result->>'charges_generated')::integer <> 1
      OR v_replay IS DISTINCT FROM v_result THEN
     RAISE EXCEPTION 'SMOKE_FAIL: finance generation/replay mismatch first=% replay=%',
@@ -186,7 +190,7 @@ BEGIN
      OR v_charge_invoice IS NULL
      OR (SELECT status FROM public.invoices WHERE id = v_charge_invoice) <> 'unposted'
      OR (SELECT invoice_type FROM public.invoices WHERE id = v_charge_invoice) <> 'misc_charge'
-     OR (SELECT total_amount_cents FROM public.invoices WHERE id = v_charge_invoice) <> 1000
+     OR (SELECT total_amount_cents FROM public.invoices WHERE id = v_charge_invoice) <> v_expected_charge
      OR (SELECT count(*) FROM public.invoice_items WHERE invoice_id = v_charge_invoice) <> 1
      OR (SELECT count(*) FROM public.financial_audit_log
          WHERE entity_id = v_charge_invoice AND operation_type = 'finance_charge') <> 1

@@ -2453,9 +2453,8 @@ describe('Idempotency BODY verification (reads migration SQL)', () => {
 
   it('generate_finance_charges binds replay to actor, date, and normalized customer selection', () => {
     const wrapper = latestFunctionBody('generate_finance_charges');
-    const implementationSource = getMigrationFiles().find(
-      ({ name }) => name === '20260721125937_ignore_voided_finance_charge_month_dedup.sql',
-    )?.content;
+    // The implementation the latest migration creates (Sol r4 LOW), not a retired body.
+    const implementationSource = latestFunctionBody('_generate_finance_charges_idem_impl_20260721');
     expect(wrapper).not.toBeNull();
     expect(wrapper).toContain('IDEMPOTENCY_KEY_REQUIRED: generate_finance_charges');
     expect(wrapper).toContain('public._generate_finance_charges_idem_impl_20260721(');
@@ -2466,6 +2465,7 @@ describe('Idempotency BODY verification (reads migration SQL)', () => {
     expect(implementationSource).toContain("'actor_id', v_actor");
     expect(implementationSource).toContain("'as_of_date', p_as_of_date");
     expect(implementationSource).toContain("'customer_ids', to_jsonb(v_customer_ids)");
+    expect(implementationSource).toContain("'expected_charges', v_expected");
     expect(IDEMPOTENCY_BODY_EXEMPT.generate_finance_charges).toBe('delegated');
   });
 

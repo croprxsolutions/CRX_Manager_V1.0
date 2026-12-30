@@ -11,6 +11,10 @@
 -- lock), preview omits the already-charged customer, one row remains, and the
 -- chain reaches SMOKE_PASS_ROLLBACK.
 --
+-- With 20270505090000 (T2.2, Sol r3) the public preview and run take today only, so two dates in one month are
+-- reached through the internal functions they wrap (_finance_charge_preview_20261224,
+-- _generate_finance_charges_idem_impl_20260721: the same checks, any date); before it, through the public ones.
+--
 -- One DO block, terminal exception -> nothing commits.
 DO $smoke$
 DECLARE
@@ -26,6 +30,7 @@ DECLARE
   v_preview_n integer;
   v_closed   date;
   v_err      text;
+  v_dated    boolean := to_regprocedure('public._finance_charge_preview_20261224(date)') IS NOT NULL;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles
   WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
@@ -33,21 +38,22 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
 
-  -- Latest open, non-future business date (mirrors smoke-gauntlet-money-workflows).
+  -- Latest open, non-future business date that is not the 1st of its month (today on the 1st: the previous month's
+  -- last day), so the 1st and that date are two open, non-future dates in one month even when earlier months are closed.
   SELECT gs::date INTO v_late
   FROM generate_series(
     (now() AT TIME ZONE 'America/Chicago')::date,
     (now() AT TIME ZONE 'America/Chicago')::date - 365,
     interval '-1 day') AS gs
-  WHERE NOT EXISTS (
+  WHERE extract(day FROM gs) >= 2
+    AND NOT EXISTS (
     SELECT 1 FROM public.accounting_periods ap
     WHERE gs::date BETWEEN ap.period_start AND ap.period_end AND ap.status = 'closed')
   ORDER BY gs DESC LIMIT 1;
   IF v_late IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no open finance-charge date available'; END IF;
 
-  -- An earlier open date in the SAME calendar month.
-  v_early := date_trunc('month', v_late)::date + 4;   -- the 5th
-  IF v_early >= v_late THEN v_early := date_trunc('month', v_late)::date; END IF;   -- the 1st
+  -- The 1st of that month: the SAME calendar month, whatever day today is.
+  v_early := date_trunc('month', v_late)::date;
   IF v_early >= v_late THEN
     RAISE EXCEPTION 'SMOKE_SETUP: no two distinct same-month open dates (v_late=%)', v_late;
   END IF;
@@ -88,7 +94,11 @@ BEGIN
   END IF;
 
   BEGIN
-    PERFORM count(*) FROM public.preview_finance_charges(v_closed);
+    IF v_dated THEN
+      SELECT count(*) INTO v_n FROM public._finance_charge_preview_20261224(v_closed);
+    ELSE
+      SELECT count(*) INTO v_n FROM public.preview_finance_charges(v_closed);
+    END IF;
     RAISE EXCEPTION 'SMOKE_FAIL: preview accepted a closed accounting period';
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
@@ -99,9 +109,11 @@ BEGIN
   END;
 
   BEGIN
-    v_res := public.generate_finance_charges(
-      v_closed, v_admin, ARRAY[v_customer], 'e2e-h2-closed-' || v_suffix
-    );
+    IF v_dated THEN
+      v_res := public._generate_finance_charges_idem_impl_20260721(v_closed, v_admin, ARRAY[v_customer], 'e2e-h2-closed-' || v_suffix);
+    ELSE
+      v_res := public.generate_finance_charges(v_closed, v_admin, ARRAY[v_customer], 'e2e-h2-closed-' || v_suffix);
+    END IF;
     RAISE EXCEPTION 'SMOKE_FAIL: generation accepted a closed accounting period';
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
@@ -123,7 +135,11 @@ BEGIN
   WHERE id = v_invoice;
 
   -- Run 1 (earlier date): must create exactly one charge.
-  v_res := public.generate_finance_charges(v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix);
+  IF v_dated THEN
+    v_res := public._generate_finance_charges_idem_impl_20260721(v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix);
+  ELSE
+    v_res := public.generate_finance_charges(v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix);
+  END IF;
   IF (v_res->>'charges_generated')::int IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'SMOKE_SETUP: first run did not charge as expected: %', v_res;
   END IF;
@@ -135,16 +151,20 @@ BEGIN
 
   -- The exact request replays, but the same key cannot silently accept a
   -- changed customer selection after an uncertain client response.
-  v_res := public.generate_finance_charges(
-    v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix
-  );
+  IF v_dated THEN
+    v_res := public._generate_finance_charges_idem_impl_20260721(v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix);
+  ELSE
+    v_res := public.generate_finance_charges(v_early, v_admin, ARRAY[v_customer], 'e2e-h2-1-' || v_suffix);
+  END IF;
   IF (v_res->>'charges_generated')::int IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: exact idempotent replay did not return the original response: %', v_res;
   END IF;
   BEGIN
-    PERFORM public.generate_finance_charges(
-      v_early, v_admin, '{}'::uuid[], 'e2e-h2-1-' || v_suffix
-    );
+    IF v_dated THEN
+      v_res := public._generate_finance_charges_idem_impl_20260721(v_early, v_admin, '{}'::uuid[], 'e2e-h2-1-' || v_suffix);
+    ELSE
+      v_res := public.generate_finance_charges(v_early, v_admin, '{}'::uuid[], 'e2e-h2-1-' || v_suffix);
+    END IF;
     RAISE EXCEPTION 'SMOKE_FAIL: reused key accepted a changed customer selection';
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
@@ -157,17 +177,22 @@ BEGIN
   -- Preview must mirror generation's calendar-month exclusion. Against the
   -- pre-fix preview this customer remains selectable even though generation's
   -- next same-month run will skip it.
-  SELECT count(*)
-    INTO v_preview_n
-    FROM public.preview_finance_charges(v_late) p
-   WHERE p.customer_id = v_customer;
+  IF v_dated THEN
+    SELECT count(*) INTO v_preview_n FROM public._finance_charge_preview_20261224(v_late) p WHERE p.customer_id = v_customer;
+  ELSE
+    SELECT count(*) INTO v_preview_n FROM public.preview_finance_charges(v_late) p WHERE p.customer_id = v_customer;
+  END IF;
   IF v_preview_n IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION
       'SMOKE_FAIL: preview still offered a customer already charged in this calendar month';
   END IF;
 
   -- Run 2 (later date, SAME month, different key): must NOT charge again.
-  v_res := public.generate_finance_charges(v_late, v_admin, ARRAY[v_customer], 'e2e-h2-2-' || v_suffix);
+  IF v_dated THEN
+    v_res := public._generate_finance_charges_idem_impl_20260721(v_late, v_admin, ARRAY[v_customer], 'e2e-h2-2-' || v_suffix);
+  ELSE
+    v_res := public.generate_finance_charges(v_late, v_admin, ARRAY[v_customer], 'e2e-h2-2-' || v_suffix);
+  END IF;
 
   SELECT count(*) INTO v_n FROM public.finance_charges WHERE customer_id = v_customer;
   IF v_n <> 1 THEN
@@ -186,16 +211,20 @@ BEGIN
     'e2e-h2-void-' || v_suffix
   );
 
-  SELECT count(*) INTO v_preview_n
-    FROM public.preview_finance_charges(v_late) p
-   WHERE p.customer_id = v_customer;
+  IF v_dated THEN
+    SELECT count(*) INTO v_preview_n FROM public._finance_charge_preview_20261224(v_late) p WHERE p.customer_id = v_customer;
+  ELSE
+    SELECT count(*) INTO v_preview_n FROM public.preview_finance_charges(v_late) p WHERE p.customer_id = v_customer;
+  END IF;
   IF v_preview_n IS DISTINCT FROM 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: preview did not offer a corrected charge after voiding the first one';
   END IF;
 
-  v_res := public.generate_finance_charges(
-    v_late, v_admin, ARRAY[v_customer], 'e2e-h2-corrected-' || v_suffix
-  );
+  IF v_dated THEN
+    v_res := public._generate_finance_charges_idem_impl_20260721(v_late, v_admin, ARRAY[v_customer], 'e2e-h2-corrected-' || v_suffix);
+  ELSE
+    v_res := public.generate_finance_charges(v_late, v_admin, ARRAY[v_customer], 'e2e-h2-corrected-' || v_suffix);
+  END IF;
   IF (v_res->>'charges_generated')::int IS DISTINCT FROM 1
      OR (v_res->>'skipped_already_charged')::int IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: corrected same-month charge was not generated: %', v_res;

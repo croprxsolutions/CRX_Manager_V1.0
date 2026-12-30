@@ -128,9 +128,10 @@ describe('money screens past the 1,000-row server cap', () => {
     H.functions.preview_finance_charges = many((i) => ({
       customer_id: `c${pad(i)}`, customer_name: `Farm ${pad(i)}`, account_number: null, overdue_balance_cents: 10000,
       charge_rate: 1.5, grace_days: 0, days_overdue: 40, charge_amount_cents: 150, finance_charge_enabled: true, open_credit_cents: 0,
+      prepay_available_cents: 0, base_amount_cents: 10000,
     }));
     H.functions.generate_finance_charges = { charges_generated: TOTAL, details: [] };
-    render(<FinanceChargePreviewModal open onClose={vi.fn()} asOfDate="2026-10-20" onSuccess={vi.fn()} />);
+    render(<FinanceChargePreviewModal open onClose={vi.fn()} onSuccess={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: `Generate All (${TOTAL})` }));
     await waitFor(() => expect(H.rpcCalls.some(([name]) => name === 'generate_finance_charges')).toBe(true));

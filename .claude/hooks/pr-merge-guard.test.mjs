@@ -1157,9 +1157,10 @@ ok(
     };
     require("node:module").syncBuiltinESMExports();
   `);
+  // cwd is the temp folder, outside any repository, so the allowed case records no landing claim in a real checkout.
   const run = (base, tool_name, tool_input) => {
     const res = spawnSync(process.execPath, ["--require", preload, HOOK], {
-      input: JSON.stringify({ tool_name, tool_input, session_id: "staging-refusal-test" }), encoding: "utf8", timeout: 30000, env: { ...process.env, FAKE_BASE: base },
+      input: JSON.stringify({ tool_name, tool_input, session_id: "staging-refusal-test", cwd: dir }), encoding: "utf8", timeout: 30000, env: { ...process.env, FAKE_BASE: base },
     });
     return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput : null;
   };

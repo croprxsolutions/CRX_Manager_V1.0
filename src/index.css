@@ -272,6 +272,12 @@
   }
 }
 
+/* Page scroll lock for our own overlays (src/lib/scrollLock.ts). A class, not an inline style: react-aria's
+   dropdowns write and restore <html>'s inline overflow, and must not release this lock or lose theirs to it. */
+html.crx-scroll-locked {
+  overflow: hidden;
+}
+
 @layer components {
   .split-heading-accent {
     @apply font-light text-crx-green;

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CommandPalette from './CommandPalette';
+import Modal from './Modal';
 import { recordPageVisit, getVisitCountKey } from '../../lib/recentPages';
 
 const mockNavigate = vi.fn();
@@ -210,5 +211,45 @@ describe('recordPageVisit', () => {
     recordPageVisit('/orders', 'Orders Updated Title');
     const counts = JSON.parse(localStorage.getItem('crx-page-visit-counts') || '{}');
     expect(counts[getVisitCountKey('/orders')]).toBe(1);
+  });
+});
+
+// Sol r1: the palette's page lock is the counted class shared with dialogs (src/lib/scrollLock.ts). It used to
+// write the same inline <html> overflow react-aria's dropdowns write and restore, so one released the other's.
+describe('CommandPalette page scroll lock', () => {
+  const html = document.documentElement;
+  const pageLocked = () => html.classList.contains('crx-scroll-locked');
+  const palette = (open: boolean) => <MemoryRouter><CommandPalette open={open} onClose={() => {}} /></MemoryRouter>;
+
+  it("opened over an open dropdown, neither releases the other's lock", () => {
+    // What react-aria writes while a dropdown is open, and puts back when it closes.
+    html.style.overflow = 'hidden';
+    const { rerender } = render(palette(true));
+    // The dropdown closes first: the palette still holds the page.
+    html.style.overflow = '';
+    expect(pageLocked()).toBe(true);
+    // The palette closes first: the dropdown's lock stays.
+    html.style.overflow = 'hidden';
+    rerender(palette(false));
+    expect(pageLocked()).toBe(false);
+    expect(html.style.overflow).toBe('hidden');
+    html.style.overflow = '';
+  });
+
+  it('with a dialog open too, the page stays locked until both are closed, whichever closes first', () => {
+    const both = (dialogOpen: boolean, paletteOpen: boolean) => (
+      <MemoryRouter>
+        <Modal open={dialogOpen} onClose={() => {}} title="Preview and send">Content</Modal>
+        <CommandPalette open={paletteOpen} onClose={() => {}} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(both(true, true));
+    rerender(both(true, false));
+    expect(pageLocked()).toBe(true);
+    rerender(both(true, true));
+    rerender(both(false, true));
+    expect(pageLocked()).toBe(true);
+    rerender(both(false, false));
+    expect(pageLocked()).toBe(false);
   });
 });

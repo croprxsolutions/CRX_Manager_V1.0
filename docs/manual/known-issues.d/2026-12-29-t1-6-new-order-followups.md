@@ -1,6 +1,6 @@
 ## 2026-12-29 — Faster New Order page: follow-ups after T1.6 (rush units, old drafts, booking and stock figures, message timing)
 
-**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 22 and 25-27); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
+**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13 and 25-27); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** T1.6 (Track 1 quote to order). Every item below is a named deferral from its reviews.
 "As today" means the page did the same before this change. Two quote checks answering out of order for one product: item 23 of the quote-price note file (2026-12-24, T1.4).
 
@@ -30,7 +30,7 @@
 19. **LOW.** With no tier price in the catalog, an edited price says "Edited from tier $0.00"; the picker says "No tier price".
 20. **LOW.** Closing the picker from the empty page without a pick moves focus to the other Add products button.
 21. **LOW.** `tests/e2e/edge-cases.spec.ts` (zero quantity) finds no quantity box on an empty new order, so it checks nothing until it adds a product first.
-22. **MED.** A product with unit size 2.5 gal, stocked in Gal, on a line whose product was never changed: clearing the unit size saves the number in Gal with no message, so 10 (of 2.5 gal) becomes 10 Gal (as today). Small fix known: keep the typed unit on a unit size edit too.
+22. **FIXED before this page went out (Mason, 2026-12-30).** An emptied unit size box let 10 of 2.5 gal be saved as 10 Gal with no message. Now the line asks "Check the quantity", and the database refuses the order until the unit and the quantity are right.
 23. **LOW.** A changed line whose unit is typed by hand, then changed again to a product in the first unit, asks nothing the second time.
 24. **LOW.** A unit size with two spaces inside gives a rush message in which both units look the same.
 25. **MED.** When products or stock are loaded again and the older request fails late, its error message can still show although the page is right (as today).

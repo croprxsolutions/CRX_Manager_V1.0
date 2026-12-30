@@ -492,6 +492,54 @@ describe('New Order: Change product (T1.6)', () => {
     expect(screen.getByText('Check the quantity: the unit size was gal, now fl oz.')).toBeInTheDocument();
   });
 
+  // Mason, 30 Dec (item 22): an emptied unit size box let the database read 10 jugs as 10 gallons, with no message.
+  const JUG = { ...TYPED, product_id: 'p-jug', product_name: 'ZZ Jug', unit_size: '2.5 gal' };
+  const sentUnit = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
+    const call = () => H.sent.find((c) => c.name === 'create_direct_order_with_credit_notice');
+    await waitFor(() => expect(call()).toBeDefined());
+    return (call()!.args as { p_items: { quantity: number; unit_size: string | null }[] }).p_items.map((i) => [i.quantity, i.unit_size]);
+  };
+  it('the unit size emptied on a line that was never changed: it asks, and the unit the quantity was typed in is sent', async () => {
+    renderPage([JUG], false, 'cust-1');
+    await changeButton(1, 'ZZ Jug');
+    typeUnit('');
+    expect(screen.getByText('Check the quantity: the unit size was 2.5 gal, now Gal.')).toBeInTheDocument();
+    expect(await sentUnit()).toEqual([[10, '2.5 gal']]);
+  });
+
+  it('the unit size emptied before the quantity is typed: the product\'s own unit size is sent', async () => {
+    renderPage([JUG], false, 'cust-1');
+    await changeButton(1, 'ZZ Jug');
+    typeUnit('');
+    typeQuantity('12');
+    expect(await sentUnit()).toEqual([[12, '2.5 gal']]);
+  });
+
+  it('a unit size typed by hand asks about the quantity, and is what is sent', async () => {
+    renderPage([JUG], false, 'cust-1');
+    await changeButton(1, 'ZZ Jug');
+    typeUnit('Gal');
+    expect(screen.getByText('Check the quantity: the unit size was 2.5 gal, now Gal.')).toBeInTheDocument();
+    typeUnit('2.5 gal');
+    expect(screen.queryByText(/Check the quantity/)).toBeNull();
+    typeUnit('Gal');
+    expect(await sentUnit()).toEqual([[10, 'Gal']]);
+  });
+
+  it('typed over by hand and then emptied: the unit the quantity was typed in is sent, not the product\'s', async () => {
+    renderPage([{ ...TYPED, unit_size: '2.5 gal' }], false, 'cust-1');
+    await changeButton(1, 'Glyphosate 5.5');
+    typeUnit(' ');
+    expect(await sentUnit()).toEqual([[10, '2.5 gal']]);
+  });
+
+  it('a product with no unit size of its own still sends none: the database fills in its stock unit', async () => {
+    renderPage([{ ...TYPED, product_id: 'p-blank', product_name: 'ZZ Blank Unit (fake)', unit_size: null }], false, 'cust-1');
+    await changeButton(1, 'ZZ Blank Unit (fake)');
+    expect(await sentUnit()).toEqual([[10, null]]);
+  });
+
   it('a changed line whose unit size is then typed by hand still says what a rush order uses', async () => {
     renderPage([TYPED]);
     await change(1, 'Glyphosate 5.5', 'Atrazine 4L');

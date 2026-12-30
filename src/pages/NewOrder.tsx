@@ -567,7 +567,9 @@ export default function NewOrder() {
     // price typed for it, no longer count.
     const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
     const moved = line?.unit_size && priceLater && enteredUnitOf(line) && !sameUnit(enteredUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
-    updateItemFields(key, { [field]: value, ...moved, ...(field === 'quantity' && { typed_unit: undefined }) });
+    // Another unit size makes the typed quantity another amount, so the unit it was typed in is kept (Mason, 30 Dec).
+    const typedIn = field === 'unit_size' ? pickedItems.find((item) => item._key === key && item.quantity > 0) : undefined;
+    updateItemFields(key, { [field]: value, ...moved, ...(field === 'quantity' && { typed_unit: undefined }), ...(typedIn && { typed_unit: typedUnitOf(typedIn) }) });
   };
 
   // Opens a product picker, or says why it cannot open yet.
@@ -976,7 +978,9 @@ export default function NewOrder() {
     const form: OrderFormFields = {
       customerId, orderDate, orderName, notes, customerPoNumber,
       salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
-      items,
+      // The database reads a line without a unit in the stock unit, so an emptied box goes out with the unit its quantity
+      // was typed in, else the product's own unit size: a wrong one is refused, not saved as another amount.
+      items: items.map((i) => (i.unit_size?.trim() ? i : { ...i, unit_size: i.typed_unit || productFor(i.product_id)?.unit_size || null })),
     };
     const facts = {
       version: 1 as const,

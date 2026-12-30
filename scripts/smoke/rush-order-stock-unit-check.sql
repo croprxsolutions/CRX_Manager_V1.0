@@ -17,6 +17,9 @@ BEGIN
   INSERT INTO auth.users (id, email) VALUES (v_admin, 'zz-rush-unit@example.test');
   INSERT INTO public.profiles (id, email, full_name, role, is_active) VALUES (v_admin, 'zz-rush-unit@example.test', 'ZZ Rush Unit', 'admin', true);
   INSERT INTO public.customers (id, farm_name, assigned_tier, default_commission_split) VALUES (v_customer, 'ZZ Test Farms (fake)', 1, '{"splits":[]}');
+  -- oz and fl oz are both a liquid ounce in the real unit list; a local test list can hold oz as another type.
+  INSERT INTO public.unit_conversions (unit, factor_oz, unit_type) VALUES ('oz', 1, 'liquid'), ('fl oz', 1, 'liquid')
+    ON CONFLICT (unit) DO UPDATE SET factor_oz = EXCLUDED.factor_oz, unit_type = EXCLUDED.unit_type;
   SET LOCAL session_replication_role = origin;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);

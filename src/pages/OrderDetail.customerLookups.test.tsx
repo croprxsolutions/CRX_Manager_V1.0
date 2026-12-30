@@ -100,7 +100,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
 }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../components/team/QuickTaskModal', () => ({ default: () => null }));
@@ -159,8 +159,27 @@ describe('OrderDetail customer lookups', () => {
     vi.clearAllMocks();
     customerCalls = [];
     // The admin page adds cost through get_admin_cost_fields (cost is admin-only); no cost rows here.
-    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_admin_cost_fields' ? {} : null, error: null }));
+    // The order's payments (T1.3) load with nothing on them, so the only alert on the page is the one a test asks for.
+    const noPayments = { order_id: 'order-1', order_number: 'ORD-1', order_total_cents: 0, order_state: 'open', order_open: true, held_cents: 0, paid_other_cents: 0, balance_cents: 0, free_prepay_cents: 0, entries: [] };
+    mockRpc.mockImplementation((name: string) => Promise.resolve({
+      data: name === 'get_admin_cost_fields' ? {} : name === 'get_order_deposit_summary' ? noPayments : null, error: null,
+    }));
     mockTables();
+  });
+
+  it("Take payment sends the customer whose name it shows, not the one the order's row names by then (T1.3)", async () => {
+    const pay = { order_id: 'ord-1', order_number: 'ORD-0567', order_total_cents: 100000, order_state: 'open', order_open: true,
+      held_cents: 0, paid_other_cents: 0, balance_cents: 100000, free_prepay_cents: 0, entries: [] };
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_order_deposit_summary' ? pay
+      : name === 'take_order_payment' ? { receipt_credit_id: 'k1', held_cents: 100000, extra_to_prepay_cents: 0, order_summary: pay }
+        : name === 'get_admin_cost_fields' ? {} : null, error: null }));
+    // The page still shows the customer it loaded before.
+    mockTables({ customers: () => buildChain((ops) => ({ data: ops.some(([m]) => m === 'maybeSingle') ? { ...CUSTOMERS[0], id: 'cust-shown' } : CUSTOMERS, error: null })) });
+    renderOrder();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Take payment' }))[0]);
+    fireEvent.change(await screen.findByLabelText(/^Check number/), { target: { value: '1001' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Take $1,000.00' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('take_order_payment', expect.objectContaining({ p_shown_customer_id: 'cust-shown' })));
   });
 
   it('searches active customers in the Bill Split picker and saves the picked one', async () => {

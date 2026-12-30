@@ -43,13 +43,15 @@ export function openWindowText(closed: ClosedPeriod[], today: string): string {
 export interface DrawCredit { id: string; label: string; balance_cents: number; created_at: string }
 export interface DrawPart { id: string; label: string; cents: number }
 
+const oldestFirst = (a: DrawCredit, b: DrawCredit) => (a.created_at === b.created_at ? (a.id < b.id ? -1 : 1) : a.created_at < b.created_at ? -1 : 1);
+
 /** The credits a refund takes from: oldest first (the server's created_at, id order), or only the picked one. */
 export function planRefundDraw(credits: DrawCredit[], amountCents: number, pickedId: string | null = null): DrawPart[] {
   let left = amountCents;
   const parts: DrawPart[] = [];
   const pool = credits
     .filter((c) => c.balance_cents > 0 && (!pickedId || c.id === pickedId))
-    .sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? -1 : 1) : a.created_at < b.created_at ? -1 : 1));
+    .sort(oldestFirst);
   for (const c of pool) {
     if (left <= 0) break;
     const take = Math.min(c.balance_cents, left);
@@ -57,6 +59,20 @@ export function planRefundDraw(credits: DrawCredit[], amountCents: number, picke
     left -= take;
   }
   return parts;
+}
+
+/**
+ * The most a refund can take oldest first: the database empties each credit in turn, so it is refused at the first one
+ * an order holds money on, once that credit's free part is used. `heldOn` = what orders hold on a credit.
+ */
+export function oldestFirstCents(credits: DrawCredit[], heldOn: (id: string) => number): number {
+  let cents = 0;
+  for (const c of credits.filter((x) => x.balance_cents > 0).sort(oldestFirst)) {
+    const held = heldOn(c.id);
+    cents += Math.max(0, c.balance_cents - held);
+    if (held > 0) break;
+  }
+  return cents;
 }
 
 /**

@@ -11,6 +11,8 @@
  * it did before.
  */
 const RECEIPT_LIFETIME_MS = 24 * 60 * 60 * 1000;
+/** A resend is offered only this long after the send: an hour short of the receipt lifetime, so it never lands after it. */
+export const RESEND_CUTOFF_MS = RECEIPT_LIFETIME_MS - 60 * 60 * 1000;
 
 export interface PendingRetry<T> {
   key: string;

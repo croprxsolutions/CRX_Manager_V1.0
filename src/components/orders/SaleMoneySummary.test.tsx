@@ -44,4 +44,19 @@ describe('SaleMoneySummary', () => {
     expect(screen.queryByText('Balance due')).not.toBeInTheDocument();
     expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
   });
+
+  it('shows Deposit held $4,800.00 before any invoice, and no tile at $0.00 (T1.3)', () => {
+    const { rerender } = render(<SaleMoneySummary {...base} invoiced={0} paid={0} balanceDue={0} depositHeldCents={480000} />);
+    expect(screen.getByText('Deposit held').nextSibling).toHaveTextContent('$4,800.00');
+    // Nothing applies it by itself (the fallback): it stays held until someone releases it.
+    expect(screen.getByText('Held until released')).toBeInTheDocument();
+    expect(screen.queryByText(/when the invoice is posted/)).not.toBeInTheDocument();
+    // A rep who can see no invoice still sees what is held.
+    rerender(<SaleMoneySummary {...base} invoiced={null} depositHeldCents={480000} />);
+    expect(screen.getByText('Deposit held')).toBeInTheDocument();
+    rerender(<SaleMoneySummary {...base} depositHeldCents={0} />);
+    expect(screen.queryByText('Deposit held')).not.toBeInTheDocument();
+    rerender(<SaleMoneySummary {...base} />);
+    expect(screen.queryByText('Deposit held')).not.toBeInTheDocument();
+  });
 });

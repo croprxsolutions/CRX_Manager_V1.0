@@ -3319,12 +3319,22 @@ export interface DetailedStatementData {
   open_credit_cents: number;
   /** Gross open invoices less unapplied credit memos, BEFORE prepayment; show amountDue via getStatementAccountPosition. May be negative. */
   net_account_position_cents: number;
-  /** Today's unapplied prepayment (sum of prepay_credits.balance_cents, verified equal to customers.prepay_balance_cents); a past-dated call refuses if prepay changed after the cutoff. */
+  /** Free prepayment: today's unapplied prepayment (sum of prepay_credits.balance_cents, verified equal to customers.prepay_balance_cents) less what is held for orders (T2.4); a past-dated call refuses if prepay changed after the cutoff. */
   prepay_available_cents: number;
-  /** Gross open invoices less unapplied credit memos less available prepayment; may be negative. */
+  /** Gross open invoices less unapplied credit memos less FREE prepayment (money held for an order is not subtracted, rule D14); may be negative. */
   amount_due_cents: number;
+  /** T2.4: each order with prepayment held for it (T1.3 order deposits), in order-number order; held money is printed, never netted. */
+  held_for_orders: DetailedStatementHeldOrder[];
+  /** T2.4: the sum of held_for_orders. */
+  held_for_orders_cents: number;
   as_of_date: string;
   mode: 'summary' | 'detailed';
+}
+
+/** One order with prepayment held for it, as of the statement date (T2.4). */
+export interface DetailedStatementHeldOrder {
+  order_number: string;
+  held_cents: number;
 }
 
 export interface DetailedStatementTransaction {
@@ -3430,6 +3440,72 @@ export interface PrepayCredit {
   created_at: string;
   updated_at: string;
   customer?: Customer;
+}
+
+// T1.3 order deposits: one line of an order's payment history (get_order_deposit_summary RPC).
+// kind 'hold' = money put on the order, 'release' = money given back to prepay (or gone: a refund, a returned check, a void).
+export interface OrderDepositEntry {
+  date: string; // YYYY-MM-DD, the Chicago day
+  kind: 'hold' | 'release';
+  reason: 'check_taken' | 'prepay_moved' | 'check_returned' | 'payment_voided' | 'staff_released';
+  amount_cents: number;
+  reference: string | null; // the check number of the prepay credit behind the line, as recorded when it was held
+  note: string | null; // why: always set on 'staff_released'
+  prepay_credit_id: string; // the prepay credit behind the line (what release_order_deposit takes)
+  // Set on 'hold' lines only. source_kind: 'check' = a check taken on the order, 'prepay' = customer prepay moved
+  // onto it. payment_method and credit_amount_cents: the credit's own method and original amount, copied when the
+  // money was held (a later edit or delete of the credit does not change them; null on a line written before that
+  // was recorded). still_held_cents: what is held for this order on that credit now, the figure
+  // release_order_deposit caps against. Held is per credit: when one credit has several hold lines on the order,
+  // the latest carries it and the earlier ones are 0, so the hold lines add up to held_cents.
+  source_kind: 'check' | 'prepay' | null;
+  payment_method: string | null;
+  credit_amount_cents: number | null;
+  still_held_cents: number | null;
+}
+
+// T1.3: what an order has been paid ahead (get_order_deposit_summary; also `order_summary` in the three write results).
+// Nothing applies held money by itself: staff release it to prepay, then apply prepay to an invoice (the Prepay
+// screen). paid_other = what the order's invoices no longer owe by any route (released deposit applied, an ordinary
+// payment, a credit, a discount, a write-off). balance = what the order can still hold: goods not yet invoiced at the
+// order's price, plus what the order customer's own invoices on it still owe (drafts at their total), less held, never
+// more than order total - held - paid_other, never below zero; zero once the order takes no payment (order_open false: closed, cancelled, voided
+// or deleted). A take or move never holds past it. A closed or cancelled order keeps what it holds until someone
+// releases it.
+// order_open = take_order_payment and move_prepay_to_order accept this order (they refuse ORDER_NOT_OPEN otherwise).
+// order_state: 'closed' = fulfilled and nothing more to bill. free prepay = the customer's prepay no order holds.
+export interface OrderDepositSummary {
+  order_id: string;
+  order_number: string;
+  order_total_cents: number;
+  order_state: 'open' | 'closed' | 'cancelled' | 'voided' | 'deleted';
+  order_open: boolean;
+  held_cents: number;
+  paid_other_cents: number;
+  balance_cents: number;
+  free_prepay_cents: number;
+  entries: OrderDepositEntry[];
+}
+
+// take_order_payment result: of this check, held_cents is held for the order and extra_to_prepay_cents is the rest,
+// the customer's free prepay (the two add up to the check).
+export interface TakeOrderPaymentResult {
+  receipt_credit_id: string;
+  held_cents: number;
+  extra_to_prepay_cents: number;
+  order_summary: OrderDepositSummary;
+}
+
+// move_prepay_to_order result.
+export interface MovePrepayToOrderResult {
+  moved_cents: number;
+  order_summary: OrderDepositSummary;
+}
+
+// release_order_deposit result (active admin or office): the amount taken off the hold; it is the customer's free prepay again.
+export interface ReleaseOrderDepositResult {
+  released_cents: number;
+  order_summary: OrderDepositSummary;
 }
 
 // Roadmap #6(a): per-booking settlement read shape (get_booking_settlement RPC).

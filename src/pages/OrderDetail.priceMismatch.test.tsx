@@ -69,6 +69,13 @@ const meso = {
 };
 const QUOTE = { quote_id: 'q2', quote_number: 'Q-1077', quote_item_id: 'qi2', price_cents: 4590, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 const savedReceipt = { order_id: 'ord-2210', row_version: 2, success: true };
+// The order's payments (T1.3) load with nothing on them, as in OrderDetail.customerLookups.test.tsx, so the only alert on
+// the page is the one a test asks for.
+const noPayments = {
+  order_id: 'ord-2210', order_number: 'ORD-2210', order_total_cents: 0, order_state: 'open', order_open: true,
+  held_cents: 0, paid_other_cents: 0, balance_cents: 0, free_prepay_cents: 0, entries: [],
+};
+const otherRpc = (name: string) => ({ data: name === 'get_order_deposit_summary' ? noPayments : null, error: null });
 const saveCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'update_order_items');
 
 function setUp(order: Record<string, unknown> = orderData, lines: unknown[] = [meso]) {
@@ -94,7 +101,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.role = 'sales_rep';
     H.lookup.mockResolvedValue(QUOTE);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'update_order_items'
-      ? { data: savedReceipt, error: null } : { data: null, error: null }));
+      ? { data: savedReceipt, error: null } : otherRpc(name)));
   });
 
   it('no lookup while only reading the order', async () => {
@@ -189,7 +196,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
   it('an edited line off the quote: Save changes saves at once and makes no other call; Use is off while it runs', async () => {
     let finish: (v: unknown) => void = () => {};
     mockRpc.mockImplementation((name: string) => (name === 'update_order_items'
-      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: null, error: null })));
+      ? new Promise((r) => { finish = r; }) : Promise.resolve(otherRpc(name))));
     setUp();
     await edit();
     await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });

@@ -5,6 +5,7 @@
  */
 
 import { productRefusalMessage } from './productRefusalMessage';
+import { orderDepositRefusalMessage } from './orderDepositRefusalMessage';
 
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
@@ -494,6 +495,8 @@ export function sanitizeError(error: unknown): string {
   }
   const productRefusal = productRefusalMessage(message);
   if (productRefusal) return productRefusal;
+  const depositRefusal = orderDepositRefusalMessage(message);
+  if (depositRefusal) return depositRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);

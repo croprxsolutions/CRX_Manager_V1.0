@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useState , useCallback, useMemo, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button as RACButton, Menu, MenuItem, MenuTrigger, Popover } from 'react-aria-components';
-import { Truck, Pencil, Save, X, Trash2, FileText, Plus, AlertTriangle, MessageSquarePlus, Printer, ClipboardList, SlidersHorizontal, DollarSign, ChevronDown, ChevronRight } from 'lucide-react';
+import { Truck, Pencil, Save, X, Trash2, FileText, Plus, AlertTriangle, MessageSquarePlus, Printer, ClipboardList, SlidersHorizontal, DollarSign, ChevronDown, ChevronRight, Wallet } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
@@ -24,6 +24,9 @@ import { SaleRepLine, SalesRepDialog } from '../components/orders/SaleRep';
 import { repChangeToast } from '../lib/orderSalesRep';
 import WhoPaysCard from '../components/orders/WhoPaysCard';
 import SaleMoneySummary from '../components/orders/SaleMoneySummary';
+import OrderPaymentPanel, { type OrderPaymentDialogKind } from '../components/orders/OrderPaymentPanel';
+import { useOrderDepositSummary } from '../hooks/useOrderDepositSummary';
+import { orderPaymentActions } from '../lib/orderDeposits';
 import SaleInvoicesCard from '../components/orders/SaleInvoicesCard';
 import ActionMenu from '../components/ui/ActionMenu';
 import Switch from '../components/ui/Switch';
@@ -41,7 +44,7 @@ import { Sentry } from '../lib/sentry';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import { runCriticalAction } from '../lib/criticalAction';
 import { parseLocalDate } from '../lib/dateUtils';
-import { formatUSD as fmt, quantityTimesDollarsCents } from '../lib/money';
+import { formatCents, formatUSD as fmt, quantityTimesDollarsCents } from '../lib/money';
 import { billingM4Enabled } from '../lib/billingFeatures';
 import { salesTaxToast } from '../lib/salesTaxToast';
 import { exactRound2 } from '../lib/quoteCalc';
@@ -213,6 +216,17 @@ export default function OrderDetail() {
   const [itemCostsFailed, setItemCostsFailed] = useState(false);
 
   const isAdmin = role === 'admin';
+  // T1.3 order deposits: admin and Office take a payment on the order; a sales rep on the customer reads them.
+  const canTakePayment = role === 'admin' || role === 'office';
+  const seesPayments = canTakePayment || role === 'sales_rep';
+  // Read once the order is on screen, and again after every reload of it (`order` is a new object each time), so posting an
+  // invoice or cancelling the order shows here.
+  const pay = useOrderDepositSummary(id, seesPayments && order?.id === id, order);
+  // Tied to its order: the page is reused across /orders/:id, so a dialog opened on one sale must not open on the next.
+  const [payDialog, setPayDialog] = useState<{ orderId: string; kind: OrderPaymentDialogKind; fromMenu?: boolean } | null>(null);
+  // Leaving the order drops the selection, so coming back to it does not reopen the dialog.
+  if (payDialog && payDialog.orderId !== id) setPayDialog(null);
+  const moreActionsRef = useRef<HTMLSpanElement>(null);
   // Draw-created orders (booking_draw) mirror their booking's draw ledger —
   // items are locked server-side (BOOKING_DRAW_ORDER_LOCKED); void/cancel the
   // order to return quantity to the booking, then draw again.
@@ -232,6 +246,9 @@ export default function OrderDetail() {
     // fetch must not render the previous order's items/invoices/deliveries. Only the newest
     // fetch may install state either, so an older cost-less load cannot overwrite an admin's
     // costed lines (Luna round 3).
+    // A call that belongs to an order no longer on screen (a late answer's callback) reads nothing, and checks that
+    // before it takes a number: taking one would make the read the order now on screen is waiting for look stale.
+    if (activeOrderIdRef.current !== id) return false;
     const seq = ++fetchSeqRef.current;
     const isStale = () => activeOrderIdRef.current !== id || seq !== fetchSeqRef.current;
     // A read the page depends on that fails (an error, or no list) shows "could not be
@@ -1479,6 +1496,8 @@ export default function OrderDetail() {
   })();
 
   const canPostInvoices = role === 'admin' || role === 'sales_rep' || role === 'office';
+  // The same answer as the payments panel: off with the reason in words (order not open, figures not refreshed, nothing left to cover).
+  const payActions = orderPaymentActions(pay.load, pay.summary, { stale: pay.stale, refreshing: !pay.fresh, invoicesOwe: balanceCents > 0 });
   // A fully delivered sale split by field, not yet billed: Create split invoices bills it (see the button below).
   const splitInvoicesReady = hasAllocations && order.status === 'fulfilled' && !hasActiveInvoice && !hasPendingDelivery;
   // Who each invoice bills, and the payer's share of the card when every line follows it.
@@ -1717,11 +1736,18 @@ export default function OrderDetail() {
                   { id: 'options', label: 'Print with options…', description: 'Preview, Manufacturer on or off for this print', icon: <SlidersHorizontal className="h-4 w-4" />, disabled: openingPrintDialog, disabledReason: 'Opening…', onAction: () => void openPrintDialog() },
                 ]}
               />
-              <ActionMenu
+              {/* The wrapper is only a handle: a payment dialog opened from this menu hands focus back to its button. */}
+              <span ref={moreActionsRef} className="contents"><ActionMenu
                 label="More actions"
                 items={[
                   { id: 'task', label: 'Create task', icon: <MessageSquarePlus className="h-4 w-4" />, onAction: () => setQuickTaskOpen(true) },
-                  { id: 'payment', label: 'Record payment', icon: <DollarSign className="h-4 w-4" />, onAction: () => navigate('/payments') },
+                  // A finished or cancelled order takes no payment (order_open false): the menu offers none, as the panel.
+                  ...(canTakePayment && pay.summary?.order_open !== false ? [
+                    { id: 'take-payment', label: 'Take payment', description: 'A check for this order', icon: <DollarSign className="h-4 w-4" />,
+                      disabled: payActions.take.disabled, disabledReason: payActions.take.reason, onAction: () => { pay.reload(); setPayDialog({ orderId: order.id, kind: 'take', fromMenu: true }); } },
+                    { id: 'use-prepay', label: 'Use customer prepay', description: `${formatCents(pay.summary?.free_prepay_cents ?? 0)} available`, icon: <Wallet className="h-4 w-4" />,
+                      disabled: payActions.prepay.disabled, disabledReason: payActions.prepay.reason, onAction: () => { pay.reload(); setPayDialog({ orderId: order.id, kind: 'prepay', fromMenu: true }); } },
+                  ] : []),
                   // #67: the only manual order-status transition the handler allows is → cancelled;
                   // fulfilled/partially_fulfilled are auto-derived when deliveries complete.
                   ...(isAdmin && (order.status === 'confirmed' || order.status === 'partially_fulfilled') ? [{
@@ -1737,7 +1763,7 @@ export default function OrderDetail() {
                     id: 'void', danger: true, icon: <X className="h-4 w-4" />, label: 'Void order…', onAction: () => setVoidModalOpen(true),
                   }] : []),
                 ]}
-              />
+              /></span>
             </>
           )}
         </div>
@@ -1824,6 +1850,7 @@ export default function OrderDetail() {
         balanceDue={balanceDue}
         balanceNote={balanceNote}
         writtenOff={writeOff}
+        depositHeldCents={pay.summary?.held_cents}
         // Cost is admin-only (Mason, 2026-10-15): no profit/margin for reps or field staff.
         showProfit={isAdmin}
         profit={order.total_profit}
@@ -1832,6 +1859,27 @@ export default function OrderDetail() {
           ? "You can't view any invoices for this order. Ask the office whether it has been billed or paid."
           : 'These totals include only the invoices you created or are the salesperson on. The office sees the full amounts.'}
       />
+
+      {seesPayments && (
+        <OrderPaymentPanel
+          // The customer whose name is shown, not the one a re-read of the order may already name.
+          order={{ ...order, customer_id: customer?.id ?? order.customer_id }}
+          customerName={customer?.farm_name || 'Unknown customer'}
+          customerId={order.customer_id}
+          pay={pay}
+          invoices={invoices}
+          dialog={payDialog?.orderId === order.id ? payDialog.kind : null}
+          // Both are reached from a save's answer only through the panel's one gate (pay.ticket): an answer for an order
+          // no longer on screen, or for an earlier visit to this one, never gets here, so it cannot close a dialog or
+          // start a read of the page (which would cancel the read the order now on screen is waiting for).
+          onDialog={(kind) => {
+            // The menu item that opened it is gone by now, so focus goes back to the menu's button.
+            if (!kind && payDialog?.fromMenu) moreActionsRef.current?.querySelector('button')?.focus();
+            setPayDialog(kind && { orderId: order.id, kind });
+          }}
+          onChanged={() => void fetchOrder()}
+        />
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* The rail comes first, so below lg it sits above Products. */}

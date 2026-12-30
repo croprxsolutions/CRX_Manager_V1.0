@@ -32,13 +32,26 @@ const agingAddsUp = (data: DetailedStatementData) => {
     buckets.reduce((sum, c) => sum + BigInt(c), 0n) === BigInt(data.outstanding_balance_cents);
 };
 
+/** T2.4: each held order is a named order with whole positive cents, and the sum is exactly their total. Held money is
+ *  printed, never netted: prepay_available_cents is already the free figure. */
+const heldAddsUp = (data: DetailedStatementData) =>
+  Array.isArray(data.held_for_orders) &&
+  isCents(data.held_for_orders_cents) &&
+  data.held_for_orders.every((r) => typeof r?.order_number === 'string' && r.order_number !== '' && isCents(r.held_cents) && r.held_cents > 0) &&
+  data.held_for_orders.reduce((sum, r) => sum + BigInt(r.held_cents), 0n) === BigInt(data.held_for_orders_cents);
+
 /** What the screen asked for; a payload for anything else is refused (never printed). */
 export type StatementRequest = { customerId: string; asOfDate: string; mode: 'summary' | 'detailed' };
+
+/** The payload is for the customer, date and mode the screen asked for (no request: nothing to match). */
+const matchesRequest = (data: DetailedStatementData, request?: StatementRequest) =>
+  !request || (data.customer?.id === request.customerId && data.as_of_date === request.asOfDate && data.mode === request.mode);
 
 /**
  * The ONE place statement balance figures are read. It returns the account-position figures and
  * rejects legacy or inconsistent RPC payloads before a customer-facing document can be generated.
- * `netAccountPositionCents` carries the payload's `amount_due_cents` (after credit memos and available prepayment);
+ * `netAccountPositionCents` carries the payload's `amount_due_cents` (after credit memos and FREE prepayment; money held
+ * for an order is returned in `heldForOrders` to print, never subtracted, T2.4);
  * the payload's own `net_account_position_cents` (credit memos only) must still equal gross - credits.
  * A missing figure is never treated as zero, and every invoice's activity rows must take its total to its balance.
  */
@@ -61,10 +74,8 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     !(data.transactions ?? []).every(activityAddsUp) ||
     !(data.transactions ?? []).every(splitFiguresAreCents) ||
     !agingAddsUp(data) ||
-    (request &&
-      (data.customer?.id !== request.customerId ||
-        data.as_of_date !== request.asOfDate ||
-        data.mode !== request.mode))
+    !heldAddsUp(data) ||
+    !matchesRequest(data, request)
   ) {
     throw new Error(NOT_READY);
   }
@@ -74,6 +85,8 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     openCreditCents: credits,
     availablePrepayCents: prepay,
     netAccountPositionCents: due,
+    heldForOrders: data.held_for_orders.map((r) => ({ orderNumber: r.order_number, heldCents: r.held_cents })),
+    heldForOrdersCents: data.held_for_orders_cents,
   };
 }
 
@@ -91,7 +104,7 @@ export function statementAging4(aging: DetailedStatementData['aging']) {
 
 /**
  * Overdue-reminder hold (Mason 2026-07-11 for credit memos; prepayment added 2026-12-13): skip a customer whose
- * unapplied credit memos plus available prepayment cover the whole overdue total. Partial cover still reminds.
+ * unapplied credit memos plus FREE prepayment (not held for an order, T2.4) cover the whole overdue total. Partial cover still reminds.
  */
 export function reminderCoveredByCredit(overdueCents: number, creditCents: number, prepayCents: number): boolean {
   return overdueCents > 0 && creditCents + prepayCents >= overdueCents;

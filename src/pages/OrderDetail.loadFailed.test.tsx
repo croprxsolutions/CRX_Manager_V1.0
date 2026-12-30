@@ -51,7 +51,12 @@ function query(table: string): Record<string, unknown> {
 vi.mock('../lib/db', () => ({
   supabase: {
     from: (table: string) => query(table === 'invoices_postable' ? 'invoices' : table),
-    rpc: vi.fn(() => Promise.resolve({ data: [], error: null })),
+    // The order's payments (T1.3) load with nothing on them, as in OrderDetail.customerLookups.test.tsx: the panel's own
+    // load-failure block (with its own Try again) never stands in for the page's.
+    rpc: vi.fn((name: string) => Promise.resolve({ error: null, data: name === 'get_order_deposit_summary' ? {
+      order_id: 'ord-1', order_number: 'ORD-0042', order_total_cents: 0, order_state: 'open', order_open: true,
+      held_cents: 0, paid_other_cents: 0, balance_cents: 0, free_prepay_cents: 0, entries: [],
+    } : [] })),
   },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),

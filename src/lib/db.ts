@@ -547,6 +547,11 @@ export const RpcErrorCodes = {
   EPA_REGISTRATION_SEED_STALE: 'EPA_REGISTRATION_SEED_STALE',
   EPA_REGISTRATION_NOT_SEEDED: 'EPA_REGISTRATION_NOT_SEEDED',
   NOT_AUTHORIZED: 'NOT_AUTHORIZED',
+  // take_order_payment / move_prepay_to_order (20270505020000): the order was cancelled, voided or deleted meanwhile.
+  ORDER_NOT_OPEN: 'ORDER_NOT_OPEN',
+  // move_prepay_to_order / release_order_deposit (20270505020000): the same move or release was already made on this
+  // order in the last 7 days. Nothing saved; the DETAIL (JSON) carries the matches and the confirm token.
+  ORDER_DEPOSIT_DUPLICATE: 'ORDER_DEPOSIT_DUPLICATE',
   PRODUCT_NOT_FOUND: 'PRODUCT_NOT_FOUND',
   PRODUCT_INACTIVE: 'PRODUCT_INACTIVE',
   PRODUCT_DEACTIVATION_BLOCKED: 'PRODUCT_DEACTIVATION_BLOCKED',

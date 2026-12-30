@@ -54,6 +54,8 @@ const statement = {
   net_account_position_cents: 10_000,
   prepay_available_cents: 0,
   amount_due_cents: 10_000,
+  held_for_orders: [],
+  held_for_orders_cents: 0,
   as_of_date: '2026-08-03',
   mode: 'summary',
 } as unknown as DetailedStatementData;

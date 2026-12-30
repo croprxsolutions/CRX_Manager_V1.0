@@ -13,6 +13,8 @@ import { formatCents as fmt, formatCentsMinus } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import { businessDay, fetchPrepayTie, fmtDay, loadPrepayHistory, type HistoryKind, type HistoryRow, type PrepayTie } from '../../lib/m9Reversals';
+import { loadOrderDepositsHeld, orderDepositsHeldCents, type OrderDepositsHeld } from '../../lib/orderDeposits';
+import HeldForOrders from './HeldForOrders';
 import RefundOrReturnDialog from './RefundOrReturnDialog';
 import { useIsPhone } from '../../hooks/useIsPhone';
 
@@ -61,6 +63,8 @@ export default function CustomerPrepayCards({ customerId, farmName, credits, isA
   const [history, setHistory] = useState<HistoryRow[] | null>(null);
   const [historyFailed, setHistoryFailed] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  // T1.3: what this customer's orders hold of the prepay. Held money is not available, and until the read answers none of it is called available.
+  const [held, setHeld] = useState<OrderDepositsHeld>('checking');
   // One layout at a time (as DataTable): cards on phones, tables from 768px.
   const isPhone = useIsPhone();
 
@@ -69,9 +73,12 @@ export default function CustomerPrepayCards({ customerId, farmName, credits, isA
   const shownCustomer = useRef(customerId);
   useEffect(() => { shownCustomer.current = customerId; }, [customerId]);
   const load = useCallback(() => {
-    if (!isAdmin) return;
     const seq = ++loadSeq.current;
     const latest = () => seq === loadSeq.current;
+    // Everyone who sees the credits sees what is held for orders. A sales rep not on the customer is refused: it then says it could not check.
+    setHeld('checking');
+    loadOrderDepositsHeld(customerId).then((rows) => { if (latest()) setHeld(rows); }).catch(() => { if (latest()) setHeld('failed'); });
+    if (!isAdmin) return;
     setHistoryFailed(false);
     fetchPrepayTie(customerId).then((rows) => { if (latest()) setTie(rows.find((r) => r.customer_id === customerId) ?? null); }).catch((err) => {
       Sentry.captureException(toSentryError(err), { extra: { context: 'prepay_tie_customer' } });
@@ -88,7 +95,8 @@ export default function CustomerPrepayCards({ customerId, farmName, credits, isA
     load();
   }, [load]);
 
-  const available = credits.reduce((s, c) => s + c.balance_cents, 0);
+  // What the credits hold, less what orders hold of it: never below zero. Not known until the held read answers.
+  const available = Array.isArray(held) ? fmt(Math.max(0, credits.reduce((s, c) => s + c.balance_cents, 0) - orderDepositsHeldCents(held))) : '—';
   const mismatch = isAdmin && tie !== null && !tie.ok;
   if (!isAdmin && credits.length === 0) return null;
 
@@ -115,9 +123,10 @@ export default function CustomerPrepayCards({ customerId, farmName, credits, isA
         {credits.length > 0 && (
           <div className="mt-2.5 flex items-baseline justify-between gap-3">
             <span className="text-secondary">Available prepay</span>
-            <span data-testid="available-prepay" className="font-heading text-2xl font-semibold tabular-nums text-crx-green">{fmt(available)}</span>
+            <span data-testid="available-prepay" className="font-heading text-2xl font-semibold tabular-nums text-crx-green">{available}</span>
           </div>
         )}
+        {credits.length > 0 && <HeldForOrders held={held} onRetry={load} />}
         {mismatch && (
           <p className="mt-2 flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

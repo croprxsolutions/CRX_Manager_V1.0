@@ -116,6 +116,8 @@ const canvasStatement: DetailedStatementData = {
   net_account_position_cents: 1_678_261,
   prepay_available_cents: 50_000,
   amount_due_cents: 1_628_261,
+  held_for_orders: [],
+  held_for_orders_cents: 0,
   as_of_date: '2026-12-15',
   mode: 'summary',
 };
@@ -696,6 +698,93 @@ describe('balance edge cases (real renderer)', () => {
     const { pages, allText } = await render({ ...small, transactions: [], outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0, aging: aged(0) });
     expect(pages).toBe(1);
     expect(allText).toContain('Open invoices (0) $0.00');
+  });
+});
+
+/** T2.4 (rule D14): money held for an order prints one line per order under the Balance and is never subtracted. */
+describe('prepayment held for orders (T2.4)', () => {
+  const heldRows = (n: number) => Array.from({ length: n }, (_, i) => ({ order_number: `ORD-ZZ-${String(i + 1).padStart(4, '0')}`, held_cents: 480_000 + i }));
+  const withHeld = (n: number): DetailedStatementData => {
+    const rows = heldRows(n);
+    return { ...small, held_for_orders: rows, held_for_orders_cents: rows.reduce((s, r) => s + r.held_cents, 0) };
+  };
+
+  it('prints "Held for order <number>" in the totals box and the stub; the Balance is unchanged', async () => {
+    const { allText, pages, pageText } = await render(withHeld(1));
+    expect(pages).toBe(1);
+    expect(pageText(1)).toContain('Held for order ORD-ZZ-0001 $4,800.00');
+    expect(pageText(1)).toContain('Held for order ORD-ZZ-0001: $4,800.00');
+    // $100.00 open - $25.00 memos = $75.00: the $4,800.00 held is not subtracted anywhere.
+    expect(allText).toContain('Balance $75.00');
+    expect(allText).toContain('Total open $100.00 \u00b7 Less credit memos -$25.00');
+    expect(allText).not.toContain('-$4,800.00');
+    expect(allText).not.toMatch(/Less held/i);
+  });
+
+  it('prints held lines next to the free prepayment, which is still netted', async () => {
+    const { allText } = await render({ ...withHeld(1), open_credit_cents: 0, net_account_position_cents: 10_000, prepay_available_cents: 2_000, amount_due_cents: 8_000 });
+    expect(allText).toContain('Available prepayment -$20.00');
+    expect(allText).toContain('Balance $80.00');
+    expect(allText).toContain('Held for order ORD-ZZ-0001: $4,800.00');
+  });
+
+  it('prints no held line when nothing is held', async () => {
+    const { allText } = await render(small);
+    expect(allText).not.toContain('Held for order');
+  });
+
+  it('12 held orders: every line printed in the totals box and the stub, on the last page, inside the margins, no row cut', async () => {
+    const { doc, seen, pages, pageText } = await render(withHeld(12));
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const last = pageText(pages);
+    for (const r of heldRows(12)) {
+      const money = `$${(r.held_cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+      expect(last).toContain(`Held for order ${r.order_number} ${money}`);
+      expect(last).toContain(`Held for order ${r.order_number}: ${money}`);
+    }
+    for (const t of ['Detach and return this part with your payment', 'Amount Paid', 'AGING (OPEN INVOICES)', 'Statement Date']) {
+      expect(seen.filter((e) => e.text.includes(t)).map((e) => e.page), t).toEqual([pages]);
+    }
+    for (const b of seen.flatMap((e) => e.boxes).filter((x) => x.line.trim() !== '')) {
+      expect(b.left, b.line).toBeGreaterThanOrEqual(29);
+      expect(b.right, b.line).toBeLessThanOrEqual(pageW - 29);
+      expect(b.y, b.line).toBeLessThanOrEqual(pageH - 20);
+    }
+    // The stub's held lines sit below its Balance box and above the page bottom, not over the aging or account line.
+    const stubLines = seen.filter((e) => /^Held for order .*: \$/.test(e.text));
+    const stubBalance = seen.filter((e) => e.page === pages && e.text === 'Statement Date').at(-1)!;
+    for (const l of stubLines) expect(l.y).toBeGreaterThan(stubBalance.y);
+    const rowPages = new Map<string, Set<number>>();
+    for (const c of cellLog.cells) rowPages.set(`${c.table}:${c.row}`, (rowPages.get(`${c.table}:${c.row}`) ?? new Set()).add(c.page));
+    for (const [k, set] of rowPages) expect(set.size, k).toBe(1);
+  });
+
+  it('80 held orders: 12 lines, then one line with the count and total of the rest; the whole stub stays on the page', async () => {
+    const { doc, seen, pages, pageText } = await render(withHeld(80));
+    const last = pageText(pages);
+    const rest = `$${(heldRows(80).slice(12).reduce((n, r) => n + r.held_cents, 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })} held`;
+    expect(last).toContain(`and 68 more orders: ${rest}`); // the stub
+    expect(last).toContain(`and 68 more orders ${rest}`); // the totals box, in its two columns
+    expect(last).toContain('Held for order ORD-ZZ-0012: ');
+    expect(last).not.toContain('ORD-ZZ-0013');
+    for (const t of ['Detach and return this part with your payment', 'Amount Paid', 'AGING (OPEN INVOICES)', 'Statement Date']) {
+      expect(seen.filter((e) => e.text.includes(t)).map((e) => e.page), t).toEqual([pages]);
+    }
+    for (const b of seen.flatMap((e) => e.boxes).filter((x) => x.line.trim() !== '')) {
+      expect(b.y, b.line).toBeGreaterThanOrEqual(20);
+      expect(b.y, b.line).toBeLessThanOrEqual(doc.internal.pageSize.getHeight() - 20);
+    }
+  });
+
+  it('13 held orders: the line for the rest says "1 more order"', async () => {
+    const { allText } = await render(withHeld(13));
+    expect(allText).toContain('and 1 more order: $4,800.12 held');
+  });
+
+  it('fails closed when the database has not sent the held rows', async () => {
+    const legacy = { ...small, held_for_orders: undefined, held_for_orders_cents: undefined } as unknown as DetailedStatementData;
+    await expect(generateStatementPdf(legacy)).rejects.toThrow('balance disclosure is not ready');
   });
 });
 

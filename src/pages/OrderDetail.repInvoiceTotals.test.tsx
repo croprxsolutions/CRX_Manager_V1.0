@@ -112,8 +112,10 @@ describe('OrderDetail AR strip for non-admins', () => {
     expect(screen.queryByText('Balance due')).not.toBeInTheDocument();
     expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
     expect(screen.queryByText('Profit · margin')).not.toBeInTheDocument();
+    // T1.3: taking a payment is the office's. A rep's menu has neither payment item.
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    expect(screen.getByRole('menuitem', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Create task' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /payment|prepay/i })).not.toBeInTheDocument();
   });
 
   it('a rep who can see some invoices gets the totals plus a partial-view note', async () => {
@@ -131,7 +133,8 @@ describe('OrderDetail More actions for a sales rep', () => {
   it.each(['confirmed', 'partially_fulfilled', 'fulfilled'])('a rep gets no cancel or void on a %s order', async (status) => {
     renderWith('sales_rep', [], status);
     fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
-    expect(screen.getByRole('menuitem', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Create task' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /payment|prepay/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Cancel order…' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Cancel remaining quantity…' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Void order…' })).not.toBeInTheDocument();

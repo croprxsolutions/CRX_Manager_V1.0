@@ -76,7 +76,7 @@ export function RefundFields({ f, tried, credits, closed, today, reason, setReas
   return (
     <>
       <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
-        <Field id="m9-amount" label="Amount" required error={err('amount')} helper={`Up to ${fmt(f.refundCap)} available`}>
+        <Field id="m9-amount" label="Amount" required error={err('amount')} helper={f.known ? `Up to ${fmt(f.refundCap)} available` : undefined}>
           <div className="relative">
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-500" aria-hidden="true">$</span>
             <input id="m9-amount" inputMode="decimal" value={f.amount} onChange={(e) => f.setAmount(e.target.value)} aria-invalid={!!err('amount')}
@@ -109,6 +109,14 @@ export function RefundFields({ f, tried, credits, closed, today, reason, setReas
   );
 }
 
+/** What "Oldest prepay first" would use, or why it cannot be used. */
+function oldestText(f: RefundState) {
+  if (f.source === 'oldest' && f.draw.length) return drawText(f.draw);
+  if (!f.known) return 'Shows which credits are used once the amount is entered';
+  if (f.oldestCap === 0 && f.freeCents > 0) return 'The oldest prepay is held for orders. Pick a credit that is free.';
+  return `Shows which credits are used once the amount is ${fmt(f.oldestCap)} or less`;
+}
+
 function RefundSource({ f, credits, error }: { f: RefundState; credits: DrawCredit[]; error?: string }) {
   return (
     <fieldset>
@@ -116,7 +124,7 @@ function RefundSource({ f, credits, error }: { f: RefundState; credits: DrawCred
       <label className="flex cursor-pointer items-start gap-2.5 py-2">
         <input type="radio" name="m9-src" checked={f.source === 'oldest'} onChange={() => f.setSource('oldest')} className="mt-0.5 h-4 w-4 accent-crx-green" aria-label="Oldest prepay first (recommended)" />
         <span><b>Oldest prepay first</b><span className="text-secondary"> (recommended)</span>
-          <span className="block text-xs text-secondary">{f.source === 'oldest' && f.draw.length ? drawText(f.draw) : `Shows which credits are used once the amount is ${fmt(f.availableCents)} or less`}</span></span>
+          <span className="block text-xs text-secondary">{oldestText(f)}</span></span>
       </label>
       <label className="flex cursor-pointer items-start gap-2.5 py-2">
         <input type="radio" name="m9-src" checked={f.source === 'pick'} onChange={() => f.setSource('pick')} className="mt-0.5 h-4 w-4 accent-crx-green" aria-label="A credit I pick" />
@@ -124,7 +132,11 @@ function RefundSource({ f, credits, error }: { f: RefundState; credits: DrawCred
           {f.source === 'pick' && (
             <select aria-label="Credit to take it from" value={f.pickedId} onChange={(e) => f.setPickedId(e.target.value)} className={`${inputClass()} mt-2`}>
               <option value="">Choose a credit…</option>
-              {credits.map((c) => <option key={c.id} value={c.id}>{c.label} · {fmt(c.balance_cents)}</option>)}
+              {credits.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {f.heldOn(c.id) > 0 ? `${c.label} · ${fmt(f.freeOn(c))} free, ${fmt(f.heldOn(c.id))} held` : `${c.label} · ${fmt(c.balance_cents)}`}
+                </option>
+              ))}
             </select>
           )}
           {error && <span role="alert" className="mt-1 flex items-center gap-1.5 text-xs text-red-600"><AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />{error}</span>}
@@ -137,11 +149,18 @@ function RefundSource({ f, credits, error }: { f: RefundState; credits: DrawCred
 export function RefundConfirmBody({ f }: { f: RefundState }) {
   return (
     <div className="text-sm">
-      <p className="mb-2 font-heading text-2xl font-semibold tabular-nums text-nav-dark"><span className="font-light text-secondary">Prepay {fmt(f.availableCents)}</span> → {fmt(f.availableCents - (f.amountCents ?? 0))}</p>
-      <Kv label="From"><span className="whitespace-pre-line">{f.draw.map((d) => `${d.label} ${fmt(d.cents)}`).join('\n')}</span></Kv>
+      {f.resend ? (
+        // It may have saved already, so today's prepay says nothing about what this one draws.
+        <p className="mb-2 text-secondary">This refund was sent before and got no answer. Sending it again shows whether it saved; it is never saved twice.</p>
+      ) : (
+        <>
+          <p className="mb-2 font-heading text-2xl font-semibold tabular-nums text-nav-dark"><span className="font-light text-secondary">Prepay {fmt(f.availableCents)}</span> → {fmt(f.availableCents - (f.amountCents ?? 0))}</p>
+          <Kv label="From"><span className="whitespace-pre-line">{f.draw.map((d) => `${d.label} ${fmt(d.cents)}`).join('\n')}</span></Kv>
+        </>
+      )}
       <Kv label="Dated">{f.paidOn ? fmtDay(f.paidOn) : ''}</Kv>
       <Kv label="Paid by">{f.method} · {f.refundReference}</Kv>
-      {f.duplicate && (
+      {f.duplicate && !f.resend && (
         <p role="alert" className="mt-3 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-800">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           A refund with reference “{f.refundReference}” is already recorded for this customer. Record it only if this is a second payment.

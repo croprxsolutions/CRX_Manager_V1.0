@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
+import { buildInMemoryQuery, pagedRpcReply } from '../../test-utils/inMemoryQuery';
 
 type Row = Record<string, unknown>;
 
@@ -56,7 +56,9 @@ beforeEach(() => {
     prepay_credits: [credit()],
     app_settings: [{ setting_key: 'prepay_bucket_labels', setting_value: JSON.stringify(['Seed', 'Chemical']) }],
   };
-  H.rpc.mockResolvedValue({ data: { success: true, credit_ids: ['k1'], split_count: 1 }, error: null });
+  // No order holds any of this customer's prepay (a paged read); every save answers success.
+  H.rpc.mockImplementation((name: string) => (name === 'get_order_deposits_held' ? pagedRpcReply({ data: [], error: null })
+    : Promise.resolve({ data: { success: true, credit_ids: ['k1'], split_count: 1 }, error: null })));
 });
 afterEach(cleanup);
 

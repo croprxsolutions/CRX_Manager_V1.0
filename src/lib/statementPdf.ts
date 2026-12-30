@@ -145,8 +145,8 @@ export async function generateStatementPdf(
   for (const tx of data.transactions) {
     y = mode === 'detailed' ? drawFullInvoice(ctx, tx, y) : drawCondensedInvoice(ctx, tx, y);
   }
-  // The totals box and the stub share the last page (about 60pt of totals above the stub).
-  if (y + 9 + 60 + stubHeight(ctx) > ctx.pageH - BOTTOM) {
+  // The totals box and the stub share the last page (about 60pt of totals, plus the held-order lines, above the stub).
+  if (y + 9 + 60 + heldLines(ctx).length * 12 + stubHeight(ctx) > ctx.pageH - BOTTOM) {
     doc.addPage();
     y = GRID_TOP_CONT;
   }
@@ -574,6 +574,17 @@ function drawPriceLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): n
 
 // ── Totals box and remittance stub (last page) ──────────────────────────
 
+const HELD_LINES_MAX = 12;
+/** Money held for orders (T2.4), as [label, amount] lines: the first 12 orders, then one line for the rest. Longer
+ *  lists would push the stub off the page. */
+function heldLines({ pos: { heldForOrders: held, heldForOrdersCents } }: Ctx): [string, string][] {
+  const shown = held.slice(0, HELD_LINES_MAX);
+  const lines = shown.map((h): [string, string] => [`Held for order ${h.orderNumber}`, exactMoney(h.heldCents)]);
+  const more = held.length - shown.length;
+  if (more > 0) lines.push([`and ${more} more order${more === 1 ? '' : 's'}`, `${exactMoney(heldForOrdersCents - shown.reduce((n, h) => n + h.heldCents, 0))} held`]);
+  return lines;
+}
+
 function drawTotalsBox(ctx: Ctx, y: number): number {
   const { pos } = ctx;
   const balanceStyle = { fontStyle: 'bold' as const, fillColor: BALANCE_BG, lineWidth: { top: 1.1, bottom: 1.1 }, lineColor: INK };
@@ -586,6 +597,8 @@ function drawTotalsBox(ctx: Ctx, y: number): number {
       ['Unapplied credit memos', less(pos.openCreditCents)],
       ...(pos.availablePrepayCents > 0 ? [['Available prepayment', less(pos.availablePrepayCents)]] : []),
       [{ content: 'Balance', styles: { ...balanceStyle, fontSize: 9.4 } }, { content: exactMoney(pos.netAccountPositionCents), styles: { ...balanceStyle, fontSize: 10.5 } }],
+      // T2.4 (rule D14): money held for an order is shown under the Balance, never subtracted from it.
+      ...heldLines(ctx),
     ],
     styles: { fontSize: 7.5, cellPadding: { top: 1.5, bottom: 1.5, left: 4.5, right: 4.5 } },
     columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 110 } },
@@ -599,7 +612,9 @@ function stubNameLines(ctx: Ctx): string[] {
   return ctx.doc.splitTextToSize(ctx.data.customer.farm_name, 150) as string[];
 }
 
-const stubHeight = (ctx: Ctx) => 120 + (stubNameLines(ctx).length - 1) * 9;
+/** Held-order lines under the stub's Balance box (T2.4): 9pt each, after an 8pt gap. */
+const stubHeldHeight = (ctx: Ctx) => (heldLines(ctx).length ? 8 + heldLines(ctx).length * 9 : 0);
+const stubHeight = (ctx: Ctx) => 120 + (stubNameLines(ctx).length - 1) * 9 + stubHeldHeight(ctx);
 
 function drawRemittanceStub(ctx: Ctx, currentY: number) {
   // No try/catch: a failure printing the stub's figures must abort the PDF, never print a partial stub.
@@ -693,6 +708,12 @@ function drawRemittanceStub(ctx: Ctx, currentY: number) {
   const breakdown = parts.join(' \u00b7 ');
   fitFont(doc, breakdown, pageW - M * 2 - 150 - 16, 7.9);
   doc.text(breakdown, right - 150 - 16, by + 13, { align: 'right' });
+
+  // T2.4: the money held for orders, under the Balance; not part of it.
+  doc.setFontSize(7.5);
+  heldLines(ctx).forEach(([label, amount], i) => {
+    doc.text(oneLine(doc, `${label}: ${amount}`, pageW - M * 2), right, by + 19 + 8 + 7 + i * 9, { align: 'right' });
+  });
 }
 
 /** "AGING (OPEN INVOICES)": 0–29 / 30–59 / 60–89 / 90+ days and Total open, each figure fitted to its cell. */

@@ -30,6 +30,8 @@ import { formatCents as fmt } from '../../lib/money';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
 import { CUSTOMER_PARAM } from '../../hooks/useCustomerParam';
+import { heldOnCredit, loadOrderDepositsHeld, orderDepositsHeldCents, PREPAY_APPLY_STATUSES, type OrderDepositsHeld } from '../../lib/orderDeposits';
+import HeldForOrders from './HeldForOrders';
 
 interface PrepayBucket {
   id: string;
@@ -93,6 +95,17 @@ async function warnMissedDiscounts(expected: Map<string, { offerCents: number; n
   }
 }
 
+/** What is held for orders and what is still free to stage. Nothing is free while what is held is not known (rows null). */
+function freeToStage(held: OrderDepositsHeld, buckets: PrepayBucket[], pending: PendingAllocation[]) {
+  const heldRows = Array.isArray(held) ? held : null;
+  const heldCents = orderDepositsHeldCents(heldRows ?? []);
+  const freeLeft = heldRows ? Math.max(0, buckets.reduce((s, b) => s + b.balance_cents, 0) - heldCents - pending.reduce((s, a) => s + a.amount_cents, 0)) : 0;
+  return { heldRows, heldCents, freeLeft };
+}
+
+// T1.3: with prepay held somewhere, the bucket's figure is what is in it, not what is available.
+const bucketLabel = (heldCents: number) => (heldCents > 0 ? 'In this bucket' : 'Available in this bucket');
+
 export default function PrepayWorkspacePanel() {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -117,6 +130,8 @@ export default function PrepayWorkspacePanel() {
   const [customersAttempt, setCustomersAttempt] = useState(0);
   const [buckets, setBuckets] = useState<PrepayBucket[]>([]);
   const [invoices, setInvoices] = useState<UnpaidInvoice[]>([]);
+  // T1.3: what this customer's orders hold of the prepay. Held money cannot be applied here, and nothing is staged until the read succeeds.
+  const [held, setHeld] = useState<OrderDepositsHeld>('checking');
   // M5: open early-pay offers that a prepay applied today can still take (get_invoice_early_pay), by invoice id.
   const [earlyPayOffers, setEarlyPayOffers] = useState<EarlyPayOffers>({});
   const [pendingAllocations, setPendingAllocations] = useState<PendingAllocation[]>([]);
@@ -167,13 +182,14 @@ export default function PrepayWorkspacePanel() {
       setLoadFailed(false);
       setBuckets([]);
       setInvoices([]);
+      setHeld('checking');
       return;
     }
     const seq = ++loadSeq.current;
     setLoading(true);
 
     // Both lists are read page by page (one request stops at the server's row cap).
-    const [bucketsRes, invoicesRes] = await Promise.all([
+    const [bucketsRes, invoicesRes, heldRows] = await Promise.all([
       fetchAllRows<PrepayBucket>((from, to) => pageWithList(supabase
         .from('prepay_credits')
         .select('id, customer_id, reference_number, bucket_label, original_amount_cents, balance_cents, created_at', { count: 'exact' })
@@ -188,12 +204,14 @@ export default function PrepayWorkspacePanel() {
         .eq('customer_id', selectedCustomerId)
         // 'overdue' too: the daily cron (06:00 UTC) flips past-due posted invoices to 'overdue', and
         // apply_prepay_to_invoice accepts both (same fix as PaymentAllocation, U1 #41).
-        .in('status', ['posted', 'overdue'])
+        .in('status', [...PREPAY_APPLY_STATUSES])
         .gt('balance_cents', 0)
         .is('deleted_at', null)
         .order('due_date', { ascending: true })
         .order('id')
         .range(from, to))),
+      // A failed read still shows the credits and invoices, but staging is off until Retry reads what is held.
+      loadOrderDepositsHeld(selectedCustomerId).catch(() => 'failed' as const),
     ]);
     // Another customer was picked while this one loaded.
     if (seq !== loadSeq.current) return;
@@ -208,6 +226,7 @@ export default function PrepayWorkspacePanel() {
     setEarlyPayOffers(offers);
     setBuckets(failed ? [] : (bucketsRes.data ?? []));
     setInvoices(loaded);
+    setHeld(heldRows);
     setLoadFailed(failed);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,6 +244,10 @@ export default function PrepayWorkspacePanel() {
   const pendingByInvoice = (invoiceId: string) =>
     pendingAllocations.filter((a) => a.invoice_id === invoiceId).reduce((s, a) => s + a.amount_cents, 0);
 
+  // What can still be staged without spending money an order holds. This limit is for the
+  // customer as a whole; the open bucket has its own (freeOn), and the database checks each credit at save.
+  const { heldRows, heldCents, freeLeft } = freeToStage(held, buckets, pendingAllocations);
+
   // Group buckets by reference_number (check #)
   const checkGroups = buckets.reduce<Record<string, PrepayBucket[]>>((acc, b) => {
     const key = b.reference_number || 'No Check #';
@@ -233,7 +256,12 @@ export default function PrepayWorkspacePanel() {
     return acc;
   }, {});
 
+  // What orders hold on a bucket, and what is free on it: a save that takes the held part is refused, the whole batch with it.
+  const heldOn = (bucket: PrepayBucket) => heldOnCredit(heldRows ?? [], bucket.id);
+  const freeOn = (bucket: PrepayBucket) => Math.max(0, bucket.balance_cents - heldOn(bucket) - pendingByBucket(bucket.id));
+
   const handleOpenApply = (bucket: PrepayBucket) => {
+    if (!heldRows) return;
     setApplyBucket(bucket);
     setApplyAmounts({});
   };
@@ -269,6 +297,11 @@ export default function PrepayWorkspacePanel() {
       toast('error', `Total ($${(totalApplied / 100).toFixed(2)}) exceeds bucket balance (${fmt(bucketRemaining)})`);
       return;
     }
+    if (totalApplied > freeOn(applyBucket)) {
+      const orders = (heldRows ?? []).filter((h) => h.credits.some((c) => c.credit_id === applyBucket.id)).map((h) => h.order_number).join(', ');
+      toast('error', `Only ${fmt(freeOn(applyBucket))} of this bucket is free to apply. ${fmt(heldOn(applyBucket))} of it is held for orders (${orders}). Release it on the order first, or use another bucket.`);
+      return;
+    }
 
     // Validate per-invoice caps
     for (const alloc of newAllocations) {
@@ -288,10 +321,9 @@ export default function PrepayWorkspacePanel() {
 
   const handleApplyFull = (invoiceId: string) => {
     if (!applyBucket) return;
-    const bucketRemaining = applyBucket.balance_cents - pendingByBucket(applyBucket.id);
     const inv = invoices.find((i) => i.id === invoiceId);
     if (!inv) return;
-    const full = prepayFullCents({ balanceCents: inv.balance_cents, pendingCents: pendingByInvoice(inv.id), bucketCents: bucketRemaining },
+    const full = prepayFullCents({ balanceCents: inv.balance_cents, pendingCents: pendingByInvoice(inv.id), bucketCents: freeOn(applyBucket) },
       earlyPayOffers[inv.id] ?? null, todayInBusinessTz());
     setApplyAmounts((prev) => ({ ...prev, [invoiceId]: (full.cents / 100).toFixed(2) }));
   };
@@ -327,6 +359,8 @@ export default function PrepayWorkspacePanel() {
             await fetchData();
             throw new Error('An earlier batch already went through. Balances have been refreshed; review the pending allocations before saving again.');
           }
+          // Held for an order meanwhile: show what is free now, and keep the staged rows to be changed.
+          if (/^ORDER_DEPOSIT_HELD\b/.test(error.message ?? '')) await fetchData();
           throw error;
         }
         const result = assertRpcResult<{ applied_count: number; total_applied_cents: number }>(data, 'batch_apply_prepayments');
@@ -364,7 +398,8 @@ export default function PrepayWorkspacePanel() {
         </div>
       </div>
 
-      {/* Customer Selector */}
+      {/* Customer Selector: no switch while a save runs, whose answer reads this customer's figures again */}
+      <fieldset disabled={saving} className="min-w-0">
       <Card>
         <label htmlFor="prepay-workspace-customer" className="text-sm font-medium text-nav-dark">Customer</label>
         <select
@@ -392,6 +427,7 @@ export default function PrepayWorkspacePanel() {
           </p>
         )}
       </Card>
+      </fieldset>
 
       {selectedCustomerId && !loading && loadFailed && (
         <Card>
@@ -409,6 +445,9 @@ export default function PrepayWorkspacePanel() {
                 <DollarSign className="w-4 h-4 text-crx-green" /> Prepay Buckets
                 <Badge variant="success">{fmt(buckets.reduce((s, b) => s + b.balance_cents, 0))}</Badge>
               </h3>
+              {/* T1.3: said once for the customer; what a bucket has free is checked when it is applied. */}
+              <HeldForOrders held={held} onRetry={() => { void fetchData(); }} lead={(t) => <>{t} of this prepay is held for orders</>}>
+                . The part of a bucket that is held cannot be applied until it is released on the order. Free to apply here: <span className="tabular-nums">{fmt(freeLeft)}</span>, across all of this customer's credits.</HeldForOrders>
 
               {Object.entries(checkGroups).map(([checkRef, group]) => {
                 const groupTotal = group.reduce((s, b) => s + b.balance_cents, 0);
@@ -449,6 +488,7 @@ export default function PrepayWorkspacePanel() {
                                 size="sm"
                                 variant="secondary"
                                 icon={<ArrowRight className="w-3 h-3" />}
+                                disabled={!heldRows || saving}
                                 onClick={() => handleOpenApply(bucket)}
                                 showChevron={false}
                               >
@@ -555,7 +595,7 @@ export default function PrepayWorkspacePanel() {
           <div className="space-y-4">
             <div className="bg-gray-50 p-3 rounded-lg">
               <div className="flex justify-between text-sm">
-                <span className="text-secondary">Available in this bucket</span>
+                <span className="text-secondary">{bucketLabel(heldCents)}</span>
                 <span className="font-semibold text-crx-green">
                   {fmt(applyBucket.balance_cents - pendingByBucket(applyBucket.id))}
                 </span>
@@ -563,6 +603,7 @@ export default function PrepayWorkspacePanel() {
               {applyBucket.reference_number && (
                 <p className="text-xs text-secondary mt-1">Check #{applyBucket.reference_number}</p>
               )}
+              {heldOn(applyBucket) > 0 && <p className="text-xs text-secondary mt-1">Free to apply, not held for an order: <span className="tabular-nums">{fmt(freeOn(applyBucket))}</span></p>}
             </div>
 
             <div className="space-y-3 max-h-64 overflow-y-auto">

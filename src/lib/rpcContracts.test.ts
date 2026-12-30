@@ -3091,6 +3091,13 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270505020000 (T1.3 order deposits): private; every API-role EXECUTE is revoked and the migration's postflight checks it.
+  _order_deposit_entry_before_insert:
+    'BEFORE INSERT row trigger on order_deposit_entries: checks each entry and writes the financial_audit_log row of a release by hand, inside the keyed release_order_deposit transaction, so a replay writes nothing. RETURNS trigger; PostgreSQL refuses a direct call and every API-role EXECUTE is revoked.',
+  _order_deposit_release_on_payment_void:
+    'AFTER UPDATE row trigger on allocation_sets (is_active true to false, which only void_payment writes): releases what orders hold on the prepay credit the voided payment left, inside the keyed void_payment transaction. RETURNS trigger; PostgreSQL refuses direct calls.',
+  _order_deposit_release_on_reversal:
+    'AFTER INSERT statement trigger on money_reversal_lines: writes the release entry for a hold the refund or returned check no longer covers, inside the keyed record_outside_refund or record_returned_check transaction. RETURNS trigger; PostgreSQL refuses direct calls.',
   _end_no_cost_eligibility:
     'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
   // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.

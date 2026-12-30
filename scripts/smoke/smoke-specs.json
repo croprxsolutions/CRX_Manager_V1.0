@@ -2006,6 +2006,37 @@
         "regression"
       ]
     },
+    "statement_order_deposits": {
+      "chain": "smoke-statement-order-deposits.sql",
+      "container_prover": "prove-deposits-in-statement-real-schema.mjs",
+      "container_only": true,
+      "description": "Migration *_statement_order_deposits (T2.4, rule D14): a customer statement does not subtract money held for an order. One fake farm with a posted $1,000.00 invoice and a $5,000.00 check taken on a $4,800.00 order (T1.3's take_order_payment): held_for_orders is one row of $4,800.00, prepay_available_cents is the free $200.00 and amount_due_cents $800.00; after the order is cancelled and its hold released by hand (release_order_deposit) nothing is held, the whole $5,000.00 is free prepayment and the amount due is -$4,000.00. Container only: the real-schema proof runs it after its cases (two orders, a deposit applied in full and in part, early pay, past dates, held above prepay on file refused, roles, the no-deposit payload unchanged, wrong base, second apply, reverse). Terminal rollback.",
+      "covers": [
+        "get_detailed_statement_data"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
+    "order_deposits": {
+      "chain": "smoke-order-deposits.sql",
+      "container_prover": "prove-order-deposits-real-schema.mjs",
+      "container_only": true,
+      "description": "Migration 20270505020000 (T1.3): a check taken on an order is held for that order. One fake farm with a $4,800.00 order: a $5,000.00 check taken on the order writes one receipt, holds $4,800.00 and leaves $200.00 free prepay; the held credit cannot pay another invoice (ORDER_DEPOSIT_HELD) while its free $200.00 can; a sales rep cannot take a payment or take a hold off; an admin takes $300.00 of the hold off with a note (release_order_deposit); cancelling the order releases nothing: the rest is still held until it is released by hand, and then the whole check is free prepay. Container only: the real-schema proof runs it after its cases (a posting moves nothing, release then apply, who releases, a closed and a cancelled order keep their hold, duplicate check and Record Anyway, retry and two sessions, move prepay, roles, refund, returned check, a voided payment, held as of a past day after later voids, races, a closed month). Terminal rollback.",
+      "covers": [
+        "take_order_payment",
+        "move_prepay_to_order",
+        "release_order_deposit",
+        "get_order_deposit_summary",
+        "get_order_deposits_held",
+        "_order_deposit_held_cents"
+      ],
+      "area": [
+        "billing",
+        "idempotency"
+      ]
+    },
     "delete_rebate_program": {
       "chain": "smoke-delete-rebate-program.sql",
       "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",

@@ -30,6 +30,8 @@ const statement = {
   net_account_position_cents: 7_500,
   prepay_available_cents: 0,
   amount_due_cents: 7_500,
+  held_for_orders: [],
+  held_for_orders_cents: 0,
   as_of_date: '2026-08-03',
   mode: 'summary',
 } as unknown as DetailedStatementData;
@@ -41,6 +43,8 @@ describe('statement email account position', () => {
       openCreditCents: 2_500,
       availablePrepayCents: 0,
       netAccountPositionCents: 7_500,
+      heldForOrders: [],
+      heldForOrdersCents: 0,
     });
 
     const html = buildStatementEmailContent(statement, '2026-08-03');
@@ -184,6 +188,28 @@ describe('statement email account position', () => {
       expect(html).not.toContain('Available Prepayment');
       expect(html).not.toMatch(/prepayment/i);
       expect(html).toContain('$75.00');
+    });
+
+    it('asks for payment when the only prepayment is held for an order (T2.4 exact case)', () => {
+      // $1,000.00 invoice on no order; the only prepayment is a $1,000.00 check held for a $1,000.00 order.
+      const held = {
+        ...statement,
+        transactions: [{ invoice_number: 'INV-2', total_amount_cents: 100_000, balance_cents: 100_000, activity: [] }],
+        aging: { current_cents: 100_000, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
+        outstanding_balance_cents: 100_000,
+        open_credit_cents: 0,
+        net_account_position_cents: 100_000,
+        prepay_available_cents: 0,
+        amount_due_cents: 100_000,
+        held_for_orders: [{ order_id: 'order-1', order_number: 'ORD-1', held_cents: 100_000 }],
+        held_for_orders_cents: 100_000,
+      } as unknown as DetailedStatementData;
+      const html = buildStatementEmailContent(held, '2026-08-03');
+      expect(html).toMatch(/leaving a balance of\s*<strong>\$1,000\.00<\/strong>/);
+      expect(html).toContain('Please remit payment at your earliest convenience.');
+      expect(html).not.toContain('equal or exceed');
+      expect(html).not.toContain('Available prepayment on file');
+      expect(html).not.toContain('Available Prepayment');
     });
 
     it('fails closed when the prepayment figure is missing (never prints it as $0.00)', () => {

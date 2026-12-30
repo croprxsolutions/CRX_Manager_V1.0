@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReturnableCheck } from '../../lib/m9Reversals';
 
-const H = vi.hoisted(() => ({ rpc: vi.fn(), toast: vi.fn(), basics: vi.fn(), checks: vi.fn(), effect: vi.fn(), one: vi.fn() }));
+const H = vi.hoisted(() => ({ rpc: vi.fn(), toast: vi.fn(), basics: vi.fn(), checks: vi.fn(), effect: vi.fn(), one: vi.fn(), held: vi.fn() }));
 
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
@@ -15,6 +15,10 @@ vi.mock('../../lib/db', async () => {
 vi.mock('../../lib/m9Reversals', async () => {
   const actual = await vi.importActual<typeof import('../../lib/m9Reversals')>('../../lib/m9Reversals');
   return { ...actual, loadDialogBasics: H.basics, loadReturnableChecks: H.checks, loadReturnEffect: H.effect, loadReturnableCheck: H.one };
+});
+vi.mock('../../lib/orderDeposits', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/orderDeposits')>('../../lib/orderDeposits');
+  return { ...actual, loadOrderDepositsHeld: H.held };
 });
 vi.mock('../../lib/dateUtils', async () => {
   const actual = await vi.importActual<typeof import('../../lib/dateUtils')>('../../lib/dateUtils');
@@ -33,6 +37,8 @@ const check = (extra: Partial<ReturnableCheck>): ReturnableCheck => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // T1.3: nothing held for orders unless a test says so.
+  H.held.mockResolvedValue([]);
   H.basics.mockResolvedValue({
     credits: [
       { id: 'k-fall', label: 'Fall 2026 prepay', balance_cents: 30000, created_at: '2026-09-15T15:00:00Z' },
@@ -136,6 +142,20 @@ describe('RefundOrReturnDialog: refund paid outside CRX', () => {
     expect(onRecorded).toHaveBeenCalled();
   });
 
+  it('a refund of prepay held for an order is refused in the database\'s words, not a generic error (T1.3)', async () => {
+    H.rpc.mockResolvedValue({ data: null, error: { code: '23514', message: 'ORDER_DEPOSIT_HELD: this prepay is held for order ORD-2231 ($300.00 held); $0.00 would be left on the credit. Release it on the order first, or pick another credit.' } });
+    const { onRecorded } = open();
+    fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '300' } });
+    fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid for spring' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error',
+      'Nothing was saved. This prepay is held for order ORD-2231 ($300.00 held). Release it on the order first, or pick another credit.'));
+    expect(onRecorded).not.toHaveBeenCalled();
+  });
+
   it('"A credit I pick" with no credit picked is refused, never drawn oldest first (Sol r1 H1)', async () => {
     open();
     fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
@@ -176,7 +196,7 @@ describe('RefundOrReturnDialog: refund paid outside CRX', () => {
   });
 
   it('asks before recording a second refund with the same reference', async () => {
-    H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'REFUND_DUPLICATE_REFERENCE: a refund with reference "x" is already recorded' } })
+    H.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'REFUND_DUPLICATE_REFERENCE: a refund with reference "x" is already recorded' } })
       .mockResolvedValueOnce({ data: { reversal_id: 'r2', amount_cents: 1000, prepay_balance_cents: 49000 }, error: null });
     open();
     fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
@@ -194,7 +214,7 @@ describe('RefundOrReturnDialog: refund paid outside CRX', () => {
   });
 
   it('the duplicate go-ahead is taken back when the refund changes (Sol r1 H3)', async () => {
-    H.rpc.mockResolvedValue({ data: null, error: { message: 'REFUND_DUPLICATE_REFERENCE: already recorded' } });
+    H.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'REFUND_DUPLICATE_REFERENCE: already recorded' } });
     open();
     fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
     fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '10' } });
@@ -285,3 +305,358 @@ describe('RefundOrReturnDialog: check came back', () => {
     expect(await screen.findByText('INV-20290 goes back to unpaid')).toBeInTheDocument();
   });
 });
+
+describe('RefundOrReturnDialog: prepay held for orders (T1.3, outside review)', () => {
+  const heldLine = (cents: string) => `${cents} of this customer's prepay is held for orders and cannot be refunded until it is released on the order.`;
+  const refund = async () => fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+  const primary = () => screen.getByRole('button', { name: 'Record refund…' });
+
+  it('all of it held: $0.00 can be refunded and the action is off, described by the held line', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 50000, credits: [{ credit_id: 'k-fall', held_cents: 30000 }, { credit_id: 'k-spring', held_cents: 20000 }] }]);
+    open();
+    await refund();
+    const line = (await screen.findByText(heldLine('$500.00'))).closest('p') as HTMLElement;
+    expect(screen.getByText('Up to $0.00 available')).toBeInTheDocument();
+    expect(primary()).toHaveAttribute('aria-disabled', 'true');
+    expect(primary()).toHaveAttribute('aria-describedby', line.id);
+    fireEvent.click(primary());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('part held: the cap is the free total and the line says what is held', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-fall', held_cents: 20000 }] }]);
+    open();
+    await refund();
+    expect(await screen.findByText(heldLine('$200.00'))).toBeInTheDocument();
+    expect(screen.getByText('Up to $300.00 available')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('prepay available $300.00');
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '400' } });
+    fireEvent.click(primary());
+    expect(screen.getByText('More than the $300.00 available.')).toBeInTheDocument();
+    expect(primary()).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('the draw hint uses the same capped figure as "Up to … available"', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-fall', held_cents: 20000 }] }]);
+    open();
+    await refund();
+    await screen.findByText(heldLine('$200.00'));
+    expect(screen.getByText('Shows which credits are used once the amount is $300.00 or less')).toBeInTheDocument();
+  });
+
+  const fill = (amount: string) => {
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: amount } });
+    fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid for spring' } });
+  };
+
+  it('until the held read answers no amount is called available and nothing can be recorded', async () => {
+    let answer: (rows: unknown) => void = () => {};
+    H.held.mockReturnValue(new Promise((r) => { answer = r; }));
+    open();
+    await refund();
+    await waitFor(() => expect(H.basics).toHaveBeenCalled());
+    fill('400');
+    expect(screen.getByText('Checking what is held for orders…')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('$500.00');
+    expect(primary()).toBeDisabled();
+    fireEvent.click(primary());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    answer([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-fall', held_cents: 20000 }] }]);
+    expect(await screen.findByText('Up to $300.00 available')).toBeInTheDocument();
+    expect(primary()).not.toBeDisabled();
+  });
+
+  it('the oldest credit is held and a newer one is free: oldest first is refused before anything is sent, a picked free credit is not', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-spring', held_cents: 20000 }] }]);
+    H.rpc.mockResolvedValue({ data: { reversal_id: 'r1', amount_cents: 30000, prepay_balance_cents: 20000 }, error: null });
+    open();
+    await refund();
+    await screen.findByText(heldLine('$200.00'));
+    fill('300');
+    expect(screen.queryByTestId('refund-summary')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Spring 2026 prepay \$200\.00/)).not.toBeInTheDocument();
+    fireEvent.click(primary());
+    expect(screen.getByText('Oldest first would take prepay that is held for orders. Pick a credit that is free, or release it on the order first.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'A credit I pick' }));
+    expect(screen.getByRole('option', { name: 'Spring 2026 prepay · $0.00 free, $200.00 held' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Credit to take it from'), { target: { value: 'k-fall' } });
+    fireEvent.click(primary());
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('record_outside_refund', expect.objectContaining({ p_credit_id: 'k-fall', p_amount_cents: 30000 })));
+  });
+
+  it('oldest first can still use the free part of a credit that is partly held', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 5000, credits: [{ credit_id: 'k-spring', held_cents: 5000 }] }]);
+    open();
+    await refund();
+    await screen.findByText(heldLine('$50.00'));
+    fill('150');
+    expect(screen.getByText('Spring 2026 prepay $150.00')).toBeInTheDocument();
+    fill('150.01');
+    fireEvent.click(primary());
+    expect(screen.getByText(/^Oldest first would take prepay that is held/)).toBeInTheDocument();
+  });
+
+  it('a picked credit is capped at what is free on it', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-fall', held_cents: 20000 }] }]);
+    open();
+    await refund();
+    await screen.findByText(heldLine('$200.00'));
+    fireEvent.click(screen.getByRole('radio', { name: 'A credit I pick' }));
+    fireEvent.change(screen.getByLabelText('Credit to take it from'), { target: { value: 'k-fall' } });
+    fill('200');
+    fireEvent.click(primary());
+    expect(screen.getByText('More than the $100.00 available.')).toBeInTheDocument();
+  });
+
+  it('a refund that got no answer can be sent again after more was held: the same key finds out what happened', async () => {
+    H.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } })
+      // The first resend meets someone else's save: that says nothing about the first try either.
+      .mockResolvedValueOnce({ data: null, error: { code: '40P01', message: 'deadlock detected' } })
+      .mockResolvedValue({ data: { reversal_id: 'r1', amount_cents: 30000, prepay_balance_cents: 20000 }, error: null });
+    const onRecorded = vi.fn();
+    const dialog = (isOpen: boolean) => <RefundOrReturnDialog open={isOpen} onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="ZZ Test Farms (fake)" />;
+    const { rerender } = render(dialog(true));
+    const enter = async () => {
+      fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+      fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '300' } });
+      fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+      fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid' } });
+    };
+    await enter();
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rerender(dialog(false));
+    // It had saved: $200.00 is left, and Office has held all of it for an order.
+    H.basics.mockResolvedValue({ credits: [{ id: 'k-fall', label: 'Fall 2026 prepay', balance_cents: 20000, created_at: '2026-09-15T15:00:00Z' }], closed: [], owesCents: 0 });
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 20000, credits: [{ credit_id: 'k-fall', held_cents: 20000 }] }]);
+    rerender(dialog(true));
+    await enter();
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('This refund was sent before and got no answer. Sending it again shows whether it saved; it is never saved twice.');
+    expect(confirm).not.toHaveTextContent('-$');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledTimes(2));
+    // Another amount is a new refund: capped as before, and the unanswered one is still known.
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '250' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '300' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(onRecorded).toHaveBeenCalled());
+    expect(H.rpc.mock.calls[1][1]).toEqual(H.rpc.mock.calls[0][1]);
+    expect(H.rpc.mock.calls[2][1]).toEqual(H.rpc.mock.calls[0][1]);
+  });
+
+  it.each([
+    ['the request itself failed', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the answer came back empty', () => Promise.resolve({ data: null, error: null })],
+  ])('a second refund confirmed on purpose, then no answer (%s): sent again after reopening it is the same second refund, not the first one\'s receipt', async (_what, noAnswer) => {
+    H.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'REFUND_DUPLICATE_REFERENCE: same reference' } })
+      .mockImplementationOnce(noAnswer)
+      .mockResolvedValue({ data: { reversal_id: 'r2', amount_cents: 30000, prepay_balance_cents: 20000 }, error: null });
+    const onRecorded = vi.fn();
+    const dialog = (isOpen: boolean) => <RefundOrReturnDialog open={isOpen} onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="ZZ Test Farms (fake)" />;
+    const { rerender } = render(dialog(true));
+    const enter = async () => {
+      fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+      fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '300' } });
+      fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+      fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    };
+    const send = async (n: number) => {
+      const confirm = await screen.findByRole('alertdialog');
+      fireEvent.click(within(confirm).getAllByRole('button').at(-1)!);
+      await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(n));
+    };
+    await enter(); await send(1); await send(2);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rerender(dialog(false));
+    rerender(dialog(true));
+    await enter();
+    const again = await screen.findByRole('alertdialog');
+    expect(again).toHaveTextContent('This refund was sent before and got no answer.');
+    // It settles the refund already sent: it is not asked about as one more.
+    expect(again).not.toHaveTextContent('Record it only if this is a second payment');
+    await send(3);
+    await waitFor(() => expect(onRecorded).toHaveBeenCalled());
+    expect(H.rpc.mock.calls[1][1]).toMatchObject({ p_allow_duplicate_reference: true });
+    expect(H.rpc.mock.calls[2][1]).toEqual(H.rpc.mock.calls[1][1]);
+  });
+
+  it('a confirmed second refund with no answer is not sent again a day later: the server has forgotten it, so it asks first', async () => {
+    const asks = { data: null, error: { code: 'P0001', message: 'REFUND_DUPLICATE_REFERENCE: same reference' } };
+    H.rpc.mockResolvedValueOnce(asks).mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } }).mockResolvedValue(asks);
+    render(<RefundOrReturnDialog open onClose={vi.fn()} onRecorded={vi.fn()} customerId="c1" farmName="ZZ Test Farms (fake)" />);
+    fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '300' } });
+    fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    const press = () => fireEvent.click(within(screen.getByRole('alertdialog')).getAllByRole('button').at(-1)!);
+    await screen.findByRole('alertdialog');
+    press(); await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(1));
+    await screen.findByText(/Record it only if this is a second payment/);
+    press(); await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2));
+    await screen.findByText(/This refund was sent before and got no answer/);
+    const later = Date.now() + 23.5 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      press();
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', 'This refund was sent about a day ago and got no answer. Check the prepay history before recording it again.'));
+      expect(H.rpc).toHaveBeenCalledTimes(2);
+      // Recorded again after that check, it is a new one: the server is asked about the reference first.
+      press(); await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(3));
+      expect(H.rpc.mock.calls[2][1]).toMatchObject({ p_allow_duplicate_reference: false });
+      await screen.findByText(/Record it only if this is a second payment/);
+      press(); await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(4));
+      expect(H.rpc.mock.calls[3][1]).toMatchObject({ p_allow_duplicate_reference: true });
+      expect(H.rpc.mock.calls[3][1].p_idempotency_key).not.toBe(H.rpc.mock.calls[1][1].p_idempotency_key);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('a refund from a picked credit that got no answer can be sent again although all that is left on it is held', async () => {
+    H.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } })
+      .mockResolvedValue({ data: { amount_cents: 20000, prepay_balance_cents: 10000 }, error: null });
+    const onRecorded = vi.fn();
+    const dialog = (isOpen: boolean) => <RefundOrReturnDialog open={isOpen} onClose={vi.fn()} onRecorded={onRecorded} customerId="c1" farmName="ZZ Test Farms (fake)" />;
+    const { rerender } = render(dialog(true));
+    const send = async () => {
+      await refund();
+      fireEvent.click(await screen.findByRole('radio', { name: 'A credit I pick' }));
+      const list = screen.getByLabelText('Credit to take it from') as HTMLSelectElement;
+      expect([...list.options].filter((o) => o.disabled)).toEqual([]);
+      fireEvent.change(list, { target: { value: 'k-fall' } });
+      fill('200');
+      fireEvent.click(primary());
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record refund' }));
+    };
+    await send();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rerender(dialog(false));
+    // It had saved: $100.00 is left on the credit, all of it held for an order.
+    H.basics.mockResolvedValue({ credits: [{ id: 'k-fall', label: 'Fall 2026 prepay', balance_cents: 10000, created_at: '2026-09-15T15:00:00Z' }], closed: [], owesCents: 0 });
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 10000, credits: [{ credit_id: 'k-fall', held_cents: 10000 }] }]);
+    rerender(dialog(true));
+    await screen.findByRole('radio', { name: /Refund paid outside CRX/ });
+    await send();
+    await waitFor(() => expect(onRecorded).toHaveBeenCalled());
+    expect(H.rpc.mock.calls[1][1].p_idempotency_key).toBe(H.rpc.mock.calls[0][1].p_idempotency_key);
+  });
+
+  it('a new refund from a credit with nothing free is refused at its $0.00', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 30000, credits: [{ credit_id: 'k-fall', held_cents: 30000 }] }]);
+    open();
+    await refund();
+    fireEvent.click(await screen.findByRole('radio', { name: 'A credit I pick' }));
+    fireEvent.change(screen.getByLabelText('Credit to take it from'), { target: { value: 'k-fall' } });
+    fill('10');
+    fireEvent.click(primary());
+    expect(screen.getByText('More than the $0.00 available.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('while the credits themselves are not known, no $0.00 is called available', async () => {
+    H.basics.mockRejectedValue(new Error('network'));
+    open();
+    await refund();
+    await waitFor(() => expect(H.held).toHaveBeenCalled());
+    await screen.findByText("This customer's prepay could not be loaded.", { exact: false });
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('$0.00');
+  });
+
+  it('nothing held: as before', async () => {
+    open();
+    await refund();
+    await waitFor(() => expect(H.held).toHaveBeenCalledWith('c1'));
+    expect(screen.getByText('Up to $500.00 available')).toBeInTheDocument();
+    expect(screen.queryByText(/held for orders/)).not.toBeInTheDocument();
+  });
+
+  it('the held read fails: nothing is called available, no refund can be recorded, and Try again reads it again', async () => {
+    H.held.mockRejectedValueOnce(new Error('network'));
+    open();
+    await refund();
+    const line = await screen.findByText("Couldn't check what is held for orders, so a refund can't be recorded yet.");
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('$500.00');
+    fill('400');
+    expect(primary()).toHaveAttribute('aria-disabled', 'true');
+    expect(primary()).toHaveAttribute('aria-describedby', (line.closest('[id]') as HTMLElement).id);
+    fireEvent.click(primary());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Up to $500.00 available')).toBeInTheDocument();
+    expect(primary()).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('nothing the clerk typed is lost while the check fails, fails again and then works: the refund is saved as typed', async () => {
+    H.held.mockRejectedValueOnce(new Error('network')).mockRejectedValueOnce(new Error('network'));
+    H.rpc.mockResolvedValue({ data: { amount_cents: 40000, prepay_balance_cents: 10000 }, error: null });
+    const { onRecorded } = open();
+    await refund();
+    await screen.findByText(/Couldn't check what is held for orders/);
+    fill('400');
+    const typed = () => ['Amount', 'Reference', 'Reason'].map((l) => (screen.getByLabelText(new RegExp(`^${l}`)) as HTMLInputElement).value);
+    const before = typed();
+    expect(before.slice(1)).toEqual(['QuickBooks check 1057', 'Grower overpaid for spring']);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(H.held).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Up to $500.00 available')).toBeInTheDocument();
+    expect(typed()).toEqual(before);
+    fireEvent.click(primary());
+    fireEvent.click(await screen.findByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(onRecorded).toHaveBeenCalled());
+    expect(H.rpc.mock.calls[0][1]).toMatchObject({ p_amount_cents: 40000, p_reference: 'QuickBooks check 1057' });
+  });
+
+  it('nothing held for orders: an admin records a refund with no extra step or line', async () => {
+    H.rpc.mockResolvedValue({ data: { amount_cents: 40000, prepay_balance_cents: 10000 }, error: null });
+    const { onRecorded } = open();
+    await refund();
+    await screen.findByText('Up to $500.00 available');
+    fill('400');
+    expect(screen.queryByText(/held for orders/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    fireEvent.click(primary());
+    fireEvent.click(await screen.findByRole('button', { name: 'Record refund' }));
+    await waitFor(() => expect(onRecorded).toHaveBeenCalled());
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('a returned check is not capped by what is held', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 50000, credits: [{ credit_id: 'k-fall', held_cents: 30000 }, { credit_id: 'k-spring', held_cents: 20000 }] }]);
+    open();
+    fireEvent.click(await screen.findByRole('radio', { name: /Check came back/ }));
+    expect(await screen.findByText(/6311/)).toBeInTheDocument();
+    expect(screen.queryByText(/held for orders/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record returned check…' })).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('a returned check is recorded through its confirm while all the prepay is held', async () => {
+    H.held.mockResolvedValue([{ order_id: 'o1', order_number: 'ORD-2231', held_cents: 50000, credits: [{ credit_id: 'k-fall', held_cents: 30000 }, { credit_id: 'k-spring', held_cents: 20000 }] }]);
+    H.rpc.mockResolvedValue({ data: { reversal_id: 'r3', amount_cents: 170000, prepay_balance_cents: 20000 }, error: null });
+    open();
+    fireEvent.click(await screen.findByRole('radio', { name: /Check came back/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Check 6107/ }));
+    await screen.findByText('INV-20290 goes back to unpaid');
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Bank returned it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record returned check…' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Record returned check' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('record_returned_check', expect.objectContaining({ p_allocation_set_id: 'set-6107' })));
+  });
+});
+

@@ -769,7 +769,7 @@ export default function ARaging() {
           // Option B (Mason, 2026-07-11; prepayment added 2026-12-13): never dun an account whose unapplied
           // credit memos plus available prepayment fully cover the overdue total — hold it so the office applies
           // the credit instead of emailing a past-due notice. Partial cover still reminds for the full amount.
-          // The prepayment is the customer's CURRENT balance returned by the reminder RPC itself (not the page's
+          // The prepayment is the customer's CURRENT free balance (not held for an order) from the reminder RPC (not the page's
           // Aging load, which can be stale).
           if (reminderCoveredByCredit(custTotalCents, cust.open_credit_cents ?? 0, cust.prepay_balance_cents ?? 0)) {
             heldForCredit++;

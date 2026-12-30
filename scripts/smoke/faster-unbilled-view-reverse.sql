@@ -1,0 +1,124 @@
+-- Reverse of 20270505010000_faster_unbilled_view.sql (ship as its own reviewed migration): puts the 20270409120000 view
+-- back, word for word. Figures, columns, grants and comments are the same either way; only the speed goes back.
+-- Run it before scripts/smoke/bill-rest-minus-returns-reverse.sql, which only accepts the 20270409120000 view.
+-- Proven by scripts/smoke/prove-faster-unbilled-view-real-schema.mjs.
+
+SET LOCAL lock_timeout = '5s';
+
+DO $migration$
+DECLARE
+  v_kept text := $kept$SELECT concat_ws(' | ', c.relowner::regrole, c.relacl::text, c.reloptions::text, obj_description(c.oid, 'pg_class'),
+      (SELECT string_agg(concat_ws(':', a.attname, format_type(a.atttypid, a.atttypmod), a.attacl::text, col_description(c.oid, a.attnum)), ',' ORDER BY a.attnum)
+         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped))
+    FROM pg_class c WHERE c.oid = 'public.delivery_billing_remainders'::regclass$kept$;
+  v_before text;
+  v_after text;
+BEGIN
+  PERFORM pg_catalog.set_config('search_path', 'public, pg_temp', true);
+  IF to_regclass('public.delivery_billing_remainders') IS NULL
+     OR md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) IS DISTINCT FROM '449dd4fec29c7aa870f195b16c611fda'
+     OR (SELECT reloptions FROM pg_class WHERE oid = 'public.delivery_billing_remainders'::regclass) IS DISTINCT FROM ARRAY['security_invoker=true']::text[] THEN
+    RAISE EXCEPTION 'FASTER_UNBILLED_VIEW_REVERSE_PREFLIGHT: delivery_billing_remainders is not the reviewed 20270505010000 view (viewdef md5 449dd4fec29c7aa870f195b16c611fda, security_invoker), or this file already ran';
+  END IF;
+  EXECUTE v_kept INTO v_before;
+
+  EXECUTE $view$
+CREATE OR REPLACE VIEW public.delivery_billing_remainders WITH (security_invoker = true) AS
+WITH delivered AS (
+  SELECT d.id AS delivery_id, d.order_id, d.completed_at, di.order_item_id, di.product_id,
+         sum(round(COALESCE(di.quantity_delivered, 0), 4)) AS delivered_qty
+    FROM public.deliveries d
+    JOIN public.delivery_items di ON di.delivery_id = d.id
+   WHERE d.status = 'completed' AND d.deleted_at IS NULL
+     AND d.order_id IS NOT NULL AND di.order_item_id IS NOT NULL
+   GROUP BY d.id, d.order_id, d.completed_at, di.order_item_id, di.product_id
+), sale_lines AS (
+  SELECT i.id AS invoice_id, i.order_id, i.delivery_id, ii.order_item_id,
+         COALESCE(ii.product_id, oi.product_id) AS product_id, ii.quantity, ii.extended_cents
+    FROM public.invoice_items ii
+    JOIN public.invoices i ON i.id = ii.invoice_id
+    LEFT JOIN public.order_items oi ON oi.id = ii.order_item_id
+   WHERE i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
+     AND i.status NOT IN ('voided', 'cancelled') AND i.order_id IS NOT NULL
+     AND ii.charge_type IS NULL AND COALESCE(ii.product_id, oi.product_id) IS NOT NULL
+), pools AS (
+  SELECT s.order_id, s.delivery_id, s.order_item_id, s.product_id, sum(s.quantity) AS qty
+    FROM sale_lines s GROUP BY s.order_id, s.delivery_id, s.order_item_id, s.product_id
+), step1 AS (
+  SELECT dl.*, LEAST(dl.delivered_qty, COALESCE((SELECT sum(p.qty) FROM pools p
+           WHERE p.delivery_id = dl.delivery_id AND p.order_item_id = dl.order_item_id AND p.product_id = dl.product_id), 0)) AS b1
+    FROM delivered dl
+), step2 AS (
+  SELECT s.*, LEAST(s.delivered_qty - s.b1, GREATEST(COALESCE((SELECT sum(p.qty) FROM pools p
+           WHERE p.delivery_id = s.delivery_id AND p.order_item_id IS NULL AND p.product_id = s.product_id), 0)
+         - COALESCE(sum(s.delivered_qty - s.b1) OVER (PARTITION BY s.delivery_id, s.product_id ORDER BY s.order_item_id
+             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS b2
+    FROM step1 s
+), step3 AS (
+  SELECT s.*, LEAST(s.delivered_qty - s.b1 - s.b2, GREATEST(COALESCE((SELECT sum(p.qty) FROM pools p
+           WHERE p.delivery_id IS NULL AND p.order_id = s.order_id AND p.order_item_id = s.order_item_id AND p.product_id = s.product_id), 0)
+         - COALESCE(sum(s.delivered_qty - s.b1 - s.b2) OVER (PARTITION BY s.order_id, s.order_item_id, s.product_id
+             ORDER BY s.completed_at, s.delivery_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS b3
+    FROM step2 s
+), step4 AS (
+  SELECT s.*, LEAST(s.delivered_qty - s.b1 - s.b2 - s.b3, GREATEST(COALESCE((SELECT sum(p.qty) FROM pools p
+           WHERE p.delivery_id IS NULL AND p.order_id = s.order_id AND p.order_item_id IS NULL AND p.product_id = s.product_id), 0)
+         - COALESCE(sum(s.delivered_qty - s.b1 - s.b2 - s.b3) OVER (PARTITION BY s.order_id, s.product_id
+             ORDER BY s.completed_at, s.delivery_id, s.order_item_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS b4
+    FROM step3 s
+), billed AS (
+  SELECT s.delivery_id, s.order_id, s.completed_at, s.order_item_id, s.product_id, s.delivered_qty,
+         s.b1 + s.b2 + s.b3 + s.b4 AS billed_qty,
+         sum(s.b1 + s.b2 + s.b3 + s.b4) OVER (PARTITION BY s.order_item_id) AS line_billed_qty
+    FROM step4 s
+), pinned AS (
+  -- X9 (Mason 26 Nov; Taha 30 Nov): the units a live or settled return holds, each pinned to the delivery it came off
+  -- (return_item_holds; Sol r3 #3), so no bill on one delivery can move a hold onto another
+  -- (rows exist only while the return is live or settled; totals only, for the deliveries the reader may read)
+  SELECT h.delivery_id, h.order_item_id, h.qty FROM public._return_held_units_20270317() h
+), netted AS (
+  SELECT b.*, LEAST(b.delivered_qty - b.billed_qty, COALESCE(p.qty, 0)) AS returned_qty
+    FROM billed b
+    JOIN public.order_items line ON line.id = b.order_item_id
+    LEFT JOIN pinned p ON p.delivery_id = b.delivery_id AND p.order_item_id = b.order_item_id AND b.product_id = line.product_id
+), covered AS (
+  SELECT n.delivery_id, n.order_id, n.order_item_id, n.product_id, n.delivered_qty, n.billed_qty, n.line_billed_qty,
+         n.delivered_qty - n.billed_qty - n.returned_qty AS rest_qty,
+         -- BILL_REST_ORDER_ROUNDING: this line and product's unbilled units on the order through this row
+         sum(n.delivered_qty - n.billed_qty - n.returned_qty) OVER (PARTITION BY n.order_item_id, n.product_id
+             ORDER BY n.completed_at, n.delivery_id ROWS UNBOUNDED PRECEDING) AS order_unbilled_through
+    FROM netted n
+)
+SELECT c.delivery_id, c.order_id, c.order_item_id, c.product_id, c.delivered_qty, c.billed_qty,
+       c.rest_qty AS unbilled_qty, c.line_billed_qty,
+       GREATEST(x.cents, 0) AS unbilled_cents,
+       -- BILL_REST_ORDER_ROUNDING: this row's share of billing the order's whole rest (rest_order). The rows of one
+       -- order line and product telescope, so they add up to the line's rest priced once, as the server drafts it.
+       GREATEST(y.cents, 0) AS order_rest_cents
+  FROM covered c
+  JOIN public.order_items oi ON oi.id = c.order_item_id
+  CROSS JOIN LATERAL (
+    SELECT sum(v.sign * CASE
+             WHEN COALESCE(oi.total_units_needed, 0) <= 0 THEN round(GREATEST(v.qty, 0) * COALESCE(oi.price_per_unit, 0) * 100)
+             ELSE round(round(COALESCE(oi.total_price, 0) * 100) * LEAST(GREATEST(v.qty, 0), oi.total_units_needed) / oi.total_units_needed)
+           END)::bigint AS cents
+      FROM (VALUES (c.line_billed_qty + c.rest_qty, 1), (c.line_billed_qty, -1)) v(qty, sign)
+  ) x
+  CROSS JOIN LATERAL (
+    SELECT sum(v.sign * CASE
+             WHEN COALESCE(oi.total_units_needed, 0) <= 0 THEN round(GREATEST(v.qty, 0) * COALESCE(oi.price_per_unit, 0) * 100)
+             ELSE round(round(COALESCE(oi.total_price, 0) * 100) * LEAST(GREATEST(v.qty, 0), oi.total_units_needed) / oi.total_units_needed)
+           END)::bigint AS cents
+      FROM (VALUES (c.line_billed_qty + c.order_unbilled_through, 1),
+                   (c.line_billed_qty + c.order_unbilled_through - c.rest_qty, -1)) v(qty, sign)
+  ) y
+  $view$;
+
+  EXECUTE v_kept INTO v_after;
+  IF v_after IS DISTINCT FROM v_before
+     OR md5(pg_get_viewdef('public.delivery_billing_remainders'::regclass)) IS DISTINCT FROM '4ee7859f10393920d59070dbaf4d4655' THEN
+    RAISE EXCEPTION 'FASTER_UNBILLED_VIEW_REVERSE_POSTFLIGHT: delivery_billing_remainders is not the expected view, or its columns, options, owner, grants or comments moved';
+  END IF;
+  RAISE NOTICE 'FASTER_UNBILLED_VIEW_REVERSE_POSTFLIGHT_OK';
+END
+$migration$;

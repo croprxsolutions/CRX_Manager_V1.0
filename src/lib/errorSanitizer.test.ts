@@ -1040,3 +1040,48 @@ describe('M9 refund and returned-check refusals', () => {
       .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
   });
 });
+
+describe('order deposit refusals (T1.3)', () => {
+  it('puts them in plain words', () => {
+    // The database's own ending, said once (code 23514 as raised).
+    expect(sanitizeError({ code: '23514', message: 'ORDER_DEPOSIT_HELD: this prepay is held for order ORD-2231 ($1,880.64 held); $0.00 would be left on the credit. Release it on the order first, or pick another credit.' }))
+      .toBe('Nothing was saved. This prepay is held for order ORD-2231 ($1,880.64 held). Release it on the order first, or pick another credit.');
+    // Every order that holds part of the credit is named with its own amount, not the total against one of them.
+    expect(sanitizeError({ message: 'ORDER_DEPOSIT_HELD: this prepay is held for order ORD-2240 ($700.00 held), order ORD-2231 ($300.00 held); $250.00 would be left on the credit. Release it on the order first, or pick another credit.' }))
+      .toBe('Nothing was saved. This prepay is held for order ORD-2240 ($700.00 held), order ORD-2231 ($300.00 held). Release it on the order first, or pick another credit.');
+    // A caller who may not read the deposits: the plain form as the database says it, nothing added it cannot do.
+    expect(sanitizeError({ code: '23514', message: 'ORDER_DEPOSIT_HELD: Some of this prepay is held for orders. Ask the office.' }))
+      .toBe('Nothing was saved. Some of this prepay is held for orders. Ask the office.');
+    expect(sanitizeError({ message: 'PREPAY_NOT_ENOUGH: this customer has $1,250.00 of prepay free to use; $2,000.00 was asked for' }))
+      .toBe('Nothing was saved. Only $1,250.00 of customer prepay is available. Enter $1,250.00 or less.');
+    expect(sanitizeError({ message: 'ORDER_ALREADY_PAID: order ORD-2231 needs only $100.00 more; $1,250.00 was asked for' }))
+      .toBe('Nothing was saved. This order only needs $100.00. Enter $100.00 or less.');
+    expect(sanitizeError({ message: 'RELEASE_MORE_THAN_HELD: $1,880.64 of this payment is held for order ORD-2231; $2,000.00 was asked for' }))
+      .toBe('Nothing was saved. Only $1,880.64 is still held on this payment. Enter $1,880.64 or less.');
+    expect(sanitizeError({ message: 'NOTE_REQUIRED: say why this payment is being released from the order' }))
+      .toBe('Nothing was saved. Say why, in a few words.');
+    expect(sanitizeError({ message: 'NOT_AUTHORIZED: only an active admin or Office user can take a payment on an order' }))
+      .toBe('Nothing was saved. Only an admin or Office user can take a payment or use prepay on an order.');
+    expect(sanitizeError({ message: "NOT_AUTHORIZED: you cannot read this order's deposits" }))
+      .toBe("You can't see the payments on this order. Ask the office.");
+    expect(sanitizeError({ message: 'INVALID_AMOUNT: the payment must be more than $0.00' })).toBe('Nothing was saved. Enter an amount above $0.00.');
+    expect(sanitizeError({ message: "ORDER_PAYMENT_CHECK_TODAY_ONLY: a payment taken on an order is a check dated today (12/24/2026). Record any other payment on the Payments page, then use the customer's prepay on the order." }))
+      .toBe('Nothing was saved. A payment taken on an order is a check dated today. Record any other payment under Payments, then use customer prepay on the order.');
+    expect(sanitizeError({ message: 'CHECK_NUMBER_REQUIRED: enter the check number' })).toBe('Nothing was saved. Enter the check number.');
+    const notFound = sanitizeError({ message: 'ORDER_NOT_FOUND: 38fe6c9c-4974-40a3-96e4-d43a9e418407' });
+    expect(notFound).toBe('Nothing was saved. This order could not be found. Reload the page.');
+    expect(sanitizeError({ message: "ORDER_CHANGED: the order's customer changed while this was saving. Reload the order and try again." }))
+      .toBe('Nothing was saved. The order changed while this was saving. Reload the order and try again.');
+    expect(sanitizeError({ message: 'ORDER_NOT_OPEN: order ORD-2231 is cancelled and cannot take a payment' }))
+      .toBe("This order was cancelled, voided or deleted a moment ago. It can't take a payment. Nothing was saved.");
+    expect(sanitizeError({ message: 'ORDER_NOT_OPEN: order ORD-2231 is voided and cannot take a payment' }))
+      .toBe("This order was cancelled, voided or deleted a moment ago. It can't take a payment. Nothing was saved.");
+    // The state is the database's own word: a closed order is not cancelled, and says where payments go.
+    expect(sanitizeError({ message: 'ORDER_NOT_OPEN: order ORD-2231 is closed and cannot take a payment' }))
+      .toBe('This order is closed. Record payments on its invoice. Nothing was saved.');
+    // Trigger on orders (no screen changes an order's customer today): the database's own sentence.
+    const keep = 'ORDER_HAS_DEPOSITS: This order has payments recorded for its customer. Its customer cannot be changed. Release what is held, then make a new order for the other customer.';
+    expect(sanitizeError({ message: keep }))
+      .toBe('Nothing was saved. This order has payments recorded for its customer. Its customer cannot be changed. Release what is held, then make a new order for the other customer.');
+  });
+});

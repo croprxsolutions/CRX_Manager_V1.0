@@ -9,17 +9,48 @@ import { getIdempotencyBindingRejection } from '../../lib/idempotency';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
 import { readDollarEntry } from '../../lib/parseCents';
 import { formatCents as fmt } from '../../lib/money';
+import { answersPending, heldOnCredit, isUncertainFailure, type OrderDepositsHeldRow } from '../../lib/orderDeposits';
+import { RESEND_CUTOFF_MS } from '../../lib/pendingRetry';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import {
-  loadReturnEffect, loadReturnableCheck, loadReturnableChecks, planRefundDraw, refundErrors, refundRetryKey, returnedDateError,
+  loadReturnEffect, loadReturnableCheck, loadReturnableChecks, oldestFirstCents, planRefundDraw, refundErrors, refundRetryKey, returnedDateError,
   type ClosedPeriod, type DrawCredit, type ReturnEffect, type ReturnableCheck,
 } from '../../lib/m9Reversals';
 
 type Toast = (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
 export interface DialogBasics { credits: DrawCredit[]; closed: ClosedPeriod[]; owesCents: number | null }
 
-export function useRefundForm(o: { customerId: string; basics: DialogBasics | null; today: string; reason: string; profileId?: string; toast: Toast }) {
+/**
+ * What a refund can take: `freeOn` one credit, `freeCents` all of them, `refundCap` the choice made, `oldestCap` oldest
+ * first. `draw`: what this amount would take, empty when it cannot be taken; `overOldest`: only because oldest first
+ * would take held money.
+ */
+function refundLimits(credits: DrawCredit[], held: OrderDepositsHeldRow[] | null, source: 'oldest' | 'pick', pickedOnly: string | null, amountCents: number | null) {
+  const heldOn = (id: string) => (held ? heldOnCredit(held, id) : 0);
+  const freeOn = (c: DrawCredit) => Math.max(0, c.balance_cents - heldOn(c.id));
+  const free = (list: DrawCredit[]) => list.reduce((s, c) => s + freeOn(c), 0);
+  const refundCap = free(credits.filter((c) => !pickedOnly || c.id === pickedOnly));
+  const oldestCap = oldestFirstCents(credits, heldOn);
+  const cents = held && amountCents !== null && amountCents <= refundCap ? amountCents : 0;
+  const overOldest = source === 'oldest' && cents > oldestCap;
+  const draw = cents > 0 && !overOldest ? planRefundDraw(credits, cents, pickedOnly) : [];
+  return { heldOn, freeOn, freeCents: free(credits), refundCap, oldestCap, overOldest, draw };
+}
+
+/** Why the "Take it from" choice cannot be used. "A credit I pick" with none picked never falls back to oldest first (Sol r1 H1). */
+function sourceError(source: 'oldest' | 'pick', pickedId: string, overOldest: boolean): { credit?: string } {
+  if (source === 'pick' && !pickedId) return { credit: 'Pick the credit to take it from.' };
+  if (overOldest) return { credit: 'Oldest first would take prepay that is held for orders. Pick a credit that is free, or release it on the order first.' };
+  return {};
+}
+
+/**
+ * `held`: what this customer's orders hold of the prepay (T1.3), null while it is not known. The database refuses a
+ * refund of held money, and by then the grower may have been paid: so until it is known nothing is called available and
+ * nothing new can be recorded, and each credit is capped at its own free part.
+ */
+export function useRefundForm(o: { customerId: string; basics: DialogBasics | null; held: OrderDepositsHeldRow[] | null; today: string; reason: string; profileId?: string; toast: Toast }) {
   const [amount, setAmount] = useState('');
   const [paidOn, setPaidOn] = useState<string | null>(o.today);
   const [method, setMethod] = useState('Check');
@@ -28,29 +59,34 @@ export function useRefundForm(o: { customerId: string; basics: DialogBasics | nu
   const [pickedId, setPickedId] = useState('');
   // The duplicate-reference go-ahead, bound to the exact refund it was given for: any change takes it back (Sol r1 H3).
   const [duplicateFor, setDuplicateFor] = useState<string | null>(null);
+  // Refunds sent that got no answer, until one is known to have saved or not. Kept when the dialog closes.
+  // `duplicate`: it was a second refund confirmed on purpose, so it is sent again as that one, under its own key.
+  // `sentAt`: its first send. The server keeps an answer for a day; after that the same key could be saved a second time.
+  const [unanswered, setUnanswered] = useState<Array<{ intent: string; duplicate: boolean; sentAt: number }>>([]);
 
   const credits = o.basics?.credits ?? [];
   const availableCents = credits.reduce((s, c) => s + c.balance_cents, 0);
   const pickedOnly = source === 'pick' && pickedId ? pickedId : null;
-  const refundCap = credits.filter((c) => !pickedOnly || c.id === pickedOnly).reduce((s, c) => s + c.balance_cents, 0);
+  const { held } = o;
   const { cents: amountCents, problem: amountProblem } = readDollarEntry(amount);
-  const errors = {
-    ...refundErrors({
-      amountCents, availableCents: refundCap, paidOn, reference, reason: o.reason, today: o.today,
-      closed: o.basics?.closed ?? [],
-    }),
-    ...(amountProblem ? { amount: amountProblem } : {}),
-    // "A credit I pick" with no credit picked never falls back to oldest first (Sol r1 H1).
-    ...(source === 'pick' && !pickedId ? { credit: 'Pick the credit to take it from.' } : {}),
-  };
-  const canDraw = amountCents !== null && amountCents > 0 && amountCents <= refundCap;
-  const draw = canDraw ? planRefundDraw(credits, amountCents, pickedOnly) : [];
+  const limits = refundLimits(credits, held, source, pickedOnly, amountCents);
   // The reference is what was typed, so the server's duplicate check sees the same outside payment whatever the
   // method; the method goes with the reason (Sol r1 MED 6).
   const refundReference = reference.trim();
   const refundReason = `${o.reason.trim()} (paid by ${method})`;
   const intent = JSON.stringify([o.customerId, amountCents, paidOn, refundReference, refundReason, pickedOnly]);
-  const duplicate = duplicateFor === intent;
+  // The same refund again after no answer: its key finds out what happened, so no cap from today's figures stops it.
+  const sent = unanswered.find((u) => u.intent === intent);
+  const resend = !!sent;
+  const duplicate = duplicateFor === intent || !!sent?.duplicate;
+  const errors = {
+    ...refundErrors({
+      amountCents, availableCents: resend || !held ? Infinity : limits.refundCap, paidOn, reference, reason: o.reason, today: o.today,
+      closed: o.basics?.closed ?? [],
+    }),
+    ...(amountProblem ? { amount: amountProblem } : {}),
+    ...sourceError(source, pickedId, limits.overOldest && !resend),
+  };
   // The retry key is the refund itself (customer, credit, amount, reference, date paid; Sol r3 H2): entering the same
   // refund again, after a lost reply and even after closing the dialog or reloading, replays its receipt instead of
   // recording it twice. A changed reason on such a resend is refused as changed details. Only a second refund the
@@ -67,6 +103,15 @@ export function useRefundForm(o: { customerId: string; basics: DialogBasics | nu
   /** True once recorded (the toast is shown); false when refused or asked to confirm a duplicate. */
   const record = async (setSaving: (v: boolean) => void): Promise<boolean> => {
     if (amountCents === null || !paidOn) return false;
+    const sentAt = sent?.sentAt ?? Date.now();
+    if (sent && Date.now() - sentAt > RESEND_CUTOFF_MS) {
+      // Checked by hand, never resent. Recorded again after that it is a new refund, so the server asks about its reference.
+      setUnanswered((all) => all.filter((u) => u.intent !== intent));
+      setDuplicateFor(null);
+      secondRefund.resetKey();
+      o.toast('warning', 'This refund was sent about a day ago and got no answer. Check the prepay history before recording it again.');
+      return false;
+    }
     const result = await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('record_outside_refund', {
@@ -79,7 +124,12 @@ export function useRefundForm(o: { customerId: string; basics: DialogBasics | nu
           p_performed_by: o.profileId,
           p_idempotency_key: duplicate ? secondRefund.getKey() : refundKey,
           p_allow_duplicate_reference: duplicate,
-        });
+          // A request that failed outright is an error like one the client returns: no answer.
+        }).then((reply) => reply, (err: unknown) => ({ data: null, error: err as { message?: string } }));
+        const noAnswer = error ? isUncertainFailure(error) : data === null;
+        if (noAnswer || !error || answersPending(error)) {
+          setUnanswered((all) => [...all.filter((u) => u.intent !== intent), ...(noAnswer ? [{ intent, duplicate, sentAt }] : [])]);
+        }
         if (error) {
           // Refused as another request's retry key: nothing was saved, so the next try starts fresh.
           const binding = getIdempotencyBindingRejection(error);
@@ -102,7 +152,7 @@ export function useRefundForm(o: { customerId: string; basics: DialogBasics | nu
 
   return {
     amount, setAmount, paidOn, setPaidOn, setMethod, reference, setReference, source, setSource, pickedId, setPickedId,
-    method, duplicate, availableCents, refundCap, amountCents, errors, errorCount: Object.keys(errors).length, draw, refundReference, reset, record,
+    method, duplicate, resend, availableCents, ...limits, known: !!held && !!o.basics, amountCents, errors, errorCount: Object.keys(errors).length, refundReference, reset, record,
   };
 }
 export type RefundForm = ReturnType<typeof useRefundForm>;

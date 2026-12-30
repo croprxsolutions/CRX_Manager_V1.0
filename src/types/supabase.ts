@@ -8617,6 +8617,80 @@ export type Database = {
           },
         ]
       }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      order_deposit_entries: {
+        Row: {
+          amount_cents: number
+          created_at: string
+          created_by: string | null
+          customer_id: string
+          entry_date: string
+          id: string
+          kind: string
+          note: string | null
+          order_id: string
+          prepay_credit_id: string
+          reason: string
+          credit_amount_cents: number | null
+          credit_method: string | null
+          credit_reference: string | null
+        }
+        Insert: {
+          amount_cents: number
+          created_at?: string
+          created_by?: string | null
+          customer_id: string
+          entry_date: string
+          credit_amount_cents?: number | null
+          credit_method?: string | null
+          credit_reference?: string | null
+          id?: string
+          kind: string
+          note?: string | null
+          order_id: string
+          prepay_credit_id: string
+          reason: string
+        }
+        Update: {
+          amount_cents?: number
+          created_at?: string
+          created_by?: string | null
+          customer_id?: string
+          entry_date?: string
+          id?: string
+          kind?: string
+          note?: string | null
+          order_id?: string
+          prepay_credit_id?: string
+          reason?: string
+          credit_amount_cents?: number | null
+          credit_method?: string | null
+          credit_reference?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_deposit_entries_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_deposit_entries_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_deposit_entries_prepay_credit_id_fkey"
+            columns: ["prepay_credit_id"]
+            isOneToOne: false
+            referencedRelation: "prepay_credits"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_item_field_allocations: {
         Row: {
           acres: number
@@ -17756,6 +17830,37 @@ export type Database = {
         Args: { p_customer_id: string; p_order_id: string }
         Returns: boolean
       }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      _order_deposit_held_cents: {
+        Args: { p_as_of?: string; p_credit_id: string; p_order_id: string }
+        Returns: number
+      }
+      _order_deposit_may_read: {
+        Args: { p_customer_id: string }
+        Returns: boolean
+      }
+      _order_deposit_order_state: { Args: { p_order_id: string }; Returns: string }
+      _order_deposit_refuse_repeat: {
+        Args: {
+          p_amount_cents: number
+          p_idempotency_key: string
+          p_order_id: string
+          p_prepay_credit_id: string
+          p_reason: string
+          p_request: string
+          p_token: string
+        }
+        Returns: undefined
+      }
+      _order_deposit_summary: { Args: { p_order_id: string }; Returns: Json }
+      _order_deposits_held: {
+        Args: { p_as_of?: string; p_customer_id: string }
+        Returns: {
+          held_cents: number
+          order_id: string
+          order_number: string
+        }[]
+      }
       _order_has_bill_split: { Args: { p_order_id: string }; Returns: boolean }
       _order_invoice_overbilling: {
         Args: { p_order_id: string }
@@ -21277,6 +21382,20 @@ export type Database = {
         Args: { p_customer_id?: string; p_season?: number }
         Returns: Json
       }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      get_order_deposit_summary: {
+        Args: { p_order_id: string }
+        Returns: Json
+      }
+      get_order_deposits_held: {
+        Args: { p_as_of?: string; p_customer_id: string }
+        Returns: {
+          credits: Json
+          held_cents: number
+          order_id: string
+          order_number: string
+        }[]
+      }
       get_orders_keyset_page: {
         Args: {
           p_after?: Json
@@ -21795,6 +21914,18 @@ export type Database = {
       }
       match_quick_receive_items: {
         Args: { p_items: Json; p_vendor?: string }
+        Returns: Json
+      }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      move_prepay_to_order: {
+        Args: {
+          p_amount_cents: number
+          p_confirm_duplicate_token?: string
+          p_idempotency_key?: string
+          p_order_id: string
+          p_performed_by?: string
+          p_shown_customer_id?: string
+        }
         Returns: Json
       }
       move_product_size: {
@@ -22503,6 +22634,19 @@ export type Database = {
           p_hold_id: string
           p_idempotency_key?: string
           p_performed_by?: string
+        }
+        Returns: Json
+      }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      release_order_deposit: {
+        Args: {
+          p_amount_cents: number
+          p_confirm_duplicate_token?: string
+          p_idempotency_key?: string
+          p_note: string
+          p_order_id: string
+          p_performed_by?: string
+          p_prepay_credit_id: string
         }
         Returns: Json
       }
@@ -23296,6 +23440,22 @@ export type Database = {
           p_idempotency_key?: string
           p_value_json: Json
           p_value_text: string
+        }
+        Returns: Json
+      }
+      // Source-verified pending 20270505020000 overlay (T1.3 order deposits); retain until live type regeneration.
+      take_order_payment: {
+        Args: {
+          p_amount_cents: number
+          p_confirm_duplicate_token?: string
+          p_idempotency_key?: string
+          p_notes?: string
+          p_order_id: string
+          p_payment_date: string
+          p_payment_method: string
+          p_performed_by?: string
+          p_reference_number: string
+          p_shown_customer_id?: string
         }
         Returns: Json
       }

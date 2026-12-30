@@ -58,6 +58,10 @@ vi.mock('../lib/db', () => ({
   assertRpcResult: vi.fn((d) => d),
   describePostInvoiceBlock: vi.fn(() => null),
   sanitizeError: mockSanitizeError,
+  // The payment dialogs read a refusal's code (none of these fakes carries one).
+  rpcCodeDetail: vi.fn(() => null),
+  hasRpcCode: vi.fn(() => false),
+  RpcErrorCodes: {},
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -84,6 +88,7 @@ vi.mock('../lib/emailService', () => ({
 }));
 vi.mock('../lib/dateUtils', () => ({
   parseLocalDate: vi.fn((d: string) => new Date(d)),
+  todayInBusinessTz: vi.fn(() => '2026-12-24'),
 }));
 vi.mock('../components/team/QuickTaskModal', () => ({ default: () => null }));
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
@@ -644,15 +649,218 @@ describe('OrderDetail', () => {
       expect(screen.getByRole('menuitem', { name: 'Pick list PDF' })).toBeInTheDocument();
     });
 
-    it('More actions holds Create task, Record payment and, for an admin, a red Cancel order', async () => {
+    // T1.3: the order's payments, as get_order_deposit_summary returns them (whole cents).
+    const deposits = (over: object = {}) => ({
+      order_id: 'ord-123', order_number: 'ORD-0099', order_total_cents: 50000, order_state: 'open', order_open: true,
+      held_cents: 20000, paid_other_cents: 0, balance_cents: 30000, free_prepay_cents: 125000,
+      entries: [{
+        date: '2026-03-16', kind: 'hold', reason: 'check_taken', amount_cents: 20000, reference: '1001', note: null,
+        prepay_credit_id: 'credit-1', source_kind: 'check', payment_method: 'check', credit_amount_cents: 20000, still_held_cents: 20000,
+      }],
+      ...over,
+    });
+    const mockDeposits = (over: object = {}) => mockRpc.mockImplementation((name: string) => Promise.resolve(
+      name === 'get_order_deposit_summary' ? { data: deposits(over), error: null } : { data: null, error: null }));
+
+    it('More actions holds Create task, Take payment, Use customer prepay and, for an admin, a red Cancel order', async () => {
       mockSale();
+      mockDeposits();
       renderOrderDetail();
-      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      await screen.findByText('Check taken');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
       expect(screen.getByRole('menuitem', { name: 'Create task' })).toBeInTheDocument();
       const cancel = screen.getByRole('menuitem', { name: 'Cancel order…' });
       expect(cancel.className).toMatch(/text-red/);
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Record payment' }));
-      expect(mockNavigate).toHaveBeenCalledWith('/payments');
+      // The old "Record payment" only opened the Payments page.
+      expect(screen.queryByRole('menuitem', { name: /Record payment/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Take payment/ })).toHaveTextContent('A check for this order');
+      const usePrepay = screen.getByRole('menuitem', { name: /Use customer prepay/ });
+      expect(usePrepay).toHaveTextContent('$1,250.00 available');
+      fireEvent.click(usePrepay);
+      const dialog = await screen.findByRole('dialog', { name: 'Use customer prepay' });
+      expect(dialog).toHaveTextContent('ORD-0099 · Maple Hollow Farms');
+      // The smaller of the free prepay and what is still to collect.
+      expect(within(dialog).getByLabelText(/^Amount/)).toHaveValue('300.00');
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('an office user gets the two payment items; with no free prepay, Use customer prepay says why', async () => {
+      Object.assign(authState, { role: 'office' });
+      try {
+        mockSale();
+        mockDeposits({ free_prepay_cents: 0 });
+        renderOrderDetail();
+        await screen.findByText('Check taken');
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+        expect(screen.getByRole('menuitem', { name: /Take payment/ })).not.toHaveAttribute('aria-disabled', 'true');
+        const usePrepay = screen.getByRole('menuitem', { name: /Use customer prepay/ });
+        expect(usePrepay).toHaveAttribute('aria-disabled', 'true');
+        expect(usePrepay).toHaveTextContent('No customer prepay available');
+        expect(screen.queryByRole('button', { name: /^Release/ })).not.toBeInTheDocument();
+      } finally {
+        Object.assign(authState, { role: 'admin' });
+      }
+    });
+
+    it('shows the Deposit held tile and the payments panel under the money summary', async () => {
+      mockSale();
+      mockDeposits();
+      renderOrderDetail();
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      expect(await within(panel).findByText('Still to collect')).toBeInTheDocument();
+      expect(within(panel).getByText('Held for this order').nextSibling).toHaveTextContent('$200.00');
+      expect(within(panel).getByText('To apply held money to an invoice, release it to customer prepay, then apply prepay to the invoice.')).toBeInTheDocument();
+      const money = screen.getByRole('region', { name: 'Money summary' });
+      expect(within(money).getByText('Deposit held').nextSibling).toHaveTextContent('$200.00');
+      expect(mockRpc).toHaveBeenCalledWith('get_order_deposit_summary', { p_order_id: 'ord-123' });
+      // An admin can release what is still held on the check.
+      expect(within(panel).getByRole('button', { name: 'Release Check 1001' })).toBeInTheDocument();
+    });
+
+    it('closing a payment dialog opened from More actions puts focus back on More actions', async () => {
+      mockSale();
+      mockDeposits();
+      renderOrderDetail();
+      await screen.findByText('Check taken');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Use customer prepay/ }));
+      const dialog = await screen.findByRole('dialog', { name: 'Use customer prepay' });
+      // Wherever focus is by now (the menu item it came from is gone), closing must hand it back to the menu's button.
+      within(dialog).getByLabelText(/^Amount/).focus();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getByRole('button', { name: 'More actions' })).toHaveFocus();
+    });
+
+    it('a payment dialog left open on one order is gone on the next, and does not reopen on the way back', async () => {
+      mockSale();
+      mockDeposits();
+      render(
+        <MemoryRouter initialEntries={['/orders/ord-123']}>
+          <Link to="/orders/ord-456">Next sale</Link>
+          <Link to="/orders/ord-123">First sale</Link>
+          <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
+        </MemoryRouter>,
+      );
+      await screen.findByText('Check taken');
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Use customer prepay/ }));
+      await screen.findByRole('dialog', { name: 'Use customer prepay' });
+      fireEvent.click(screen.getByRole('link', { name: 'Next sale' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      fireEvent.click(screen.getByRole('link', { name: 'First sale' }));
+      await screen.findByText('Check taken');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('opening a payment dialog reads the figures again: it opens on what the database says now, and sends nothing until that read is in', async () => {
+      mockSale();
+      let answer!: (v: unknown) => void;
+      let reads = 0;
+      mockRpc.mockImplementation((name: string) => {
+        if (name !== 'get_order_deposit_summary') return Promise.resolve({ data: null, error: null });
+        reads += 1;
+        // Another clerk was paid $200.00 meanwhile: the second read says $100.00 is still to collect.
+        return reads === 1 ? Promise.resolve({ data: deposits(), error: null }) : new Promise((resolve) => { answer = resolve; });
+      });
+      renderOrderDetail();
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      fireEvent.click(await within(panel).findByRole('button', { name: 'Take payment' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Take payment' });
+      expect(reads).toBe(2);
+      fireEvent.change(within(dialog).getByLabelText(/^Check number/), { target: { value: '1001' } });
+      const take = within(dialog).getByRole('button', { name: 'Take $300.00' });
+      expect(take).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(take);
+      expect(mockRpc).not.toHaveBeenCalledWith('take_order_payment', expect.anything());
+      answer({ data: deposits({ held_cents: 40000, balance_cents: 10000 }), error: null });
+      expect(await within(dialog).findByRole('button', { name: 'Take $100.00' })).not.toHaveAttribute('aria-disabled');
+      expect((within(dialog).getByLabelText(/^Amount/) as HTMLInputElement).value).toBe('100.00');
+    });
+
+    it('a move that got no answer stays held when the page reloads the order: after "Try again" the panel and every dialog still show it', async () => {
+      mockSale();
+      mockRpc.mockImplementation((name: string) => (name === 'get_order_deposit_summary' ? Promise.resolve({ data: deposits(), error: null })
+        : name === 'move_prepay_to_order' ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ data: null, error: null })));
+      renderOrderDetail();
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      fireEvent.click(await within(panel).findByRole('button', { name: 'Use customer prepay' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Move $300.00 to this order' }));
+      await screen.findByText('Your last move of $300.00 got no answer. Find out what happened before entering another.');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      // Another action on the page reloads the order, and that read fails: the page shows its load failure instead.
+      mockFrom.mockImplementation(() => buildChain({ data: null, error: { message: 'TypeError: Failed to fetch', code: '' } }));
+      fireEvent.click(await screen.findByRole('button', { name: /Edit order/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Cancel$/ }));
+      const retry = await screen.findByRole('button', { name: /Try again/ });
+      mockSale();
+      fireEvent.click(retry);
+      const back = await screen.findByRole('region', { name: 'Payments on this order' });
+      expect(await within(back).findByText('A move of $300.00 got no answer.')).toBeInTheDocument();
+      fireEvent.click(within(back).getByRole('button', { name: 'Use customer prepay' }));
+      expect(await screen.findByRole('dialog', { name: 'Use customer prepay' })).toHaveTextContent('Your last move of $300.00 got no answer.');
+      expect(screen.queryByLabelText(/^Amount/)).not.toBeInTheDocument();
+      // Sent again, it goes under the key of the first try, so the database can answer the one move.
+      fireEvent.click(screen.getByRole('button', { name: 'Send the same move again' }));
+      await waitFor(() => expect(mockRpc.mock.calls.filter(([n]) => n === 'move_prepay_to_order')).toHaveLength(2));
+      const keys = mockRpc.mock.calls.filter(([n]) => n === 'move_prepay_to_order').map(([, a]) => (a as { p_idempotency_key: string }).p_idempotency_key);
+      expect(keys[1]).toBe(keys[0]);
+    });
+
+    it("a save answered after its order was left starts no new read of the page: it would cancel the next order's own read", async () => {
+      mockSale();
+      let answer!: (v: unknown) => void;
+      mockRpc.mockImplementation((name: string) => (name === 'get_order_deposit_summary' ? Promise.resolve({ data: deposits(), error: null })
+        : name === 'move_prepay_to_order' ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ data: null, error: null })));
+      render(
+        <MemoryRouter initialEntries={['/orders/ord-123']}>
+          <Link to="/orders/ord-456">Next sale</Link>
+          <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
+        </MemoryRouter>,
+      );
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      fireEvent.click(await within(panel).findByRole('button', { name: 'Use customer prepay' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Move $300.00 to this order' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('move_prepay_to_order', expect.anything()));
+      // Browser Back to another sale while the save is still out.
+      fireEvent.click(screen.getByRole('link', { name: 'Next sale' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await new Promise((r) => setTimeout(r, 50));
+      const reads = mockFrom.mock.calls.length;
+      const summaryReads = mockRpc.mock.calls.filter(([name]) => name === 'get_order_deposit_summary').length;
+      answer({ data: { moved_cents: 30000, order_summary: deposits({ held_cents: 50000, balance_cents: 0 }) }, error: null });
+      await new Promise((r) => setTimeout(r, 50));
+      // Nor does it say it saved on this order.
+      expect(mockToast).not.toHaveBeenCalledWith('success', 'Moved $300.00 of customer prepay to ORD-0099');
+      expect(mockFrom.mock.calls.length).toBe(reads);
+      expect(mockRpc.mock.calls.filter(([name]) => name === 'get_order_deposit_summary')).toHaveLength(summaryReads);
+    });
+
+    it('with the products covered and an invoice still owing, both payment places say where freight and tax are paid', async () => {
+      mockSale({ invoices: [{ ...draftInvoice, id: 'inv-9', status: 'posted', balance_cents: 3000 }] });
+      mockDeposits({ held_cents: 50000, balance_cents: 0 });
+      renderOrderDetail();
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      // What is held pays nothing until it is released and applied: the reason says so, and both places agree.
+      const covered = "This order can't hold more. To pay an invoice with held money, release it to customer prepay, then apply it.";
+      expect(await within(panel).findByRole('button', { name: 'Use customer prepay' })).toHaveAccessibleDescription(covered);
+      expect(screen.queryByText(/Paid in full/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      expect(screen.getByRole('menuitem', { name: /Use customer prepay/ })).toHaveTextContent(covered);
+    });
+
+    it('a closed order offers no Take payment or Use customer prepay, in the panel or in More actions; it says where payments go', async () => {
+      mockSale({ order: { status: 'fulfilled' }, invoices: [{ ...draftInvoice, id: 'inv-9', status: 'posted', balance_cents: 20000 }] });
+      mockDeposits({ order_state: 'closed', order_open: false, balance_cents: 0 });
+      renderOrderDetail();
+      const panel = await screen.findByRole('region', { name: 'Payments on this order' });
+      expect(await within(panel).findByText('This order is closed. Record payments on its invoice.')).toBeInTheDocument();
+      expect(within(panel).getByText('$200.00 still held on this closed order: release it.')).toBeInTheDocument();
+      expect(within(panel).queryByRole('button', { name: 'Take payment' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      expect(screen.queryByRole('menuitem', { name: /Take payment/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: /Use customer prepay/ })).not.toBeInTheDocument();
     });
 
     it('a fulfilled order offers a red Void order to an admin, and no Schedule delivery', async () => {

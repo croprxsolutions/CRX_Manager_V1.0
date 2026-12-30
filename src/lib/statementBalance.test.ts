@@ -4,11 +4,14 @@ import type { DetailedStatementData } from '../types';
 
 // Most cases here are not about aging: a payload without one gets aging that matches its open total. The aging
 // gate itself (Sol round 4 MED 2) is tested against `gate` directly below.
+// Likewise a payload without held_for_orders (T2.4) gets an empty list; the held gate is tested against `gate` below.
 const getStatementAccountPosition = (data: DetailedStatementData, request?: Parameters<typeof gate>[1]) => {
-  const d = data as Partial<DetailedStatementData> | null;
-  return gate((d && typeof d === 'object' && d.aging === undefined ? { ...d, aging: {
-    current_cents: d.outstanding_balance_cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
-  } } : data) as DetailedStatementData, request);
+  let d = data as Partial<DetailedStatementData> | null;
+  if (d && typeof d === 'object' && d.aging === undefined) d = { ...d, aging: {
+    current_cents: d.outstanding_balance_cents as number, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
+  } };
+  if (d && typeof d === 'object' && d.held_for_orders === undefined && d.held_for_orders_cents === undefined) d = { ...d, held_for_orders: [], held_for_orders_cents: 0 };
+  return gate(d as DetailedStatementData, request);
 };
 
 /**
@@ -36,6 +39,8 @@ describe('getStatementAccountPosition', () => {
       openCreditCents: 50_00,
       availablePrepayCents: 0,
       netAccountPositionCents: 200_00,
+      heldForOrders: [],
+      heldForOrdersCents: 0,
     });
   });
 
@@ -52,6 +57,8 @@ describe('getStatementAccountPosition', () => {
       openCreditCents: 0,
       availablePrepayCents: 0,
       netAccountPositionCents: 1,
+      heldForOrders: [],
+      heldForOrdersCents: 0,
     });
   });
 
@@ -300,12 +307,13 @@ describe('getStatementAccountPosition aging buckets (Sol round 4 MED 2)', () => 
   const aging = (c: unknown, d30: unknown = 0, d60: unknown = 0, d90: unknown = 0, d120: unknown = 0) => ({
     current_cents: c, days_30_cents: d30, days_60_cents: d60, days_90_cents: d90, over_120_cents: d120,
   });
-  const at = (a: unknown) => ({ ...base, aging: a }) as unknown as DetailedStatementData;
+  // A complete payload otherwise (T2.4's held keys too), so only the aging is under test.
+  const at = (a: unknown) => ({ ...base, held_for_orders: [], held_for_orders_cents: 0, aging: a }) as unknown as DetailedStatementData;
   const max = Number.MAX_SAFE_INTEGER;
 
   it('accepts buckets that add up exactly to the open-invoice total, at the largest safe amounts too', () => {
     expect(() => gate(at(aging(100_00, 50_00, 50_00, 25_00, 25_00)))).not.toThrow();
-    const big = { ...base, outstanding_balance_cents: max, open_credit_cents: 0, net_account_position_cents: max, amount_due_cents: max };
+    const big = { ...base, held_for_orders: [], held_for_orders_cents: 0, outstanding_balance_cents: max, open_credit_cents: 0, net_account_position_cents: max, amount_due_cents: max };
     expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 0) } as unknown as DetailedStatementData)).not.toThrow();
     expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 1) } as unknown as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
   });
@@ -321,5 +329,69 @@ describe('getStatementAccountPosition aging buckets (Sol round 4 MED 2)', () => 
   ])('refuses %s', (label, a) => {
     const data = label.startsWith('no open') ? { ...at(a), outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0 } : at(a);
     expect(() => gate(data as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+/**
+ * T2.4 (rule D14): money held for an order is never netted from what the customer owes. The database sends each
+ * held order (held_for_orders) and their sum; prepay_available_cents is the free prepayment only, so the invariant
+ * stays gross - credits - free prepayment = due. Example: $1,000.00 owed, a $5,000.00 check on a $4,800.00 order:
+ * $200.00 free, $800.00 due, $4,800.00 held (not subtracted).
+ */
+describe('getStatementAccountPosition with prepayment held for orders (T2.4)', () => {
+  const aging = { current_cents: 1_000_00, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 };
+  const held = {
+    outstanding_balance_cents: 1_000_00,
+    open_credit_cents: 0,
+    net_account_position_cents: 1_000_00,
+    prepay_available_cents: 200_00,
+    amount_due_cents: 800_00,
+    held_for_orders: [{ order_number: 'ORD-ZZ-1', held_cents: 4_800_00 }],
+    held_for_orders_cents: 4_800_00,
+    aging,
+    transactions: [],
+  } as unknown as DetailedStatementData;
+
+  it('returns the held rows and their sum; the amount due nets only the free prepayment', () => {
+    expect(gate(held)).toEqual({
+      grossOpenInvoiceCents: 1_000_00,
+      openCreditCents: 0,
+      availablePrepayCents: 200_00,
+      netAccountPositionCents: 800_00,
+      heldForOrders: [{ orderNumber: 'ORD-ZZ-1', heldCents: 4_800_00 }],
+      heldForOrdersCents: 4_800_00,
+    });
+  });
+
+  it('keeps many rows in the order sent', () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ order_number: `ORD-ZZ-${String(i + 1).padStart(2, '0')}`, held_cents: 100_00 + i }));
+    const total = rows.reduce((s, r) => s + r.held_cents, 0);
+    const out = gate({ ...held, held_for_orders: rows, held_for_orders_cents: total } as DetailedStatementData);
+    expect(out.heldForOrders.map((r) => r.orderNumber)).toEqual(rows.map((r) => r.order_number));
+    expect(out.heldForOrdersCents).toBe(total);
+  });
+
+  it('a customer with no deposits: an empty list and 0', () => {
+    expect(gate({ ...held, prepay_available_cents: 0, amount_due_cents: 1_000_00, held_for_orders: [], held_for_orders_cents: 0 } as DetailedStatementData))
+      .toMatchObject({ heldForOrders: [], heldForOrdersCents: 0, netAccountPositionCents: 1_000_00 });
+  });
+
+  it('refuses when the held deposit was subtracted from the amount due (gross - credits - free must equal due)', () => {
+    expect(() => gate({ ...held, amount_due_cents: -4_000_00 } as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
+  });
+
+  it.each([
+    ['the sum does not match the rows', { held_for_orders_cents: 4_799_99 }],
+    ['a row holds nothing', { held_for_orders: [{ order_number: 'ORD-ZZ-1', held_cents: 0 }, { order_number: 'ORD-ZZ-2', held_cents: 4_800_00 }] }],
+    ['a row is negative', { held_for_orders: [{ order_number: 'ORD-ZZ-1', held_cents: -1 }, { order_number: 'ORD-ZZ-2', held_cents: 4_800_01 }] }],
+    ['a row amount is not whole cents', { held_for_orders: [{ order_number: 'ORD-ZZ-1', held_cents: 4_800.5 }], held_for_orders_cents: 4_800.5 }],
+    ['a row has no order number', { held_for_orders: [{ order_number: null, held_cents: 4_800_00 }] }],
+    ['the rows are missing (database not yet updated)', { held_for_orders: undefined }],
+    ['the sum is missing', { held_for_orders_cents: undefined }],
+    ['the rows are not a list', { held_for_orders: { order_number: 'ORD-ZZ-1', held_cents: 4_800_00 } }],
+    ['both missing (database not yet updated)', { held_for_orders: undefined, held_for_orders_cents: undefined }],
+    ['the free prepayment is negative', { prepay_available_cents: -1, amount_due_cents: 1_000_01 }],
+  ])('refuses: %s', (_label, extra) => {
+    expect(() => gate({ ...held, ...extra } as unknown as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
   });
 });

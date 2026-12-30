@@ -85,6 +85,7 @@ vi.mock('../lib/db', async () => {
             as_of_date: String(args.p_as_of_date), mode: String(args.p_mode),
             outstanding_balance_cents: 100, open_credit_cents: 0, prepay_available_cents: 0,
             amount_due_cents: 100, net_account_position_cents: 100,
+            held_for_orders: [], held_for_orders_cents: 0,
             aging: { current_cents: 100, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
             ...(H.statementOverride[id] ?? {}),
           } as unknown as unknown[]);

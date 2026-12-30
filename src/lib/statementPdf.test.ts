@@ -139,6 +139,8 @@ function makeStatementData(overrides: Partial<DetailedStatementData> = {}): Deta
     net_account_position_cents: 50000,
     prepay_available_cents: 0,
     amount_due_cents: 50000,
+    held_for_orders: [],
+    held_for_orders_cents: 0,
     as_of_date: '2026-03-15',
     mode: 'summary',
     // The gate refuses aging that does not add up to the open total (Sol round 4 MED 2): follow an overridden total.

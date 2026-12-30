@@ -86,8 +86,15 @@ check("GitHub failures and mismatched comparisons need Sol", () => {
 
 // staging-first release flow: feature work, migrations included, merges into staging; only Taha or
 // Mason merges into main (the weekly release PR and hotfixes) and the back-merge of main into staging.
-check("main and staging are the merge bases every gate covers", () => {
-  assert.deepEqual([...GATED_MERGE_BASES], ["main", "staging"]);
+check("main, staging and Dev are the merge bases every gate covers", () => {
+  assert.deepEqual([...GATED_MERGE_BASES], ["main", "staging", "dev"]);
+});
+check("an agent never merges into Dev, whatever the branch", () => {
+  for (const head of ["claude/x", "staging", "main", "", undefined]) assert.match(agentMergeProblem("dev", head), /Mason, Max or Taha merges it by hand/, String(head));
+});
+check("an agent never moves Dev into staging", () => {
+  assert.match(agentMergeProblem("staging", "Dev"), /moving Dev into staging/);
+  for (const head of ["dev", "claude/dev-tools"]) assert.equal(agentMergeProblem("staging", head), null, head);
 });
 check("an agent never merges into main, whatever the branch", () => {
   for (const head of ["release/next", "hotfix/cents", "claude/x", "taha/x", "main", "", undefined]) {

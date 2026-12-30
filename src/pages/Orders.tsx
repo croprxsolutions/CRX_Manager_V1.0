@@ -23,13 +23,14 @@ import type { SortDir } from '../lib/tableSearchSort';
 import { ORDER_ITEM_COLUMNS } from '../lib/costFields';
 import { Sentry } from '../lib/sentry';
 import { formatUSD as fmt, formatCents } from '../lib/money';
-import { sumNeedByProduct } from '../lib/inventoryShortage';
+import { pickListStock, liveOrderStatus, sumNeedByProduct } from '../lib/inventoryShortage';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf } from '../lib/reportPdf';
 import { downloadBatchOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadBatchPickListPdf } from '../lib/orderPickListPdf';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
 import type { PickListData } from '../lib/orderPickListPdf';
+import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED } from '../lib/orderPrintOptions';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
@@ -313,6 +314,12 @@ export default function Orders() {
       // A failed read must not print an order with no lines.
       if (itemsRes.error) throw itemsRes.error;
       if (customersRes.error) throw customersRes.error;
+      // Bulk prints follow Settings > Order printing (T1.5).
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
+      const manufacturers = showManufacturer
+        ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
+        : {};
 
       const customerMap: Record<string, { farm_name: string; contact_name: string | null; phone: string | null; billing_address: string | null }> = {};
       for (const c of customersRes.data || []) {
@@ -341,6 +348,7 @@ export default function Orders() {
           billing_address: cust.billing_address,
           items: orderItems.map((it: Record<string, unknown>) => ({
             product_name: it.product_name as string,
+            manufacturer: manufacturers[it.product_id as string] ?? null,
             quantity: Number(it.total_units_needed),
             unit_size: (it.unit_size as string | null),
             price_per_unit: Number(it.price_per_unit),
@@ -351,7 +359,7 @@ export default function Orders() {
         };
       });
 
-      await downloadBatchOrderSummaryPdf(dataList);
+      await downloadBatchOrderSummaryPdf(dataList, { showManufacturer });
       toast('success', `Downloaded ${dataList.length} order summary PDF(s)`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'bulk_print_summaries' } });
@@ -368,7 +376,7 @@ export default function Orders() {
 
       // A selection can be the whole list, and inventory is a whole-table read, so
       // read every row (id lists in chunks) rather than stopping at the row cap.
-      const [itemsRes, customersRes, addrRes, invRes] = await Promise.all([
+      const [itemsRes, customersRes, addrRes, invRes, statusRes] = await Promise.all([
         fetchAllRowsForIds(orderIds, (idChunk, from, to) => supabase
           .from('order_items').select(ORDER_ITEM_COLUMNS, { count: 'exact' }).in('order_id', idChunk)
           .order('sort_order').order('id').range(from, to)),
@@ -381,11 +389,21 @@ export default function Orders() {
         fetchAllRows((from, to) => supabase
           .from('inventory').select('id, product_id, quantity_available, quantity_prebooked', { count: 'exact' })
           .order('id').range(from, to)),
+        // Status read with the stock: the list rows may predate a cancel that released the reservation.
+        fetchAllRowsForIds(orderIds, (idChunk, from, to) => supabase
+          .from('orders').select('id, status, deleted_at', { count: 'exact' }).in('id', idChunk)
+          .order('id').range(from, to)),
       ]);
       // A failed read must not print a pick list with missing lines or shortage flags.
-      for (const res of [itemsRes, customersRes, addrRes, invRes]) {
+      for (const res of [itemsRes, customersRes, addrRes, invRes, statusRes]) {
         if (res.error) throw res.error;
       }
+      // Bulk prints follow Settings > Order printing (T1.5).
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
+      const manufacturers = showManufacturer
+        ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
+        : {};
 
       const customerMap: Record<string, { farm_name: string; contact_name: string | null; phone: string | null; billing_address: string | null }> = {};
       for (const c of customersRes.data || []) {
@@ -401,6 +419,8 @@ export default function Orders() {
         const formatted = parts.join(', ');
         if (formatted) addrByCustomer[cid].push(formatted);
       }
+
+      const statusById = new Map((statusRes.data || []).map((r) => [r.id as string, r as { status: string; deleted_at: string | null }]));
 
       // Build inventory map
       const invMap: Record<string, { available: number; prebooked: number }> = {};
@@ -450,17 +470,20 @@ export default function Orders() {
           delivery_addresses: addresses,
           items: orderItems.map((it: Record<string, unknown>) => {
             const pid = it.product_id as string;
-            const inv = invMap[pid];
-            const netFree = inv ? inv.available - inv.prebooked : null;
             const remaining = Number(it.quantity_remaining);
+            // F15: prebooked already holds this order's own remaining; see pickListStock.
+            const stock = pickListStock(invMap[pid], remainingByProduct[pid] ?? remaining, liveOrderStatus(statusById.get(o.id)));
             return {
+              product_id: pid,
               product_name: it.product_name as string,
+              manufacturer: manufacturers[pid] ?? null,
               unit_size: (it.unit_size as string | null),
               total_units_needed: Number(it.total_units_needed),
               quantity_delivered: Number(it.quantity_delivered),
               quantity_remaining: remaining,
-              inventory_available: netFree,
-              has_shortage: netFree !== null ? (remainingByProduct[pid] ?? remaining) > netFree : false,
+              inventory_available: stock.available,
+              has_shortage: stock.short > 0,
+              quantity_short: stock.short,
             };
           }),
           notes: o.notes,
@@ -468,7 +491,7 @@ export default function Orders() {
         };
       });
 
-      await downloadBatchPickListPdf(dataList);
+      await downloadBatchPickListPdf(dataList, { showManufacturer });
       toast('success', `Downloaded ${dataList.length} pick list PDF(s)`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'bulk_print_pick_lists' } });

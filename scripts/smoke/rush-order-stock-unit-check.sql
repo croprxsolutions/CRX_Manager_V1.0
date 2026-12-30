@@ -27,8 +27,8 @@ BEGIN
   LOOP
     v_product := gen_random_uuid();
     SET LOCAL session_replication_role = replica;
-    INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, tier1_price, is_active)
-      VALUES (v_product, 'ZZ Rush Unit (fake) ' || v_product, CASE WHEN v_case.stock IN ('Lb', 'Dry oz') THEN 'dry' ELSE 'liquid' END, v_case.unit_size, v_case.stock, 3, true);
+    INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, is_active)
+      VALUES (v_product, 'ZZ Rush Unit (fake) ' || v_product, CASE WHEN v_case.stock IN ('Lb', 'Dry oz') THEN 'dry' ELSE 'liquid' END, v_case.unit_size, v_case.stock, true);
     SET LOCAL session_replication_role = origin;
     BEGIN
       v_order := public.create_rush_order(p_customer_id => v_customer, p_performed_by => v_admin, p_idempotency_key => gen_random_uuid()::text,

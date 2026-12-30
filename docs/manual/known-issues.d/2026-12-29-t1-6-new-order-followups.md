@@ -1,6 +1,6 @@
 ## 2026-12-29 — Faster New Order page: follow-ups after T1.6 (rush units, old drafts, booking and stock figures, message timing)
 
-**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 22, 25 and 26); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
+**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 22 and 25-27); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** T1.6 (Track 1 quote to order). Every item below is a named deferral from its reviews.
 "As today" means the page did the same before this change. Two quote checks answering out of order for one product: item 23 of the quote-price note file (2026-12-24, T1.4).
 
@@ -35,3 +35,6 @@
 24. **LOW.** A unit size with two spaces inside gives a rush message in which both units look the same.
 25. **MED.** When products or stock are loaded again and the older request fails late, its error message can still show although the page is right (as today).
 26. **MED.** A restored draft shows its saved cost and profit until the line is worked out again. If the catalog cost changed meanwhile, the preview can differ from the order, whose cost the database sets (as today).
+27. **MED, in place before this change.** When a second try at an unanswered order is refused, the notice says the order "was not made", and then that a refusal doesn't prove the first try failed. Fix: say only the second.
+28. **LOW, tidy-up (Gemini on #4764).** The 10-second timer of a **Use $X** check is not cleared when the page is closed (`useLineNotices.tsx`). It does nothing then: no price is applied and nothing is shown.
+29. **LOW, tidy-up (Gemini on #4764).** The picker looks up each row's line number with a new short array (`NewOrderPicker.tsx`, `lineOf`). Work them out once per render; `findLastIndex` needs a newer `lib` than the app's ES2020.

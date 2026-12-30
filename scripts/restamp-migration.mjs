@@ -142,7 +142,7 @@ const leftover = tryGit("grep", "-l", oldStem, "HEAD", "--").stdout.trim();
 if (leftover) console.error(`note: these files still name ${oldStem}; check them:\n${leftover}`);
 
 if (BASE === DEV_BASE) {
-  console.log("A branch into Dev has no Sol proof to carry (#4756). Push the branch.");
+  console.log("A branch into Dev has no Sol proof to carry (#4756). Run node scripts/luna-review.mjs on this new commit, then push the branch.");
   process.exit(0);
 }
 const carry = spawnSync(process.execPath, [path.join(here, "write-codex-push-proof.mjs"), "--carry-restamp"], { stdio: "inherit" });

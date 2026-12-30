@@ -25,6 +25,7 @@ import {
   readCombinedMigrationHistory,
 } from "../.claude/hooks/migration-records-lib.mjs";
 import { validateParkedMigrationCrossReferences } from "../.claude/hooks/worktree-awareness-lib.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 
 // --pins-only [dir]: only the sha256 pin check, on dir (pre-push passes the pushed commit's files).
 // --freshness-only [dir]: only the CURRENT_STATE / KNOWN_ISSUES stamp checks; pre-push runs it when
@@ -196,8 +197,9 @@ function manualDocChecks(manualDocs) {
 // Bump the stamp ONLY after actually re-reading the doc against live state.
 // Files changed since the base (CI passes the PR base or push-before sha). An
 // unreadable base enforces, so a broken diff can never silence the gate.
-// Locally, agent branches come from Dev (Mason, 2026-12-30), so compare against it.
-const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/Dev";
+// Locally, a branch cut from Dev is compared with Dev, any other with staging (scripts/lib/dev-base.mjs).
+const gitOut = (args) => { try { return execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+const freshnessBase = process.env.DOCS_FRESHNESS_BASE || (carriesDev(gitOut) ? DEV_BASE : "origin/staging");
 let changedFiles = null;
 try {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();

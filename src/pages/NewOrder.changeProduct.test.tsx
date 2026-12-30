@@ -536,6 +536,15 @@ describe('New Order: Change product (T1.6)', () => {
     expect(H.toast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
+  it('the box emptied, then Rush ticked and unticked with the box never left: it shows the unit the line holds', async () => {
+    await openJug();
+    fireEvent.focus(unitBox());
+    typeUnit('');
+    fireEvent.click(rushBox());
+    fireEvent.click(rushBox());
+    expect(unitBox()).toHaveValue('2.5 gal');
+  });
+
   it('a unit typed by hand, deleted key by key and still empty at Create: the unit it held is sent', async () => {
     renderPage([{ ...TYPED, unit_size: '2.5 gal' }], false, 'cust-1');
     await changeButton(1, 'Glyphosate 5.5');

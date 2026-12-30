@@ -141,10 +141,12 @@ export function UnitSizeBox({ item, priceLater, updateItem }: { item: NewOrderLi
   // the unit it held when the box was entered, and the box shows it again when it is left.
   const before = useRef<string | null>(null);
   const [emptied, setEmptied] = useState(false);
+  // Rush disables the box, and a disabled box is never left.
+  if (emptied && priceLater) setEmptied(false);
   return (
     <Input
       aria-label="Unit size"
-      value={emptied && !priceLater ? '' : item.unit_size || ''}
+      value={emptied ? '' : item.unit_size || ''}
       onChange={(e) => {
         const blank = !e.target.value.trim();
         setEmptied(blank);

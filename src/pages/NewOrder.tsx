@@ -978,7 +978,7 @@ export default function NewOrder() {
     const form: OrderFormFields = {
       customerId, orderDate, orderName, notes, customerPoNumber,
       salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
-      // The database reads a line without a unit in the stock unit, so a box still empty goes out as the product's own
+      // The database reads a line without a unit in the stock unit, so one with no unit goes out as the product's own
       // unit size: a wrong unit is refused, not saved as another amount.
       items: items.map((i) => (i.unit_size?.trim() ? i : { ...i, unit_size: productFor(i.product_id)?.unit_size || null })),
     };

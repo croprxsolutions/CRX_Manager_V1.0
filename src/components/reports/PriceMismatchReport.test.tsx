@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { possible, PRICE_MISMATCH_SAMPLE, CANT_TELL_ROWS, uncountedRow } from '../../test-utils/priceMismatchSample';
+import { NOT_ASKED_ROW, possible, PRICE_MISMATCH_SAMPLE, CANT_TELL_ROWS, uncountedRow } from '../../test-utils/priceMismatchSample';
 import type { PriceMismatchRow } from '../../lib/priceMismatchReport';
 
 const M = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), csv: vi.fn(), belowLg: { value: false }, hold: false, result: { data: [] as unknown, error: null as unknown } }));
@@ -69,6 +69,28 @@ describe('PriceMismatchReport', () => {
     expect(bodyRows().map((r) => within(r).getAllByRole('cell')[2].textContent)).toEqual([expect.stringContaining('Atrazine 4L'), expect.stringContaining('Dicamba DGA 4')]);
     expect(totalRow()).toHaveTextContent('Total · 2 lines');
     expect(screen.getByLabelText('Summary')).toHaveTextContent('2 of 7 lines');
+  });
+
+  it.each([['table', false], ['cards', true]])('%s: a line nobody was asked about says "Not asked", outside the count and the filter', async (_name, cards) => {
+    M.belowLg.value = cards;
+    M.result = { data: [NOT_ASKED_ROW, ...PRICE_MISMATCH_SAMPLE], error: null };
+    show();
+    expect(await screen.findByLabelText('Summary')).toHaveTextContent('No reason given: 2 of 8 lines');
+    const lines = () => (cards ? screen.getAllByRole('listitem') : bodyRows());
+    expect(lines()[0]).toHaveTextContent('Metribuzin 75');
+    expect(within(lines()[0]).getByText('Not asked')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only no reason given' }));
+    expect(lines()).toHaveLength(2);
+    expect(screen.queryByText('Not asked')).toBeNull();
+  });
+
+  it('"Only no reason given" with only a line nobody was asked about: the empty state does not claim it has a reason', async () => {
+    M.result = { data: [NOT_ASKED_ROW], error: null };
+    show();
+    await screen.findByLabelText('Summary');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only no reason given' }));
+    expect(screen.getByText('No line in this range is marked "No reason given".')).toBeInTheDocument();
+    expect(screen.queryByText('No price mismatches')).toBeNull();
   });
 
   it('sorts by Charged vs quote', async () => {

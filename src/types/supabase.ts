@@ -8701,24 +8701,30 @@ export type Database = {
       order_item_quote_prices: {
         Row: {
           order_item_id: string
+          possible_prices: Json | null
           priced_by: string | null
           pricing_id: string
           quoted_price_cents: number | null
           quoted_quote_id: string | null
+          reason_not_asked: boolean
         }
         Insert: {
           order_item_id: string
+          possible_prices?: Json | null
           priced_by?: string | null
           pricing_id?: string
           quoted_price_cents?: number | null
           quoted_quote_id?: string | null
+          reason_not_asked?: boolean
         }
         Update: {
           order_item_id?: string
+          possible_prices?: Json | null
           priced_by?: string | null
           pricing_id?: string
           quoted_price_cents?: number | null
           quoted_quote_id?: string | null
+          reason_not_asked?: boolean
         }
         Relationships: [
           {
@@ -21376,6 +21382,7 @@ export type Database = {
           quote_number: string | null
           quote_price_cents: number | null
           reason: string | null
+          reason_not_asked: boolean
           sales_rep_id: string | null
           sales_rep_name: string | null
           unit_size: string | null

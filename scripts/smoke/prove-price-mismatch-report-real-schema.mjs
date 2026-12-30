@@ -134,16 +134,18 @@ function saveInvoice(uid, inv, key, patch = {}) {
       'header_notes', i.header_notes, 'footer_notes', i.footer_notes) FROM public.invoices i WHERE i.id = '${inv}';`));
   return as(uid, `SELECT public.save_invoice(${lit(hdr)}, ${lit(items)}, 't14-inv-${key}-${RUN}');`);
 }
-/** update_order_items as admin: one line's price changed, as the order page saves it. */
-const editLine = (order, line, p, price, key, qty = 2, unit = 'gal') => as(ADMIN, `SELECT public.update_order_items('${order}', ${lit([{ id: line,
+/** update_order_items as `uid`: one line's price changed, as the order page saves it. */
+const editLine = (order, line, p, price, key, qty = 2, unit = 'gal', uid = ADMIN) => as(uid, `SELECT public.update_order_items('${order}', ${lit([{ id: line,
   product_id: p, product_name: '[T14] edited', unit_size: unit, cost_per_unit: 5, price_per_unit: price, total_units_needed: qty }])},
-  '${ADMIN}', 't14-edit-${key}-${RUN}', (SELECT row_version FROM public.orders WHERE id = '${order}'));`);
+  '${uid}', 't14-edit-${key}-${RUN}', (SELECT row_version FROM public.orders WHERE id = '${order}'));`);
 /** The kept quote price of an order line, in cents; null when no quote answered; undefined when the line has no row. */
 const kept = (line) => { const v = scalar(`SELECT COALESCE(quoted_price_cents::text, 'none') FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
   if (v === '') return undefined;
   return v === 'none' ? null : Number(v); };
 /** Which pricing of the line the kept row is for: a new value at every change of price, product, unit or quote line. */
 const pricing = (line) => scalar(`SELECT pricing_id FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
+/** 't' when nobody was asked for a reason at this pricing of the line. */
+const notAsked = (line) => scalar(`SELECT reason_not_asked FROM public.order_item_quote_prices WHERE order_item_id = '${line}';`);
 const invoiceLine = (inv, p) => scalar(`SELECT id FROM public.invoice_items WHERE invoice_id = '${inv}' AND product_id = '${p}';`);
 const post = (inv, key) => as(ADMIN, `SELECT public.post_invoice('${inv}', '${scalar(`SELECT public._invoice_post_version('${inv}');`)}', 't14-post-${key}-${RUN}');`);
 /** The report's row for one invoice line, read as `uid`, or null. */
@@ -348,7 +350,7 @@ function main() {
     ok(draw, 'draw');
     const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${booking.q}' AND booking_draw;`);
     const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
-    assert.equal(kept(line), 850);
+    assert.deepEqual([kept(line), notAsked(line)], [850, 't'], 'a draw asks nobody');
     ok(resave(booking.q, P7, 9, 'q7', { confirmed: true }), 're-price the booking');
     ok(as(ADMIN, `SELECT public.create_quote_version('${booking.q}', '${ADMIN}', 'presented', 't14-resend-${RUN}', ${version(booking.q)});`), 're-send');
     const inv = deliver(order, 'p7');
@@ -365,9 +367,9 @@ function main() {
     ok(as(ADMIN, `SELECT public.convert_quote_to_order('${q10.q}', '${ADMIN}', 't14-convert-${RUN}', ${version(q10.q)}, NULL);`), 'convert');
     const order = scalar(`SELECT id FROM public.orders WHERE quote_id = '${q10.q}';`);
     const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
-    assert.equal(kept(line), 850);
+    assert.deepEqual([kept(line), notAsked(line)], [850, 't'], 'converting asks nobody');
     ok(editLine(order, line, P10, 8, 'p10', 10), 'price edit');
-    assert.deepEqual([kept(line), by(line)], [850, ADMIN]);
+    assert.deepEqual([kept(line), by(line), notAsked(line)], [850, ADMIN, 'f']);
     const inv = deliver(order, 'p10');
     ok(post(inv, 'p10'), 'post');
     const r = reportRow(invoiceLine(inv, P10));
@@ -442,7 +444,7 @@ function main() {
     assert.equal(reasonRows(o.line), '0');
     assert.equal(reasons(REP2, [why(o.line, 'Volume deal')], 'p11c-own-rep'), 1);
   });
-  check('11c Office enters the order, for a named rep or with no rep: it saves without a warning and is listed with no reason; Office gives none', () => {
+  check('11c Office enters the order, for a named rep or with no rep: it saves without a warning and is listed as not asked; Office gives none', () => {
     for (const rep of [REP2, null]) {
       const tag = rep ? 'p11d-rep' : 'p11d-none';
       const p = product(tag);
@@ -455,11 +457,43 @@ function main() {
       const inv = deliver(o.order, tag);
       ok(post(inv, tag), 'post');
       const r = reportRow(invoiceLine(inv, p));
-      assert.deepEqual([r.difference_cents, r.actor_user_id, r.reason], [-125, OFFICE, null]);
+      assert.deepEqual([r.difference_cents, r.actor_user_id, r.reason, r.reason_not_asked], [-125, OFFICE, null, true]);
       assert.match(String(reasons(OFFICE, [why(o.line, 'x')], `${tag}-office`)), /^ERR NOT_AUTHORIZED/);
       assert.equal(reasons(REP, [why(o.line, 'x')], `${tag}-other`), 0);
       assert.equal(reasons(rep ?? ADMIN, [why(o.line, 'Volume deal')], `${tag}-given`), 1);
+      assert.equal(reportRow(invoiceLine(inv, p)).reason, 'Volume deal');
     }
+  });
+  check('11d "not asked" is set when the price is saved: an admin and the order\'s own rep are asked, another rep is not; each new price sets it again, nothing else does', () => {
+    const p = product('p11e');
+    quote('q11e', p, 8.5);
+    const o = direct(REP, p, 7.25, 'p11e');
+    assert.equal(notAsked(o.line), 'f', 'the own rep');
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.orders SET salesman_id = '${REP2}' WHERE id = '${o.order}'; COMMIT;`);
+    ok(editLine(o.order, o.line, p, 7.25, 'p11e-qty', 3), 'quantity edit');
+    assert.equal(notAsked(o.line), 'f', 'the order went to another rep later: the rep was asked');
+    ok(editLine(o.order, o.line, p, 7, 'p11e-other', 3, 'gal', REP), 'price edit by a rep who is not the order\'s own');
+    assert.equal(notAsked(o.line), 't');
+    ok(editLine(o.order, o.line, p, 7, 'p11e-qty2', 2), 'quantity edit by an admin');
+    assert.equal(notAsked(o.line), 't', 'the price is still the one nobody was asked about');
+    ok(editLine(o.order, o.line, p, 7.5, 'p11e-own', 2, 'gal', REP2), 'price edit by the own rep');
+    assert.equal(notAsked(o.line), 'f');
+    ok(editLine(o.order, o.line, p, 7.25, 'p11e-admin', 2), 'price edit by an admin');
+    assert.equal(notAsked(o.line), 'f');
+    const inv = deliver(o.order, 'p11e');
+    ok(post(inv, 'p11e'), 'post');
+    const r = reportRow(invoiceLine(inv, p));
+    assert.deepEqual([r.reason, r.reason_not_asked], [null, false], 'asked and left empty');
+  });
+  check('11e Office entered the order, then an admin changes the price on the bill: the bill\'s reason counts, not "not asked"', () => {
+    const p = product('p11f');
+    quote('q11f', p, 8.5);
+    const o = direct(OFFICE, p, 7.25, 'p11f', 'gal', 2, REP2);
+    const inv = deliver(o.order, 'p11f');
+    ok(saveInvoice(ADMIN, inv, 'p11f', { unit_price_cents: 800, price_change_reason: 'Agreed on the bill' }), 'draft price change');
+    ok(post(inv, 'p11f'), 'post');
+    const r = reportRow(invoiceLine(inv, p));
+    assert.deepEqual([r.charged_price_cents, r.reason, r.actor_user_id, r.reason_not_asked], [800, 'Agreed on the bill', ADMIN, false]);
   });
   check('12 $7.25 with a reason, then $8.00, then $7.25 left blank: the old reason does not come back; the new pricing takes its own', () => {
     const p = product('p12');
@@ -488,7 +522,7 @@ function main() {
   });
 
   // 14. A rush order: nothing is kept until its price is set.
-  check('14 rush order: no kept price while pricing is pending; Finalize Pricing keeps the quote in force then, at $0 too', () => {
+  check('14 rush order: no kept price while pricing is pending; Finalize Pricing keeps the quote in force then, at $0 too, and asks nobody for a reason', () => {
     const p = product('p14');
     const q = quote('q14', p, 8.5);
     const rush = (tag) => {
@@ -507,6 +541,9 @@ function main() {
     finalize(normal, 8.75, 'normal');
     finalize(free, 0, 'free');
     assert.deepEqual([kept(normal.line), by(normal.line), kept(free.line), by(free.line)], [900, ADMIN, 900, ADMIN]);
+    assert.deepEqual([notAsked(normal.line), notAsked(free.line)], ['t', 't']);
+    ok(editLine(normal.order, normal.line, p, 8, 'p14-later'), 'a later price edit by an admin');
+    assert.equal(notAsked(normal.line), 'f');
   });
 
   // 15-19. A price is certain only when the quote was marked as presented, or emailed once by the person who saved that
@@ -852,6 +889,19 @@ function main() {
       [x.price, x.price - 100, -100, -500, ADMIN]);
     psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.invoice_items SET quantity = 0, extended_cents = 0, unit_price_cents = ${x.price - 100} WHERE id = '${x.billLine}'; COMMIT;`);
     assert.equal(reportRow(x.billLine), null, 'a line that bills nothing is not listed');
+  });
+  check('19g Quick Delivery and a bulk import ask nobody, not even an admin: not asked', () => {
+    const x = partial('p19q', 0, 5, 100);
+    assert.deepEqual([x.row.difference_cents, x.row.actor_user_id, x.row.reason, x.row.reason_not_asked], [100, ADMIN, null, true]);
+    const p = product('p19i');
+    quote('q-p19i', p, 8.5);
+    const r = as(ADMIN, `SELECT 'ORDER=' || (public.bulk_import_order(p_order_number => 'OT14-${RUN}', p_customer_id => '${customer}', p_status => 'confirmed',
+      p_total_price => 14.5, p_total_cost => 10, p_total_profit => 4.5, p_total_margin_pct => 31.03, p_order_date => CURRENT_DATE,
+      p_items => ${lit([{ product_id: p, product_name: '[T14] import', unit_size: 'gal', price_per_unit: 7.25, cost_per_unit: 5, total_units_needed: 2, quantity_remaining: 2,
+        quantity_delivered: 0, total_price: 14.5, profit: 4.5, net_margin: 31.03, sort_order: 0 }])}, p_idempotency_key => 't14-import-${RUN}') ->> 'order_id');`);
+    const order = /ORDER=([0-9a-f-]{36})/.exec(ok(r, 'bulk import'))[1];
+    const line = scalar(`SELECT id FROM public.order_items WHERE order_id = '${order}';`);
+    assert.deepEqual([kept(line), by(line), notAsked(line)], [850, ADMIN, 't']);
   });
   check('19b the same at the quoted price, 5 and 1.35 of the 10 delivered: not listed, whole-cent rounding included', () => {
     assert.equal(partial('p19b', 0, 5).row, null);

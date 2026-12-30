@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MISMATCH_CSV_COLUMNS, mismatchPresetDates, noReasonGiven, notCountedText, mismatchRangeLabel, mismatchTotals, mismatchCsvRows } from './priceMismatchReport';
-import { CANT_TELL_ROWS, possible, PRICE_MISMATCH_SAMPLE as SAMPLE, uncountedRow } from '../test-utils/priceMismatchSample';
+import { CANT_TELL_ROWS, NOT_ASKED_ROW, possible, PRICE_MISMATCH_SAMPLE as SAMPLE, uncountedRow } from '../test-utils/priceMismatchSample';
 
 describe('priceMismatchReport', () => {
   it('totals the sample: under $172.50, over $64.50, net −$108.00, 2 of 7 with no reason', () => {
@@ -21,14 +21,14 @@ describe('priceMismatchReport', () => {
     expect(mismatchRangeLabel('2026-12-15', '2027-01-10')).toBe('Dec 15, 2026 – Jan 10, 2027');
   });
 
-  it('CSV: the named columns in order, money as exact dollars, blank reason empty', () => {
+  it('CSV: the named columns in order, money as exact dollars, a blank reason in the screen\'s words', () => {
     expect(MISMATCH_CSV_COLUMNS.map((c) => c.header)).toEqual(['Date', 'Customer', 'Product', 'Document', 'Qty', 'Unit', 'Quote price',
       'Quote #', 'Charged', 'Difference per unit', 'Difference on the line', 'Who', 'Reason']);
     const [first, second] = mismatchCsvRows(SAMPLE.slice(0, 2));
     expect(first).toEqual({ date: '2026-12-22', customer: 'ZZ Test Farms (fake)', product: 'Clethodim 2EC', document: 'Invoice INV-2210', qty: 50,
       unit: 'gal', quote_price: '8.50', quote_number: 'Q-1042', charged: '7.25', diff_unit: '-1.25', diff_line: '-62.50', who: 'Casey (test)',
       reason: 'Matched co-op price for this grower' });
-    expect(second.reason).toBe('');
+    expect(second.reason).toBe('No reason given');
     expect(second.diff_line).toBe('15.00');
   });
 
@@ -38,6 +38,13 @@ describe('priceMismatchReport', () => {
     expect(notCountedText(0)).toBeNull();
     expect(notCountedText(1)).toBe("1 line is not counted: can't tell which price the customer got.");
     expect(notCountedText(2)).toBe("2 lines are not counted: can't tell which price the customer got.");
+  });
+
+  it('a line nobody was asked about is counted, but not as "No reason given"; a reason given later shows', () => {
+    expect(mismatchTotals([...SAMPLE, NOT_ASKED_ROW])).toMatchObject({ lines: 8, underCents: -23500, noReason: 2 });
+    expect(noReasonGiven(NOT_ASKED_ROW)).toBe(false);
+    expect(mismatchCsvRows([NOT_ASKED_ROW])[0].reason).toBe('Not asked');
+    expect(mismatchCsvRows([{ ...NOT_ASKED_ROW, reason: 'Volume deal' }])[0].reason).toBe('Volume deal');
   });
 
   it('CSV: a possible price in another unit says its unit', () => {

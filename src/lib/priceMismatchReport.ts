@@ -24,9 +24,9 @@ export const MISMATCH_PRESETS: { key: MismatchPreset; label: string }[] = [
 
 export const CANT_TELL = "Can't tell";
 export const isCounted = (r: PriceMismatchRow): r is CountedRow => !r.possible_prices;
-const hasReason = (r: PriceMismatchRow) => Boolean(r.reason?.trim());
-/** Counted lines without a reason, also where nobody was asked for one. With no known quoted price, a reason is never asked. */
-export const noReasonGiven = (r: PriceMismatchRow) => isCounted(r) && !hasReason(r);
+/** The Reason column's words. "Not asked": the database kept that nobody was asked when the price was saved, or no quoted price is known. */
+export const reasonWords = (r: PriceMismatchRow) => r.reason?.trim() || (!isCounted(r) || r.reason_not_asked ? 'Not asked' : 'No reason given');
+export const noReasonGiven = (r: PriceMismatchRow) => isCounted(r) && !r.reason_not_asked && !r.reason?.trim();
 
 /** The strip and the total row: charged under the quote (negative), over it, net (= their sum), lines with no reason. Lines with no known quoted price are only in `notCounted`. */
 export function mismatchTotals(rows: PriceMismatchRow[]) {
@@ -82,13 +82,12 @@ const possiblePricesCsv = (prices: PossibleQuotePrice[]) => possiblePricesByQuot
 export function mismatchCsvRows(rows: PriceMismatchRow[]): Record<string, unknown>[] {
   const lines = rows.map((r) => ({
     date: r.invoice_date, customer: r.customer_name ?? '', product: r.product_name ?? '', document: documentLabel(r),
-    qty: Number(r.quantity), unit: r.unit_size ?? '', charged: fmtCentsCSV(r.charged_price_cents), who: r.actor_name ?? '',
+    qty: Number(r.quantity), unit: r.unit_size ?? '', charged: fmtCentsCSV(r.charged_price_cents), who: r.actor_name ?? '', reason: reasonWords(r),
     ...(isCounted(r) ? {
       quote_price: fmtCentsCSV(r.quote_price_cents), quote_number: r.quote_number ?? '', diff_unit: fmtCentsCSV(r.difference_cents),
-      diff_line: fmtCentsCSV(r.line_difference_cents), reason: r.reason?.trim() ?? '',
+      diff_line: fmtCentsCSV(r.line_difference_cents),
     } : {
       quote_price: CANT_TELL, quote_number: possiblePricesCsv(r.possible_prices), diff_unit: CANT_TELL, diff_line: CANT_TELL,
-      reason: r.reason?.trim() || 'Not asked',
     }),
   }));
   const notCounted = notCountedText(mismatchTotals(rows).notCounted);

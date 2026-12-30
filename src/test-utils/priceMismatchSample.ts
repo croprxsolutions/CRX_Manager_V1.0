@@ -6,7 +6,7 @@ const mismatchRow = (over: Partial<CountedRow>): CountedRow => ({
   line_id: 'l', invoice_id: 'i', invoice_number: 'INV-2210', invoice_date: '2026-12-22', customer_id: 'c', customer_name: 'ZZ Test Farms (fake)', product_id: 'p',
   product_name: 'Clethodim 2EC', quote_id: 'q', quote_number: 'Q-1042', quote_price_cents: 850, charged_price_cents: 725,
   difference_cents: -125, quantity: 50, line_difference_cents: -6250, unit_size: 'gal', sales_rep_id: null, sales_rep_name: null, actor_user_id: 'a', actor_name: 'Casey (test)',
-  reason: 'Matched co-op price for this grower', possible_prices: null, ...over,
+  reason: 'Matched co-op price for this grower', reason_not_asked: false, possible_prices: null, ...over,
 });
 export const PRICE_MISMATCH_SAMPLE: PriceMismatchRow[] = [
   mismatchRow({ line_id: '9' }),
@@ -17,6 +17,10 @@ export const PRICE_MISMATCH_SAMPLE: PriceMismatchRow[] = [
   mismatchRow({ line_id: '6', invoice_date: '2026-12-15', customer_name: 'XX Demo Ag (fake)', product_name: 'Tebuconazole 3.6F', invoice_number: 'INV-5009', quantity: 15, quote_number: 'Q-1050', quote_price_cents: 2860, charged_price_cents: 2910, difference_cents: 50, line_difference_cents: 750, actor_name: 'Office (test)', reason: 'Freight added' }),
   mismatchRow({ line_id: '7', invoice_date: '2026-12-09', product_name: 'S-metolachlor 7.6', invoice_number: 'INV-2170', quantity: 100, quote_price_cents: 1185, charged_price_cents: 1150, difference_cents: -35, line_difference_cents: -3500, reason: 'Typo, fixed on the invoice' }),
 ];
+
+/** A counted line priced by someone who is never asked for a reason (Office, for example). */
+export const NOT_ASKED_ROW: PriceMismatchRow = mismatchRow({ line_id: 'n1', invoice_number: 'INV-5040', invoice_date: '2026-12-23', product_name: 'Metribuzin 75',
+  actor_name: 'Office (test)', reason: null, reason_not_asked: true });
 
 /** One price the customer could have; `words` as the database writes them. */
 export const possible = (over: Partial<PossibleQuotePrice> = {}): PossibleQuotePrice => ({

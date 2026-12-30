@@ -22,7 +22,9 @@
 --        product, unit or quote line changed   looked up again; when no quote answers, nothing is kept.
 --        rush line whose price is still to come (pricing_pending)   nothing is kept; the save that sets its price counts as a
 --                              new line, at $0 too.
---      Any change of price, product, unit or quote line makes the caller the line's priced_by.
+--      Any change of price, product, unit or quote line makes the caller the line's priced_by, and sets reason_not_asked:
+--      true when the caller is then neither an admin nor the order's own rep, or the price does not come from New Order or
+--      order edit, the two screens that ask (Finalize Pricing, Quick Delivery, a draw, a converted quote, an import do not).
 --      NEVER BLOCKS A SALE: a failed lookup or write is a WARNING. Its table locks are taken NOWAIT, so a migration's lock is
 --      such a failure and not a wait.
 --   3. set_price_mismatch_reasons(entries [{line_id, reason, charged_cents, quoted_cents}], performed_by, key): the
@@ -30,7 +32,8 @@
 --      the pricing it explains. The first reason for a pricing stays; nobody replaces it. It may come only from an admin or
 --      the order's current rep, while the line is still at the price sent, its kept quoted price is the one the screen
 --      showed, and the two differ; other entries count 0. Office is refused: the count would tell Office that a price is
---      off its quote.
+--      off its quote. The report says "Not asked" for a line with reason_not_asked and no reason, and for every "can't
+--      tell" line without one, else "No reason given".
 --   4. get_price_mismatch_report(from, to, rep): invoice date in the range, rep = the invoice's. Who and reason: when the
 --      invoice price differs from the order line's, save_invoice's own price_change record (20270416180000); otherwise
 --      the order line's priced_by and its pricing's reason. The difference on the line is the invoice line's own amount less
@@ -54,8 +57,8 @@
 --      difference, unless every possible price is the one on the bill. No reason is taken for such a line.
 --
 -- KNOWN LIMITS: orders saved before this file have no kept price and are not listed until a line is re-priced; the quoted
---   price is then the one in force at that re-price. email_log names the quote, not the version: if one person saves two
---   versions within the same seconds, or sends a quote email by a direct request, an email can still count for the wrong one.
+--   price is then the one in force at that re-price. email_log names the quote, not the version, so in rare cases an
+--   email can still count for the wrong one, for example when one person saves two versions within the same seconds.
 --   'sent' means the email service took it; nothing records a bounce today. The PDF is made in the browser, so nothing here
 --   proves which prices were printed in it. A line saved in doubt keeps its list until its price, product or unit changes.
 --   A return after billing does not reduce the quantity. On a very small part delivery the whole cents can fit both the unit
@@ -64,6 +67,11 @@
 --   its order line, is not compared. If keeping the price fails (a WARNING), the line's earlier row, if any, stays until the
 --   line is priced again. Deleting an order line waits like any delete with a foreign key while another session holds a
 --   strong lock on the new table.
+--
+--   reason_not_asked says who could be asked, not what the screen did. When the quote lookup on New Order or order edit
+--   failed or had not answered yet at the save, or the quote had changed since, nobody was asked, but the line still says
+--   "No reason given". A "Not asked" line that an admin or the rep saves again at the same price
+--   stays "Not asked".
 --
 -- NOT CHANGED: every other function, and every existing trigger, policy and grant. No rows change; nothing is backfilled.
 --
@@ -369,13 +377,15 @@ CREATE TABLE public.order_item_quote_prices (
   quoted_quote_id uuid,  -- no foreign key: it must never stop a quote from being removed
   possible_prices jsonb,
   priced_by uuid,
-  pricing_id uuid NOT NULL DEFAULT gen_random_uuid()
+  pricing_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  reason_not_asked boolean NOT NULL DEFAULT false
 );
 COMMENT ON TABLE public.order_item_quote_prices IS
   'T1.4: the quoted price in force when an order line was priced. Written only by zzzzz_keep_quote_price_20270502; read through get_price_mismatch_report (admin). No row: a line not priced since the table exists.';
 COMMENT ON COLUMN public.order_item_quote_prices.quoted_price_cents IS 'Whole cents, per the order line''s unit. NULL: no comparable quote, or possible_prices is set.';
 COMMENT ON COLUMN public.order_item_quote_prices.possible_prices IS 'Set only when nobody can tell which price the customer got: every price it could be, with its quote, date and how it went out. quoted_price_cents is then NULL.';
 COMMENT ON COLUMN public.order_item_quote_prices.priced_by IS 'Who last set the line''s price, product or unit.';
+COMMENT ON COLUMN public.order_item_quote_prices.reason_not_asked IS 'True when nobody was asked why this pricing is off the quote: set by someone who was neither an admin nor the order''s own rep then, or anywhere but New Order and order edit. Not changed until the next pricing.';
 COMMENT ON COLUMN public.order_item_quote_prices.pricing_id IS 'This pricing of the line: new at every change of price, product, unit or quote line. A reason names it.';
 ALTER TABLE public.order_item_quote_prices OWNER TO postgres;
 ALTER TABLE public.order_item_quote_prices ENABLE ROW LEVEL SECURITY;
@@ -396,6 +406,7 @@ DECLARE
   v_price bigint;
   v_quote_id uuid;
   v_possible jsonb;
+  v_not_asked boolean;
 BEGIN
   -- A rush line has no price yet: Finalize Pricing sets it, and that counts as a new line.
   IF NEW.pricing_pending THEN RETURN NULL; END IF;
@@ -436,11 +447,19 @@ BEGIN
   END;
   BEGIN
     LOCK TABLE public.order_item_quote_prices IN ROW EXCLUSIVE MODE NOWAIT;
-    INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, possible_prices, priced_by)
-    VALUES (NEW.id, v_price, v_quote_id, v_possible, auth.uid())
+    LOCK TABLE public.profiles, public.orders IN ACCESS SHARE MODE NOWAIT;
+    -- Only New Order and order edit ask for a reason, and only an admin or the order's own rep (Taha, 30 Dec). Both name
+    -- their operation before they write a line (_begin_below_cost_money_write); every other path asks nobody.
+    v_not_asked := COALESCE(current_setting('app.crx_below_cost_operation', true), '') NOT IN ('create_direct_order', 'update_order_items') OR NOT EXISTS (
+      SELECT 1 FROM public.profiles pr
+       WHERE pr.id = auth.uid() AND (pr.role = 'admin' OR (pr.role = 'sales_rep'
+         AND EXISTS (SELECT 1 FROM public.orders o WHERE o.id = NEW.order_id AND o.salesman_id = pr.id))));
+    INSERT INTO public.order_item_quote_prices AS k (order_item_id, quoted_price_cents, quoted_quote_id, possible_prices, priced_by, reason_not_asked)
+    VALUES (NEW.id, v_price, v_quote_id, v_possible, auth.uid(), v_not_asked)
     -- The same line keeps what it has when no quote answers or the lookup failed; any answer ("can't tell", two prices or
     -- another unit too) replaces it, and so does a changed line.
     ON CONFLICT (order_item_id) DO UPDATE SET priced_by = EXCLUDED.priced_by, pricing_id = EXCLUDED.pricing_id,
+      reason_not_asked = EXCLUDED.reason_not_asked,
       (quoted_price_cents, quoted_quote_id, possible_prices) = (
         SELECT CASE WHEN x.stays THEN k.quoted_price_cents ELSE EXCLUDED.quoted_price_cents END,
                CASE WHEN x.stays THEN k.quoted_quote_id ELSE EXCLUDED.quoted_quote_id END,
@@ -542,7 +561,8 @@ RETURNS TABLE (
   line_id uuid, invoice_id uuid, invoice_number text, invoice_date date, customer_id uuid, customer_name text,
   product_id uuid, product_name text, quote_id uuid, quote_number text, quote_price_cents bigint, charged_price_cents bigint,
   difference_cents bigint, quantity numeric, line_difference_cents bigint, unit_size text,
-  sales_rep_id uuid, sales_rep_name text, actor_user_id uuid, actor_name text, reason text, possible_prices jsonb
+  sales_rep_id uuid, sales_rep_name text, actor_user_id uuid, actor_name text, reason text, possible_prices jsonb,
+  reason_not_asked boolean
 )
 LANGUAGE plpgsql
 STABLE
@@ -564,7 +584,8 @@ BEGIN
          ii.product_id, p.product_name::text, k.quoted_quote_id, q.quote_number::text, k.quoted_price_cents, billed.price_cents,
          billed.price_cents - k.quoted_price_cents, ii.quantity,
          ii.extended_cents - round(k.quoted_price_cents * ii.quantity)::bigint, ii.unit_size::text,
-         i.salesman_id, rep.full_name::text, who.id, who.full_name::text, why.reason, k.possible_prices
+         i.salesman_id, rep.full_name::text, who.id, who.full_name::text, why.reason, k.possible_prices,
+         k.reason_not_asked AND NOT set_at.on_invoice
     FROM public.invoices i
     JOIN public.invoice_items ii ON ii.invoice_id = i.id
     JOIN public.order_items oi ON oi.id = ii.order_item_id AND oi.product_id = ii.product_id

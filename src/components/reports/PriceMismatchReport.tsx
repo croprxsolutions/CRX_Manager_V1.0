@@ -21,7 +21,7 @@ import PossibleQuotePrices from '../pricing/PossibleQuotePrices';
 import { useIsBelowLg } from '../../hooks/useIsPhone';
 import {
   CANT_TELL, MISMATCH_CSV_COLUMNS, MISMATCH_PRESETS, documentLabel, isCounted, mismatchCsvRows, mismatchPresetDates, mismatchRangeLabel, mismatchTotals,
-  noReasonGiven, notCountedText, type CountedRow, type MismatchPreset, type PriceMismatchRow, type ReportRow,
+  noReasonGiven, notCountedText, reasonWords, type CountedRow, type MismatchPreset, type PriceMismatchRow, type ReportRow,
 } from '../../lib/priceMismatchReport';
 
 const label = 'block text-xs font-medium text-secondary mb-1';
@@ -37,8 +37,8 @@ function docLink(r: PriceMismatchRow) {
   );
 }
 function reasonText(r: PriceMismatchRow) {
-  if (noReasonGiven(r)) return <span className="font-medium text-[#92400e]">No reason given</span>;
-  return r.reason?.trim() ? <span className="break-words">{r.reason}</span> : <span className="text-secondary">Not asked</span>;
+  const look = noReasonGiven(r) ? 'font-medium text-[#92400e]' : r.reason?.trim() ? 'break-words' : 'text-secondary';
+  return <span className={look}>{reasonWords(r)}</span>;
 }
 // Board colours: charged under the quote in amber-brown, over it in near-black.
 const tone = (cents: number) => (cents < 0 ? 'text-[#92400e]' : 'text-[#2e2e2e]');
@@ -228,9 +228,10 @@ export default function PriceMismatchReport() {
   };
   const exportCsv = () => exportToCSV(mismatchCsvRows(shown), MISMATCH_CSV_COLUMNS, 'price_mismatches');
 
+  const filteredOut = onlyNoReason && rows.length > 0;
   const empty = (
-    <EmptyState icon={<CheckCircle2 className="w-6 h-6" aria-hidden="true" />} title="No price mismatches"
-      description={onlyNoReason && rows.length > 0 ? 'Every price mismatch in this range has a reason.'
+    <EmptyState icon={<CheckCircle2 className="w-6 h-6" aria-hidden="true" />} title={filteredOut ? 'No lines to show' : 'No price mismatches'}
+      description={filteredOut ? 'No line in this range is marked "No reason given".'
         : `No mismatches found in ${rangeText}. Only lines with a quoted price on record are compared. Orders priced before this report was added aren't checked.`} />
   );
 

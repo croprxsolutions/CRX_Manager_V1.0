@@ -184,11 +184,11 @@ GitHub Actions runs these workflows from `.github/workflows/` (the files are the
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every pull request into `main` or `staging` and every push to either | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
+| `ci.yml` | Every pull request into `main`, `staging` or `Dev` and every push to them | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
 | `phase3-private-artifact-containment.yml` | Pull requests into `main` or `staging` | Standalone containment check for private supplier-pricing artifacts, run from the trusted base branch. It uses `pull_request_target`, which GitHub blocks on public repositories from 2026-12-02 unless a repository Actions policy (Settings → Actions → Policies) allows that event for this workflow file. |
 | `daily-landing-summary.yml` | Daily on a schedule (and on manual dispatch) | Posts Mason's plain-English daily summary of what merged, what was applied, and what waits on him to one GitHub issue, so GitHub emails it. |
 
-Other workflows (all in `.github/workflows/`): `db-apply.yml` (database checks on migration pull requests and the nightly staging schema check), `release-flow.yml`, `release-pr.yml`, `release-labels.yml` and `release-tag.yml` (the staging-to-`main` release flow), `close-issues-on-staging-merge.yml`, `taha-ready.yml`, `slack-alerts.yml` and `sentry-slack-alerts.yml`.
+Other workflows (all in `.github/workflows/`): `db-apply.yml` (database checks on migration pull requests and the nightly staging schema check), `db-apply-dev.yml` and `functions-dev.yml` (the Dev site's database and Edge Functions after a merge into `Dev`), `release-flow.yml`, `release-pr.yml`, `release-labels.yml` and `release-tag.yml` (the staging-to-`main` release flow), `close-issues-on-staging-merge.yml`, `taha-ready.yml`, `slack-alerts.yml` and `sentry-slack-alerts.yml`.
 
 Two older workflows, `production-migration.yml` and `production-approval-canary.yml`, were
 **removed** on 2026-08-31 when the production migration approval gate was retired — see

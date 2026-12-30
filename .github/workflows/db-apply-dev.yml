@@ -63,14 +63,16 @@ jobs:
         run: |
           echo "::notice::Read-only run: nothing is applied until DEV_DB_JOB is \"on\" in the dev-db environment."
           node .github/scripts/db-apply.mjs drift
-      # No ALLOW_OUT_OF_ORDER and no RENAME_RESTAMPS: a migration older than the newest applied one, or a
-      # restamped one, stops the run before anything is written.
+      # ALLOW_OUT_OF_ORDER as on staging: Dev gets staging's migrations with older stamps than its own, so an
+      # older file applies after the newer ones, with a warning. No RENAME_RESTAMPS (staging only): a restamped
+      # migration stops the run before anything is written.
       # This repository's logs are public, and a DETAIL line can quote a row, so those lines are dropped.
       - name: Apply new migrations
         if: vars.DEV_DB_JOB == 'on'
         shell: bash
         env:
           DB_URL: ${{ secrets.DEV_DB_URL }}
+          ALLOW_OUT_OF_ORDER: '1'
         run: node .github/scripts/db-apply.mjs apply 2>&1 | sed '/DETAIL:/d'
       - name: Ledger drift check
         if: vars.DEV_DB_JOB == 'on'

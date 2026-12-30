@@ -1,4 +1,4 @@
--- Rollback for 20270502190000_watchdog_label_rate_units. Run as ONE transaction (psql -1).
+-- Rollback for 20270504070000_watchdog_label_rate_units. Run as ONE transaction (psql -1).
 -- Puts back the body and the three arguments refresh_watchdog_flags had before (from 20260630170000) and drops
 -- _watchdog_rate_unit. Changes no row: the next sweep rebuilds the flags. Every caller names its arguments and sends no
 -- retry key, so the screens keep working. The migration's ledger row stays: remove it by hand before applying the file again.

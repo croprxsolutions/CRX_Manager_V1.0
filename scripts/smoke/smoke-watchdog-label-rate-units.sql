@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: Watchdog's over-label flag across units and split lines
 -- ----------------------------------------------------------------------------
--- Migration 20270502190000_watchdog_label_rate_units. Before it is applied the run ends with SMOKE_PREREQ.
+-- Migration 20270504070000_watchdog_label_rate_units. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  a dry line in ounces over a maximum in pounds is flagged; exactly at the maximum it is not
 --   S2  a liquid line in ounces over a maximum in pints is flagged
 --   S3  two lines of one product, each under a quart maximum and over it together, are both flagged
@@ -36,7 +36,7 @@ DECLARE
   v_fails text := '';
 BEGIN
   IF to_regprocedure('public.refresh_watchdog_flags(uuid,numeric,numeric,text)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270502190000_watchdog_label_rate_units is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270504070000_watchdog_label_rate_units is not applied';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin'; END IF;

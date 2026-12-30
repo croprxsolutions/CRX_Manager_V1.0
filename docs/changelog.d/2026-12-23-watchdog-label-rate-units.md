@@ -1,6 +1,6 @@
 ## 2026-12-23 - Watchdog flags a rate over the label maximum in a different unit
 
-**Database only.** Migration `20270502190000_watchdog_label_rate_units.sql` (local candidate, not applied) changes one of Watchdog's checks, "Over-Label Rate", to give the same answer as the job and field invoice screens:
+**Database only.** Migration `20270504070000_watchdog_label_rate_units.sql` (local candidate, not applied) changes one of Watchdog's checks, "Over-Label Rate", to give the same answer as the job and field invoice screens:
 
 - A rate and a label maximum in different units of one kind are converted first: dry ounces against pounds, or fluid ounces against pints, quarts or gallons. Before, Watchdog skipped the maximum whenever the units differed. A bare "oz" is fluid on a liquid product and weight on a dry one. Weight is never compared with volume, and a rate that is not per acre is never converted.
 - Lines of the same product on one job are added together. When only the total is over, each line is flagged and the message gives the total.

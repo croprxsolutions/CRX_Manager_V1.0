@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local proof for 20270502190000_watchdog_label_rate_units: Watchdog's over-label flag compares different units of one
+ * Local proof for 20270504070000_watchdog_label_rate_units: Watchdog's over-label flag compares different units of one
  * kind and adds up split lines (docs/plans/2026-12-23-watchdog-label-rate-units-CONTRACT.md, proof cases 1-15).
  * Builds the checked-in baseline plus every migration before the candidate (shared undo-paths harness, local Docker, no
  * network), runs the sweep on the OLD function, applies the candidate, then runs the same sweep on the new one. Also
@@ -22,7 +22,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-screen-watchdogunits-${process.pid}-${
 const { buildContainer, removeContainer, seedUsers, psql, docker, USERS, id, NAME, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270502190000_watchdog_label_rate_units.sql';
+const CANDIDATE = '20270504070000_watchdog_label_rate_units.sql';
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'watchdog-label-rate-units-reverse.sql');
 const KEEP = process.env.KEEP_CONTAINER === '1';

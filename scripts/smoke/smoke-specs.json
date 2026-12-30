@@ -3058,7 +3058,7 @@
     },
     "refresh_watchdog_flags": {
       "chain": "smoke-watchdog-label-rate-units.sql",
-      "description": "REQUIRES 20270502190000. On invented completed jobs, one-job sweeps flag a dry line in ounces over a pound maximum, a liquid line in ounces over a pint maximum and two lines of one product over a quart maximum only together; a rate exactly at the maximum and weight against a volume maximum are not flagged; a repeat with the same key returns the first answer without a new sweep, other arguments are refused, and anon cannot run it. Self-seeding, terminal rollback.",
+      "description": "REQUIRES 20270504070000. On invented completed jobs, one-job sweeps flag a dry line in ounces over a pound maximum, a liquid line in ounces over a pint maximum and two lines of one product over a quart maximum only together; a rate exactly at the maximum and weight against a volume maximum are not flagged; a repeat with the same key returns the first answer without a new sweep, other arguments are refused, and anon cannot run it. Self-seeding, terminal rollback.",
       "covers": [
         "refresh_watchdog_flags"
       ],

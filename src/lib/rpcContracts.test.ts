@@ -1518,7 +1518,7 @@ const MUTATING_RPCS_WITH_IDEMPOTENCY: string[] = [
   'receive_return',
   'record_invoice_payment',
   'record_vendor_payment',
-  'refresh_watchdog_flags', // optional key; a repeat of the same request returns its first answer (20270502190000)
+  'refresh_watchdog_flags', // optional key; a repeat of the same request returns its first answer (20270504070000)
   'reject_supplier_price_import', // Supplier Pricing 1b follow-ups (live) — see approve_supplier_price_import note
   'release_inventory_hold',
   'reopen_accounting_period',

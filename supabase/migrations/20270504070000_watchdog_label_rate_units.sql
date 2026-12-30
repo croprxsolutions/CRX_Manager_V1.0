@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270502190000_watchdog_label_rate_units
+-- 20270504070000_watchdog_label_rate_units
 -- Watchdog's over-label flag compares different units of one kind, and adds up split lines.
 -- ============================================================================
 -- Contract: docs/plans/2026-12-23-watchdog-label-rate-units-CONTRACT.md.

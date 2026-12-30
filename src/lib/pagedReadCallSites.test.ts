@@ -51,6 +51,7 @@ const SHARED_FILES = [
   'lib/productParentProposals.ts',
   'lib/productSetupChemistry.ts',
   'lib/reconciliation.ts',
+  'lib/recordFarms.ts',
   'lib/sellPriceHistory.ts',
   'lib/sprayRecordFigures.ts',
   'lib/statementEmailLog.ts',

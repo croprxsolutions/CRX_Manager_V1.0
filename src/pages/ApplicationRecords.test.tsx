@@ -137,3 +137,37 @@ it('exports nothing when the fresh read fails, and one file when Export is press
   expect(exportToCSV).not.toHaveBeenCalled();
   expect(toast).toHaveBeenLastCalledWith('error', 'Failed to load application records');
 });
+
+it('names every field and every farm of a record, finds it under each farm, and exports the same', async () => {
+  const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
+  const shared = {
+    ...records[0], field: field('North Eighty', 'a'),
+    application_record_fields: [
+      { id: '3', sort_order: 2, field: field('Olson East', 'b') },
+      { id: '1', sort_order: 0, field: field('North Eighty', 'a') },
+      { id: '2', sort_order: 1, field: field('South Forty', 'a') },
+      // One this login may not read.
+      { id: '4', sort_order: 3, field: null },
+    ],
+  };
+  const old = { ...records[1], id: 'c', customer_id: 'c', customer: null, record_number: 'Record C', field: field('Back Ten', 'c'), application_record_fields: [] };
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [shared, old]));
+  render(<ApplicationRecords />);
+  const row = async (number: string) => (await screen.findByText(number)).closest('tr');
+  expect(await row('Record A')).toHaveTextContent('North Eighty, South Forty, Olson East');
+  expect(await row('Record A')).toHaveTextContent('Farm A, Farm B');
+  expect(await row('Record C')).toHaveTextContent('Back Ten');
+  expect(await row('Record C')).toHaveTextContent('Unknown');
+
+  await screen.findByRole('option', { name: 'Farm B' });
+  selectCustomer('b');
+  await screen.findByText('Record A');
+  expect(screen.queryByText('Record C')).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ customer_name: 'Farm A, Farm B', field_name: 'North Eighty, South Forty, Olson East' })], expect.any(Array), 'application_records');
+
+  await screen.findByText('Record A');
+  const search = screen.getByPlaceholderText('Search records...');
+  fireEvent.change(search, { target: { value: 'olson east' } });
+  expect(await screen.findByText('Record A')).toBeInTheDocument();
+});

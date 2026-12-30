@@ -14,6 +14,7 @@ import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import RecordNumber from '../components/reports/RecordNumber';
 import { correctionStatusColumn } from '../lib/beingCorrected';
+import { RECORD_FIELDS_SELECT, recordFarms, recordFields, type RecordWithFields } from '../lib/recordFarms';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -21,8 +22,11 @@ import { addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUti
 import type { ApplicationRecord } from '../types';
 
 type AppRecordRow = ApplicationRecord & {
+  /** The record's customer, then every other farm that owns a sprayed field. */
   customer_name: string;
+  farm_ids: string[];
   applicator_name: string;
+  /** Every field of the record. */
   field_name: string;
   vehicle_name: string;
   product_count: number;
@@ -101,13 +105,12 @@ export default function ApplicationRecords() {
         .select(`
           *,
           customer:customers_crew(farm_name),
-          field:fields(field_name),
+          ${RECORD_FIELDS_SELECT},
           vehicle:vehicles(vehicle_name)
         `, { count: 'exact' });
 
       if (startDate) query = query.gte('application_date', startDate);
       if (endDate) query = query.lte('application_date', endDate);
-      if (customerFilter) query = query.eq('customer_id', customerFilter);
 
       return pageWithList(query
         .order('application_date', { ascending: false })
@@ -123,9 +126,9 @@ export default function ApplicationRecords() {
       return null;
     }
 
-    const typedRows = (data || []) as Array<Record<string, unknown> & {
+    const typedRows = (data || []) as Array<Record<string, unknown> & RecordWithFields & {
+      customer_id?: string | null;
       customer?: { farm_name?: string };
-      field?: { field_name?: string };
       vehicle?: { vehicle_name?: string };
       applicator_id?: string | null;
       applicator_name?: string | null;
@@ -156,14 +159,21 @@ export default function ApplicationRecords() {
     }
     if (seq !== fetchSeq.current) return null;
 
-    const rows: AppRecordRow[] = typedRows.map((r) => ({
+    const allRows = typedRows.map((r) => {
+      const fields = recordFields(r);
+      const farms = recordFarms({ id: r.customer_id, name: r.customer?.farm_name || 'Unknown' }, fields);
+      return {
       ...r,
-      customer_name: r.customer?.farm_name || 'Unknown',
+      customer_name: farms.names,
+      farm_ids: farms.ids,
       applicator_name: r.applicator_name || (r.applicator_id ? applicatorMap[r.applicator_id] || '-' : '-'),
-      field_name: r.field?.field_name || '-',
+      field_name: fields.map((field) => field.field_name).filter(Boolean).join(', ') || '-',
       vehicle_name: r.vehicle?.vehicle_name || '-',
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
-    })) as AppRecordRow[];
+      };
+    }) as unknown as AppRecordRow[];
+    // Filtered here, not in the query: a farm is also looked for among the owners of the sprayed fields.
+    const rows = customerFilter ? allRows.filter((r) => r.farm_ids.includes(customerFilter)) : allRows;
     setLoad({ filterKey, rows });
     return rows;
     } catch (error) {

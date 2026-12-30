@@ -274,11 +274,19 @@ export function stagingDestructiveProblem({ repo, gh, number, headSha, baseSha }
   return null;
 }
 
+// Mason, 2026-12-30: agents work in Dev, so no agent, Claude or Codex, merges or arms auto-merge into staging, whatever
+// the branch. Kept apart from agentMergeProblem below, whose staging reasons are narrower. null for any other base.
+export function stagingMergeProblem(base) {
+  return base === "staging"
+    ? "no agent merges into staging (Mason, 2026-12-30): agent work goes into Dev, and Mason, Max or Taha merges a staging pull request by hand (ship.md › Dev)"
+    : null;
+}
+
 // null when an agent may merge this PR (its other gates still apply).
 export function agentMergeProblem(base, headRef) {
   if (base === "main") {
     return "an agent never merges into main: only the weekly release PR (release/next) and hotfix/<name> PRs go there, " +
-      "and Taha or Mason merges them. Feature PRs, migrations included, target staging (ship.md › Staging)";
+      "and Taha or Mason merges them. Agent work, migrations included, targets Dev (ship.md › Dev)";
   }
   if (base === "dev") {
     return "Dev holds field work kept out of staging, and who lands it there is not settled yet: Mason, Max or Taha merges it by hand, never an agent";

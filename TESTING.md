@@ -300,7 +300,7 @@ This opens a special interface where you can:
 
 ## Staging
 
-A `staging` branch and a separate staging Supabase project exist (feature pull requests land there first).
+A `staging` branch and a separate staging Supabase project exist (finished work is moved there from `Dev`, which has its own site and Supabase project).
 The browser (E2E) suite is still not usable in CI: the staging secrets and test account the E2E job needs
 are not set up, and the job stays switched off (`if: false` in `ci.yml`) until they are.
 
@@ -527,7 +527,7 @@ git pull                      # Pull latest changes
 ## Testing Best Practices
 
 1. **Test locally first:** Always run tests on your computer before pushing code
-2. **Land through a pull request:** never push to `main` or `staging`; a feature PR merges into `staging`, and the release merge into `main` is what deploys production
+2. **Land through a pull request:** never push to `main`, `staging` or `Dev`; a feature PR merges into `Dev`, finished work is moved to `staging`, and the release merge into `main` is what deploys production
 3. **Run tests regularly:** Run after every significant change
 4. **Check both automated and manual testing:** Automated tests don't catch everything
 5. **Test on multiple browsers:** Chrome, Firefox, Safari when possible

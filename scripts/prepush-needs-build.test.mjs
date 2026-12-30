@@ -93,6 +93,12 @@ try {
     "--freshness-files lists only the branch's own migrations, never the base's (2026-12-03 retro)");
   const appOnStaging = add('src/more.ts', 'app on staging');
   assert.equal(run(appOnStaging), 'build', 'an app change on a staging branch still builds');
+  inRepo('checkout', '-q', '-b', 'dev', stagingTip);
+  const devTip = add('src/dev.ts', 'Dev app');
+  inRepo('update-ref', 'refs/remotes/origin/Dev', devTip);
+  assert.equal(run(add('docs/dev.md', 'docs on Dev')), 'skip', 'a docs-only branch cut from Dev must not rebuild for the work waiting in Dev');
+  assert.equal(run(add('src/dev-more.ts', 'app on Dev')), 'build', 'an app change on a Dev branch still builds');
+  assert.equal(run(appOnStaging), 'build', 'a staging branch is unchanged by Dev');
   inRepo('checkout', '-q', '-b', 'hotfix', mainTip);
   assert.equal(run(add('docs/hotfix.md', 'hotfix docs')), 'skip', 'a docs-only hotfix from main skips');
   assert.equal(run(add('src/fix.ts', 'hotfix app')), 'build', 'an app hotfix from main builds');

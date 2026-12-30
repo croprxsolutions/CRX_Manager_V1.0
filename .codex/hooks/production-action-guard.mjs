@@ -71,7 +71,7 @@ import {
   teammateCommentsTruncatedDenial,
   teammateCommentsUnreadableDenial,
 } from "../../.claude/hooks/teammate-comments-lib.mjs";
-import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
+import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, stagingMergeProblem, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "../../.claude/hooks/coderabbit-skip-lib.mjs";
 import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub, TAHA_LOGIN } from "../../.claude/hooks/taha-lane-lib.mjs";
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
@@ -721,9 +721,9 @@ export function pullRequestChecksGreen(pullRequest) {
   return sharedPullRequestChecksGreen(pullRequest);
 }
 
-// Codex lands PRs into staging through the same checks as Claude's pr-merge-guard.mjs (Mason, 2026-12-10).
-// Only the app repository's `staging` is allowed; main, release/next, hotfix/ and the back-merge stay refused.
-function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [] }) {
+// Codex merges no pull request (Mason, 2026-12-30). Every base is refused: `staging` by stagingMergeProblem, the rest
+// as before. The staging checks below stay, and stay tested through `stagingChecksOnly`, for the day it lands there again.
+function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [], stagingChecksOnly = false }) {
   let pullRequest;
   try {
     pullRequest = resolvePullRequest({ request, repoDir, runGh });
@@ -735,8 +735,8 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // Owner hold: a "[HOLD FOR MASON]" title refuses before any landing claim (mirror of pr-merge-guard.mjs).
   const holdProblem = ownerHoldProblem(pullRequest);
   if (holdProblem) return denied(`CODEX PRODUCTION GATE: ${holdProblem}`);
-  // Codex lands only into the app repository's exact `staging` branch (Mason, 2026-12-10). Every other base is
-  // refused, feature branches too: a stacked-PR merge stays with Claude or a person.
+  // Every base but the app repository's exact `staging` is refused here, feature branches too: a stacked-PR merge
+  // stays with Claude or a person.
   const prRepo = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/\d+$/i.exec(String(pullRequest.url || ""))?.[1];
   if (!prRepo || !isAppRepoPath(prRepo)) {
     return denied(`CODEX PRODUCTION GATE: Codex merges only pull requests in the CRX app repository; GitHub reported ${JSON.stringify(String(pullRequest.url || "no URL").slice(0, 120))} (fail closed).`);
@@ -744,10 +744,12 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   if (pullRequest.baseRefName !== "staging") {
     const notAgents = agentMergeProblem(normalize(pullRequest.baseRefName).toLowerCase(), normalize(pullRequest.headRefName));
     return denied(
-      `CODEX PRODUCTION GATE: Codex merges only into \`staging\`; this pull request targets ${JSON.stringify(String(pullRequest.baseRefName).slice(0, 80))}. ` +
-      (notAgents ? `${notAgents}.` : "Merges into any other branch stay with Claude or a person (Mason, 2026-12-10).")
+      `CODEX PRODUCTION GATE: Codex merges no pull request; this one targets ${JSON.stringify(String(pullRequest.baseRefName).slice(0, 80))}. ` +
+      (notAgents ? `${notAgents}.` : "Merges stay with Claude or a person (Mason, 2026-12-30).")
     );
   }
+  const peopleOnly = stagingChecksOnly ? null : stagingMergeProblem(pullRequest.baseRefName);
+  if (peopleOnly) return denied(`CODEX PRODUCTION GATE: this merge is refused: ${peopleOnly}.`);
   // Every later lookup reads the PR's own repository, also when the command named it by full URL (Sol round 3).
   if (!request.repo) request = { ...request, repo: prRepo };
   // Auto-merge must already be off (ship.md Step 8 item 6): GitHub would land an armed PR on its own later.
@@ -1165,6 +1167,8 @@ export function evaluateProductionAction({
   // (branch, action, record) => a landing-claim refusal or "" (pr-claim-lib.mjs;
   // #1948). main() binds it to this session; a direct caller gets no claims.
   claim = null,
+  // Test suite only: runs the staging checks behind the staging refusal. main() never passes it.
+  stagingChecksOnly = false,
 } = {}) {
   const name = String(toolName);
   const baseRepoDir = path.resolve(repoDir);
@@ -1352,6 +1356,7 @@ export function evaluateProductionAction({
       runGh: gateRunGh,
       claim,
       claimBranches: connectorClaims,
+      stagingChecksOnly,
     });
     // Checked before `blocked`: a gate that swallowed the refusal must not allow.
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1445,6 +1450,7 @@ export function evaluateProductionAction({
         clock,
         nestingDepth: 1,
         claim,
+        stagingChecksOnly,
       });
       if (verdict.blocked) {
         return { ...verdict, reason: `${verdict.reason} [Found in a command run by a nested shell: ${inner.slice(0, 160)}]` };
@@ -1607,6 +1613,7 @@ export function evaluateProductionAction({
         runGh: gateRunGh,
         claim,
         claimBranches,
+        stagingChecksOnly,
       });
       // mergeRequestKey drops duplicate readings; this bounds DISTINCT merges.
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));

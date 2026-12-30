@@ -33,9 +33,9 @@ const mine = added.split("\n").map((p) => p.trim())
   .filter((p) => STAMP.test(p.slice(DIR.length + 1)))
   // An unreadable staged blob stays null, so it never matches and is refused.
   .map((p) => ({ name: p.slice(DIR.length + 1), content: git(["show", `:${p}`])?.replace(/\r\n/g, "\n") ?? null }))
-  // Merging staging stages its migrations as ADDED; one identical to staging/main has already landed,
+  // Merging staging or Dev stages its migrations as ADDED; one identical to staging/main/Dev has already landed,
   // so an old draft in a stale worktree must not block it. Unreadable refs fall through to the check.
-  .filter((m) => m.content === null || !["origin/staging", "origin/main"].some((ref) => {
+  .filter((m) => m.content === null || !["origin/staging", "origin/main", "origin/Dev"].some((ref) => {
     const landed = git(["show", `${ref}:${DIR}/${m.name}`]);
     return landed !== null && lf(landed) === m.content;
   }));

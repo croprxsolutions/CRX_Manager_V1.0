@@ -122,6 +122,16 @@ try {
   assert.equal(r.status, 0, "migration identical to origin/staging must pass\n" + r.stdout + r.stderr);
   pass++;
 
+  // The same for a migration that is only in Dev so far.
+  git(main, "update-ref", "refs/remotes/origin/Dev", "HEAD");
+  git(main, "update-ref", "-d", "refs/remotes/origin/staging");
+  r = validate(b);
+  assert.equal(r.status, 0, "migration identical to origin/Dev must pass\n" + r.stdout + r.stderr);
+  git(main, "update-ref", "-d", "refs/remotes/origin/Dev");
+  assert.notEqual(validate(b).status, 0, "with neither ref holding it, the stale draft blocks");
+  git(main, "update-ref", "refs/remotes/origin/staging", "HEAD");
+  pass++;
+
   // The same name with content that differs from origin/staging is still checked.
   git(b, "reset", "-q");
   write(b, landed, "select 'rewritten';\n");

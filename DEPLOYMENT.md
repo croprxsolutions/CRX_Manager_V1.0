@@ -9,7 +9,7 @@ page summarises it and does not replace it.
 - **Production** is the Vercel deployment at [croprxsolutions.app](https://croprxsolutions.app),
   backed by the live Supabase project (`rhyzpcqhnizqbxphqdkr`). A separate **`staging`
   branch** has its own site and its own Supabase project (test data only): feature pull requests
-  merge into `staging` first, and only `release/next` and `hotfix/<name>` go into `main`.
+  start in `Dev` (own site and database), finished work is moved to `staging`, and only `release/next` and `hotfix/<name>` go into `main`.
 - **`main` is protected.** Nobody pushes to it directly; GitHub refuses the push.
 - **Landing = branch → pull request → required CI checks → review → merge.** Agents follow
   `.claude/commands/ship.md` for the exact order, the review gates, and the merge command.

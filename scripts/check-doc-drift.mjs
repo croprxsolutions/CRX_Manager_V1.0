@@ -196,8 +196,8 @@ function manualDocChecks(manualDocs) {
 // Bump the stamp ONLY after actually re-reading the doc against live state.
 // Files changed since the base (CI passes the PR base or push-before sha). An
 // unreadable base enforces, so a broken diff can never silence the gate.
-// Locally, feature branches come from staging (staging-first), so compare against it.
-const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/staging";
+// Locally, agent branches come from Dev (Mason, 2026-12-30), so compare against it.
+const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/Dev";
 let changedFiles = null;
 try {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();

@@ -13,10 +13,10 @@ export interface RecordWithFields {
   application_record_fields?: Array<{ id: string; sort_order: number | null; field?: OwnedField | null }> | null;
 }
 
-/** Every field of a record, in its saved order. An old record has only its own field_id. A field this person may not read is left out. */
+/** Every field of a record, in its saved order. An old record has only its own field_id. A field this person may not read is empty. */
 export function recordFields(record: RecordWithFields): OwnedField[] {
   const lines = [...(record.application_record_fields ?? [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id));
-  return (lines.length > 0 ? lines.map((line) => line.field) : [record.field]).filter((field): field is OwnedField => !!field);
+  return (lines.length > 0 ? lines.map((line) => line.field) : [record.field]).map((field) => field ?? {});
 }
 
 /** The farms a record concerns: its customer first, then each other farm that owns one of its fields. */

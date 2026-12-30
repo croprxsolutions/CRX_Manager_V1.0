@@ -10,15 +10,17 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 import LotTrace from './LotTrace';
 
-const { mockTraceLot, mockToast } = vi.hoisted(() => ({
+const { mockTraceLot, mockToast, mockFrom } = vi.hoisted(() => ({
+  mockFrom: vi.fn(),
   mockTraceLot: vi.fn(),
   mockToast: vi.fn(),
 }));
 
 vi.mock('../lib/lotRpc', () => ({ traceLot: mockTraceLot }));
-vi.mock('../lib/db', () => ({ sanitizeError: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
+vi.mock('../lib/db', () => ({ supabase: { from: mockFrom }, sanitizeError: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 
@@ -40,7 +42,14 @@ const ROW = {
   source_receiving_record_id: 'rcv-1',
 };
 
-beforeEach(() => vi.clearAllMocks());
+const field = (farm: string, name: string | null) => ({ field_name: 'North 40', customer_id: farm, customer: name ? { farm_name: name } : null });
+const record = (id: string, ...fields: Array<ReturnType<typeof field> | null>) => ({ id, field: fields[0], application_record_fields: fields.map((one, at) => ({ id: `${id}-${at}`, sort_order: at, field: one })) });
+const own = field('c1', 'Farm Alpha');
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockFrom.mockImplementation(() => buildInMemoryQuery([record('r1', own), record('r2', own)]));
+});
 
 describe('LotTrace', () => {
   it('traces the entered lot and renders the result rows', async () => {
@@ -90,7 +99,7 @@ describe('LotTrace', () => {
     fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
     fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
     expect(await screen.findByText('South 80')).toBeInTheDocument();
-    expect(screen.getByText(/1 spray record used lot/)).toHaveTextContent('A correction cleared the lot from 1 row below. Check those fields too.');
+    expect(screen.getByText(/1 spray record used lot/)).toHaveTextContent('A correction cleared the lot from 1 row below. Check those fields too, and who owns them');
   });
 
   it('counts different application records separately', async () => {
@@ -206,5 +215,41 @@ describe('LotTrace', () => {
     resolveA([rowA]);
     await waitFor(() => expect(screen.getByText('Beta Chem')).toBeInTheDocument());
     expect(screen.queryByText('Alpha Herb')).not.toBeInTheDocument();
+  });
+});
+
+describe('LotTrace: the farms to call', () => {
+  const trace = async (rows: unknown[]) => {
+    mockTraceLot.mockResolvedValue(rows);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    await screen.findByText(/used lot/);
+  };
+
+  it("adds the farm that owns a sprayed field to the job's customer", async () => {
+    mockFrom.mockImplementation(() => buildInMemoryQuery([record('r1', own, field('c2', 'Farm Beta'))]));
+    await trace([ROW]);
+    expect(screen.getByText('Farm Alpha, Farm Beta')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each<[string, () => unknown]>([
+    ['the read fails', () => { throw new Error('offline'); }],
+    ['a record does not come back', () => buildInMemoryQuery([])],
+    ['a field cannot be read', () => buildInMemoryQuery([record('r1', own, null)])],
+    ["an owner's name cannot be read", () => buildInMemoryQuery([record('r1', own, field('c2', null))])],
+  ])('keeps the rows and says an owner may be missing when %s', async (_why, answer) => {
+    mockFrom.mockImplementation(answer);
+    await trace([ROW]);
+    expect(screen.getByText('Farm Alpha')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The owners of some fields could not be read');
+  });
+
+  it("does not give a cleared row the owner of the record's fields now", async () => {
+    mockFrom.mockImplementation(() => buildInMemoryQuery([record('r1', field('c2', 'Farm Beta'))]));
+    await trace([{ ...ROW, lot_cleared: true }]);
+    expect(screen.getByText('Farm Alpha')).toBeInTheDocument();
+    expect(screen.getByText(/used lot/)).toHaveTextContent("Customer there is the job's customer only");
   });
 });

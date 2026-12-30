@@ -8,10 +8,36 @@ import RecordNumber from '../components/reports/RecordNumber';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { traceLot } from '../lib/lotRpc';
+import { readRecordFields, recordFarms } from '../lib/recordFarms';
 import { sanitizeError } from '../lib/db';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
 import { parseLocalDate } from '../lib/dateUtils';
 import type { LotApplicationTraceRow } from '../types';
+
+/**
+ * The trace names only the job's customer; in a recall every farm that owns a sprayed field must be called too. `complete` is
+ * false when an owner may be missing. A row whose lot a correction cleared keeps the job's customer: its field is the one filed
+ * before, and the record may hold others now.
+ */
+async function withFieldOwners(rows: LotApplicationTraceRow[]): Promise<{ rows: LotApplicationTraceRow[]; complete: boolean }> {
+  const live = rows.filter((row) => !row.lot_cleared);
+  if (live.length === 0) return { rows, complete: true };
+  try {
+    const fields = await readRecordFields(live.map((row) => row.application_record_id));
+    let complete = true;
+    const named = rows.map((row) => {
+      if (row.lot_cleared) return row;
+      const own = fields.get(row.application_record_id) ?? [];
+      if (own.length === 0 || own.some((field) => !field.customer_id || (field.customer_id !== row.customer_id && !field.customer?.farm_name))) complete = false;
+      return { ...row, customer_name: recordFarms({ id: row.customer_id, name: row.customer_name || '—' }, own).names };
+    });
+    return { rows: named, complete };
+  } catch (err) {
+    Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'lot_trace_field_owners' } });
+    return { rows, complete: false };
+  }
+}
 
 /**
  * Lot Trace — the recall / compliance payoff of B1. Enter a lot number and see every
@@ -24,6 +50,7 @@ export default function LotTrace() {
   const { toast } = useToast();
   const [lotNumber, setLotNumber] = useState('');
   const [rows, setRows] = useState<LotApplicationTraceRow[]>([]);
+  const [ownersComplete, setOwnersComplete] = useState(true);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [searchedLot, setSearchedLot] = useState('');
@@ -54,9 +81,10 @@ export default function LotTrace() {
     setSearched(false);
     setRows([]);
     try {
-      const result = await traceLot(lot);
+      const result = await withFieldOwners(await traceLot(lot));
       if (reqId !== reqIdRef.current) return; // superseded by a newer search — ignore stale rows
-      setRows(result);
+      setRows(result.rows);
+      setOwnersComplete(result.complete);
       setSearched(true);
     } catch (err) {
       if (reqId !== reqIdRef.current) return; // superseded by a newer search — ignore stale error
@@ -181,7 +209,12 @@ export default function LotTrace() {
               <p className="mb-3 text-sm text-secondary">
                 {recordCount} spray record{recordCount !== 1 ? 's' : ''} used lot{' '}
                 <span className="font-mono text-nav-dark">{searchedLot}</span>.
-                {clearedCount > 0 && ` A correction cleared the lot from ${clearedCount} row${clearedCount !== 1 ? 's' : ''} below. Check those fields too.`}
+                {clearedCount > 0 && ` A correction cleared the lot from ${clearedCount} row${clearedCount !== 1 ? 's' : ''} below. Check those fields too, and who owns them: Customer there is the job's customer only.`}
+              </p>
+            )}
+            {!ownersComplete && (
+              <p role="alert" className="mb-3 text-sm text-red-600">
+                The owners of some fields could not be read, so a farm may be missing under Customer. Trace the lot again, or check who owns each field.
               </p>
             )}
             <DataTable

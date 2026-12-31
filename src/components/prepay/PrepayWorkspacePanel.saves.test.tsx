@@ -103,7 +103,15 @@ beforeEach(() => {
   H.rpc.mockImplementation((name: string) => (name === 'batch_apply_prepayments'
     ? Promise.resolve(replies.shift() ?? SAVED) : Promise.resolve({ data: [], error: null })));
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  // A save outlives its page: one still ending would reload the page of the next test.
+  await vi.waitFor(async () => {
+    expect(await locks.request('crx:prepay-batch-save', { ifAvailable: true }, async (lock) => lock !== null)).toBe(true);
+  });
+  vi.unstubAllGlobals();
+});
 
 describe('a save belongs to its customer', () => {
   it("customer A's late reply changes nothing on customer B's page", async () => {

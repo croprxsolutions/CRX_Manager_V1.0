@@ -14,7 +14,7 @@
 // When adding those, render their fields inside the add/edit modal below and
 // extend AppliedRecordDraft/buildAppliedRecordPatch in appliedRecords.ts.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, Truck, User, CalendarDays, MapPin, AlertTriangle, X, CloudSun, Clock, Wind, Thermometer, Droplets, Gauge, Users, Filter } from 'lucide-react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -23,6 +23,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { useToast } from '../ui/Toast';
 import { supabase, checkMutationResult, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { OtherRepWarningContext } from '../../hooks/useOtherRepWarning';
 import { logActivity } from '../../lib/activityLogger';
 import { fetchWeatherForDateTime } from '../../lib/weatherCapture';
 import GroundCrewsManager from './GroundCrewsManager';
@@ -76,6 +77,8 @@ interface Props {
   fieldCentroid: { lat: number; lng: number } | null;
   canEdit: boolean;
   performedBy: string | null;
+  /** Called each time the entries were read, also after one is saved or deleted. */
+  onPassesRead?: () => void;
 }
 
 
@@ -109,6 +112,7 @@ export default function AppliedRecordsManager({
   fieldCentroid,
   canEdit,
   performedBy,
+  onPassesRead,
 }: Props) {
   const { toast } = useToast();
   const [records, setRecords] = useState<JobAppliedRecordRow[]>([]);
@@ -119,6 +123,9 @@ export default function AppliedRecordsManager({
   // of creating a duplicate applied-record. resetKey() only after a confirmed
   // create success, so the next new entry is a distinct action.
   const { getKey, resetKey } = useIdempotencyKey('save_job_applied_record', performedBy ?? '');
+  // "This is Rep A's job": shares the job page's question. While it is up, the form under it stays open.
+  const otherRep = useContext(OtherRepWarningContext);
+  const askFirst = (run: () => void, attempt?: string) => (otherRep ? otherRep.ask(run, attempt) : run());
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -195,7 +202,8 @@ export default function AppliedRecordsManager({
     }
     setRecords((data as JobAppliedRecordRow[]) ?? []);
     setLoading(false);
-  }, [jobId, toast]);
+    onPassesRead?.();
+  }, [jobId, toast, onPassesRead]);
 
   // #21: load the ground-crew catalog (crews + their members). Catalog SELECT RLS
   // is `USING(true)`, so any viewer can read it for the picker/filter. Members are
@@ -950,7 +958,7 @@ export default function AppliedRecordsManager({
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => { if (!otherRep?.asking) setModalOpen(false); }}
         title={editingId ? 'Edit Applied Info' : 'Add Applied Info'}
       >
         <div className="space-y-4">
@@ -1244,7 +1252,7 @@ export default function AppliedRecordsManager({
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button onClick={handleSave} loading={saving}>
+            <Button onClick={() => askFirst(() => void handleSave(), editingId ? undefined : `applied:${getKey()}`)} loading={saving}>
               {editingId ? 'Save Entry' : 'Add Entry'}
             </Button>
           </div>
@@ -1253,8 +1261,8 @@ export default function AppliedRecordsManager({
 
       <ConfirmModal
         open={deleteId !== null}
-        onClose={() => setDeleteId(null)}
-        onConfirm={handleDelete}
+        onClose={() => { if (!otherRep?.asking) setDeleteId(null); }}
+        onConfirm={() => askFirst(() => void handleDelete())}
         title="Remove applied-info entry?"
         message="This permanently removes this as-applied entry from the job."
         confirmLabel="Remove"

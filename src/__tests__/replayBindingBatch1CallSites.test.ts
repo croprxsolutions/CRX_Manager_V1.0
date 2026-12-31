@@ -1,5 +1,5 @@
 /**
- * Replay-binding batch 1 (migration 20261016060000): the eight screens that call the nine wrapped
+ * Replay-binding batch 1 (migration 20261016060000): the screens that call the nine wrapped
  * money RPCs retire a refused retry key ONLY when the refusal proves nothing committed under it
  * ('intent' = the key belongs to a different request, 'actor' = to another user). A 'receipt'
  * refusal (IDEMPOTENCY_RESULT_INVALID / IDEMPOTENCY_RECEIPT_MISSING) must keep the key: an earlier
@@ -19,7 +19,6 @@ const SITES: Record<string, number> = {
   'src/components/prepay/PrepaymentManagerPanel.tsx': 3,
   'src/components/invoices/WriteOffModal.tsx': 1,
   'src/pages/InvoiceDetail.tsx': 1,
-  'src/components/prepay/PrepayWorkspacePanel.tsx': 1,
   'src/pages/Invoices.tsx': 1,
 };
 
@@ -36,6 +35,16 @@ describe('replay-binding batch 1 call sites keep the key on a receipt refusal', 
       expect(BARE_HELPER_RESET.test(source)).toBe(false);
     });
   }
+
+  // The prepay workspace keeps the whole batch until its outcome is known (#4796): no key of its own to reset, and a repeat is
+  // dropped only for a refusal the database makes after looking for the saved result.
+  it('the prepay workspace keeps its batch in the durable retry hook', () => {
+    const source = readFileSync('src/components/prepay/usePrepayBatchSave.ts', 'utf8').replace(/\r\n/g, '\n');
+    expect(source).toContain("operation: 'batch_apply_prepayments',");
+    expect(source).toContain('if (isDefinitiveRpcRejection(error) && refusedAfterLookup(error)) await drop(');
+    expect(source).toContain('await (repeat ? settleRepeatFailure(error, sent, key) : settleFirstFailure(error, sent, key));');
+    expect(source).not.toMatch(/useIdempotencyKey|resetKey/);
+  });
 
   it('the patterns tell the two forms apart', () => {
     const good = "const bindingRejection = getIdempotencyBindingRejection(error);\n    if (bindingRejection === 'intent' || bindingRejection === 'actor') idem.resetKey();";

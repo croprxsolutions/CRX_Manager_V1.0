@@ -100,6 +100,14 @@ function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [
 
 beforeEach(() => vi.clearAllMocks());
 
+describe('fetchChemicalApplicationReportData — the typed side of a line', () => {
+  it('STOCK: passes it on, so the master mix sheet never trusts a rate worked out from a typed total', async () => {
+    wireSupabase({ ...JOB_ROW, job_chemicals: [{ ...JOB_ROW.job_chemicals[0], driver: 'qty' }] }, PRODUCT_LABEL_ROWS);
+    mockResolveBilledCustomers.mockResolvedValue({ complete: true, customers: [] });
+    expect((await fetchChemicalApplicationReportData('job-1', { strict: false }))!.products[0].driver).toBe('qty');
+  });
+});
+
 describe('fetchChemicalApplicationReportData — billed-customer resolution', () => {
   it('INCLUDES every co-billed customer the resolver returns (split-bill fix)', async () => {
     wireSupabase(JOB_ROW, PRODUCT_LABEL_ROWS);

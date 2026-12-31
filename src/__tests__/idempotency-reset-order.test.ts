@@ -176,13 +176,12 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   'src/pages/InventoryPage.tsx': ['recovery'],
   'src/components/receiving/ReceivingLogPanel.tsx': ['recovery'],
   // Replay-binding batch 1 (20261016060000): each is `if (getIdempotencyBindingRejection(error))
-  // <key>.resetKey();` inside the `if (error)` branch that then rethrows. Invoices.tsx and
-  // PrepayWorkspacePanel.tsx stay pinned below for their OTHER sites; declaring 'recovery' here
+  // <key>.resetKey();` inside the `if (error)` branch that then rethrows. Invoices.tsx stays
+  // pinned below for its OTHER sites; declaring 'recovery' here
   // excuses only the binding-rejection reset, which classify() verifies on its own line.
   'src/pages/PaymentHistory.tsx': ['recovery'],
   'src/components/invoices/WriteOffModal.tsx': ['recovery'],
   'src/pages/Invoices.tsx': ['recovery'],
-  'src/components/prepay/PrepayWorkspacePanel.tsx': ['recovery'],
   'src/components/prepay/PrepaymentManagerPanel.tsx': ['recovery'],
   // M9 screens: the refund and returned-check dialog retires its key on an intent/actor binding refusal.
   'src/components/prepay/useRefundOrReturn.ts': ['recovery'],
@@ -212,9 +211,6 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   // for the wrong reason, which is the laundering this per-site scheme exists to stop.
   'src/pages/VendorBillDetail.tsx': ['throw-on-error', 'recovery'],
   'src/pages/SupplierPricing.tsx': ['intent-rotation'],
-  // JobDetail's Save as Recipe button deliberately rotates intent when it opens its modal
-  // (Codex round-5). Its save/complete/assign keys are payload-scoped since KI-11 (2026-11-02).
-  'src/pages/JobDetail.tsx': ['intent-rotation'],
   // Fix Delivery's lost-reply replay (#1421): a getIdempotencyBindingRejection recovery reset inside
   // `if (error)`; the success reset follows assertRpcResult.
   'src/components/deliveries/FixDeliveryModal.tsx': ['recovery'],
@@ -1337,7 +1333,7 @@ describe('F1 guard — resets are verified outside the pinned files, and the pin
    * tracked as follow-up: QuoteBuilder (RPCs target component state `quoteId`, and
    * `/quotes/new` has no id at all), BlendTicketDetail (RPCs target asynchronously
    * hydrated `ticket.id`), and every page whose intent lives in an in-page payload
-   * rather than the route — PrepayWorkspacePanel, Deliveries batch cancel, Invoices
+   * rather than the route — Deliveries batch cancel, Invoices
    * batch void/delete, PaymentAllocation, FinanceChargePreviewModal, Quotes,
    * DeliveryRemainders, NewOrder, QuickDeliveryModal, FieldSetup. Binding those needs
    * the request payload, not the URL — see docs/manual/KNOWN_ISSUES.md.

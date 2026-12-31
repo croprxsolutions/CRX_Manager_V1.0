@@ -35,7 +35,7 @@ import {
   readUsedNonces,
   verifyOwnerApproval,
 } from "./owner-approval-lib.mjs";
-import { proofSearchDirs, sessionProofDirs, sessionCheckoutRoots, resolveSessionWorktree } from "./codex-push-lib.mjs";
+import { MAIN_REF, proofSearchDirs, sessionProofDirs, sessionCheckoutRoots, splitChangedFiles, resolveSessionWorktree } from "./codex-push-lib.mjs";
 import { checkMigrationOrdering } from "./migration-ordering-lib.mjs";
 import { checkPendingMigrations } from "./migration-pending-lib.mjs";
 import { evaluateLandingGate } from "./migration-landing-gate-lib.mjs";
@@ -63,6 +63,8 @@ export const MAIN_REF_MAX_AGE_MS = 30 * 60 * 1000;
 // timeouts are therefore a fail-open on a live migration apply, not a courtesy.
 // (CodeRabbit, PR #502.)
 export const GIT_CALL_TIMEOUT_MS = 1_500;
+// Read the folder named by cwd, whatever repository the shell points at, with its Git objects as they are stored.
+const gitEnv = () => ({ ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined, GIT_NO_REPLACE_OBJECTS: "1" });
 
 /**
  * Milliseconds since this checkout last fetched from origin, or null when that
@@ -330,7 +332,7 @@ export function resolveMigrationSource({
   const listWorktrees = gitWorktreeList || (() => execFileSync(
     "git",
     ["worktree", "list", "--porcelain"],
-    { cwd: projectDir, encoding: "utf8", timeout: GIT_CALL_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] },
+    { cwd: projectDir, env: gitEnv(), encoding: "utf8", timeout: GIT_CALL_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] },
   ));
   const roots = sessionCheckoutRoots(projectDir, cwd || process.cwd(), listWorktrees);
   const dirs = roots.map((root) => path.resolve(root, MIGRATION_SOURCE_SUBDIR));
@@ -569,7 +571,7 @@ export function evaluateMigrationApply({
   const rawListWorktrees = gitWorktreeList || (() => execFileSync(
     "git",
     ["worktree", "list", "--porcelain"],
-    { cwd: projectDir, encoding: "utf8", timeout: GIT_CALL_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] },
+    { cwd: projectDir, env: gitEnv(), encoding: "utf8", timeout: GIT_CALL_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] },
   ));
   // ONE listing, shared by both consumers, and its failure is REMEMBERED
   // (Codex P1, PR #502). `git worktree list` was previously invoked twice —
@@ -657,8 +659,8 @@ export function evaluateMigrationApply({
         `If this migration is genuinely meant to ship, MOVE THE FILE into supabase/migrations/ as a ` +
         `tracked, reviewable change and take it through review — do not route around this by pasting the ` +
         `body under a canonical-looking name. If it is parked or rejected, it is not meant to ship: check ` +
-        `docs/manual/DECISION_LOG.md, docs/manual/KNOWN_ISSUES.md and their decision-log.d/ and ` +
-        `known-issues.d/ folders before doing anything else.`);
+        `docs/manual/DECISION_LOG.md, docs/manual/decision-log.d/, docs/manual/KNOWN_ISSUES.md and the older ` +
+        `known-issues.d/ entries (and Mason's private findings list) before doing anything else.`);
     }
     migrationSourceFile = source.file;
   }
@@ -873,6 +875,7 @@ export function evaluateMigrationApply({
       const queueRoot = resolvedQueueRoot || projectDir;
       const gitOut = (args) => execFileSync("git", args, {
         cwd: queueRoot,
+        env: gitEnv(),
         encoding: "utf8",
         // Well inside the tightest harness budget (Codex hooks allow 5s, Claude
         // 15s). A hook killed mid-flight emits NOTHING, and a PreToolUse hook that
@@ -881,13 +884,11 @@ export function evaluateMigrationApply({
         timeout: GIT_CALL_TIMEOUT_MS,
         stdio: ["ignore", "pipe", "ignore"],
       });
-      const sqlLines = (out) => String(out ?? "")
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => /\.sql$/i.test(l));
+      // -z below: names separated by NUL, which is how Git gives them unchanged. An injected listing uses lines.
+      const sqlLines = (out) => splitChangedFiles(out).filter((l) => /\.sql$/i.test(l));
 
       const listTracked = gitTrackedMigrations
-        || (() => gitOut(["ls-tree", "-r", "--name-only", "origin/main", "--", "supabase/migrations"]));
+        || (() => gitOut(["ls-tree", "-r", "-z", "--name-only", MAIN_REF, "--", "supabase/migrations"]));
 
       let trackedFiles;
       try {
@@ -906,7 +907,7 @@ export function evaluateMigrationApply({
       if (!gitTrackedMigrations) {
         try {
           trackedFiles = trackedFiles.concat(
-            sqlLines(gitOut(["ls-tree", "-r", "--name-only", "HEAD", "--", "supabase/migrations"])));
+            sqlLines(gitOut(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "supabase/migrations"])));
         } catch (err) {
           return block(
             `MIGRATION PENDING-SET GUARD: could not list the migrations committed on this branch ` +
@@ -931,7 +932,7 @@ export function evaluateMigrationApply({
       // 2026-08-26 shape. So this is checked, not assumed.
       let mainSha = "unknown";
       try {
-        mainSha = gitOut(["rev-parse", "--short", "origin/main"]).trim() || "unknown";
+        mainSha = gitOut(["rev-parse", "--short", MAIN_REF]).trim() || "unknown";
       } catch { /* reported as unknown; the listing above already refused if broken */ }
 
       const fetchAgeMs = originFetchAge
@@ -1027,7 +1028,7 @@ export function evaluateMigrationApply({
       `MIGRATION APPLY GUARD: an autopilot flag exists but is EXPIRED or malformed — the hands-free ` +
       `authorization for this run has LAPSED, and no one is confirmed present. ALL migration applies ` +
       `are parked (benign ones too). PARK the migration (scripts/.staging-migrations/ + a ` +
-      `docs/manual/known-issues.d/ note) and wait for Mason: he can re-arm ` +
+      `row on Mason's private findings list) and wait for Mason: he can re-arm ` +
       `(node .claude/hooks/autopilot-arm.mjs --hours N) or disarm in person (--off). ` +
       `Do NOT delete or rewrite the flag yourself to get past this.`);
   }
@@ -1080,7 +1081,7 @@ export function evaluateMigrationApply({
         `Mason's autonomous-landing rule (2026-09-26), which keeps the settled 2026-07-13 refusal — because ` +
         `deleted data has no point-in-time recovery on this Supabase plan, and no agent-run command can ` +
         `prove that Mason approved this exact migration (Sol HIGH, 2026-09-26). PARK it ` +
-        `(scripts/.staging-migrations/ + a docs/manual/known-issues.d/ entry with the plain-English risk) ` +
+        `(scripts/.staging-migrations/ + a row on Mason's private findings list with the plain-English risk) ` +
         `and hand it to Mason. Do NOT disarm autopilot, rename, split or rewrite the SQL to route around ` +
         `this (an EXPIRED flag also refuses, deliberately).`,
       // Sol HIGH, round 11; Mason's in-chat choice 2026-09-27: "Data rewrites wait".

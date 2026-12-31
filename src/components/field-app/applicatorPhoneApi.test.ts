@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applicatorErrorMessage,
+  finishRefusalMessage,
   buildWorkPassPayload,
   tankOverdrawMessage,
   tankShortMessage,
@@ -14,6 +15,7 @@ import {
   type ApplicatorWorkEntryDraft,
 } from './applicatorPhoneApi';
 import { choiceKey, getSegmentDrafts } from './applicatorPhoneFormUtils';
+import { isFinishRecorded, savedFinishMessage } from './applicatorTankRead';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
@@ -399,6 +401,17 @@ describe('applicatorPhoneApi', () => {
     expect(buildWorkPassPayload({ ...draft, segments, gauge: null }).loadFinished).toBeNull();
   });
 
+  it('does not let rounding move an entry over the exact 5% limits', () => {
+    // 100 earlier + 157.2 now + 162.8 left is exactly 420, 5% over 400, but adds up to 420.00000000000006.
+    const over = { ...draft.segments[0], acres: '15.72' };
+    expect(tankOverdrawMessage(over, '10', { disposition: 'to_tote', gallonsLeft: '162.8' }, 100)).toBeNull();
+    expect(tankOverdrawMessage(over, '10', { disposition: 'to_tote', gallonsLeft: '162.9' }, 100)).toContain('but this tank held 400 gallons');
+    // 95.855 of 100.9 gallons is exactly 5% short.
+    const short = { ...draft.segments[0], acres: '9.5855', tankGallons: 100.9 };
+    expect(tankShortMessage(short, '10', { disposition: 'ran_dry', gallonsLeft: '' })).toBeNull();
+    expect(tankShortMessage({ ...short, acres: '9.5' }, '10', { disposition: 'ran_dry', gallonsLeft: '' })).not.toBeNull();
+  });
+
   it('refuses a decimal-acre pass 0.1 gallon over a tank with a saved finish', () => {
     const tank = { ...draft.segments[0], acres: '12.32', tankGallons: 123.1, savedLeftoverGallons: 0 };
     expect(() => buildWorkPassPayload({ ...draft, segments: [tank], gauge: null })).toThrow('This pass would use more than the tank held.');
@@ -411,6 +424,74 @@ describe('applicatorPhoneApi', () => {
       segments: [{ ...draft.segments[0], savedLeftoverGallons: 0 }],
     }, 'retry-key')).rejects.toThrow("This tank's finish is already recorded. Answer Load not finished yet.");
     expect(mocks.untypedRpc).not.toHaveBeenCalledWith('save_field_work_pass', expect.anything());
+  });
+
+  describe('a finish recorded before the tank was corrected', () => {
+    async function readTank(saved: Record<string, unknown>, revisions = [{ revision_id: 'rev-1' }, { revision_id: 'rev-2' }]) {
+      mocks.untypedRpc
+        .mockResolvedValueOnce({ data: [{ load_id: 'load-1', current_revision_id: 'rev-2', revisions }], error: null })
+        .mockResolvedValueOnce({ data: { finished_gallons: 1000, carried_in_gallons: 0, ...saved }, error: null });
+      return loadApplicatorLoadChoices('job-1');
+    }
+
+    it.each([
+      ['out of date', { leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: false }, false, "This tank's mix was corrected after its finish was recorded (400 gallons left, staying in the tank). Record its finish again, or answer Load not finished yet."],
+      ['out of date, in a tote', { leftover_disposition: 'to_tote', leftover_gallons: 24.5, leftover_is_current: false }, false, "This tank's mix was corrected after its finish was recorded (24.5 gallons left, moved to a tote). Record its finish again, or answer Load not finished yet."],
+      ['out of date, ran dry', { leftover_disposition: 'ran_dry', leftover_gallons: 0, leftover_is_current: false }, false, "This tank's mix was corrected after its finish was recorded (ran dry). Record its finish again, or answer Load not finished yet."],
+      ['out of date, dry load', { leftover_disposition: 'none', leftover_gallons: 0, leftover_is_current: false }, false, "This tank's mix was corrected after its finish was recorded (nothing left, dry load). Record its finish again, or answer Load not finished yet."],
+      ['up to date', { leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: true }, true, "This tank's finish is already recorded. Answer Load not finished yet."],
+      ['from a database that does not say', { leftover_disposition: 'carried', leftover_gallons: 400 }, true, "This tank's finish is already recorded. Answer Load not finished yet. If the office corrected this tank, ask them to record its finish."],
+      ['with an answer that is not true or false', { leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: 'false' }, true, "This tank's finish is already recorded. Answer Load not finished yet. If the office corrected this tank, ask them to record its finish."],
+      ['never recorded', { leftover_disposition: null, leftover_gallons: null, leftover_is_current: false }, false, null],
+    ])('%s: says so, and whether another can be recorded', async (_case, saved, stands, message) => {
+      const [choice] = await readTank(saved);
+      expect(isFinishRecorded(choice)).toBe(stands);
+      expect(savedFinishMessage(choice)).toBe(message);
+    });
+
+    it('still stops the entry when the old finish cannot be read', async () => {
+      const [choice] = await readTank({ leftover_disposition: 'carried', leftover_gallons: null, leftover_is_current: false });
+      expect(choice).toMatchObject({ tankGallons: null, tankSizeProblem: expect.stringContaining("Couldn't read this tank's saved finish.") });
+    });
+
+    it('counts the old gallons until a new finish takes their place', async () => {
+      const [choice] = await readTank({ leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: false });
+      const [tank] = getSegmentDrafts([{ choiceKey: choiceKey(choice), acres: '5' }], [choice]);
+      // 600 earlier + 50 now + 400 left is 1,050 from a 1,000-gallon tank.
+      expect(tankOverdrawMessage(tank, '10', null, 600))
+        .toBe("This tank's finish was recorded with 400 gallons left. This pass would use more than the tank held. Check the acres and rate, or record the tank's finish again below. If the mixer or the office records it, tap Reload loads.");
+      expect(tankOverdrawMessage(tank, '10', null, 550)).toBeNull();
+      expect(tankOverdrawMessage(tank, '10', { disposition: 'to_tote', gallonsLeft: '350' }, 600)).toBeNull();
+      expect(tankOverdrawMessage(tank, '10', { disposition: 'ran_dry', gallonsLeft: '' }, 600)).toBeNull();
+      expect(tankOverdrawMessage(tank, '10', { disposition: 'to_tote', gallonsLeft: '500' }, 600)).toContain('plus 500 left');
+    });
+
+    it('sends the new finish for the current mix, also when an earlier mix was sprayed', async () => {
+      const [earlier] = await readTank({ leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: false });
+      mocks.untypedRpc.mockResolvedValueOnce({ data: { success: true, record_id: 'pass-9', duplicate: false }, error: null });
+      await saveApplicatorWorkEntry({ ...draft, gauge: { disposition: 'to_tote', gallonsLeft: '380' },
+        segments: getSegmentDrafts([{ choiceKey: choiceKey(earlier), acres: '18' }], [earlier]) }, 'retry-key');
+      expect(mocks.untypedRpc).toHaveBeenLastCalledWith('save_field_work_pass', expect.objectContaining({
+        p_load_finished: { load_id: 'load-1', observed_revision_id: 'rev-2', leftover_gallons: '380', disposition: 'to_tote' },
+        p_pass: expect.objectContaining({ segments: [{ load_id: 'load-1', sprayed_revision_id: 'rev-1', observed_revision_id: 'rev-2', applied_acres: '18' }] }),
+      }));
+    });
+
+    it('refuses a second finish when the saved one is up to date', async () => {
+      const [choice] = await readTank({ leftover_disposition: 'ran_dry', leftover_gallons: 0, leftover_is_current: true });
+      expect(() => buildWorkPassPayload({ ...draft, segments: getSegmentDrafts([{ choiceKey: choiceKey(choice), acres: '18' }], [choice]) }))
+        .toThrow("This tank's finish is already recorded. Answer Load not finished yet.");
+    });
+
+    it.each([
+      ["FIELD_LOAD_CARRY_REQUIRES_LAST: Only the rig's latest load can be marked carried.", "This rig has mixed another tank since, so this one can't be marked Gallons left, staying in the tank."],
+      ['FIELD_LOAD_CARRY_ALREADY_TAKEN: A later load already used this carry; leftover details cannot change.', "The next tank already took what was left in this one, so its finish can't change here."],
+    ])('says how to save the work after %s', (message, reason) => {
+      expect(applicatorErrorMessage({ code: 'P0001', message }, 'fallback'))
+        .toBe(`${reason} Nothing was saved. Ask the mixer or the office to record this tank's finish. If the gallons fit, you can save this work first with Load not finished yet.`);
+      expect(finishRefusalMessage({ code: 'P0001', message })).toContain(reason);
+      expect(finishRefusalMessage({ code: 'P0001', message: 'FIELD_LOAD_CHANGED: This load changed.' })).toBeNull();
+    });
   });
 
   it('flags a finished tank whose gallons fall well short, but not an unfinished one', () => {
@@ -429,6 +510,17 @@ describe('applicatorPhoneApi', () => {
     }));
   });
 
+  it('judges a resend by when it was first sent, not by a clock set back since', async () => {
+    mocks.untypedRpc.mockResolvedValue({ data: { success: true, record_id: 'pass-9', duplicate: false }, error: null });
+    const sentAt = new Date(new Date(draft.startedAt).getTime() + 60 * 60 * 1000);
+    vi.useFakeTimers({ now: sentAt.getTime() - 24 * 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      await expect(saveApplicatorWorkEntry({ ...draft, finishedAt: '', finishedNow: null }, 'retry-key', sentAt)).resolves.toMatchObject({ recordId: 'pass-9' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks the job done through set_field_job_done with its retry key', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { success: true, job_id: 'job-1' }, error: null });
     await markApplicatorJobDone('job-1', 'done-key');
@@ -439,6 +531,10 @@ describe('applicatorPhoneApi', () => {
     expect(applicatorErrorMessage({ message: 'FIELD_LOAD_CHANGED: This load changed. Reload its current mix before saving.' }, 'fallback'))
       .toBe('This load changed. Reload its current mix before saving.');
     expect(applicatorErrorMessage(new Error('permission denied for table jobs'), 'fallback')).toBe('fallback');
+    for (const ended of [{ code: 'PGRST301', message: 'JWT expired' }, { code: '42501', message: 'permission denied for function save_field_work_pass' },
+      { code: 'P0001', message: 'FIELD_WORK_AUTH: Sign in before saving field work.' }]) {
+      expect(applicatorErrorMessage(ended, 'fallback')).toBe('Your sign-in has ended. Sign out, then sign in again.');
+    }
   });
 
   it('proposes both acre figures with the latest pass note', () => {

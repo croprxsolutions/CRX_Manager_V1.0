@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, Calendar, CircleDot, User, Layers, AlertTriangle, Pencil, Truck } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
+import { OtherRepJobsLine } from './OtherRepNotice';
 import { useToast } from '../ui/Toast';
 import { editJobs, editJobsErrorMessage, summarizeEditJobs } from '../../lib/editJobs';
 import { Sentry } from '../../lib/sentry';
@@ -163,6 +164,7 @@ export default function JobMassEditModal({
           Turn on a section to change that field on all {count} selected job{count !== 1 ? 's' : ''}.
           Sections left off are not touched.
         </p>
+        <OtherRepJobsLine jobIds={selectedJobs.map((j) => j.id)} />
 
         {/* --- Schedule Date ------------------------------------------------ */}
         <Section

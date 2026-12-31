@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "./git-test-env.mjs";
 import {
   OWNER_APPROVAL_MAX_AGE_MS,
   OWNER_APPROVAL_VIA,
@@ -1227,6 +1228,46 @@ ok(path.resolve(OWNER_TRUST_ROOT, ".claude", "hooks") === HERE, "the files are r
   }
   for (const rel of OWNER_TRUST_FILES) ok(existsSync(path.join(OWNER_TRUST_ROOT, ...rel.split("/"))), `${rel} exists in this checkout`);
   ok(!OWNER_TRUST_FILES.some((rel) => /hello|owner-approval-key/.test(rel)), "no Windows Hello file is still part of the approval");
+
+  // The real reader, in a scratch repository, and the setting its Git command gets.
+  const shellGit = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("GIT_")));
+  for (const key of Object.keys(shellGit)) delete process.env[key];
+  const root = tempDir("crx-owner-stored-");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.hooksPath=", "-C", root, ...args], { encoding: "utf8" });
+    assert.equal(run.status, 0, `git ${args.join(" ")}: ${run.stderr}`);
+    return run.stdout.trim();
+  };
+  const readReal = (head) => () => assertOwnerTrustFilesReviewed({ head, root, files: ["lib.mjs"] });
+  git("init", "-q");
+  writeFileSync(path.join(root, "lib.mjs"), "export const x = 1;\n", "utf8");
+  git("add", "-A");
+  git("commit", "-q", "-m", "reviewed");
+  const reviewed = git("rev-parse", "HEAD");
+  const { commands } = gitCommandsSeen(readReal(reviewed), { logFile: path.join(root, ".git", "commands.log"), settings: ["GIT_NO_REPLACE_OBJECTS"] });
+  assert.deepEqual(commands.map(({ args, received }) => [args[0], received.GIT_NO_REPLACE_OBJECTS]), [["show", "1"]], "the reviewed file passes, read with the setting"); pass++;
+  writeFileSync(path.join(root, "lib.mjs"), "export const x = 2;\n", "utf8");
+  assert.throws(readReal(reviewed), /differ from the reviewed commit/, "an edited file is refused"); pass++;
+
+  // The two request scripts give every Git command the same settings. Both stop early here, before GitHub.
+  git("commit", "-q", "-a", "-m", "clean");
+  const migration = "supabase/migrations/20260101000000_made_up.sql";
+  mkdirSync(path.join(root, "supabase", "migrations"), { recursive: true });
+  writeFileSync(path.join(root, migration), "DELETE FROM public.widgets;\n", "utf8");
+  const settings = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" };
+  for (const [name, args, stops] of [
+    ["owner-approve-migration.mjs", [migration, "--show-elsewhere"], /must be committed at HEAD/],
+    ["owner-accept-sol-finding.mjs", ["1"], /Run the full Sol review at this head first/],
+  ]) {
+    const seen = gitCommandsSeen(() => spawnSync(process.execPath, [path.join(OWNER_TRUST_ROOT, "scripts", name), ...args], {
+      cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, CLAUDE_PROJECT_DIR: root, CLAUDE_CODE_SESSION_ID: SID },
+    }), { logFile: path.join(root, ".git", `${name}.log`), settings: Object.keys(settings) });
+    assert.match(seen.result.stderr, stops, `${name} stops where expected`); pass++;
+    for (const { args: command, received } of seen.commands) { assert.deepEqual(received, settings, `${name}: settings of git ${command.join(" ")}`); pass++; }
+  }
+  rmSync(root, { recursive: true, force: true });
+  Object.assign(process.env, shellGit);
 }
 
 console.log(`owner-approval-lib: ${pass} assertions passed`);

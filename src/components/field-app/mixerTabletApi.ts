@@ -3,11 +3,14 @@
 // shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
-import { fetchAllRows } from '../../lib/pagedRead';
+import { loadFieldVendorNames } from '../../lib/jobSourcedFrom';
+import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 
 export type LeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
 
 export interface MixInput {
+  /** The saved row itself, from 20270504210000 on. */
+  input_id?: string;
   product_id: string;
   product_name: string;
   rate_per_acre: number | null;
@@ -15,6 +18,8 @@ export interface MixInput {
   amount: number;
   unit: string;
   source_label: string | null;
+  /** Whose it is, by id: a supplier's name can change. */
+  source_vendor_id?: string | null;
   customer_supplied: boolean;
   warehouse: string | null;
   warehouse_id?: string | null;
@@ -44,6 +49,8 @@ export interface FieldLoad {
   carried_in_gallons: number;
   leftover_gallons: number | null;
   leftover_disposition: LeftoverDisposition | null;
+  /** The leftover was recorded for the mix the tank holds now (20270504230000); missing before that change. */
+  leftover_is_current?: boolean;
   current_revision_id: string;
   requires_review: boolean;
   review_flags: string[];
@@ -88,6 +95,8 @@ export interface Choice { id: string; name: string }
 
 /** What the mixer sends for one product in the tank. Source is never sent: the database derives it from the line. */
 export interface LoadInputRequest {
+  /** In a correction: the saved row this one continues, or null for a row put on now (20270504210000). */
+  saved_input_id?: string | null;
   product_id: string;
   amount: number;
   unit: string;
@@ -167,6 +176,43 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
   }));
 }
 
+interface ClosedRecipeRow {
+  id: string; job_id: string; product_id: string; rate_per_acre: number | null; rate_unit: string | null; unit: string | null;
+  warehouse: string | null; customer_supplied: boolean; saved_at: string | null; source_vendor_id: string | null;
+  product: { product_name: string | null } | null; source: { name: string | null; is_customer_source: boolean | null } | null;
+}
+
+/**
+ * The same lines for a job that has closed, which get_mixable_job_recipe refuses. Only the office corrects a closed job's
+ * tank, and its login reads job lines directly. No price or cost is asked for.
+ */
+export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabaseUntyped.from('job_chemicals')
+    .select('id, job_id, product_id, rate_per_acre, rate_unit, unit, warehouse, customer_supplied, saved_at, source_vendor_id, product:products(product_name), source:vendors(name, is_customer_source)', { count: 'exact' })
+    .eq('job_id', jobId).order('sort_order').order('id').range(from, to)));
+  if (error) throw error;
+  const rows = (data ?? []) as unknown as ClosedRecipeRow[];
+  // A login that may not read these lines gets none, not a refusal, and it does not get the job either (one rule for both,
+  // 20270314160000). A job it can read with no lines is a plan with nothing on it.
+  if (rows.length === 0) {
+    const job = await supabase.from('jobs').select('id').eq('id', jobId).maybeSingle();
+    if (job.error) throw job.error;
+    if (!job.data) throw new Error('No plan could be read for this closed job.');
+  }
+  // A sales rep cannot read an archived supplier in the vendor list; its name comes from the field work name lookup.
+  const { vendors } = await loadFieldVendorNames(rows.map((row) => (row.source ? null : row.source_vendor_id)));
+  return rows.map(({ product, source, source_vendor_id, ...line }) => {
+    const customer = source?.is_customer_source ?? line.customer_supplied;
+    const hidden = source_vendor_id ? vendors.find((v) => v.id === source_vendor_id)?.name : null;
+    // Two lines whose suppliers cannot be named would look the same, so the plan counts as unreadable; Try again reads it.
+    if (!customer && !source && source_vendor_id && !hidden) throw new Error('A supplier on this closed job could not be named.');
+    return {
+      ...line, product_name: product?.product_name ?? 'Product', customer_supplied: customer,
+      source_label: customer ? '(customer)' : source?.name ?? hidden ?? null,
+    };
+  });
+}
+
 export async function loadProducts(): Promise<Choice[]> {
   // Read whole, page by page: one request stops silently at the server's row cap (Codex App P2).
   const { data, error } = await fetchAllRows((from, to) => supabase
@@ -237,20 +283,6 @@ export async function correctLoad(
   return assertRpcResult<FieldLoad>(data, 'correct_field_load');
 }
 
-export async function recordLeftover(
-  loadId: string, expectedRevisionId: string, gallons: number, disposition: LeftoverDisposition, idempotencyKey: string,
-): Promise<unknown> {
-  const { data, error } = await supabaseUntyped.rpc('record_field_load_leftover', {
-    p_load_id: loadId,
-    p_expected_revision_id: expectedRevisionId,
-    p_leftover_gallons: gallons,
-    p_disposition: disposition,
-    p_idempotency_key: idempotencyKey,
-  });
-  if (error) throw error;
-  return assertRpcResult<unknown>(data, 'record_field_load_leftover');
-}
-
 // The database's refusal codes, said plainly. A message the database already wrote for people (after the code)
 // is shown as is; a bare code falls back to this list.
 const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
@@ -271,6 +303,7 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   LEFTOVER_NONE_REQUIRES_DRY_LOAD: '"None" is only for a dry load with no water. Pick ran dry, carried or to tote.',
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
+  FIELD_LOAD_CARRY_ALREADY_TAKEN: 'The next tank already took this leftover, so it cannot change. Enter it the same as shown on this tank.',
   FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: {
     mixer: 'You can only change a load you confirmed or one on your own job. Ask the office.',
     tankSize: "Your login can't check this tank's size. Ask the office.",
@@ -284,6 +317,9 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
+  FIELD_LOAD_CORRECTION_ROW_INVALID: 'The rows of this tank could not be matched. Reload the app, then open the tank again.',
+  FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: 'This tank was opened before the app was updated. Reload the app, then open the tank again.',
+  FIELD_LOAD_JOB_LINE_INVALID: 'The job plan changed while this was open. Go back and start again from the new plan.',
   FIELD_LOAD_INPUTS_INVALID: 'Add at least one product.',
   FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
   FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',
@@ -303,8 +339,11 @@ export function fieldLoadSizeRefusalMessage(error: unknown): string | null {
   return typeof refusal === 'object' ? refusal.tankSize : null;
 }
 
-/** Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. */
-export function mixerErrorMessage(error: unknown, fallback: string): string {
+/**
+ * Plain text for a refusal: the database's own words when it gave any, otherwise our wording for its code. `nothingSaved`
+ * is false when an earlier try of the same save got no answer: this refusal says nothing about that one.
+ */
+export function mixerErrorMessage(error: unknown, fallback: string, nothingSaved = true): string {
   const raw = (error as { message?: unknown } | null)?.message;
   if (typeof raw !== 'string' || raw.trim() === '') return fallback;
   // A lost connection is not a database answer: the save may or may not have happened, so show the caller's words.
@@ -316,7 +355,7 @@ export function mixerErrorMessage(error: unknown, fallback: string): string {
   const message = typeof refusal === 'object' ? refusal.mixer : refusal;
   // These two mean an earlier save may exist, so never add "Nothing was saved" to them (Luna r3 MED).
   if (message) return ['IDEMPOTENCY_INTENT_MISMATCH', 'IDEMPOTENCY_ARGUMENT_MISMATCH', 'FIELD_LOAD_ID_REQUEST_MISMATCH'].includes(code)
-    ? message : `${message} Nothing was saved.`;
+    || !nothingSaved ? message : `${message} Nothing was saved.`;
   if (detail && /\s/.test(detail)) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   return `${fallback} (${code})`;
 }

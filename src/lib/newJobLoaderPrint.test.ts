@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { newJobLoaderLines, newJobLoaderPrint } from './newJobLoaderPrint';
+import { formRowTotal, newJobLoaderLines, newJobLoaderPrint } from './newJobLoaderPrint';
 import * as productWeights from './productWeights';
 import { buildLoaderWorksheetPdfPlan, loaderPdfMixBody, type LoaderWorksheetPdfData } from './loaderWorksheetPdf';
 import { computeLoaderWorksheet } from './loaderWorksheet';
-import { loaderLoadWeights } from './loaderWeights';
+import { loaderLoadWeights, previewAmountText } from './loaderWeights';
 import type { WeightUnitFactors } from '../types';
 
 const units: WeightUnitFactors = { factors: { gal: { kind: 'volume', factor: 1 } }, ambiguous: [] };
@@ -14,6 +14,18 @@ function weigh(rows: ReturnType<typeof row>[]) {
   const ws = computeLoaderWorksheet({ total_acres: 10, carrier_rate_gpa: 10, tank_capacity: 100, products });
   return { products, cells: loaderLoadWeights(ws, { p1: { current: { kind: 'density', lb_per_unit: 8, per_unit: 'Gal' } as never } }, units, sourceLines).loads[0].cells };
 }
+
+describe('formRowTotal', () => {
+  it('tells a blank or unreadable amount apart from a typed 0, on the page as on the printed sheet', () => {
+    expect(['', ' ', '2abc', '0', '2.5'].map((text) => formRowTotal('Product', text))).toEqual([null, null, null, 0, 2.5]);
+    const cell = (text: string) => {
+      const ws = computeLoaderWorksheet({ total_acres: 10, carrier_rate_gpa: 10, tank_capacity: 100,
+        products: [{ product_name: 'Product', total_quantity: formRowTotal('Product', text), unit: 'Gal' }] });
+      return previewAmountText(ws, 0, ws.loads[0]);
+    };
+    expect([cell(''), cell('0'), cell('2.5')]).toEqual(['No amount', '0', '2.5']);
+  });
+});
 
 describe('newJobLoaderLines', () => {
   it('keeps a row with a quantity but no product, printing its amount with its weight refused', () => {

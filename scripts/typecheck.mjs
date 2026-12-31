@@ -5,9 +5,9 @@
 // cache, so a record saved there could come from another branch.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const CACHE_DIR = 'node_modules/.cache/typecheck';
 const STALE_TEMP_MS = 60 * 60 * 1000;
@@ -94,7 +94,9 @@ export function typecheck({ root, args = [], env = process.env, spawn = spawnSyn
   return status;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   const root = fileURLToPath(new URL('..', import.meta.url));
   process.exit(typecheck({ root, args: process.argv.slice(2) }));
 }

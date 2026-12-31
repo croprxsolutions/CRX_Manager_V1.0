@@ -39,6 +39,7 @@ const SHARED_FILES = [
   'lib/epaBatchFill.ts',
   'lib/epaRegistrationSeed.ts',
   'lib/fieldsGeojsonCache.ts',
+  'lib/jobOwners.ts',
   'lib/jobSourcedFrom.ts',
   'lib/loaderWorksheetFetch.ts',
   'lib/lotRpc.ts',
@@ -79,11 +80,13 @@ const COMPONENT_FILES = [
   'inventory/TransactionLedgerModal.tsx',
   'invoices/FinanceChargePreviewModal.tsx',
   'jobs/fieldWorkDetails.ts',
+  'jobs/useFieldWork.ts',
   'orders/BulkOrderImport.tsx',
   'products/NameBrandCheckSection.tsx',
   'products/ProductVendorsSection.tsx',
   'prepay/PrepaymentManagerPanel.tsx',
   'prepay/PrepayWorkspacePanel.tsx',
+  'prepay/usePrepayBatchSave.ts',
   'purchase-orders/BulkPOImport.tsx',
   'purchase-orders/PurchaseOrderVendorBills.tsx',
   'quotes/BulkQuoteImport.tsx',
@@ -190,7 +193,7 @@ const REGISTRY_COLUMNS: Record<string, string[]> = JSON.parse(
 
 // The registry lists tables. Use the migration's explicit projections for the
 // crew views so their paged selects and sort keys are checked as well.
-const crewViewsSql = ['20270308040000_applicator_crew_read_path.sql', '20270417190000_crew_customer_columns.sql', '20270504100000_crew_product_view.sql']
+const crewViewsSql = ['20270308040000_applicator_crew_read_path.sql', '20270417190000_crew_customer_columns.sql', '20270504190000_crew_product_view.sql']
   .map((file) => readFileSync(join(__dirname, '..', '..', 'supabase', 'migrations', file), 'utf8')).join('\n');
 const CREW_VIEW_COLUMNS = Object.fromEntries(
   [...crewViewsSql.matchAll(/CREATE VIEW public\.(\w+_crew) [^\r\n]+\r?\nSELECT ([^\r\n]+)/g)]

@@ -152,6 +152,8 @@ const STRUCTURAL_SIGNATURE_HISTORY_EXEMPTION_IDENTITIES = new Set(Object.keys(ST
 export function hermeticGitEnvironment(environment = process.env) {
   const clean = { ...environment };
   for (const key of Object.keys(clean)) if (key.toUpperCase().startsWith('GIT_')) delete clean[key];
+  // Read every object and the history as they are stored, without Git's tip about that in an error message.
+  Object.assign(clean, { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_ADVICE: '0' });
   return clean;
 }
 export function gitOutput(args, root = REPO_ROOT, execute = execFileSync, { encoding = 'utf8', input, maxBuffer = GIT_OUTPUT_MAX_BUFFER } = {}) {
@@ -2548,5 +2550,5 @@ if (!isMainThread && workerData?.role === SCAN_SHARD_ROLE) {
   scanGitObjectEntriesInThread(workerData.entries, workerData.root, new ScanBudget()).then(reasons => parentPort.postMessage([...reasons]));
 }
 // Node 24 says whether this file is the command; an older Node on a CI runner does not, so there the real paths are compared.
-const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]));
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
 if (isMainThread && isCommand) runCommand();

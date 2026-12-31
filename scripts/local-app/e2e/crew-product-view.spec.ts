@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-// 20270504100000: a driver's and an applicator's screens name every product through products_crew, never ask for the
-// products table, and no reply carries a selling price. With 20270504110000 applied, the table itself answers only
+// 20270504190000: a driver's and an applicator's screens name every product through products_crew, never ask for the
+// products table, and no reply carries a selling price. With step 2 (products_office_read) applied, the table itself answers only
 // admin, Office and sales reps. Invented data, removed afterwards.
 const PRICES = ['4321.17', '3987.13', '3765.19', '87.61', '76.53', '65.47', '459123'];
 const PRICE_KEYS = ['tier1_price', 'tier2_price', 'tier3_price', 'tier1_price_per_acre', 'tier2_price_per_acre', 'tier3_price_per_acre', 'msrp_cents'];
@@ -117,7 +117,12 @@ test('crew screens name products and read no price; office screens still price',
     const jobPage = a.replies.filter((r) => r.path.endsWith('/job_chemicals_crew')).map((r) => r.text).join();
     expect(jobPage).toContain(name); expect(jobPage).toContain(retired);
     expect(a.replies.some((r) => r.path.endsWith('/products_crew') && r.text.includes(`Invented Family ${tag}`))).toBe(true);
-    for (const route of ['/field', '/mixer', '/dispatch', '/application-records', '/applicator-phone']) { await a.page.goto(route); await a.settle(); }
+    // Field View reads a job's chemicals only once its card is opened.
+    await a.page.goto('/field');
+    await a.page.locator('button[aria-expanded="false"]').filter({ hasText: `CPVJ-${tag}` }).first().click();
+    await expect(a.page.getByText(name).first()).toBeVisible(); await expect(a.page.getByText(retired).first()).toBeVisible();
+    await a.settle(); await shot(a.page, 'applicator-field-view');
+    for (const route of ['/mixer', '/dispatch', '/application-records', '/applicator-phone']) { await a.page.goto(route); await a.settle(); }
     const weights = await a.page.request.post(`${a.auth().origin}/rest/v1/rpc/get_loader_worksheet_weights`, { headers: a.auth().headers, data: { p_job_ids: [id.job] } });
     const worksheet = await weights.text();
     // The reads behind the applicator's prints (chemical report, safety sheet, loader worksheet), as those files send them.
@@ -140,7 +145,7 @@ test('crew screens name products and read no price; office screens still price',
       return JSON.stringify(await reply.json());
     };
     // With step 2's file in this checkout, its rule must be installed: never skip its checks quietly.
-    expect(restricted).toBe(existsSync(new URL('../../../supabase/migrations/20270504110000_products_office_read.sql', import.meta.url)));
+    expect(restricted).toBe(readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).some((f) => f.endsWith('_products_office_read.sql')));
     if (restricted) for (const s of [d, a]) expect(await direct(s)).toBe('[]');
     // The rate and family history keeps per-acre prices, so it closes with the table.
     if (restricted) for (const s of [d, a]) for (const table of ['product_rate_events', 'product_parent_events']) {
@@ -163,9 +168,13 @@ test('crew screens name products and read no price; office screens still price',
         await s.page.getByRole('button', { name: `Mark delivery CPV-todo-${tag} delivered`, exact: true }).first().click();
         await expect(s.page.getByRole('dialog').getByText(name).first()).toBeVisible();
         await shot(s.page, `${role}-mark-delivered`);
-        // When the products cannot be read, an admin cannot record it without proof either.
+        // When a line comes back with no product, an admin cannot record it without proof either.
         if (role === 'TEST') {
-          await s.page.route(/\/rest\/v1\/delivery_items/, (route) => route.abort());
+          await s.page.route(/\/rest\/v1\/delivery_items/, async (route) => {
+            const response = await route.fetch();
+            const rows = await response.json() as Array<Record<string, unknown>>;
+            await route.fulfill({ response, json: rows.map((row) => ({ ...row, product: null })) });
+          });
           await s.page.goto('/deliveries');
           await s.page.getByRole('button', { name: `Mark delivery CPV-todo-${tag} delivered`, exact: true }).first().click();
           const dialog = s.page.getByRole('dialog');

@@ -10,9 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import { isHoldPhrase, isResumePhrase, isBuildActionUnderHold, holdDecision, holdStatePath } from "./hold-latch-lib.mjs";
 import { classifySql, liveTableName } from "./live-testdata-lib.mjs";
-import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
+import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, allContentIsRisky, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
 import { DENY_TOOLNAME_RE } from "./autopilot-lib.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "./git-test-env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1269,6 +1270,50 @@ for (const command of [
   ok(/push to main/.test(variableMain), "folder-variable risky push to main is refused the same way");
   ok(/force-pushing/.test(run(`W="${dir}"; git -C "$W" ${pushVerb} --force origin feature`).stdout),
     "folder-variable force push is still refused");
+
+  // (d) every Git command the guard judges with gets its settings, whatever the shell had. Only the
+  // lookup of the pushed commit keeps the shell's own, so it names the commit the push will send.
+  const seen = gitCommandsSeen(() => run(`git -C "${dir}" ${pushVerb} origin HEAD:main`), {
+    logFile: path.join(repo, ".git", "commands.log"),
+    settings: ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE"],
+    inherited: { GIT_GRAFT_FILE: "from-the-shell" },
+  });
+  ok(/push to main/.test(seen.result.stdout), "the logged push is refused as before");
+  ok(seen.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
+  const lookup = "rev-parse --verify HEAD";
+  eq(seen.commands.filter(({ args }) => args.join(" ") === lookup).length, 1, "the log holds the lookup of the pushed commit");
+  for (const { args, received } of seen.commands) {
+    eq(JSON.stringify(received), args.join(" ") === lookup ? '{"GIT_GRAFT_FILE":"from-the-shell"}' : '{"GIT_NO_REPLACE_OBJECTS":"1","GIT_GRAFT_FILE":"/dev/null"}',
+      `settings of git ${args.join(" ")}`);
+  }
+
+  // (e) main is looked up by its full name and the options of each diff are stated, so every computer
+  // reads a change the same way. An ordinary push is read all three ways and passes.
+  git("switch", "-q", "-c", "ordinary", "refs/remotes/origin/main");
+  fs.writeFileSync(path.join(repo, "notes.md"), "hello\n");
+  fs.writeFileSync(path.join(repo, "picture.bin"), Buffer.from([0, 1, 2, 3]));
+  git("add", "notes.md", "picture.bin");
+  git("commit", "-q", "-m", "ordinary");
+  const plain = gitCommandsSeen(() => run(`git -C "${dir}" ${pushVerb} origin HEAD:main`), {
+    logFile: path.join(repo, ".git", "ordinary.log"), settings: ["GIT_NO_REPLACE_OBJECTS"],
+  });
+  eq(plain.result.stdout.trim(), "", "an ordinary push passes as before");
+  ok(plain.commands.some(({ args }) => args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/main"), "main is looked up by its full name");
+  const range = `${git("rev-parse", "HEAD~1").stdout.trim()}...${git("rev-parse", "HEAD").stdout.trim()}`;
+  const stated = "diff --no-color --no-ext-diff --no-textconv --no-relative --ignore-submodules=none";
+  const content = "--find-renames --unified=3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/";
+  eq(plain.commands.filter(({ args }) => args[0] === "diff").map(({ args }) => args.join(" ")).join("\n"), [
+    `${stated} --no-renames --name-only -z ${range}`, `${stated} ${content} ${range}`, `${stated} ${content} --text ${range}`,
+  ].join("\n"), "the options of the guard's three diffs");
+  // Its Git commands stop well inside the time the settings give this hook.
+  const limits = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "settings.json"), "utf8")).hooks.PreToolUse
+    .flatMap(({ hooks }) => hooks).filter(({ command }) => command.includes("codex-push-guard.mjs")).map(({ timeout }) => timeout * 1000);
+  const deadline = Number(/const GIT_DEADLINE_MS = ([\d_]+);/.exec(fs.readFileSync(path.join(__dirname, "codex-push-guard.mjs"), "utf8"))?.[1].replaceAll("_", ""));
+  ok(limits.length > 0 && limits.every((limit) => deadline > 0 && deadline <= limit - 5000), `the guard's own deadline (${deadline}) leaves 5 s of ${limits}`);
+  // The content check has a limit of its own, and running out is an error, never an answer.
+  let outOfTime = "";
+  try { allContentIsRisky("diff --git a/x b/x\n+hello\n", { limitMs: -1 }); } catch (error) { outOfTime = error.message; }
+  ok(/too long to inspect/.test(outOfTime), "the content check stops with an error when it runs out of time");
 
   fs.rmSync(repo, { recursive: true, force: true });
 }

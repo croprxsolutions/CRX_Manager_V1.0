@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useToast } from '../components/ui/Toast';
 import ApplicatorPhoneView from '../components/field-app/ApplicatorPhoneView';
+import { dropExpiredSaves } from '../components/field-app/applicatorWorkEntryRetry';
 import {
   applicatorErrorMessage,
   loadApplicatorPhoneJobs,
@@ -47,6 +48,7 @@ export default function ApplicatorPhone() {
     }
   }, [profile?.id, toast]);
 
+  useEffect(dropExpiredSaves, []);
   useEffect(() => {
     void reloadJobs();
     // Unmounting makes any reply in flight stale.

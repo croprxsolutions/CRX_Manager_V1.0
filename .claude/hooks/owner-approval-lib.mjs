@@ -986,6 +986,7 @@ export function assertOwnerTrustFilesReviewed({
   root = OWNER_TRUST_ROOT,
   files = OWNER_TRUST_FILES,
   showCommitted = (rel) => execFileSync("git", ["show", `${head}:${rel}`], {
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }, // read Git objects as they are stored
     cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
   }),
   readOnDisk = (rel) => readFileSync(path.join(root, ...rel.split("/")), "utf8"),

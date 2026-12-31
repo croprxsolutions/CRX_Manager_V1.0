@@ -40,13 +40,13 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { solRiskPathProblem } from "../.claude/hooks/sol-risk-lib.mjs";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 import {
@@ -450,6 +450,8 @@ export function runLunaReview({
 // filter (git diff HEAD runs those on working-tree files) and fsmonitor are all switched off.
 function gitRunner(repoRoot) {
   const run = (args) => spawnSync(fixedGitExecutable(), args, {
+    // History as it is stored, without Git's tip about that setting in an error message.
+    env: { ...process.env, GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" },
     cwd: repoRoot, encoding: "utf8", maxBuffer: MAX_CAPTURE_BYTES, windowsHide: true, shell: false,
   });
   const filterNames = new Set(
@@ -885,12 +887,6 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
   }
 }
 
-function isMainModule() {
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) process.exitCode = main();
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) process.exitCode = main();

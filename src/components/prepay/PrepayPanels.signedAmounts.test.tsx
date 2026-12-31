@@ -3,6 +3,8 @@
  * never turned into a positive amount and never skipped while its neighbors save (#4055).
  * Contract: docs/plans/2026-12-21-refuse-signed-amounts-CONTRACT.md.
  */
+import { IDBFactory } from 'fake-indexeddb';
+import { stubBrowserLocks } from '../../test-utils/browserLocks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -18,12 +20,15 @@ vi.mock('../../lib/db', async () => {
     ...actual,
     supabase: {
       from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []),
-      rpc: H.rpc,
+      rpc: (...args: unknown[]) => {
+        const answer = Promise.resolve(H.rpc(...args));
+        return Object.assign(answer, { abortSignal: () => answer });
+      },
       auth: { getUser: () => Promise.resolve({ data: { user: { id: 'user-1' } } }) },
     },
   };
 });
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', profile: { id: 'user-1', role: 'admin' } }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', profile: { id: 'user-1', role: 'admin' }, isSignedInAs: () => true }) }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -50,6 +55,11 @@ const invoice = (id: string, number: string) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The workspace keeps a batch in the browser before it sends it.
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  stubBrowserLocks();
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }],
     invoices: [invoice('i1', 'INV-1'), invoice('i2', 'INV-2')],
@@ -58,7 +68,7 @@ beforeEach(() => {
   };
   H.rpc.mockResolvedValue({ data: { success: true, credit_ids: ['k1'], split_count: 1 }, error: null });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Prepay Workspace: Stage Allocations', () => {
   async function openApply() {
@@ -164,5 +174,6 @@ describe('Prepay Credits: Edit Balance', () => {
     await saveBalance('0');
     await waitFor(() => expect(calls('edit_prepay_credit')).toHaveLength(1));
     expect(calls('edit_prepay_credit')[0][1]).toMatchObject({ p_credit_id: 'k1', p_new_balance_cents: 0 });
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('Updated prepay credit')));
   });
 });

@@ -52,8 +52,8 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { carriedSolProof, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
+import { fileURLToPath } from "node:url";
+import { carriedSolProof, fileNameForMessage, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
 import { askTahaAfterSol } from "../.claude/hooks/taha-ready-after-sol.mjs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 
@@ -273,6 +273,7 @@ function trustedGitEnv() {
     if (process.env[name]) env[name] = process.env[name];
   }
   env.GIT_NO_REPLACE_OBJECTS = "1";
+  env.GIT_GRAFT_FILE = "/dev/null"; // history as it is stored; Git for Windows knows this name too
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
   env.GIT_TERMINAL_PROMPT = "0";
@@ -1383,7 +1384,7 @@ export const RELEASE_RULES = [
   ...RELEASE_RULE_LINES,
   "Leave tagged findings out of the numbered finding lines, the count and the verdict below. List",
   "each again under the heading RELEASE FOLLOW-UPS, one line each (tag, file:line, summary), so",
-  "each goes on a tracked issue.",
+  "each goes on Mason's private findings list, not a new issue.",
 ];
 
 // The follow-up tags a whole-branch Sol CLEAN report may carry (#3337): release reviews get the
@@ -1537,7 +1538,7 @@ export function buildCodexReviewPrompt({ base = GUARDED_BASE, appliedHistory = [
     ]),
     `In a BLOCKERS report, list each again under the heading ${heading}, one line each (tag, file:line,`,
     "summary); in a CLEAN report, write each as a FOLLOW_UP line (format below). Either way each goes",
-    "on a tracked issue.",
+    "on Mason's private findings list, not a new issue.",
     ...carryPromptLines(carryCandidates),
     "",
     ...REVIEW_TRUST_LINES,
@@ -1657,7 +1658,7 @@ export function safeReviewCaptureText(value, label) {
   return `[${label} omitted because it contained secret-shaped text; SHA-256 ${sha256Bytes(Buffer.from(text, "utf8"))}]`;
 }
 
-// A clean Sol can still list problems the change did not create; they need tracked issues, so the
+// A clean Sol can still list problems the change did not create; they need a recorded home, so the
 // clean path prints them instead of leaving them only in the capture (Terra, 2026-12-09).
 // The heading opens the list only at the start of its own line, and the first finding line without a
 // follow-up tag closes it, so "FOLLOW-UPS: none" or a quoted heading never hides a later finding
@@ -3891,12 +3892,12 @@ function runCarryOwnerAccepted(root, options) {
   const record = readJson(blockersRecordName(fromHead));
   const recordProblem = blockersRecordProblem(record, { headSha: fromHead, nowMs: Date.now() });
   if (recordProblem) return refuse(`${recordProblem} (${fromHead.slice(0, 12)})`);
-  const prFiles = runGit(["diff", "--name-only", "--no-renames", `${record.base_sha}...${fromHead}`], { cwd: root, fallback: null });
+  const prFiles = runGit(["diff", "--name-only", "--no-renames", "-z", `${record.base_sha}...${fromHead}`], { cwd: root, fallback: null });
   if (prFiles === null) return refuse("could not list the pull request's files");
   const forkPoint = runGit(["merge-base", record.base_sha, fromHead], { cwd: root, fallback: null });
-  const gates = gateFilesIn(String(prFiles).split(/\r?\n/).filter(Boolean),
+  const gates = gateFilesIn(String(prFiles).split("\0").filter(Boolean),
     (p) => [forkPoint && gitBlobUtf8(root, forkPoint, p), gitBlobUtf8(root, fromHead, p)]);
-  if (gates.length) return refuse(`the pull request changes gate or approval files (${gates.slice(0, 5).join(", ")}), which a not-clean Sol review cannot vouch for`);
+  if (gates.length) return refuse(`the pull request changes gate or approval files (${gates.slice(0, 5).map(fileNameForMessage).join(", ")}), which a not-clean Sol review cannot vouch for`);
   let got = collectAcceptances({
     record, readAcceptance: (n) => readJson(solAcceptFileName(fromHead, n)), checkShown: assertSkipShown, readSkips: () => readSkipReceipts(stateDir, fromHead), checkReply: assertReplyAlone,
   });
@@ -4223,7 +4224,7 @@ export function run(argv = process.argv.slice(2)) {
   const followUps = followUpSection(result.stdout, followUpTags);
   if (followUps) {
     process.stdout.write(
-      `\nSol listed problems this change did not create. They do not block; give each a GitHub issue and a ` +
+      `\nSol listed problems this change did not create. They do not block; add each to Mason's private findings list and a ` +
       `## Follow-ups line (ship.md):\n${followUps}\n\n`,
     );
   }
@@ -4272,16 +4273,9 @@ export function run(argv = process.argv.slice(2)) {
   return 1;
 }
 
-function isMainModule() {
-  if (!process.argv[1]) return false;
-  try {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   try {
     process.exit(run());
   } catch (error) {

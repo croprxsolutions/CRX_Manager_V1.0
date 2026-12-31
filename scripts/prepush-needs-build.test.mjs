@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { allDeletes, edgeSourceTests, needsAppBuild, needsFreshnessCheck, needsMapCheck, needsPinCheck, needsRegistryCheck } from './prepush-needs-build.mjs';
+import { scratchHookEnvironment } from '../.claude/hooks/git-test-env.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
 
 assert.equal(needsAppBuild(['scripts/a.mjs', 'docs/x.md', 'supabase/migrations/1_x.sql']), false);
@@ -43,6 +44,11 @@ assert.deepEqual(edgeSourceTests(['supabase/functions/send-email/index.ts'], edg
 assert.deepEqual(edgeSourceTests(['supabase/functions/_shared/x.ts'], edgeTests), ['src/c.test.ts']);
 assert.deepEqual(edgeSourceTests(null, edgeTests), ['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']);
 assert.deepEqual(edgeSourceTests(['src/App.tsx', 'supabase/migrations/1_x.sql', 'supabase/functions/README.md'], edgeTests), []);
+
+// Outside a repository the test files cannot be listed: that must fail, not look like "nothing to run".
+const unlisted = tempDir('crx-prepush-unlisted-');
+assert.notEqual(spawnSync(process.execPath, [path.resolve('scripts/prepush-needs-build.mjs'), '--edge-tests'],
+  { cwd: unlisted, env: scratchHookEnvironment(unlisted), input: 'refs/heads/x abc refs/heads/x def\n', encoding: 'utf8' }).status, 0, 'an unlistable test tree must fail');
 
 const verdict = (stdin) => spawnSync(process.execPath, ['scripts/prepush-needs-build.mjs'], { input: stdin, encoding: 'utf8' }).stdout.trim();
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
@@ -157,6 +163,10 @@ tar() { return 1; }
 node() {
   case "$*" in
     *--map) echo "$MAP" ;;
+    *--pins) if [ -n "$PINS_REPO" ]; then (cd "$PINS_REPO" && command node "$PINS_SCRIPT" --pins); else echo "$PINS"; fi ;;
+    *--freshness) env | grep -E '^GIT_(NO_REPLACE_OBJECTS|GRAFT_FILE|ADVICE)=' | sort > "$MARKS/settings"; echo "$FRESHNESS" ;;
+    *--registry) echo "$REGISTRY" ;;
+    *--edge-tests) [ "$FAIL" != edge-list ] ;;
     *private-artifacts.mjs*) check containment ;;
     "scripts/prepush-needs-build.mjs") [ "$APP" = no ] && echo skip; return 0 ;;
     *) return 0 ;;
@@ -172,27 +182,41 @@ npm() {
 }
 . .husky/pre-push`;
   // Every hook run has its own marks and log folders, so they all run at once, a few at a time.
-  const runHook = async ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip' } = {}) => {
+  const runHook = async ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip', pins = 'skip', freshness = 'skip', registry = 'skip', pinsRepo = '', refs = 'refs/heads/x abc refs/heads/x def' } = {}) => {
     const marks = tempDir('crx-prepush-marks-');
     const logs = tempDir('crx-prepush-logs-');
     try {
       const run = await new Promise((resolve, reject) => {
         const child = spawn(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
-          env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map },
+          env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map,
+            PINS: pins, FRESHNESS: freshness, REGISTRY: registry, PINS_REPO: pinsRepo.replaceAll('\\', '/'),
+            PINS_SCRIPT: path.resolve('scripts/prepush-needs-build.mjs').replaceAll('\\', '/'), GIT_NO_REPLACE_OBJECTS: undefined, GIT_GRAFT_FILE: undefined, GIT_ADVICE: undefined },
         });
         let out = '';
         child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
         child.stderr.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
         child.on('error', reject);
         child.on('close', (status) => resolve({ status, out }));
-        child.stdin.end('refs/heads/x abc refs/heads/x def\n');
+        child.stdin.end(`${refs}\n`);
       });
-      return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs) };
+      const settings = path.join(marks, 'settings');
+      return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs), settings: existsSync(settings) ? readFileSync(settings, 'utf8') : '' };
     } finally {
       rmSync(marks, { recursive: true, force: true });
       rmSync(logs, { recursive: true, force: true });
     }
   };
+  // The checks must judge the commit as it is stored, whatever this computer shows in its place.
+  const storedRepo = tempDir('crx-prepush-stored-');
+  const inStored = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: storedRepo, env: scratchHookEnvironment(storedRepo), encoding: 'utf8' }).trim();
+  inStored('init', '-q');
+  inStored('commit', '-qm', 'base', '--allow-empty');
+  const storedBase = inStored('rev-parse', 'HEAD');
+  mkdirSync(path.join(storedRepo, 'supabase/migrations'), { recursive: true });
+  writeFileSync(path.join(storedRepo, 'supabase/migrations/20260102000000_made_up.sql'), 'select 1;\n');
+  inStored('add', '.'); inStored('commit', '-qm', 'migration');
+  const storedTip = inStored('rev-parse', 'HEAD');
+  inStored('replace', storedTip, storedBase);
   const messages = {
     containment: 'PRIVATE ARTIFACT CONTAINMENT FAILED', list: 'WHOLE-APP LIST TESTS FAILED', typecheck: 'TYPE CHECK FAILED',
     'code-health': 'CODE-HEALTH CHECK FAILED', build: 'BUILD FAILED',
@@ -204,6 +228,12 @@ npm() {
     early: { map: 'check', overlap: '1', fail: 'containment' },
     docs: { app: 'no', overlap: '1' },
     docsBadScan: { app: 'no', overlap: '1', fail: 'containment' },
+    blankMap: { app: 'no', overlap: '1', map: '' },
+    blankPins: { app: 'no', overlap: '1', pins: '' },
+    blankFreshness: { app: 'no', overlap: '1', freshness: '' },
+    blankRegistry: { app: 'no', overlap: '1', registry: '', fail: 'list' },
+    noEdgeList: { app: 'no', overlap: '1', fail: 'edge-list' },
+    stored: { app: 'no', overlap: '1', pinsRepo: storedRepo, refs: `refs/heads/x ${storedTip} refs/heads/x ${storedBase}` },
   };
   const queue = Object.entries(cases);
   const results = {};
@@ -213,6 +243,7 @@ npm() {
   assert.equal(Object.keys(results).length, Object.keys(cases).length, 'every hook case ran');
   const { good, two, early } = results;
   assert.equal(good.status, 0, `all checks passing must allow the push, and they must overlap: ${good.out}`);
+  assert.equal(good.settings, 'GIT_ADVICE=0\nGIT_GRAFT_FILE=/dev/null\nGIT_NO_REPLACE_OBJECTS=1\n', 'the settings every check in the hook receives');
   assert(good.marks.includes('build'), 'an app push must build');
   assert.deepEqual(good.leftovers, [], 'the hook must remove its log folder');
   for (const [fail, message] of Object.entries(messages)) {
@@ -229,6 +260,14 @@ npm() {
   assert(early.out.includes('WORKFLOW MAP OUT OF DATE') && early.out.includes('containment broke') && early.out.includes(messages.containment),
     `an early stop must still show the scan's result: ${early.out}`);
   assert(!early.marks.includes('typecheck.start'), 'a failed quick check must stop before the slow app checks');
+  // Only the answer "skip" skips a check; the stubbed archive makes each check that runs fail.
+  for (const [name, message] of Object.entries({
+    blankMap: 'WORKFLOW MAP OUT OF DATE', blankPins: 'MIGRATION SQL SHA256 PIN WRONG', blankFreshness: 'LIVE-STATE DOC STAMP STALE',
+    blankRegistry: 'CONTRACT TESTS FAILED', noEdgeList: 'COULD NOT LIST THE EDGE FUNCTION SOURCE TESTS', stored: 'MIGRATION SQL SHA256 PIN WRONG',
+  })) {
+    assert.equal(results[name].status, 1, `${name} must run its check: ${results[name].out}`);
+    assert(results[name].out.includes(message), `${name} must run its check: ${results[name].out}`);
+  }
   // A push with no app files runs only the scan, and the scan must still block it.
   assert.equal(results.docs.status, 0, 'a clean docs push must pass');
   assert.equal(results.docsBadScan.status, 1, 'a failed scan must block a docs push');

@@ -1,6 +1,6 @@
 -- Migration: crew product view
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270504100000_crew_product_view.md
+-- Record: docs/reference/migrations.d/20270504190000_crew_product_view.md
 -- Contract: docs/plans/2026-12-30-crew-product-columns-CONTRACT.md (same pattern as 20270417190000_crew_customer_columns).
 --
 -- WHAT: adds only; no existing read, rule, grant or row changes.

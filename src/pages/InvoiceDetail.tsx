@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { billingM4Enabled } from '../lib/billingFeatures';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -29,6 +29,8 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '../lib/invoiceBulkEmail';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { CREDIT_STORAGE_TOAST, creditRetryName, creditSends, CreditNotSentError, readAppliedCredits, readCreditRetry, resendCredit, sendNewCredit, settleCreditRetry, type AppliedCredit, type CreditApplyRequest } from '../lib/creditApplyRetry';
+import { clearPendingRetry, type RetryInspection } from '../lib/pendingRetry';
 import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
 import { requireConfirmedReceipt, type PaymentReceipt } from '../lib/paymentReceipt';
 import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
@@ -137,6 +139,16 @@ interface LineItem {
   needs_admin?: boolean;
 }
 
+/** How a confirmed credit is reported: a retry can find that it was applied and then undone. */
+const creditTime = (at: string) => `${new Date(at).toLocaleString('en-US', { timeZone: 'America/Chicago' })} Central`;
+// A credit found already saved is named by its time: the same one entered twice on purpose is two credits.
+const creditSavedText = (saved: AppliedCredit | null, cents: number, where: string) => {
+  if (!saved) return `Applied ${fmt(cents)} credit to ${where}`;
+  if (saved.reversed_at) return `The ${fmt(cents)} credit was applied to ${where}, then undone`;
+  return `A ${fmt(cents)} credit was already applied to ${where} on ${creditTime(saved.applied_at)}, so nothing was sent again. If you meant to apply it twice, enter the other one now`;
+};
+/** Far longer than the database lets one request run (8 seconds), so an earlier send has ended by then. */
+const CREDIT_START_OVER_WAIT_MS = 60_000;
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
 /** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
@@ -454,24 +466,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [selectedCreditId, setSelectedCreditId] = useState('');
   const [applyCreditAmount, setApplyCreditAmount] = useState('');
   const [applyingCredit, setApplyingCredit] = useState(false);
-  const [unresolvedApplyCreditIntent, setUnresolvedApplyCreditIntent] = useState<{
-    creditMemoId: string;
-    creditMemoNumber: string;
-    targetInvoiceId: string;
-    amountCents: number;
-  } | null>(null);
+  // A credit whose reply never arrived, kept in this tab so a reload retries the same request (#4342).
+  const [keptCredit, setKeptCredit] = useState<RetryInspection<CreditApplyRequest>>({ kind: 'absent' });
+  // What the database holds for this invoice, listed when an unreadable request must be checked by hand. null: not read.
+  const [appliedCredits, setAppliedCredits] = useState<AppliedCredit[] | null>(null);
+  const creditLocked = applyingCredit || keptCredit.kind !== 'absent';
+  const creditDamaged = keptCredit.kind === 'damaged';
+  // Whose window is on screen (person and invoice), and which opening of it: a late list or reply checks these.
+  const creditWindowRef = useRef<string | null>(null);
+  const creditOpeningRef = useRef(0);
   const payLocked = payingInvoice || unconfirmedPayment !== null;
-  const applyCreditAmountCents = readDollarEntry(applyCreditAmount).cents;
-  const applyCreditIntentScope = JSON.stringify([
-    selectedCreditId,
-    id || '',
-    Number.isInteger(applyCreditAmountCents) ? applyCreditAmountCents : null,
-  ]);
-  const applyCreditIdem = useIdempotencyKey(
-    'apply_credit_memo_to_invoice',
-    profile?.id || '',
-    applyCreditIntentScope,
-  );
 
   // Parent order context
   const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string; status?: string } | null>(null);
@@ -549,6 +553,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- capture only when a load completes
   }, [loadVersion]);
   const hasUnsavedChanges = !isNew && savedEditSnapshot !== null && editSnapshot !== savedEditSnapshot;
+  const unsavedEditsRef = useRef(false);
+  useEffect(() => { unsavedEditsRef.current = hasUnsavedChanges; }, [hasUnsavedChanges]);
   const UNSAVED_POST_MESSAGE = 'Save your changes before posting. Post bills the saved invoice, not unsaved edits.';
   // Leaving with unsaved edits asks first. A new invoice counts once anything was entered (a line,
   // a customer, a PO, notes or terms) or a default (today's date, the signed-in salesperson) was
@@ -1161,6 +1167,37 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setPayRef('');
     setPayNotes('');
   }, [id, leavePayment]);
+
+  // The Apply Credit window belongs to one person on one invoice: leaving either closes and empties it, before the
+  // next invoice is painted (a layout effect), so no late list or reply lands in between.
+  const profileId = profile?.id;
+  useLayoutEffect(() => {
+    if (!id || !profileId) return;
+    const name = creditRetryName(profileId, id);
+    creditWindowRef.current = name;
+    // A credit sent before this page was left and reopened just got its reply: show the invoice as it is now.
+    const saved = () => {
+      if (unsavedEditsRef.current) toast('info', 'A credit on this invoice was just checked. Save or undo your changes, then reload to see the balance.', { sticky: true });
+      else void fetchInvoice(id);
+    };
+    window.addEventListener(name, saved);
+    return () => {
+      window.removeEventListener(name, saved);
+      creditWindowRef.current = null;
+      creditOpeningRef.current += 1;
+      setShowApplyCreditModal(false);
+      setAvailableCredits([]);
+      setSelectedCreditId('');
+      setApplyCreditAmount('');
+      setApplyingCredit(false);
+      setKeptCredit({ kind: 'absent' });
+      setAppliedCredits(null);
+    };
+  }, [id, profileId, fetchInvoice, toast]);
+
+  // Closed for good once the invoice is paid, so a later undo on this page cannot bring the window back.
+  const paidOff = !!invoice && (invoice.balance_cents || 0) <= 0;
+  useEffect(() => { if (paidOff) setShowApplyCreditModal(false); }, [paidOff, showApplyCreditModal]);
 
   // Product search
   const searchProducts = useCallback(async (q: string) => {
@@ -2106,11 +2143,48 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (confirmed) afterPaymentConfirmed(payment, confirmed, !onScreen());
   };
 
+  /** An unreadable request is checked by hand: show the invoice, and the credits the database holds for it, as they are now. */
+  const creditCheckedAtRef = useRef(0);
+  const showCreditCheck = async (invoiceId: string) => {
+    const opening = creditOpeningRef.current;
+    setAppliedCredits(null);
+    fetchInvoice(invoiceId);
+    try {
+      const applied = await readAppliedCredits(invoiceId);
+      if (creditOpeningRef.current !== opening) return;
+      creditCheckedAtRef.current = performance.now();
+      setAppliedCredits(applied);
+    } catch (err: unknown) {
+      if (creditOpeningRef.current === opening) toast('error', sanitizeError(err));
+    }
+  };
+
+  /** Finish the unconfirmed request first, exactly as it was sent. */
+  const showKeptCredit = (kept: RetryInspection<CreditApplyRequest>, invoiceId: string) => {
+    const request = kept.kind === 'valid' ? kept.pending.request : null;
+    setAvailableCredits(request ? [{ id: request.creditMemoId, invoice_number: request.creditMemoNumber, balance_cents: 0 }] : []);
+    setSelectedCreditId(request?.creditMemoId ?? '');
+    setApplyCreditAmount(request ? (request.amountCents / 100).toFixed(2) : '');
+    setShowApplyCreditModal(true);
+    if (!request) void showCreditCheck(invoiceId);
+  };
+
   // Apply a credit memo to THIS open invoice. Loads the customer's available (posted, negative-
   // balance) credit memos, then calls apply_credit_memo_to_invoice — net-zero: it lowers this
   // invoice's balance and consumes the credit, flipping the invoice to paid when it hits 0.
   const openApplyCredit = async () => {
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
+    if (!profile || !id || invoice.id?.toLowerCase() !== id.toLowerCase()) return;
+    if (creditSends.has(creditRetryName(profile.id, id))) {
+      toast('info', 'A credit is still being sent for this invoice. Wait a moment, then try again.');
+      return;
+    }
+    const kept = readCreditRetry(profile.id, id);
+    if (kept.kind === 'unknown') { toast('error', CREDIT_STORAGE_TOAST); return; }
+    creditOpeningRef.current += 1;
+    const opening = creditOpeningRef.current;
+    setKeptCredit(kept);
+    if (kept.kind !== 'absent') { showKeptCredit(kept, id); return; }
     const { data, error } = await supabase
       .from('invoices')
       .select('id, invoice_number, balance_cents, salesman_id, created_by')
@@ -2120,28 +2194,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       .lt('balance_cents', 0)
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
+    if (creditOpeningRef.current !== opening) return;
     if (error) { toast('error', sanitizeError(error)); return; }
     // A sales rep may use only credit memos under their own name, as the server checks.
-    let credits = (data || [])
+    const credits = (data || [])
       .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
-    const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
-      ? unresolvedApplyCreditIntent
-      : null;
-    if (unresolved) {
-      const currentMemo = credits.find((credit) => credit.id === unresolved.creditMemoId);
-      if (!currentMemo) {
-        credits = [{
-          id: unresolved.creditMemoId,
-          invoice_number: unresolved.creditMemoNumber,
-          balance_cents: -unresolved.amountCents,
-        }, ...credits];
-      }
-      setAvailableCredits(credits);
-      setSelectedCreditId(unresolved.creditMemoId);
-      setApplyCreditAmount((unresolved.amountCents / 100).toFixed(2));
-      setShowApplyCreditModal(true);
-      return;
-    }
     if (credits.length === 0) {
       toast('info', isAdmin ? 'This customer has no available credit memos to apply'
         : 'This customer has no available credit memos under your name. An admin can check for others');
@@ -2155,48 +2212,145 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setShowApplyCreditModal(true);
   };
 
-  const handleApplyCredit = async () => {
+  /** The new credit typed in the form, or null after saying what is wrong with it. */
+  const typedCredit = (actorId: string, invoiceId: string): Omit<CreditApplyRequest, 'knownIds'> | null => {
     const { cents: amountCents, problem } = readDollarEntry(applyCreditAmount);
-    if (amountCents === null) { toast('error', problem); return; }
-    if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return; }
-    if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return; }
-    if (!profile) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
-    const creditMemoNumber = availableCredits.find((credit) => credit.id === selectedCreditId)?.invoice_number
-      || selectedCreditId;
-    setUnresolvedApplyCreditIntent({
+    if (amountCents === null) { toast('error', problem); return null; }
+    if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return null; }
+    if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return null; }
+    return {
+      actorId,
       creditMemoId: selectedCreditId,
-      creditMemoNumber,
-      targetInvoiceId: id!,
+      creditMemoNumber: availableCredits.find((credit) => credit.id === selectedCreditId)?.invoice_number || selectedCreditId,
+      targetInvoiceId: invoiceId,
       amountCents,
-    });
+    };
+  };
+
+  /** What this click does: sends the typed credit, or finishes the kept one exactly as it was sent. */
+  const prepareCredit = (actorId: string, invoiceId: string, onScreen: () => boolean) => {
+    const kept = readCreditRetry(actorId, invoiceId);
+    if (kept.kind === 'valid' && keptCredit.kind === 'valid' && kept.pending.key === keptCredit.pending.key) {
+      const { key, request } = kept.pending;
+      return {
+        amountCents: request.amountCents,
+        run: async () => {
+          const saved = await resendCredit(key, request, onScreen);
+          settleCreditRetry(actorId, invoiceId, key);
+          return saved;
+        },
+      };
+    }
+    if (kept.kind === 'absent' && keptCredit.kind === 'absent') {
+      const request = typedCredit(actorId, invoiceId);
+      return request && {
+        amountCents: request.amountCents,
+        run: async () => {
+          settleCreditRetry(actorId, invoiceId, await sendNewCredit(request, onScreen));
+          return null;
+        },
+      };
+    }
+    // Unreadable, or not what the window shows: show what is kept and send nothing.
+    if (kept.kind === 'valid' || kept.kind === 'damaged') { setKeptCredit(kept); showKeptCredit(kept, invoiceId); }
+    else toast('error', CREDIT_STORAGE_TOAST);
+    return null;
+  };
+
+  const creditConfirmed = async (saved: AppliedCredit | null, cents: number, invoiceId: string, invoiceName: string, onScreen: boolean) => {
+    if (!onScreen) {
+      window.dispatchEvent(new Event(creditRetryName(profile?.id ?? '', invoiceId)));
+      if (await stillThisClerk()) toast(saved?.reversed_at ? 'info' : 'success', creditSavedText(saved, cents, `invoice ${invoiceName}`), { sticky: true });
+      return;
+    }
+    toast(saved?.reversed_at ? 'info' : 'success', creditSavedText(saved, cents, 'this invoice'));
+    setShowApplyCreditModal(false);
+    setSelectedCreditId('');
+    setApplyCreditAmount('');
+    fetchInvoice(invoiceId);
+  };
+
+  const creditFailed = (err: unknown, cents: number, invoiceId: string, invoiceName: string, onScreen: boolean) => {
+    const notSent = err instanceof CreditNotSentError;
+    const reason = notSent ? err.message : sanitizeError(err);
+    if (!notSent) Sentry.captureException(toSentryError(err), { extra: { context: 'apply_credit_memo_to_invoice' } });
+    const unknown = readCreditRetry(profile?.id ?? '', invoiceId).kind !== 'absent';
+    if (onScreen) {
+      toast('error', reason);
+      // A settled retry leaves only its own memo in the list: opening again reads the real choices.
+      if (!unknown && keptCredit.kind !== 'absent') { setShowApplyCreditModal(false); fetchInvoice(invoiceId); }
+      return;
+    }
+    window.dispatchEvent(new Event(creditRetryName(profile?.id ?? '', invoiceId)));
+    void tellAfterLeaving(unknown
+      ? `The ${fmt(cents)} credit on invoice ${invoiceName} was not confirmed. Open that invoice in this tab and choose Apply credit to finish it.`
+      : `The ${fmt(cents)} credit was not applied to invoice ${invoiceName}. ${reason}`);
+  };
+
+  const handleApplyCredit = async () => {
+    if (!profile || !id) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
+    const name = creditRetryName(profile.id, id);
+    // The page can already be on the next invoice while the last one's window is still closing.
+    if (creditWindowRef.current !== name || creditSends.has(name)) return;
+    // The same visit, not only the same invoice: a reply after leaving and coming back refreshes it like any other page.
+    const opening = creditOpeningRef.current;
+    const onScreen = () => creditWindowRef.current === name && creditOpeningRef.current === opening;
+    const send = prepareCredit(profile.id, id, onScreen);
+    if (!send) return;
+    const invoiceName = invoice?.invoice_number || 'the earlier invoice';
+    creditSends.add(name);
     setApplyingCredit(true);
     try {
-      const key = applyCreditIdem.getKey();
-      const { data, error } = await supabase.rpc('apply_credit_memo_to_invoice', {
-        p_credit_memo_id: selectedCreditId,
-        p_target_invoice_id: id!,
-        p_amount_cents: amountCents,
-        p_performed_by: profile.id,
-        p_idempotency_key: key,
-      });
-      if (error) throw error;
-      assertRpcResult(data, 'apply_credit_memo_to_invoice');
-      applyCreditIdem.resetKey();
-      setUnresolvedApplyCreditIntent(null);
-      toast('success', `Applied ${fmt(amountCents)} credit to this invoice`);
-      setShowApplyCreditModal(false);
-      setSelectedCreditId('');
-      setApplyCreditAmount('');
-      if (id) fetchInvoice(id);
+      const saved = await send.run();
+      await creditConfirmed(saved, send.amountCents, id, invoiceName, onScreen());
     } catch (err: unknown) {
-      if (isDefinitiveRpcRejection(err)) {
-        applyCreditIdem.resetKey();
-        setUnresolvedApplyCreditIntent(null);
+      creditFailed(err, send.amountCents, id, invoiceName, onScreen());
+    } finally {
+      creditSends.delete(name);
+      if (onScreen()) {
+        setKeptCredit(readCreditRetry(profile.id, id));
+        setApplyingCredit(false);
       }
-      Sentry.captureException(toSentryError(err), { extra: { context: 'apply_credit_memo_to_invoice' } });
-      toast('error', sanitizeError(err));
     }
-    setApplyingCredit(false);
+  };
+
+  const closeCreditWindow = () => {
+    if (applyingCredit) return;
+    creditOpeningRef.current += 1; // a check still running for this window changes nothing now
+    setShowApplyCreditModal(false);
+  };
+
+  // Only for a request that cannot be read: the person has checked the invoice, so a new credit may be entered.
+  const startCreditOver = async () => {
+    if (!profile || !id || !appliedCredits) return;
+    const waitMs = CREDIT_START_OVER_WAIT_MS - (performance.now() - creditCheckedAtRef.current);
+    if (waitMs > 0) {
+      toast('info', `The earlier credit could still be on its way. Try again in ${Math.ceil(waitMs / 1000)} seconds.`);
+      return;
+    }
+    // Only the latest click counts, so a slower earlier one cannot clear what a later one asked to check.
+    creditOpeningRef.current += 1;
+    const opening = creditOpeningRef.current;
+    let applied: AppliedCredit[];
+    try { applied = await readAppliedCredits(id); } catch (err: unknown) {
+      if (creditOpeningRef.current === opening) toast('error', sanitizeError(err));
+      return;
+    }
+    if (creditOpeningRef.current !== opening) return;
+    // A send still on its way may have been saved since the list was read: show it before anything is given up.
+    const listed = (rows: AppliedCredit[]) => JSON.stringify(rows.map((row) => [row.id, row.reversed_at]));
+    if (listed(applied) !== listed(appliedCredits)) {
+      setAppliedCredits(applied);
+      toast('info', 'The credits on this invoice just changed. Check the list again.');
+      return;
+    }
+    const kept = readCreditRetry(profile.id, id);
+    if (kept.kind === 'valid') { setKeptCredit(kept); showKeptCredit(kept, id); return; }
+    clearPendingRetry(creditRetryName(profile.id, id));
+    if (readCreditRetry(profile.id, id).kind !== 'absent') { toast('error', CREDIT_STORAGE_TOAST); return; }
+    setShowApplyCreditModal(false);
+    setKeptCredit({ kind: 'absent' });
+    fetchInvoice(id);
   };
 
   const handleReverseWriteOff = async () => {
@@ -2672,7 +2826,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
             // A sales rep applies credits only on invoices under their own name, as the server checks.
-            && (isAdmin || isUnderOwnName(invoice, profile?.id))
+            // An opening balance is settled by an admin or Office only (Mason, 2026-12-08).
+            && (isAdmin || (isUnderOwnName(invoice, profile?.id) && !isOpeningBalance))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the
@@ -3559,7 +3714,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       {/* Apply Credit Memo Modal (credit-memo apply, 2026-07-10) */}
       <Modal
         open={showApplyCreditModal}
-        onClose={() => { if (!applyingCredit) setShowApplyCreditModal(false); }}
+        onClose={closeCreditWindow}
         title="Apply a credit memo?"
         closeDisabled={applyingCredit}
       >
@@ -3569,7 +3724,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             <select
               aria-label="Credit Memo"
               value={selectedCreditId}
-              disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
+              disabled={creditLocked}
               onChange={(e) => {
                 const c = availableCredits.find((x) => x.id === e.target.value);
                 setSelectedCreditId(e.target.value);
@@ -3578,7 +3733,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
               {availableCredits.map((c) => (
-                <option key={c.id} value={c.id}>{c.invoice_number} — {fmt(-c.balance_cents)} available</option>
+                <option key={c.id} value={c.id}>{c.invoice_number}{keptCredit.kind === 'absent' && ` — ${fmt(-c.balance_cents)} available`}</option>
               ))}
             </select>
           </div>
@@ -3588,19 +3743,31 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             inputMode="decimal"
             value={applyCreditAmount}
             onChange={(e) => setApplyCreditAmount(e.target.value)}
-            disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
+            disabled={creditLocked}
           />
-          {unresolvedApplyCreditIntent && (
+          {keptCredit.kind !== 'absent' && !applyingCredit && (creditDamaged ? (
+            <div role="alert" className="space-y-2 text-sm text-amber-700">
+              <p>An earlier credit on this invoice was never confirmed, and this browser&apos;s record of it is damaged. It may already be applied. Check the credits on this invoice first:</p>
+              {appliedCredits === null ? <p>The list of applied credits is not loaded.</p> : appliedCredits.length === 0 ? <p>No credits are applied to this invoice.</p> : (
+                <ul className="list-disc pl-5">
+                  {appliedCredits.map((row) => (
+                    <li key={row.id}>{fmt(row.amount_cents)} from {row.memo?.invoice_number ?? 'a credit memo'}, applied {creditTime(row.applied_at)}{row.reversed_at && ', then undone'}</li>
+                  ))}
+                </ul>
+              )}
+              <Button variant="secondary" size="sm" disabled={appliedCredits === null} onClick={() => void startCreditOver()}>I checked, start over</Button>
+            </div>
+          ) : (
             <p className="text-xs text-amber-700">
-              The previous response was not confirmed. Retry this exact memo and amount so the server can replay the original result safely.
+              The previous response was not confirmed. Apply Credit checks whether it was saved and finishes it, so it is applied only once.
             </p>
-          )}
+          ))}
           <p className="text-xs text-gray-500">
             This invoice owes {fmt(invoice?.balance_cents || 0)}. Applying a credit lowers the balance — it doesn&apos;t move money.
           </p>
           <div className="flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setShowApplyCreditModal(false)} disabled={applyingCredit}>Cancel</Button>
-            <Button onClick={handleApplyCredit} loading={applyingCredit} disabled={!selectedCreditId}>Apply Credit</Button>
+            <Button variant="ghost" onClick={closeCreditWindow} disabled={applyingCredit}>Cancel</Button>
+            <Button onClick={handleApplyCredit} loading={applyingCredit} disabled={!selectedCreditId || creditDamaged}>Apply Credit</Button>
           </div>
         </div>
       </Modal>

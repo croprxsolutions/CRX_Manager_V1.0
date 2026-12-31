@@ -834,7 +834,7 @@ try {
   };
   const environmentBefore = Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null]));
   await withTemporaryEnvironment(hostileHookEnvironment, async () => {
-    assert.equal(Object.keys(hermeticGitEnvironment()).some(key => key.toUpperCase().startsWith('GIT_')), false);
+    assert.deepEqual(Object.entries(hermeticGitEnvironment()).filter(([key]) => key.toUpperCase().startsWith('GIT_')), [['GIT_NO_REPLACE_OBJECTS', '1'], ['GIT_GRAFT_FILE', '/dev/null'], ['GIT_ADVICE', '0']], 'only the scan sets Git variables');
     await checkPrivateArtifactContainment({ root: hookRangeRepo, ranges: [`${hookRangeBase}..${hookRangeHead}`] });
   });
   assert.deepEqual(Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null])), environmentBefore);
@@ -1491,16 +1491,18 @@ git() { return 0; }
     const hookPath = '.husky/pre-push'; // relative to cwd REPO_ROOT, so no absolute path reaches the shell
     // $0 is the hook's own path, so the sourced hook and its stubs do not hand off to a fresh shell.
     const runPrePushHook = (functions, args = [], input = '') => spawnSync(fixtureBash(), ['-c', `${functions}\nHOOK=$1; shift; source "$HOOK"`, hookPath, hookPath, ...args], { cwd: REPO_ROOT, encoding: 'utf8', input, env: sanitizedFixtureGitEnv() });
+    // A passing node(): each "is this check needed?" question is answered "skip", as only that skips it.
+    const node = 'node() { case "$2" in --map|--pins|--freshness|--registry) echo skip ;; esac; return 0; };';
     for (const [name, functions] of [
       ['containment', 'node() { return 42; }; npm() { return 0; };'],
-      ['typecheck', 'node() { return 0; }; npm() { if [ "$2" = "typecheck" ]; then return 42; fi; return 0; };'],
-      ['build', 'node() { return 0; }; npm() { if [ "$2" = "build" ]; then return 42; fi; return 0; };'],
-      ['code-health', 'node() { return 0; }; npm() { if [ "$2" = "check:code-health" ]; then return 42; fi; return 0; };'],
+      ['typecheck', node + ' npm() { if [ "$2" = "typecheck" ]; then return 42; fi; return 0; };'],
+      ['build', node + ' npm() { if [ "$2" = "build" ]; then return 42; fi; return 0; };'],
+      ['code-health', node + ' npm() { if [ "$2" = "check:code-health" ]; then return 42; fi; return 0; };'],
     ]) {
       const hookRun = runPrePushHook(functions, ['origin', 'https://example.invalid/repository.git'], 'refs/heads/test deadbeef refs/heads/test deadbeef\n');
       assert.equal(hookRun.status, 1, `${name} failure must block push with exit 1: ${hookRun.stdout}${hookRun.stderr}`);
     }
-    assert.equal(runPrePushHook('node() { return 0; }; npm() { if [ "$2" = "test:supplier-pricing-phase3c-packet" ]; then return 42; fi; return 0; };', ['origin', 'https://example.invalid/repository.git'], 'refs/heads/test deadbeef refs/heads/test deadbeef\n').status, 0, 'pre-push must not invoke the packet suite; CI retains that explicit gate');
+    assert.equal(runPrePushHook(node + ' npm() { if [ "$2" = "test:supplier-pricing-phase3c-packet" ]; then return 42; fi; return 0; };', ['origin', 'https://example.invalid/repository.git'], 'refs/heads/test deadbeef refs/heads/test deadbeef\n').status, 0, 'pre-push must not invoke the packet suite; CI retains that explicit gate');
     assert(!prePush.includes('graphify'), 'pre-push must not refresh Graphify; it is on demand (npm run graph:refresh)');
     const preCommitPath = '.husky/pre-commit'; // relative to cwd REPO_ROOT, so no absolute path reaches the shell
     // git(): `diff --cached` lists the staged paths; `diff --quiet` reports unstaged edits via $unstaged; `ls-files` lists $untracked.
@@ -1701,6 +1703,23 @@ git() { return 0; }
       git(root, ['commit', '--quiet', '-m', 'synthetic candidate']); const head = git(root, ['rev-parse', 'HEAD']).trim();
       check('pre-push', head); checkByEveryName('pre-push', head); check('push event', head);
     }
+  }
+  // The scan judges the objects as they are stored.
+  for (const kind of ['file', 'history']) {
+    const root = fixtureRepo(`command-stored-${kind}`); mkdirSync(path.join(root, 'scripts'));
+    for (const name of [checkerName, 'supplier-pricing-phase3-private-artifacts.mjs']) copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(root, 'scripts', name));
+    git(root, ['add', '.']); git(root, ['commit', '--quiet', '-m', 'install synthetic containment checker']); const base = git(root, ['rev-parse', 'HEAD']).trim();
+    writeFileSync(path.join(root, 'ordinary.txt'), 'ordinary\n'); candidates.packet.write(root); git(root, ['add', '.']);
+    const check = (mode, head) => {
+      const result = runChecker(commandModes[mode](root, base, head));
+      assert.equal(result.status, 1, `stored ${kind} ${mode} must exit 1: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, candidates.packet.output, `stored ${kind} ${mode} must say why`);
+    };
+    if (kind === 'file') { git(root, ['replace', git(root, ['rev-parse', ':planted.txt']).trim(), git(root, ['rev-parse', ':ordinary.txt']).trim()]); check('pre-commit'); }
+    git(root, ['commit', '--quiet', '-m', 'synthetic candidate']);
+    if (kind === 'history') { git(root, ['rm', '--quiet', 'planted.txt']); git(root, ['commit', '--quiet', '-m', 'remove synthetic candidate']); git(root, ['replace', '--graft', 'HEAD', base]); }
+    const head = git(root, ['rev-parse', 'HEAD']).trim();
+    check('pre-push', head); check('push event', head);
   }
   // A command that stops before it has a result fails, whatever stopped it.
   const stoppedRepo = fixtureRepo('command-stopped-early'); mkdirSync(path.join(stoppedRepo, 'scripts'));

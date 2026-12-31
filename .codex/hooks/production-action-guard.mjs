@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import {
+  ALL_CONTENT_MAX_BYTES,
+  MAIN_REF,
+  allContentDiffArgs,
+  allContentIsRisky,
+  changedFilesArgs,
+  contentDiffArgs,
   contentIsRisky,
   createHardGateBudget,
   expandNestedCommands,
@@ -50,6 +56,8 @@ import {
   MAX_INSPECTABLE_COMMAND_LENGTH,
   MAX_HOOK_INPUT_LENGTH,
   readHookInputBounded,
+  fileNameForMessage,
+  splitChangedFiles,
 } from "../../.claude/hooks/codex-push-lib.mjs";
 import { isKnownSweepQuery, stripCommentsQuoteAware } from "../../.claude/hooks/live-testdata-lib.mjs";
 import {
@@ -365,14 +373,19 @@ export function isClearlyReadOnlySql(sql) {
   return true;
 }
 
-function defaultRunGit(args, cwd) {
-  const env = { ...process.env };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
+// Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
+// settings: only for naming the commit a push will send, so the guard judges that same commit.
+function defaultRunGit(args, cwd, { asPushed = false, maxBuffer = 1024 * 1024 } = {}) {
+  // No Git tips: a refusal quotes Git's error text.
+  const env = { ...process.env, GIT_ADVICE: "0", ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
+  // Windows ignores the case of these names.
+  for (const key of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|DIFF_OPTS)$/i.test(key)) delete env[key];
   return execFileSync("git", args, {
     cwd,
     env,
     encoding: "utf8",
     timeout: 5000,
+    maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
@@ -458,7 +471,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
     // 2026-07-25; docs/research/2026-07-25-opus5-harness-review.md §1.1a).
     baseSha = authoritativeBaseSha
       ? String(authoritativeBaseSha).trim()
-      : runGit(["rev-parse", "--verify", "--quiet", "origin/main"], repoDir);
+      : runGit(["rev-parse", "--verify", "--quiet", MAIN_REF], repoDir);
     if (!baseSha) throw new Error("empty base SHA");
     if (authoritativeBaseSha) {
       // `rev-parse --verify <value>^{commit}` also resolves REF NAMES, so an
@@ -486,7 +499,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
     }
     if (!headSha) {
       const ref = sourceRef === "HEAD" ? "HEAD" : sourceRef;
-      headSha = runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir);
+      headSha = runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { asPushed: true });
     } else {
       headSha = runGit(["rev-parse", "--verify", `${headSha}^{commit}`], repoDir);
     }
@@ -507,10 +520,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
     // For a head BEHIND the real base it is the PR's own changes since the merge
     // base; changes living only on the base stay out of it, which is the accepted
     // risk of merging a behind head (Mason, 2026-10-26; proofValidForMerge below).
-    changedFiles = runGit(["diff", "--name-only", `${baseSha}...${headSha}`], repoDir)
-      .split(/\r?\n/)
-      .map((file) => file.trim())
-      .filter(Boolean);
+    changedFiles = splitChangedFiles(runGit(changedFilesArgs(`${baseSha}...${headSha}`), repoDir));
   } catch (error) {
     return denied(
       `CODEX PRODUCTION GATE: could not inspect ${baseSha}...${headSha}, so the operation is denied (fail closed). ${error?.message || error}`
@@ -521,7 +531,8 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
   let contentFlagged = false;
   if (risky.length === 0) {
     try {
-      contentFlagged = contentIsRisky(runGit(["diff", `${baseSha}...${headSha}`], repoDir));
+      contentFlagged = contentIsRisky(runGit(contentDiffArgs(`${baseSha}...${headSha}`), repoDir))
+        || allContentIsRisky(runGit(allContentDiffArgs(`${baseSha}...${headSha}`), repoDir, { maxBuffer: ALL_CONTENT_MAX_BYTES }));
     } catch (error) {
       return denied(
         `CODEX PRODUCTION GATE: could not inspect the full diff for money/security risk, so the operation is denied (fail closed). ${error?.message || error}`
@@ -532,7 +543,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
   if (risky.length === 0 && !contentFlagged && !requireProof) return { blocked: false };
 
   const riskDescription = risky.length > 0
-    ? `the main-bound diff changes ${risky.length} risky file(s): ${risky.slice(0, 6).join(", ")}${risky.length > 6 ? ", ..." : ""}`
+    ? `the main-bound diff changes ${risky.length} risky file(s): ${risky.slice(0, 6).map(fileNameForMessage).join(", ")}${risky.length > 6 ? ", ..." : ""}`
     : contentFlagged
       ? "the main-bound diff contains money or financial-audit identifiers even though its paths look ordinary"
       : "every merge into main needs an exact-SHA Sol proof (Mason's autonomous-landing rule, 2026-09-26)";
@@ -1748,7 +1759,7 @@ export function prePushReviewNotice({ segment, repoDir, command = segment, runGi
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
     for (const ref of pushSourceRefs(segment)) {
       if (outOfTime()) return skipped;
-      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
+      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir, { asPushed: true })).trim();
       const refusal = prePushReviewRefusal(head, missingPrePushReviews({ dir, head }));
       if (refusal) return refusal;
     }
@@ -1836,11 +1847,9 @@ async function main() {
   writeDenial(result.reason);
 }
 
-function runningAsLiveHook() {
-  return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (runningAsLiveHook()) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main().catch((error) => {
     writeDenial(`CODEX PRODUCTION GATE: unexpected guard failure; action denied. ${error?.message || error}`);
   });

@@ -485,7 +485,7 @@ export default function DeliveryDetail() {
         // Edit would offer every order line as new and save over the real ones.
         // Nor does a line whose product was not read: the customer signs for named products.
         if (itemsRes.error || !itemsRes.data || custRes.error || (itemsRes.data as unknown as ProductLine[]).some(isUnnamedProductLine)) {
-          Sentry.captureException(itemsRes.error ?? custRes.error ?? new Error('delivery_items read returned no list'), { extra: { context: 'load_delivery_items', deliveryId: del.id } });
+          Sentry.captureException(itemsRes.error ?? custRes.error ?? new Error('delivery_items read returned no list or an unnamed product'), { extra: { context: 'load_delivery_items', deliveryId: del.id } });
           failLoad('Failed to load delivery items');
           return;
         }

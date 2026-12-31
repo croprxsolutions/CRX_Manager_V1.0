@@ -207,8 +207,8 @@ export const APP_PAGES = [
     routes: [
       { path: 'jobs', element: <Jobs /> },
       { path: 'jobs/:id', element: <JobDetailRoute /> },
-      // The field load (blend) report. Here, not a page of its own, because the database checks the Job Schedule
-      // switch before it returns the report (lib/pagePermissions.ts maps the address to it).
+      // Season acres and the field load (blend) report. Here, not a page of its own, because the database checks
+      // the Job Schedule switch before it returns either report (lib/pagePermissions.ts maps the address to it).
       { path: 'field-season-reports', element: <FieldSeasonReports />, roles: ['admin', 'sales_rep'] },
     ],
   },

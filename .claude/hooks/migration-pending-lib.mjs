@@ -68,6 +68,8 @@
 //   asserts there are none. If that assertion is ever falsified, this check will
 //   not be what catches it.
 
+import { fileNameForMessage } from "./codex-push-lib.mjs";
+
 const TS_ONLY = /^(\d{14})/;
 // 8 to 14 leading digits. The repository's earliest migrations are dated to the
 // DAY only — 20260207_gap_analysis_fixes.sql, 20260210_fix_rls_critical_issues.sql —
@@ -451,7 +453,7 @@ export function checkPendingMigrations({
       abstained: true,
       abstainReason:
         `${unorderable.length} migration file(s) tracked on origin/main carry no 14-digit ` +
-        `timestamp (${unorderable.slice(0, 3).join(", ")}), so whether they are older than this ` +
+        `timestamp (${unorderable.slice(0, 3).map(fileNameForMessage).join(", ")}), so whether they are older than this ` +
         `apply cannot be determined`,
     };
   }
@@ -471,11 +473,11 @@ export function checkPendingMigrations({
       pending,
       abstainReason:
         `${ambiguous.length} migration file(s) in the scan window share a slug with another file ` +
-        `tracked on origin/main (${ambiguous.join(", ")}), and the applied-migration snapshot ` +
+        `tracked on origin/main (${ambiguous.map(fileNameForMessage).join(", ")}), and the applied-migration snapshot ` +
         `records that slug WITHOUT the stamp that would say which one ran — so whether these are ` +
         `applied or still waiting cannot be determined` +
         (pending.length
-          ? ` (separately, ${pending.join(", ")} is definitely unapplied)`
+          ? ` (separately, ${pending.map(fileNameForMessage).join(", ")} is definitely unapplied)`
           : "") +
         `. Give the new migration a distinct slug and retry; the ahead-of-pending marker ` +
         `deliberately does not cover this, because it states an intent about a KNOWN queue`,
@@ -491,7 +493,7 @@ export function checkPendingMigrations({
     return { ok: true, timestamp: ts, pending, allowedBy: `ahead-of-pending: ${marker.reason}` };
   }
 
-  const list = pending.map((p) => `  - ${p}`).join("\n");
+  const list = pending.map((p) => `  - ${fileNameForMessage(p)}`).join("\n");
   return {
     ok: false,
     timestamp: ts,

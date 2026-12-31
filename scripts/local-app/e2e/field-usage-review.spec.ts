@@ -26,7 +26,7 @@ const setRole = (actor: string, role: string) => asOwner(`UPDATE public.profiles
 interface Job { job: string; number: string; load: string; weed: string; wet: string; weedName: string; wetName: string; passId: string }
 
 /** A batch job on one 40 ac field. Plan: Weedout 0.15 gal/ac = 6 gal (label maximum 0.1), Wetter 0.05 gal/ac = 2 gal with
- *  no price. One 400 gal tank took 8 gal of Weedout and 2 of Wetter. `spray` logs the 40 ac pass and marks the job done. */
+ *  no price, on the job or listed. One 400 gal tank took 8 gal of Weedout and 2 of Wetter. `spray` logs the 40 ac pass and marks the job done. */
 function makeJob(actor: string, tag: string, spray: boolean): Job {
   const id = { customer: randomUUID(), field: randomUUID(), weed: randomUUID(), wet: randomUUID(), rig: randomUUID(), job: randomUUID(),
     weedLine: randomUUID(), wetLine: randomUUID(), load: randomUUID(), crew: randomUUID() };
@@ -37,7 +37,7 @@ function makeJob(actor: string, tag: string, spray: boolean): Job {
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.field}','${id.customer}','Usage Field ${tag}',40,true,'IA');
     INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup,max_label_rate,max_label_rate_unit)
       VALUES ('${id.weed}','${weedName}','liquid','Gal','Gal','gal',5,12,13,14,true,false,0.1,'gal'),
-             ('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,12,13,14,true,false,NULL,NULL);
+             ('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,0,0,0,true,false,NULL,NULL);
     INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Usage Test Rig ${tag}','ground','active');
     INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Usage Test Crew ${tag}','${actor}');
     INSERT INTO public.ground_crew_members(crew_id,name,is_active) VALUES ('${id.crew}','Usage Test Mixer ${tag}',true);`);
@@ -72,9 +72,9 @@ function makeJob(actor: string, tag: string, spray: boolean): Job {
 
 const closeJob = (actor: string, j: Job) => asUser(actor, `SELECT public.close_field_job('${j.job}'::uuid,'close-${j.job}') \\g /dev/null`);
 const correctTank = (actor: string, j: Job, weed: number, wet: number, reason: string) => {
-  const inputs = JSON.stringify([{ product_id: j.weed, amount: weed, unit: 'gal' }, { product_id: j.wet, amount: wet, unit: 'gal' }]);
-  asUser(actor, `SELECT public.correct_field_load('${j.load}'::uuid,(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}'),
-    '${reason}','${inputs}'::jsonb,'fix-${randomUUID()}') \\g /dev/null`);
+  asUser(actor, `SELECT public.correct_field_load('${j.load}'::uuid,(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}'),'${reason}',
+    (SELECT jsonb_agg(jsonb_build_object('saved_input_id',i.id,'product_id',i.product_id,'amount',CASE i.product_id WHEN '${j.weed}' THEN ${weed} WHEN '${j.wet}' THEN ${wet} END,'unit','gal'))
+       FROM public.field_load_inputs i WHERE i.revision_id=(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}')),'fix-${randomUUID()}') \\g /dev/null`);
 };
 const usage = (actor: string, j: Job) => JSON.parse(asUser(actor, `SELECT public.get_field_job_usage('${j.job}'::uuid);`)) as {
   products: { product_id: string; billable: number | null; flagged: boolean }[]; ready_reasons: { code: string }[] };
@@ -116,7 +116,8 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
-  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' ORDER BY id LIMIT 1;`);
+  // Not a sales rep: another rep's job is asked about first, which other-rep-job-warning.spec.ts walks through.
+  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' AND role IS DISTINCT FROM 'sales_rep' ORDER BY id LIMIT 1;`);
   expect(someoneElse).toMatch(/^[0-9a-f-]{36}$/);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {
@@ -144,6 +145,10 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByText(`${main.weedName}: over the label maximum on 1 pass`)).toBeVisible();
     await expect(panel.getByText(/^Label maximum 0\.1 gal per acre\. Sprayed: pass 1 at 0\.13 gal per acre\.$/)).toBeVisible();
     await expect(panel.getByText('35% of this tank was neither sprayed nor recorded as left over.')).toBeVisible();
+    // The tank ran dry but the acres do not use it up: the rate the record counts, and what it was if it all went on (a warning).
+    await expect(panel.getByText(`${main.weedName}, pass 1: as entered now, the pass comes to 0.13 gal per acre. If the whole tank went on its acres it was 0.2.`)).toBeVisible();
+    await expect(panel.getByText(`${main.wetName}, pass 1: as entered now, the pass comes to 0.0325 gal per acre. If the whole tank went on its acres it was 0.05.`)).toBeVisible();
+    await expect(panel.getByText('Check the gallons per acre.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Close job' })).toBeEnabled();
     await shoot(page, panel, out, '01-admin-before-close');
     await noSidewaysScroll(page, 'open job');

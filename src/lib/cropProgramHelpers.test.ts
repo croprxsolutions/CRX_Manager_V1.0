@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { recomputeChemRowForAcres } from './chemCalculator';
 import {
   parseCropPrograms,
   orderProgramsForJob,
@@ -8,6 +9,7 @@ import {
   type CropProgram,
   type ProgramItem,
 } from './cropProgramHelpers';
+import { compareToMaxRate } from './labelGuardrails';
 import type { Product } from '../types';
 
 const prog = (over: Partial<CropProgram>): CropProgram => ({
@@ -59,43 +61,39 @@ describe('programItemToChemRowSeed', () => {
     product_form: 'liquid', vendor: 'Acme', rei_hours: 12, phi_days: 30,
   } as unknown as Product;
 
-  it("maps the program's per-acre rate, defers quantity, reconciles the measure unit", () => {
+  it("keeps the program's rate and unit and counts the line in the stock unit", () => {
     const seed = programItemToChemRowSeed(item, galProduct, 1);
-    expect(seed.product_id).toBe('prod1');
-    expect(seed.rate_per_acre).toBe('32');
-    expect(seed.rate_unit).toBe('oz/acre'); // the program's per-acre dosing unit is preserved
-    expect(seed.unit).toBe('oz');           // measure unit reconciled to the rate's base (was 'gal')
-    expect(seed.quantity).toBe('0');        // re-derived from rate × acres by the caller
-    expect(seed.driver).toBe('rate');
+    expect(seed).toMatchObject({ product_id: 'prod1', rate_per_acre: '32', rate_unit: 'oz/acre', unit: 'gal', quantity: '0', driver: 'rate' });
+    // The caller carries the rate into gallons: 32 oz × 80 ac = 20 gal.
+    expect(recomputeChemRowForAcres(seed, '80', 'liquid').quantity).toBe('20');
   });
 
-  it('MONEY: reconciles per-unit cost/price when the rate unit differs from the stock unit', () => {
-    // $12.80/gal ÷ 128 oz/gal = 10¢/oz exactly. So 100ac × 4oz = 400 oz × 10¢ = $40 (correct),
-    // NOT 400 "gal" × $12.80 = $5,120 (the 128× over-bill Codex flagged). $5/gal cost → 3.9¢ → 4.
-    const exactProduct = { ...galProduct, tier1_price: 12.8 } as Product;
-    expect(programItemToChemRowSeed(item, exactProduct, 1).price_per_unit_cents).toBe('10');
-    expect(programItemToChemRowSeed(item, galProduct, 1).cost_per_unit_cents).toBe('4');
-    expect(programItemToChemRowSeed(item, galProduct, 1).unit).toBe('oz');
+  it('MONEY: fills the exact catalog price and cost per stock unit, at the customer tier', () => {
+    // Marked as the catalog's price, so it follows a customer change.
+    expect(programItemToChemRowSeed(item, galProduct, 1)).toMatchObject({ price_per_unit_cents: '1000', price_from_catalog: true, cost_per_unit_cents: '500' });
+    expect(programItemToChemRowSeed(item, galProduct, 3).price_per_unit_cents).toBe('800');
   });
 
-  it('MONEY: leaves the price blank when the per-oz price is not whole cents', () => {
-    // $10/gal is 7.8125¢/oz and $8/gal is 6.25¢/oz: a rounded 8¢ or 6¢ would bill the line wrongly.
-    expect(programItemToChemRowSeed(item, galProduct, 1).price_per_unit_cents).toBe('');
-    expect(programItemToChemRowSeed(item, galProduct, 3).price_per_unit_cents).toBe('');
-  });
-
-  it('MONEY: normalizes "Dry oz" so a dry per-lb product reconciles (not 16× over-billed)', () => {
+  it('MONEY: a Dry oz rate on a per-lb dry product bills pounds, spelled like the label maximum; on a liquid it gives no total', () => {
     const dryItem: ProgramItem = { ...item, rate: 32, rate_unit: 'Dry oz' };
     const lbProduct = {
       id: 'p2', product_name: 'AMS', current_cost: 8, tier1_price: 16, tier2_price: 15,
       tier3_price: 14, rate_unit: 'oz', unit_size: 'lb', product_form: 'dry',
     } as unknown as Product;
     const seed = programItemToChemRowSeed(dryItem, lbProduct, 1);
-    expect(seed.rate_unit).toBe('oz');            // "Dry oz" → "oz" (dry-ness from product_form)
-    expect(seed.unit).toBe('oz');                 // reconciled to the rate base (was 'lb')
-    expect(seed.price_per_unit_cents).toBe('100'); // $16/lb ÷ 16 oz/lb = $1.00/oz
-    expect(seed.cost_per_unit_cents).toBe('50');   // $8/lb ÷ 16 = 50¢/oz
-    // 100 ac × 32 oz = 3200 oz × $1.00 = $3200 = 200 lb × $16/lb (correct; not 16×).
+    expect(seed).toMatchObject({ rate_unit: 'oz', unit: 'lb', price_per_unit_cents: '1600', cost_per_unit_cents: '800' });
+    // 100 ac × 32 oz = 3,200 oz = 200 lb.
+    expect(recomputeChemRowForAcres(seed, '100', 'dry').quantity).toBe('200');
+    expect(recomputeChemRowForAcres(programItemToChemRowSeed(dryItem, galProduct, 1), '100', 'liquid').quantity).toBe('');
+  });
+
+  it('LABEL: a Dry oz program line over an oz label maximum is still caught, however it is spelled', () => {
+    const dry = { ...galProduct, unit_size: 'lb', product_form: 'dry' } as unknown as Product;
+    for (const rate_unit of ['Dry oz', 'dry oz/ac', 'Dry Ounces', 'oz']) {
+      const seed = programItemToChemRowSeed({ ...item, rate: 16, rate_unit }, dry, 1);
+      expect(compareToMaxRate(16, seed.rate_unit, 12, 'oz').status).toBe('over');
+      expect(recomputeChemRowForAcres(seed, '100', 'dry').quantity).toBe('100');
+    }
   });
 
   it('MONEY: a missing tier-2/3 price falls back to tier 1, not $0', () => {
@@ -155,8 +153,8 @@ describe('live production data: "2026 Wells NON-GMO"', () => {
     // Product not in the (empty) catalog here → mapper stays safe, carries rate+unit.
     const seeds = programs[0].items.map((it) => programItemToChemRowSeed(it, undefined, 1));
     expect(seeds.map((s) => s.rate_per_acre)).toEqual(['4', '64', '9.6', '32']); // decimal preserved
-    // "Dry oz" (real Ammonium Sulfate line) normalizes to "oz" so it reconciles.
-    expect(seeds.map((s) => s.rate_unit)).toEqual(['oz', 'oz', 'oz', 'oz']);
+    // "Dry oz" (the real Ammonium Sulfate line) stays "Dry oz": the calculator sizes it.
+    expect(seeds.map((s) => s.rate_unit)).toEqual(['oz', 'oz', 'oz', 'Dry oz']);
     expect(seeds.every((s) => s.driver === 'rate')).toBe(true);
   });
 

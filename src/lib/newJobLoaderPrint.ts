@@ -7,6 +7,12 @@ import type { LoaderPdfWeights } from './loaderWorksheetPdf';
 
 export interface LoaderFormRow { product_id: string; product_name: string; quantity: string; unit: string }
 
+/** A form row's total for the tank split, or null when it is blank or is not an amount. The preview and the print share it. */
+export function formRowTotal(name: string, quantity: string): number | null {
+  const amount = sourceAmount(name, quantity.trim() === '' ? null : quantity);
+  return 'value' in amount ? amount.value : null;
+}
+
 /**
  * The form rows as tank-split inputs. Each row keeps its original position as its line id (taken before any row is
  * skipped), so two rows of one product are weighed or refused row by row; a row with a quantity but no product
@@ -18,8 +24,7 @@ export function newJobLoaderLines(rows: readonly LoaderFormRow[], weights: Produ
     .filter(({ row }) => row.product_id || row.quantity.trim() !== '');
   const products = kept.map(({ row, id }): LoaderProductInput => {
     const name = row.product_name || 'Product';
-    const amount = sourceAmount(name, row.quantity.trim() === '' ? null : row.quantity);
-    return { product_name: name, total_quantity: 'value' in amount ? amount.value : null, unit: row.unit || null,
+    return { product_name: name, total_quantity: formRowTotal(name, row.quantity), unit: row.unit || null,
       product_id: row.product_id || null, product_form: weights?.products[row.product_id]?.product_form ?? null, source_line_id: id };
   });
   const sourceLines = kept.map(({ row, id }) => ({ id, product_id: row.product_id || null,

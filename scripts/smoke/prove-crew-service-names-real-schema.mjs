@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
+import { applyAsOneMessage, attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
 // By name, not number: a held migration is renumbered before it lands.
 const stem = (name) => readdirSync(path.join(ROOT, 'supabase', 'migrations')).find((f) => /^\d{14}_/.test(f) && f.slice(15) === `${name}.sql`)?.slice(0, -4);
@@ -31,6 +31,9 @@ const ruleSql = hasRule ? read(migration(RULE)) : null;
 const smoke = (name) => read(path.join(ROOT, 'scripts', 'smoke', name));
 const run = (sql, flags = ['-1']) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags],
   { input: sql, allowFailure: true });
+// The migrations go in as the live apply sends them: one message with their ledger row. Undone, the row goes too.
+const migrated = (file, label) => { const r = applyAsOneMessage(migration(file), { allowFailure: true }); assert.equal(r.status, 0, `${label} failed:\n${r.stderr}`); return r; };
+const forget = (file) => psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${file}';`);
 const applied = (sql, label) => { const r = run(sql); assert.equal(r.status, 0, `${label} failed:\n${r.stderr}`); return r; };
 
 const STAFF = { admin: USERS.admin, office: id('0f1'), rep: USERS.rep };
@@ -38,8 +41,8 @@ const FIELD = { applicator: USERS.applicator, driver: USERS.driver, recipient: i
 const EX = { exAdmin: id('0f3'), exOffice: id('0f4'), exRep: id('0f5'), exApplicator: id('0f6') };
 const ACTORS = { ...STAFF, ...FIELD, ...EX };
 const SERVICE = id('5e1'), RETIRED = id('5e2'), RECIPE = id('5e3'), LINE = id('5e4');
-// One return per requester: two reps (one still a rep), two people whose role is now a field role, one account that is off.
-const REQUESTERS = { rep: USERS.rep, applicator: USERS.applicator, driver: USERS.driver, exRep: EX.exRep };
+// One return per requester: two reps (one still a rep), three people whose role has changed since, one account that is off.
+const REQUESTERS = { rep: USERS.rep, office: STAFF.office, applicator: USERS.applicator, driver: USERS.driver, exRep: EX.exRep };
 const returnId = (who) => `md5('csn-return-${who}')::uuid`;
 const COLUMNS = ['id', 'name', 'is_active', 'sort_order'];
 const TABLES = ['application_services', 'blend_recipe_items', 'returns', 'return_items'];
@@ -110,6 +113,7 @@ function checkView(now, before) {
     assert.match(probe(FIELD.applicator, `SELECT count(${column}) FROM public.application_services_crew`), /does not exist/, `${column} is not in the view`);
   }
   assert.match(anon('application_services_crew').stderr, /permission denied/);
+  assert.equal(scalar('BEGIN; SET LOCAL ROLE service_role; SELECT count(*) FROM public.application_services_crew; ROLLBACK;'), total, 'service_role: every service');
   for (const uid of [FIELD.applicator, FIELD.driver, USERS.admin]) {
     assert.match(attempt(uid, `SET LOCAL ROLE authenticated; UPDATE public.application_services_crew SET name = 'x'; RESET ROLE;`), /permission denied/);
     assert.match(attempt(uid, `SET LOCAL ROLE authenticated; DELETE FROM public.application_services_crew WHERE id = '${SERVICE}'; RESET ROLE;`), /permission denied/);
@@ -118,8 +122,12 @@ function checkView(now, before) {
 
 let code = 0;
 try {
-  // A kept container must be one the harness built: those have no network.
-  if (REUSE) assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
+  // A kept container must be one the harness built up to step 1: no network, every earlier migration and no later one.
+  if (REUSE) {
+    assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
+    const latest = readdirSync(path.join(ROOT, 'supabase', 'migrations')).filter((f) => /^\d{14}_.*\.sql$/.test(f) && f < `${VIEW}.sql`).sort().at(-1).slice(0, -4);
+    assert.equal(scalar('SELECT name FROM supabase_migrations.schema_migrations ORDER BY version DESC LIMIT 1;'), latest, `${NAME} is not built up to step 1`);
+  }
   if (!REUSE) buildContainer({ stopBefore: `${VIEW}.sql` });
   seedFixtures();
   const rules0 = policies(), before = snapshot(false);
@@ -127,7 +135,7 @@ try {
     assert.match(before[who].application_services, /"default_rate_per_acre_cents": ?1234/, `${who} reads the rate today`);
     assert.match(before[who].blend_recipe_items, /"price_per_unit_cents": ?4321/, `${who} reads the recipe price today`);
   }
-  for (const who of ['applicator', 'driver']) assert.equal(JSON.parse(before[who].returns).length, 1, `${who}: a former rep reads the return they requested today`);
+  for (const who of ['applicator', 'driver', 'office']) assert.equal(JSON.parse(before[who].returns).length, 1, `${who}: a former rep reads the return they requested today`);
   for (const who of ['applicator', 'driver', 'office', 'recipient']) {
     // Every role but admin and sales rep is refused before anything is written, so none can become a requester.
     assert.match(attempt(ACTORS[who], `SET LOCAL ROLE authenticated; PERFORM public.create_return('{"reason":"x"}'::jsonb, '[]'::jsonb, 'csn-${who}'); RESET ROLE;`), /INSUFFICIENT_ROLE/);
@@ -138,8 +146,10 @@ try {
   assert.match(run(viewSql, []).stderr, /PREFLIGHT_FAIL: run this file as one transaction/);
   assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.application_services FOR SELECT TO authenticated USING (false);\n${viewSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services_select is not the rule/);
   assert.match(run(`BEGIN;\nALTER TABLE public.application_services DISABLE ROW LEVEL SECURITY;\n${viewSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services must have row level security on/);
+  assert.match(run(`BEGIN;\n${viewSql.replace('TO authenticated, service_role;', 'TO authenticated;')}\nROLLBACK;`, []).stderr, /POSTFLIGHT_FAIL: application_services_crew grants are wrong/);
   assert.match(run(`BEGIN;\n${viewSql.replace('DO $postflight$', 'GRANT SELECT ON public.application_services_crew TO anon;\nDO $postflight$')}\nROLLBACK;`, []).stderr, /POSTFLIGHT_FAIL: application_services_crew grants are wrong/);
-  assert.match(applied(viewSql, 'step 1').stderr, /POSTFLIGHT_OK/);
+  assert.match(run(`BEGIN;\n${viewSql.replace('DO $postflight$', 'GRANT UPDATE (name) ON public.application_services_crew TO authenticated;\nDO $postflight$')}\nROLLBACK;`, []).stderr, /POSTFLIGHT_FAIL: application_services_crew grants are wrong/);
+  assert.match(migrated(VIEW, 'step 1').stderr, /POSTFLIGHT_OK/);
   assert.match(run(viewSql).stderr, /PREFLIGHT_FAIL: application_services_crew already exists/);
   const step1 = snapshot(true);
   checkView(step1, before);
@@ -155,12 +165,17 @@ try {
     assert.match(run(`BEGIN;\nALTER VIEW public.application_services_crew SET (security_invoker = true);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services_crew must exist/);
     assert.match(run(`BEGIN;\nALTER VIEW public.application_services_crew RENAME COLUMN sort_order TO rate;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services_crew no longer has/);
     assert.match(run(`BEGIN;\nGRANT SELECT ON public.application_services_crew TO anon;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services_crew must exist/);
-    assert.match(applied(ruleSql, 'step 2').stderr, /POSTFLIGHT_OK/);
+    assert.match(run(`BEGIN;\nGRANT UPDATE (name) ON public.application_services_crew TO authenticated;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: application_services_crew must exist/);
+    assert.match(migrated(RULE, 'step 2').stderr, /POSTFLIGHT_OK/);
     assert.match(run(smoke('crew-service-view-reverse.sql')).stderr, /REVERSE_FAIL: application_services is not in the state/);
     assert.match(run(ruleSql).stderr, /PREFLIGHT_FAIL: the read rule on application_services is not/);
     const step2 = snapshot(true);
     checkView(step2, before);
-    for (const who of Object.keys(STAFF)) same(step2, before, who, ALL, 'unchanged by step 2');
+    for (const who of ['admin', 'rep']) same(step2, before, who, ALL, 'unchanged by step 2');
+    same(step2, before, 'office', ['application_services', 'blend_recipe_items', 'recipes'], 'unchanged by step 2');
+    // Office reads returns only as a requester from an earlier role; that goes, as it does for crews.
+    for (const t of ['returns', 'return_items']) assert.equal(step2.office[t], '[]', `office: no ${t} rows`);
+    assert.equal(step2.office.counts, [...before.office.counts.split('|').slice(0, 2), '0', '0'].join('|'));
     for (const who of [...Object.keys(FIELD), ...Object.keys(EX)]) {
       for (const t of TABLES) assert.equal(step2[who][t], '[]', `${who}: no ${t} rows`);
       assert.equal(step2[who].counts, '0|0|0|0', `${who}: no rows at all`);
@@ -168,13 +183,15 @@ try {
     }
     // A rep still edits the return they requested, as before.
     assert.match(attempt(USERS.rep, `SET LOCAL ROLE authenticated; UPDATE public.returns SET notes = 'csn' WHERE id = ${returnId('rep')} RETURNING notes INTO STRICT v; RESET ROLE;`), /^ok\|csn/);
-    console.log('STEP 2: driver, applicator and commission recipient read 0 services, recipe lines and returns, and the same names through the view; admin, Office and rep unchanged; inactive users read nothing');
+    console.log('STEP 2: driver, applicator and commission recipient read 0 services, recipe lines and returns, and the same names through the view; admin and rep unchanged; Office reads services and recipe lines as before and no returns; inactive users read nothing');
     assert.match(applied(smoke('service-recipe-office-read-reverse.sql'), 'step 2 reverse').stderr, /REVERSE_OK/);
+    forget(RULE);
     assert.equal(policies(), rules0, 'the exact rules are back');
     assert.deepEqual(snapshot(true), step1);
     console.log('STEP 2 UNDONE: back to step 1 exactly');
   }
   applied(smoke('crew-service-view-reverse.sql'), 'step 1 reverse');
+  forget(VIEW);
   assert.equal(scalar(`SELECT to_regclass('public.application_services_crew') IS NULL;`), 't');
   assert.equal(policies(), rules0);
   assert.deepEqual(snapshot(false), before);

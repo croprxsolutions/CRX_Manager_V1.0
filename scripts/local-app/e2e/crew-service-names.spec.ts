@@ -7,8 +7,8 @@ import { localSql } from './local-db';
 // 20270504150000: an applicator's screens name the application service through application_services_crew, no crew reply
 // carries a service rate, a recipe price or a return credit, and office screens still price. With 20270504160000 applied,
 // the tables themselves answer only office roles. Invented data, removed afterwards.
-const AMOUNTS = ['431719', '398713', '876553'];
-const KEYS = ['default_rate_per_acre_cents', 'price_per_unit_cents', 'total_credit_cents', 'unit_price_cents'];
+const AMOUNTS = ['431719', '287641', '398713', '876553'];
+const KEYS = ['default_rate_per_acre_cents', 'cost_per_acre_cents', 'price_per_unit_cents', 'total_credit_cents', 'unit_price_cents'];
 type Role = 'TEST' | 'REP' | 'OFFICE' | 'DRIVER' | 'APPLICATOR';
 type Reply = { path: string; select: string; status: number; text: string };
 
@@ -46,19 +46,32 @@ async function signIn(browser: Browser, baseURL: string, role: Role) {
   return { page, replies, settle, get };
 }
 
+// The page and the phone ask every job for batch work entries; a job without batch stock is refused, as before.
+const isFailure = (r: Reply) => r.status >= 400
+  && !(/\/rpc\/get_field_job_(work|tank_flags)$/.test(r.path) && r.text.includes('FIELD_WORK_BATCH_ONLY'));
+
 function scanCrew(who: string, replies: Reply[]) {
   const priced = 'application_services|blend_recipe_items|returns|return_items';
   expect(replies.filter((r) => new RegExp(`/rest/v1/(${priced})$`).test(r.path) || new RegExp(`(^|[,(:\\s])(${priced})(!\\w+)?\\s*\\(`).test(r.select))
     .map((r) => `${who} ${r.path}?${r.select}`)).toEqual([]);
-  // The phone page asks every job for batch work entries; a job without batch stock is refused, as before.
-  expect(replies.filter((r) => r.status >= 400 && !r.text.includes('FIELD_WORK_BATCH_ONLY')).map((r) => `${who} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
+  expect(replies.filter(isFailure).map((r) => `${who} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
   for (const text of [...AMOUNTS, ...KEYS]) expect(replies.filter((r) => r.text.includes(text)).map((r) => `${who} ${r.path}: ${text}`)).toEqual([]);
+}
+
+// Each page must really open: a redirect or an error page would make the scan pass on nothing.
+async function visit(s: Awaited<ReturnType<typeof signIn>>, pages: Record<string, string | RegExp>) {
+  for (const [route, heading] of Object.entries(pages)) {
+    await s.page.goto(route);
+    await expect(s.page.getByRole('heading', { name: heading }).first()).toBeVisible();
+    expect(new URL(s.page.url()).pathname).toBe(route);
+    await s.settle();
+  }
 }
 
 test('crew screens name the service and read no price; office screens still price', async ({ browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(300_000);
-  const id = Object.fromEntries(['customer', 'product', 'field', 'job', 'jobField', 'service', 'retired', 'recipe', 'line', 'return', 'returnLine', 'delivery', 'order']
+  const id = Object.fromEntries(['customer', 'product', 'field', 'job', 'jobField', 'otherJob', 'service', 'retired', 'recipe', 'line', 'return', 'returnLine', 'delivery', 'order']
     .map((name) => [name, randomUUID()]));
   const tag = id.service.slice(0, 6).toUpperCase();
   const service = `Invented Service ${tag}`;
@@ -68,8 +81,8 @@ test('crew screens name the service and read no price; office screens still pric
   const today = "(now() AT TIME ZONE 'America/Chicago')::date";
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-      INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, is_active, sort_order)
-        VALUES ('${id.service}', '${service}', 431719, true, 1), ('${id.retired}', 'Invented Retired Service ${tag}', 431719, false, 2);
+      INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, cost_per_acre_cents, is_active, sort_order)
+        VALUES ('${id.service}', '${service}', 431719, 287641, true, 1), ('${id.retired}', 'Invented Retired Service ${tag}', 431719, 287641, false, 2);
       INSERT INTO public.customers (id, farm_name, is_active, default_application_service_id) VALUES ('${id.customer}', 'Invented Service Farm ${tag}', true, '${id.service}');
       INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, is_active) VALUES ('${id.product}', 'Invented Mix Product ${tag}', 'CSN-${tag}', 'liquid', 'Gal', 'Gal', true);
       INSERT INTO public.blend_recipes (id, name, recipe_type, created_by) VALUES ('${id.recipe}', '${recipe}', 'generic', '${admin}');
@@ -77,7 +90,8 @@ test('crew screens name the service and read no price; office screens still pric
         VALUES ('${id.line}', '${id.recipe}', '${id.product}', 'Invented Mix Product ${tag}', 40, 'Gal', 1, 398713, 0);
       INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${id.field}', '${id.customer}', 'Invented Service Field ${tag}', 40, true);
       INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, applicator_id, total_acres, created_by, application_service_id)
-        VALUES ('${id.job}', 'CSNJ-${tag}', '${id.customer}', 'scheduled', ${today}, '${applicator}', 40, '${admin}', '${id.service}');
+        VALUES ('${id.job}', 'CSNJ-${tag}', '${id.customer}', 'scheduled', ${today}, '${applicator}', 40, '${admin}', '${id.service}'),
+          ('${id.otherJob}', 'CSNO-${tag}', '${id.customer}', 'scheduled', ${today}, '${applicator}', 40, '${admin}', '${id.retired}');
       INSERT INTO public.job_fields (id, job_id, field_id, acres_to_treat, sort_order) VALUES ('${id.jobField}', '${id.job}', '${id.field}', 40, 0);
       INSERT INTO public.orders (id, order_number, customer_id, status) VALUES ('${id.order}', 'CSN-${tag}', '${id.customer}', 'confirmed');
       INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, assigned_driver, status, scheduled_date)
@@ -105,19 +119,30 @@ test('crew screens name the service and read no price; office screens still pric
     // The Type filter offers the active service and not the retired one.
     const list = a.replies.filter((r) => r.path.endsWith('/application_services_crew')).map((r) => r.text).join();
     expect(list).toContain(service); expect(list).not.toContain('Invented Retired Service');
+    // Choosing it keeps this job and drops the one with another service.
+    await expect(a.page.getByText(`CSNO-${tag}`).first()).toBeVisible();
+    await a.page.getByRole('button', { name: 'More', exact: true }).click();
+    await a.page.getByText('All Types', { exact: true }).click();
+    await a.page.getByLabel(service, { exact: true }).check();
+    await a.page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(a.page.getByText(`CSNO-${tag}`)).toHaveCount(0);
+    await expect(a.page.getByText(`CSNJ-${tag}`).first()).toBeVisible();
+    await a.settle();
     await a.page.goto(`/jobs/${id.job}`);
     await expect(a.page.getByText('Application Service', { exact: true })).toBeVisible();
     await expect(a.page.getByText(service, { exact: true })).toBeVisible();
     await a.settle();
     await a.page.screenshot({ path: test.info().outputPath('applicator-job.png'), fullPage: true });
-    for (const route of ['/field', '/mixer', '/dispatch', '/application-records', '/applicator-phone']) { await a.page.goto(route); await a.settle(); }
+    await visit(a, { '/field': 'My Day', '/mixer': 'Mixer Tablet', '/dispatch': /^(Job Map|Job List|Dispatch Jobs|Dispatched List)$/,
+      '/application-records': 'Application Records', '/applicator-phone': 'My field work' });
     scanCrew('applicator', a.replies);
 
     const d = await signIn(browser, baseURL!, 'DRIVER');
     await d.page.goto('/deliveries');
     await expect(d.page.getByText(`CSN-D-${tag}`).first()).toBeVisible();
     await d.settle();
-    for (const route of [`/deliveries/${id.delivery}`, '/my-route', `/my-route/${id.delivery}`]) { await d.page.goto(route); await d.settle(); }
+    const farm = `Invented Service Farm ${tag}`;
+    await visit(d, { [`/deliveries/${id.delivery}`]: farm, '/my-route': 'My Route', [`/my-route/${id.delivery}`]: farm });
     scanCrew('driver', d.replies);
 
     for (const s of [a, d]) {
@@ -154,14 +179,14 @@ test('crew screens name the service and read no price; office screens still pric
         expect(s.replies.some((r) => r.path.endsWith('/blend_recipe_items') && r.text.includes('398713'))).toBe(true);
         await s.page.screenshot({ path: test.info().outputPath(`${role}-job-recipe.png`), fullPage: true });
       }
-      expect(s.replies.filter((r) => r.status >= 400 && !r.text.includes('FIELD_WORK_BATCH_ONLY')).map((r) => `${role} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
+      expect(s.replies.filter(isFailure).map((r) => `${role} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
       await s.page.context().close();
     }
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.return_items WHERE id = '${id.returnLine}'; DELETE FROM public.returns WHERE id = '${id.return}';
       DELETE FROM public.deliveries WHERE id = '${id.delivery}'; DELETE FROM public.orders WHERE id = '${id.order}';
-      DELETE FROM public.job_fields WHERE job_id = '${id.job}'; DELETE FROM public.jobs WHERE id = '${id.job}'; DELETE FROM public.fields WHERE id = '${id.field}';
+      DELETE FROM public.job_fields WHERE job_id = '${id.job}'; DELETE FROM public.jobs WHERE id IN ('${id.job}', '${id.otherJob}'); DELETE FROM public.fields WHERE id = '${id.field}';
       DELETE FROM public.blend_recipe_items WHERE id = '${id.line}'; DELETE FROM public.blend_recipes WHERE id = '${id.recipe}';
       DELETE FROM public.products WHERE id = '${id.product}'; DELETE FROM public.customers WHERE id = '${id.customer}';
       DELETE FROM public.application_services WHERE id IN ('${id.service}', '${id.retired}'); COMMIT;`);

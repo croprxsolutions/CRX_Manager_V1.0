@@ -10,6 +10,8 @@
 -- ROLLBACK: scripts/smoke/crew-service-view-reverse.sql, only while no live app reads the view.
 
 SET LOCAL lock_timeout = '1s';
+-- The checks compare rule text, which names functions as this path sees them.
+SET LOCAL search_path = public, pg_temp;
 
 CREATE TEMP TABLE crew_service_view_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
@@ -71,8 +73,11 @@ BEGIN
     RAISE EXCEPTION 'POSTFLIGHT_FAIL: application_services_crew does not have exactly its 4 columns';
   END IF;
   IF NOT has_table_privilege('authenticated', 'public.application_services_crew', 'SELECT')
-     OR has_table_privilege('anon', 'public.application_services_crew', 'SELECT')
-     OR has_table_privilege('authenticated', 'public.application_services_crew', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+     OR NOT has_table_privilege('service_role', 'public.application_services_crew', 'SELECT')
+     OR has_any_column_privilege('anon', 'public.application_services_crew', 'SELECT')
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS g(role_name)
+                 WHERE has_table_privilege(g.role_name, 'public.application_services_crew', 'DELETE,TRUNCATE,TRIGGER')
+                    OR has_any_column_privilege(g.role_name, 'public.application_services_crew', 'INSERT,UPDATE,REFERENCES')) THEN
     RAISE EXCEPTION 'POSTFLIGHT_FAIL: application_services_crew grants are wrong';
   END IF;
   RAISE NOTICE 'POSTFLIGHT_OK';

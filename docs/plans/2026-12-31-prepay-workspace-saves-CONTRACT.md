@@ -81,4 +81,8 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 43 findings on the first design, whic
 - **Sol advisory at 22411cb654** (same day): 0 BLOCKER, 0 HIGH. Fixed: a wrong clock, two tabs finishing together, wording that claimed another save, a refusal held by
   another tab, a settled batch reopened, a message after sign-out, deeper reading checks, a paid-off discount warning, a hanging reply, a real two-tab walkthrough. Accepted: when a
   browser loses one of its two copies the card appears only when Save is pressed, and then nothing is sent; the shared hook does this on every screen.
+- **Sol advisory at a2cbd5b783** (same day): 0 BLOCKER, 0 HIGH. Fixed: a first refusal or a hand-cleared batch another tab still held a copy of, the sign-out check, long credit lists, a
+  full browser store during a refusal, the discount warning's amount, the card's wording. Accepted: the same person applying the same amount to the same invoice from another
+  computer in between reads as this batch (the message says what was found, and nothing is applied); a repeat still in transit after another was refused, and a wrong clock together with a
+  void after 24 hours (each needs several rare events at once); a browser copy damaged into a valid shape; the shared clear button's late reload, which is the same on every screen.
 - **Not changed here:** 19 (Reset and stage again, as today); 23, 24 (database checks: recorded in #4796); 25 (nothing links to an invoice page).

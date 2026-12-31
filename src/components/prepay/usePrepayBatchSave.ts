@@ -16,7 +16,7 @@ import {
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { earlyPayMissedText } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
-import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
+import { fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 
@@ -55,17 +55,19 @@ export function isReadableBatch(batch: PrepayBatch | null | undefined): batch is
     && Array.isArray(batch.knownIds) && batch.knownIds.every(isText);
 }
 
-// A batch dropped after a refusal that proved nothing was saved: the person was told to enter it again, so a tab that was open
-// all along and still shows it must never send it.
+// A batch dropped after a refusal that proved nothing was saved, or cleared by hand: the person was told to enter it again, so a
+// tab that was open all along and still shows it must never send it.
 const droppedName = (key: string) => `crx:prepay-dropped:${key}`;
 const wasDropped = (key: string) => localStorage.getItem(droppedName(key)) !== null;
+export function noteDroppedBatch(key: string): boolean {
+  try { localStorage.setItem(droppedName(key), new Date().toISOString()); return true; } catch { return false; }
+}
 
 interface PrepayRecord { id: string; prepay_credit_id: string; invoice_id: string; applied_amount_cents: number; applied_by: string | null }
 
 /** All prepay recorded on the batch's credits. Throws when it cannot be read whole. */
 async function readPrepayRecords(batch: NewPrepayBatch): Promise<PrepayRecord[]> {
-  const creditIds = [...new Set(batch.lines.map((line) => line.prepay_credit_id))];
-  const { data, error } = await fetchAllRows<PrepayRecord>((from, to) => pageWithList(supabase
+  const { data, error } = await fetchAllRowsForIds<PrepayRecord, string>(batch.lines.map((line) => line.prepay_credit_id), (creditIds, from, to) => pageWithList(supabase
     .from('prepay_applications')
     .select('id, prepay_credit_id, invoice_id, applied_amount_cents, applied_by', { count: 'exact' })
     .in('prepay_credit_id', creditIds)
@@ -119,15 +121,15 @@ async function warnMissedDiscounts(expected: Map<string, { offerCents: number; n
   if (expected.size === 0) return;
   const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [...expected.keys()].slice(0, 500) });
   if (error) return;
-  // A batch finished later may have been paid off since: then nothing is still owed.
-  const { data: owed } = await supabase.from('invoices').select('id, balance_cents').in('id', [...expected.keys()].slice(0, 500));
-  const paidOff = new Set((owed ?? []).filter((i) => i.balance_cents !== null && i.balance_cents <= 0).map((i) => i.id));
+  // Only while exactly the discount is still owed: a batch finished later may have been paid down or off since.
+  const { data: invoices } = await supabase.from('invoices').select('id, balance_cents').in('id', [...expected.keys()].slice(0, 500));
+  const owed = new Map((invoices ?? []).map((i) => [i.id, i.balance_cents]));
   let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
   try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
   for (const r of Array.isArray(rows) ? rows : []) {
     const want = expected.get(r.invoice_id);
     const text = want ? earlyPayMissedText(r, want.offerCents) : null;
-    if (want && text && !paidOff.has(r.invoice_id)) warn(`${want.number}: ${text}`);
+    if (want && text && owed.get(r.invoice_id) === want.offerCents) warn(`${want.number}: ${text}`);
   }
 }
 
@@ -145,7 +147,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   onSettled: () => void;
   onSettledElsewhere: () => void;
 }) {
-  const { profile } = useAuth();
+  const { profile, isSignedInAs } = useAuth();
   const userId = profile?.id || '';
   const { toast } = useToast();
   const saveRunning = usePrepaySaveRunning();
@@ -165,20 +167,18 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   }, []);
 
   // After this view was left, a message still names a customer: it is only for the person who saved.
-  const say = async (type: 'success' | 'error' | 'warning', text: string) => {
-    if (!mounted.current) {
-      const { data } = await supabase.auth.getSession();
-      if (data.session?.user.id !== userId) return;
-    }
-    toast(type, text);
+  const say = (type: 'success' | 'error' | 'warning', text: string) => {
+    if (mounted.current || isSignedInAs(userId)) toast(type, text);
   };
 
-  // Another tab settled the very batch this one still shows: nothing is left to finish here.
-  const { isIntentResolved, unresolvedIntent, resolveIntent } = batch;
+  // Another tab settled or dropped the very batch this one still shows: nothing is left to finish here.
+  const { isIntentResolved, unresolvedIntent, resolveIntent, getAttemptIdempotencyKey } = batch;
   useEffect(() => {
-    if (!isIntentResolved || !unresolvedIntent || saveRunning) return;
+    if (!unresolvedIntent || saveRunning) return;
+    const key = getAttemptIdempotencyKey();
+    if (!isIntentResolved && !(key !== null && wasDropped(key))) return;
     void resolveIntent().then(onSettledElsewhere, () => { /* Finish checks again before it sends. */ });
-  }, [isIntentResolved, onSettledElsewhere, resolveIntent, saveRunning, unresolvedIntent]);
+  }, [getAttemptIdempotencyKey, isIntentResolved, onSettledElsewhere, resolveIntent, saveRunning, unresolvedIntent]);
 
   // A save made by another view or tab started or settled: lines staged here were checked against balances it may have
   // changed, and may be the same work. Start again from what the database holds.
@@ -198,7 +198,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
       await batch.resolveIntent();
     } catch (error: unknown) {
       report(error, 'settle');
-      await say('warning', 'This save is settled, but this browser could not clear its record. If it still asks you to finish it, do so: nothing is applied twice.');
+      say('warning', 'This save is settled, but this browser could not clear its record. If it still asks you to finish it, do so: nothing is applied twice.');
     }
   };
 
@@ -206,11 +206,11 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   const alreadySettled = async (request: PrepayBatch): Promise<boolean> => {
     const key = batch.getAttemptIdempotencyKey();
     if (key !== null && wasDropped(key)) {
-      await say('warning', `Nothing was sent: this save for ${batchOwner(request)} was refused in another tab, and may have been entered again since. Check its invoices first.`);
+      say('warning', `Nothing was sent: this save for ${batchOwner(request)} was refused in another tab, and may have been entered again since. Check its invoices first.`);
     } else if (batch.getIsIntentResolved()) {
-      await say('warning', `Nothing was sent: another tab settled this save for ${batchOwner(request)}. The balances shown are current.`);
+      say('warning', `Nothing was sent: another tab settled this save for ${batchOwner(request)}. The balances shown are current.`);
     } else if (isRecorded(request, await readPrepayRecords(request), userId)) {
-      await say('success', `Already applied: ${fmt(request.lines.reduce((sum, line) => sum + line.amount_cents, 0))} across ${request.lines.length} allocation(s) for ${batchOwner(request)}. Nothing was sent again.`);
+      say('success', `Already recorded for ${batchOwner(request)}: ${fmt(request.lines.reduce((sum, line) => sum + line.amount_cents, 0))} across ${request.lines.length} allocation(s), applied by you since this save. Nothing was sent again.`);
       warnDiscounts(request);
     } else {
       return false;
@@ -220,7 +220,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   };
 
   const warnDiscounts = (sent: PrepayBatch) => {
-    void warnMissedDiscounts(new Map(sent.discounts.map((d) => [d.invoiceId, { offerCents: d.offerCents, number: d.number }])), (text) => { void say('warning', text); });
+    void warnMissedDiscounts(new Map(sent.discounts.map((d) => [d.invoiceId, { offerCents: d.offerCents, number: d.number }])), (text) => say('warning', text));
   };
 
   /** Keeps the batch in this browser. Null when nothing may be sent; the reason has been shown. */
@@ -234,7 +234,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
       whole = 'knownIds' in request ? request : { ...request, knownIds: (await readPrepayRecords(request)).map((r) => r.id) };
     } catch (error: unknown) {
       report(error, 'check');
-      await say('error', `Nothing was sent, because the prepay already recorded could not be checked. ${sanitizeError(error)}`);
+      say('error', `Nothing was sent, because the prepay already recorded could not be checked. ${sanitizeError(error)}`);
       return null;
     }
     try {
@@ -249,7 +249,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
       return { sent, key };
     } catch (error: unknown) {
       report(error, 'keep');
-      await say('error', notSentMessage(error));
+      say('error', notSentMessage(error));
       // Another tab saved in between: lines staged here may be the same work, so they do not stay ready to send.
       if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) onSettled();
       return null;
@@ -281,10 +281,10 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
         result = assertRpcResult<{ applied_count: number; total_applied_cents: number }>(data, 'batch_apply_prepayments');
       } catch (error: unknown) {
         report(error, 'send');
-        await (repeat ? settleRepeatFailure(error, sent, key) : settleFirstFailure(error, sent));
+        await (repeat ? settleRepeatFailure(error, sent, key) : settleFirstFailure(error, sent, key));
         return;
       }
-      await say('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s) for ${batchOwner(sent)}`);
+      say('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s) for ${batchOwner(sent)}`);
       await settle();
       warnDiscounts(sent);
       onSettled();
@@ -296,31 +296,30 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
 
   const stillUnconfirmed = (sent: PrepayBatch) => `The prepay save for ${batchOwner(sent)} is not confirmed yet. Use "Finish this save"; do not enter it again.`;
 
+  /**
+   * Releases a batch the database refused with nothing saved. Marked first, so no tab can send it once the person may enter it
+   * again.
+   */
+  const drop = async (error: unknown, sent: PrepayBatch, key: string, advice: string) => {
+    const marked = noteDroppedBatch(key);
+    await settle();
+    say('error', RETIRED.test(String((error as { message?: unknown }).message))
+      ? `This save for ${batchOwner(sent)} was cleared earlier. Check the invoices before you enter it again.`
+      : `${sanitizeError(error)} Nothing was applied for ${batchOwner(sent)}.${advice}${marked ? '' : ' Close any other CRX tab first.'}`);
+  };
+
   /** Only this send used the key, so any certain refusal proves nothing was saved: the lines stay staged to correct. */
-  const settleFirstFailure = async (error: unknown, sent: PrepayBatch) => {
+  const settleFirstFailure = async (error: unknown, sent: PrepayBatch, key: string) => {
+    if (isDefinitiveRpcRejection(error)) return drop(error, sent, key, '');
     const outcome = await batch.classifyFailure(error);
-    if (outcome === 'definitive') {
-      const heldElsewhere = batch.getPendingIdempotencyKey() !== null;
-      await say('error', `${sanitizeError(error)} Nothing was applied for ${batchOwner(sent)}.${heldElsewhere ? ' Another tab is still finishing this save.' : ''}`);
-      if (heldElsewhere) onSettled();
-      return;
-    }
-    await say('warning', outcome === 'resolved' ? `Another tab settled the prepay save for ${batchOwner(sent)}. The balances shown are current.` : stillUnconfirmed(sent));
+    say('warning', outcome === 'resolved' ? `Another tab settled the prepay save for ${batchOwner(sent)}. The balances shown are current.` : stillUnconfirmed(sent));
     onSettled();
   };
 
   /** Before a repeat, an earlier send may have been saved: only a refusal made after the database looked for it drops the batch. */
   const settleRepeatFailure = async (error: unknown, sent: PrepayBatch, key: string) => {
-    if (!isDefinitiveRpcRejection(error) || !refusedAfterLookup(error)) {
-      await say('warning', `${isDefinitiveRpcRejection(error) ? `${sanitizeError(error)} ` : ''}${stillUnconfirmed(sent)}`);
-    } else {
-      // Written before the batch is released, so no tab can send it once the person may enter it again.
-      localStorage.setItem(droppedName(key), new Date().toISOString());
-      await settle();
-      await say('error', RETIRED.test(String((error as { message?: unknown }).message))
-        ? `This save for ${batchOwner(sent)} was cleared earlier. Check the invoices before you enter it again.`
-        : `${sanitizeError(error)} Nothing was applied for ${batchOwner(sent)}. Check the balances and enter it again.`);
-    }
+    if (isDefinitiveRpcRejection(error) && refusedAfterLookup(error)) await drop(error, sent, key, ' Check the balances and enter it again.');
+    else say('warning', `${isDefinitiveRpcRejection(error) ? `${sanitizeError(error)} ` : ''}${stillUnconfirmed(sent)}`);
     onSettled();
   };
 

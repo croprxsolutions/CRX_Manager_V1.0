@@ -85,7 +85,7 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     await page.getByRole('button', { name: `Open ${first.name}` }).click();
     mode = 'normal';
     await finish.click();
-    await expect(page.getByText(`Already applied: $40.00 across 1 allocation(s) for ${first.name}`, { exact: false }).first()).toBeVisible();
+    await expect(page.getByText(`Already recorded for ${first.name}: $40.00 across 1 allocation(s)`, { exact: false }).first()).toBeVisible();
     await expect(finish).toHaveCount(0);
     expect(keys).toHaveLength(1); // the database already held it, so nothing was sent again
     expect(first.state()).toBe('1 | 26000 | 46000 | 46000');
@@ -137,7 +137,7 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     await expect(finish).toBeVisible();
     await other.goto(`/prepay?customer=${second.farm}`);
     await other.getByRole('button', { name: 'Finish this save' }).click();
-    await expect(other.getByText(`Already applied: $7.00 across 1 allocation(s) for ${second.name}`, { exact: false }).first()).toBeVisible();
+    await expect(other.getByText(`Already recorded for ${second.name}: $7.00 across 1 allocation(s)`, { exact: false }).first()).toBeVisible();
     await expect(finish).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
     expect(second.state()).toBe('2 | 28800 | 48800 | 48800');

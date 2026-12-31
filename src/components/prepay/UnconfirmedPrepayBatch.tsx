@@ -3,7 +3,7 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { formatCents as fmt } from '../../lib/money';
-import { batchOwner, isReadableBatch, type KeptPrepayBatch, type PrepayBatch } from './usePrepayBatchSave';
+import { batchOwner, isReadableBatch, noteDroppedBatch, type KeptPrepayBatch, type PrepayBatch } from './usePrepayBatchSave';
 
 /** A connection can stay open without ever answering: say how to get on, once a save is clearly slow. */
 function SavingNotice({ delayMs }: { delayMs: number }) {
@@ -46,11 +46,15 @@ export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, on
             {batch.isRetryExpired ? (
               <>
                 <p>It is too old to finish safely. Check these invoices to see whether the prepay was applied. Do not enter it again before that.</p>
-                <ClearExpiredIntentButton intent={batch} operation="batch_apply_prepayments" />
+                <ClearExpiredIntentButton
+                  intent={batch}
+                  operation="batch_apply_prepayments"
+                  onCleared={() => { const key = batch.clearableExpiredRequest?.idempotencyKey; if (key) noteDroppedBatch(key); }}
+                />
               </>
             ) : (
               <>
-                <p>It may already be applied. Finishing it sends the same save again: the prepay is applied once either way.</p>
+                <p>It may already be applied. Finishing it checks first, and sends the same save again only if it is not recorded. It is never applied twice.</p>
                 <Button onClick={() => onFinish(request)}>Finish this save</Button>
               </>
             )}

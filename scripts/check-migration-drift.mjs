@@ -19,9 +19,9 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   checkPendingMigrations, fileStamp, migrationSlug, migrationStem, namesOnlyStamps, orderingStamp,
 } from '../.claude/hooks/migration-pending-lib.mjs';
@@ -213,7 +213,9 @@ async function main(argv) {
   process.exitCode = hasDrift(result) ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main(process.argv.slice(2)).catch((error) => {
     console.error(`check-migration-drift: ${error.message}`);
     process.exitCode = 2;

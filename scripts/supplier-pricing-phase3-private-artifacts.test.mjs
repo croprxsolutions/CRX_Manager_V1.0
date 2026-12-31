@@ -834,7 +834,7 @@ try {
   };
   const environmentBefore = Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null]));
   await withTemporaryEnvironment(hostileHookEnvironment, async () => {
-    assert.equal(Object.keys(hermeticGitEnvironment()).some(key => key.toUpperCase().startsWith('GIT_')), false);
+    assert.deepEqual(Object.entries(hermeticGitEnvironment()).filter(([key]) => key.toUpperCase().startsWith('GIT_')), [['GIT_NO_REPLACE_OBJECTS', '1']], 'only the scan sets Git variables');
     await checkPrivateArtifactContainment({ root: hookRangeRepo, ranges: [`${hookRangeBase}..${hookRangeHead}`] });
   });
   assert.deepEqual(Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null])), environmentBefore);
@@ -1701,6 +1701,23 @@ git() { return 0; }
       git(root, ['commit', '--quiet', '-m', 'synthetic candidate']); const head = git(root, ['rev-parse', 'HEAD']).trim();
       check('pre-push', head); checkByEveryName('pre-push', head); check('push event', head);
     }
+  }
+  // The scan judges the objects as they are stored.
+  for (const kind of ['file', 'history']) {
+    const root = fixtureRepo(`command-stored-${kind}`); mkdirSync(path.join(root, 'scripts'));
+    for (const name of [checkerName, 'supplier-pricing-phase3-private-artifacts.mjs']) copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(root, 'scripts', name));
+    git(root, ['add', '.']); git(root, ['commit', '--quiet', '-m', 'install synthetic containment checker']); const base = git(root, ['rev-parse', 'HEAD']).trim();
+    writeFileSync(path.join(root, 'ordinary.txt'), 'ordinary\n'); candidates.packet.write(root); git(root, ['add', '.']);
+    const check = (mode, head) => {
+      const result = runChecker(commandModes[mode](root, base, head));
+      assert.equal(result.status, 1, `stored ${kind} ${mode} must exit 1: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, candidates.packet.output, `stored ${kind} ${mode} must say why`);
+    };
+    if (kind === 'file') { git(root, ['replace', git(root, ['rev-parse', ':planted.txt']).trim(), git(root, ['rev-parse', ':ordinary.txt']).trim()]); check('pre-commit'); }
+    git(root, ['commit', '--quiet', '-m', 'synthetic candidate']);
+    if (kind === 'history') { git(root, ['rm', '--quiet', 'planted.txt']); git(root, ['commit', '--quiet', '-m', 'remove synthetic candidate']); git(root, ['replace', '--graft', 'HEAD', base]); }
+    const head = git(root, ['rev-parse', 'HEAD']).trim();
+    check('pre-push', head); check('push event', head);
   }
   // A command that stops before it has a result fails, whatever stopped it.
   const stoppedRepo = fixtureRepo('command-stopped-early'); mkdirSync(path.join(stoppedRepo, 'scripts'));

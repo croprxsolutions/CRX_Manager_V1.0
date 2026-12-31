@@ -20,7 +20,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLatestRef } from '../../hooks/useLatestRef';
-import { CreditBalanceMovedError, checkStoredBalance, creditEditRequest } from './prepayCreditEdit';
+import { creditEditForm, planCreditEdit, readStoredCredit, type CreditEditRequest } from './prepayCreditEdit';
 import { useCustomerParam } from '../../hooks/useCustomerParam';
 import { exportToCSV, fmtCSV } from '../../lib/csvExport';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
@@ -28,7 +28,7 @@ import { Sentry } from '../../lib/sentry';
 import { POSITIVE_AMOUNT_MESSAGE, readDollarEntry } from '../../lib/parseCents';
 import { logActivity } from '../../lib/activityLogger';
 import { formatCents as fmt } from '../../lib/money';
-import { getIdempotencyBindingRejection } from '../../lib/idempotency';
+import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { duplicateCheckMessage, readDuplicateOutcome, showDuplicateRefusal, useTwoTapRecordAnyway, type DuplicateOutcome } from '../../lib/paymentDuplicate';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { toSentryError } from '../../lib/sentryError';
@@ -106,16 +106,16 @@ export default function PrepaymentManagerPanel() {
   // single-entity intents per click.
   const editKeysRef = useRef<Map<string, string>>(new Map());
   const deleteKeysRef = useRef<Map<string, string>>(new Map());
-  const getScopedKey = useCallback((map: Map<string, string>, operation: string, creditId: string, slot = creditId): string => {
-    let key = map.get(slot);
+  const getScopedKey = useCallback((map: Map<string, string>, operation: string, creditId: string): string => {
+    let key = map.get(creditId);
     if (!key) {
       key = `${operation}:${profile?.id || ''}:${creditId}:${crypto.randomUUID()}`;
-      map.set(slot, key);
+      map.set(creditId, key);
     }
     return key;
   }, [profile?.id]);
-  const resetScopedKey = useCallback((map: Map<string, string>, slot: string): void => {
-    map.delete(slot);
+  const resetScopedKey = useCallback((map: Map<string, string>, creditId: string): void => {
+    map.delete(creditId);
   }, []);
 
   const [customers, setCustomers] = useState<CustomerPrepay[]>([]);
@@ -142,6 +142,8 @@ export default function PrepaymentManagerPanel() {
   const [savingEdit, setSavingEdit] = useState(false);
   // Set in the same tick as the click: two quick clicks are one save.
   const editRunning = useRef(false);
+  // Sends of the open form whose outcome is unknown.
+  const unansweredEdits = useRef<CreditEditRequest[]>([]);
 
   // Delete credit modal
   const [deleteCredit, setDeleteCredit] = useState<PrepayCredit | null>(null);
@@ -290,20 +292,18 @@ export default function PrepaymentManagerPanel() {
 
   // Edit credit
   const openEdit = (credit: PrepayCredit) => {
+    // A newly opened form is a new edit.
+    resetScopedKey(editKeysRef.current, credit.id);
+    unansweredEdits.current = [];
     setEditCredit(credit);
-    setEditForm({
-      balance: (credit.balance_cents / 100).toFixed(2),
-      reference_number: credit.reference_number || '',
-      bucket_label: credit.bucket_label || '',
-      notes: credit.notes || '',
-    });
+    setEditForm(creditEditForm(credit));
   };
 
   const handleSaveEdit = async () => {
     if (!editCredit || editRunning.current) return;
     // A Prepayment Manager check's or an overpayment's amount is locked: send no balance (null keeps it), so notes and
     // reference still save even if the balance moved since the modal opened (Sol r14 MED 19). So does any other credit
-    // whose balance was not changed here (#4309).
+    // whose balance was not changed here (#4309, planCreditEdit).
     const locked = isPrepaymentCheck(editCredit) || isOverpayment(editCredit) || isOpeningCredit(editCredit);
     // Never let a blank or refused entry through as 0: the RPC would wipe this live prepay bucket's balance
     // to $0.
@@ -317,42 +317,63 @@ export default function PrepaymentManagerPanel() {
       return;
     }
 
-    const { request, notCleared, empty } = creditEditRequest(editCredit, editForm, locked ? null : newBalanceCents);
-    const keptNote = notCleared.length ? `The ${notCleared.join(' and ')} was not cleared: it can be replaced, but not emptied.` : '';
-    if (empty) {
-      toast('info', keptNote || 'Nothing was changed.');
-      return;
-    }
-    // One key per exact request: a repeat after a lost reply is the same edit, a changed one is not.
-    const slot = JSON.stringify(request);
-
+    const creditId = editCredit.id;
+    // Another customer may have been opened, or this one closed, while it saved.
+    const refresh = () => {
+      if (openCustomerRef.current === editCredit.customer_id) void fetchCredits(editCredit.customer_id);
+      void fetchCustomers();
+    };
+    let keptNote = '';
     editRunning.current = true;
     await runCriticalAction({
       action: async () => {
-        try {
-          await checkStoredBalance(editCredit, request);
-        } catch (err: unknown) {
-          if (!(err instanceof CreditBalanceMovedError)) throw err;
-          setEditCredit({ ...editCredit, balance_cents: err.balanceCents });
-          setEditForm((prev) => ({ ...prev, balance: (err.balanceCents / 100).toFixed(2) }));
-          toast('warning', `Nothing was saved: the balance is now ${fmt(err.balanceCents)}, not ${fmt(editCredit.balance_cents)}. Enter the new balance again, or save to keep it and change only the rest.`);
+        const stored = await readStoredCredit(creditId);
+        const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, unansweredEdits.current, stored);
+        const { request } = plan;
+        const mayBeSaved = unansweredEdits.current.length > 0;
+        setEditCredit({ ...editCredit, ...stored });
+        setEditForm(plan.form);
+        if (plan.changedSince || plan.balanceMoved) {
+          resetScopedKey(editKeysRef.current, creditId);
+          unansweredEdits.current = [];
+        }
+        if (plan.balanceMoved) {
+          refresh();
+          toast('warning', `This save was not sent: the balance is now ${fmt(stored.balance_cents)}, not ${fmt(editCredit.balance_cents)}. Enter the new balance again, or save to keep it and change only the rest.`);
           throw new CriticalActionHandledError('prepay credit balance moved');
         }
+        if (plan.notCleared.length) keptNote = `The ${plan.notCleared.join(' and ')} was not cleared: it can be replaced, but not emptied.`;
+        if (plan.empty) {
+          // The earlier send was saved after all.
+          if (mayBeSaved && !keptNote) return;
+          toast('info', keptNote || 'Nothing was changed.');
+          throw new CriticalActionHandledError('prepay credit unchanged');
+        }
+        // One key for the open form until an answer arrives: whichever of its sends lands first, a later one is refused.
+        unansweredEdits.current = [...unansweredEdits.current, request];
         const { data, error } = await supabase.rpc('edit_prepay_credit', {
           ...request,
           p_performed_by: profile?.id,
-          p_idempotency_key: getScopedKey(editKeysRef.current, 'edit_prepay_credit', editCredit.id, slot),
+          p_idempotency_key: getScopedKey(editKeysRef.current, 'edit_prepay_credit', creditId),
         });
         if (error) {
+          // A certain refusal saved nothing itself; an earlier unanswered send may still have been.
+          if (isDefinitiveRpcRejection(error)) unansweredEdits.current = unansweredEdits.current.slice(0, -1);
           // Refused as another request's retry key: nothing was edited, so start the next try fresh.
           // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
           const bindingRejection = getIdempotencyBindingRejection(error);
-          if (bindingRejection === 'intent' || bindingRejection === 'actor') resetScopedKey(editKeysRef.current, slot);
+          if (bindingRejection === 'intent' || bindingRejection === 'actor') resetScopedKey(editKeysRef.current, creditId);
           throw error;
         }
-        const result = assertRpcResult<{ success: boolean }>(data, 'edit_prepay_credit');
+        const result = assertRpcResult<{ success: boolean; idempotent?: boolean }>(data, 'edit_prepay_credit');
         if (!result?.success) throw new Error('Edit failed');
-        resetScopedKey(editKeysRef.current, slot);
+        resetScopedKey(editKeysRef.current, creditId);
+        if (result.idempotent) {
+          // The answer of an earlier send, not of this one: what is stored now is read again first.
+          refresh();
+          toast('warning', 'An earlier try of this edit had already been saved. Press Save Changes again to check it.');
+          throw new CriticalActionHandledError('prepay credit edit already saved');
+        }
       },
       toast,
       setLoading: setSavingEdit,
@@ -360,10 +381,9 @@ export default function PrepaymentManagerPanel() {
       sentryTag: 'edit_prepay_credit',
       onSuccess: () => {
         if (keptNote) toast('warning', keptNote);
+        unansweredEdits.current = [];
         setEditCredit(null);
-        // Another customer may have been opened, or this one closed, while it saved.
-        if (openCustomerRef.current === editCredit.customer_id) void fetchCredits(editCredit.customer_id);
-        void fetchCustomers();
+        refresh();
       },
     });
     editRunning.current = false;

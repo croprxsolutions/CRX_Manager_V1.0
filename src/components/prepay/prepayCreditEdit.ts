@@ -1,7 +1,8 @@
 /**
- * Saving an edit of one prepay credit. Only what was changed is sent, and a changed balance only while the stored one is still
- * the balance the form shows: edit_prepay_credit stores what it is sent, so an old balance would give back prepay already
- * applied (#4309). Contract: docs/plans/2026-12-31-prepay-credit-edit-CONTRACT.md.
+ * Saving an edit of one prepay credit. The stored credit is read before every save, and the form is brought up to it: only what
+ * the person changed is sent, and a changed balance only while the stored one is still the balance the form shows.
+ * edit_prepay_credit stores what it is sent, so an old balance would give back prepay already applied (#4309).
+ * Contract: docs/plans/2026-12-31-prepay-credit-edit-CONTRACT.md.
  */
 import { supabase } from '../../lib/db';
 
@@ -11,6 +12,13 @@ export interface EditableCredit {
   reference_number: string | null;
   bucket_label: string | null;
   notes: string | null;
+}
+
+export interface CreditEditForm {
+  balance: string;
+  reference_number: string;
+  bucket_label: string;
+  notes: string;
 }
 
 export interface CreditEditRequest {
@@ -27,36 +35,56 @@ const FIELDS = [
   ['notes', 'p_notes', 'note'],
 ] as const;
 
-/** The changed fields, and those emptied: the database keeps the old value of an emptied field. */
-export function creditEditRequest(credit: EditableCredit, form: { reference_number: string; bucket_label: string; notes: string }, balanceCents: number | null) {
-  const request: CreditEditRequest = { p_credit_id: credit.id };
+export const creditEditForm = (credit: EditableCredit): CreditEditForm => ({
+  balance: (credit.balance_cents / 100).toFixed(2),
+  reference_number: credit.reference_number ?? '',
+  bucket_label: credit.bucket_label ?? '',
+  notes: credit.notes ?? '',
+});
+
+export async function readStoredCredit(id: string): Promise<EditableCredit> {
+  const { data, error } = await supabase.from('prepay_credits').select('id, balance_cents, reference_number, bucket_label, notes').eq('id', id).maybeSingle();
+  if (error) throw new Error('This save was not sent, because the current balance could not be read. Try again.');
+  if (!data) throw new Error('This save was not sent: the prepay credit could not be found, or you no longer have access to it.');
+  return data;
+}
+
+/**
+ * Brings the form up to the stored credit. A field left alone follows the stored value; a typed one stays. `unanswered` holds
+ * the sends of this form whose outcome is unknown: a stored value one of them sent is this person's own, so putting the old
+ * value back is a change. `balanceCents` is the typed balance, null when the amount is locked.
+ */
+export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, unanswered: CreditEditRequest[], stored: EditableCredit) {
+  const next = creditEditForm(stored);
+  const request: CreditEditRequest = { p_credit_id: stored.id };
   const notCleared: string[] = [];
-  if (balanceCents !== null && balanceCents !== credit.balance_cents) request.p_new_balance_cents = balanceCents;
+  // Something an unanswered send wrote, or someone else since: its retry key would only repeat an old answer.
+  let changedSince = false;
   for (const [column, param, name] of FIELDS) {
-    if (form[column] === (credit[column] ?? '')) continue;
+    const old = shown[column] ?? '';
+    const now = stored[column] ?? '';
+    const sent = unanswered.map((r) => r[param]).filter((value) => value !== undefined);
+    if (sent.length && now !== old) changedSince = true;
+    if (form[column] === old && !(now !== old && sent.includes(now))) continue;
+    next[column] = form[column];
+    if (form[column] === now) continue;
     if (form[column]) request[param] = form[column];
     else notCleared.push(name);
   }
-  return { request, notCleared, empty: Object.keys(request).length === 1 };
-}
 
-/** The stored balance is neither the form's nor the typed one: nothing was sent. */
-export class CreditBalanceMovedError extends Error {
-  readonly balanceCents: number;
-  constructor(balanceCents: number) {
-    super('PREPAY_CREDIT_BALANCE_MOVED');
-    this.balanceCents = balanceCents;
+  const sentBalances = unanswered.map((r) => r.p_new_balance_cents).filter((value) => value !== undefined);
+  const balanceNow = stored.balance_cents;
+  const balanceChanged = balanceNow !== shown.balance_cents;
+  if (sentBalances.length && balanceChanged) changedSince = true;
+  const ownBalance = balanceChanged && sentBalances.includes(balanceNow);
+  const typed = balanceCents !== null && (balanceCents !== shown.balance_cents || sentBalances.length > 0);
+  let balanceMoved = false;
+  if (typed && balanceCents !== balanceNow) {
+    if (balanceChanged && !ownBalance) balanceMoved = true;
+    else {
+      request.p_new_balance_cents = balanceCents;
+      next.balance = form.balance;
+    }
   }
-}
-
-/** Throws unless a changed balance may still be sent. Checked before every send, repeats included. */
-export async function checkStoredBalance(credit: EditableCredit, request: CreditEditRequest): Promise<void> {
-  if (request.p_new_balance_cents === undefined) return;
-  const { data, error } = await supabase.from('prepay_credits').select('id, balance_cents').eq('id', credit.id).maybeSingle();
-  if (error) throw new Error('Nothing was saved, because the current balance could not be read. Try again.');
-  if (!data) throw new Error('Nothing was saved: this prepay credit no longer exists.');
-  // Already the typed amount: an earlier send lost its reply, and storing it again changes nothing.
-  if (data.balance_cents !== credit.balance_cents && data.balance_cents !== request.p_new_balance_cents) {
-    throw new CreditBalanceMovedError(data.balance_cents);
-  }
+  return { form: next, request, notCleared, changedSince, balanceMoved, empty: Object.keys(request).length === 1 };
 }

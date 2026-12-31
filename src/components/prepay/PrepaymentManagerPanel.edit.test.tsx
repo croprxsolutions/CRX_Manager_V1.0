@@ -1,7 +1,7 @@
 /**
  * PrepaymentManagerPanel.edit.test.tsx: editing a prepay credit never puts back a balance that was used since the form opened
  * (#4309). Contract: docs/plans/2026-12-31-prepay-credit-edit-CONTRACT.md. The fake database stores what it is sent, as
- * edit_prepay_credit does: nothing sent keeps the stored value.
+ * edit_prepay_credit does: nothing sent keeps the stored value, and a retry key answers once for one request.
  */
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,10 +41,17 @@ const credit = (id: string, customer: string, extra: Row = {}) => ({
 const stored = () => H.tables.prepay_credits[0];
 const edits = () => H.rpc.mock.calls.filter(([name]) => name === 'edit_prepay_credit').map(([, args]) => args as Row);
 const said = () => H.toast.mock.calls.map(([, text]) => String(text)).join('\n');
-const saveNow = (args: Row) => {
+const receipts = new Map<unknown, string>();
+const saveNow = (args: Row): Reply => {
+  const { p_idempotency_key: key, ...intent } = args;
+  const earlier = receipts.get(key);
+  if (earlier === JSON.stringify(intent)) return { data: { success: true, idempotent: true }, error: null };
+  if (earlier) return { data: null, error: { code: '22023', message: 'IDEMPOTENCY_INTENT_MISMATCH' } };
+  receipts.set(key, JSON.stringify(intent));
   const row = stored();
   if (args.p_new_balance_cents !== undefined) row.balance_cents = args.p_new_balance_cents;
   if (args.p_reference_number !== undefined) row.reference_number = args.p_reference_number;
+  if (args.p_bucket_label !== undefined) row.bucket_label = args.p_bucket_label;
   if (args.p_notes !== undefined) row.notes = args.p_notes;
   return { data: { success: true }, error: null };
 };
@@ -64,11 +71,20 @@ async function openEdit(farm = 'Alpha Farm') {
 }
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const save = () => fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+const ready = () => waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+const savedButLost = (args: Row) => { saveNow(args); return LOST; };
+/** Save, lose the reply, and wait until the form is free again. */
+const loseReply = async (count = 1) => {
+  save();
+  await waitFor(() => expect(edits()).toHaveLength(count));
+  await ready();
+};
 const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
 beforeEach(() => {
   vi.clearAllMocks();
   H.readFails = false;
+  receipts.clear();
   next = [];
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }, { id: 'c2', farm_name: 'Beta Farm', is_active: true, prepay_balance_cents: 50000 }],
@@ -129,17 +145,26 @@ describe('Edit Prepay Credit', () => {
     H.readFails = false;
     H.tables.prepay_credits = [];
     save();
-    await waitFor(() => expect(said()).toContain('no longer exists'));
+    await waitFor(() => expect(said()).toContain('could not be found'));
     expect(edits()).toHaveLength(0);
   });
 
-  it('repeats the same request after a lost reply that was saved', async () => {
-    next = [(args) => { saveNow(args); return LOST; }];
+  it('sees that a save whose reply was lost was saved, and sends nothing again', async () => {
+    next = [savedButLost];
     await openEdit();
     type('Balance ($)', '450');
+    await loseReply();
     save();
-    await waitFor(() => expect(edits()).toHaveLength(1));
-    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    await closed();
+    expect(edits()).toHaveLength(1);
+    expect(stored().balance_cents).toBe(45000);
+  });
+
+  it('repeats a save that never arrived under the same key', async () => {
+    next = [() => LOST];
+    await openEdit();
+    type('Balance ($)', '450');
+    await loseReply();
     save();
     await closed();
     expect(edits()[1]).toEqual(edits()[0]);
@@ -150,9 +175,7 @@ describe('Edit Prepay Credit', () => {
     next = [() => LOST];
     await openEdit();
     type('Balance ($)', '450');
-    save();
-    await waitFor(() => expect(edits()).toHaveLength(1));
-    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    await loseReply();
     stored().balance_cents = 20000;
     save();
     await waitFor(() => expect(said()).toContain('the balance is now $200.00'));
@@ -160,26 +183,86 @@ describe('Edit Prepay Credit', () => {
     expect(stored().balance_cents).toBe(20000);
   });
 
-  it('gives a changed request its own key', async () => {
-    next = [() => LOST];
+  it('really stores the same balance typed again after a lost save and applied prepay', async () => {
+    next = [savedButLost];
     await openEdit();
-    type('Notes', 'one');
+    type('Balance ($)', '450');
+    await loseReply();
+    stored().balance_cents = 20000;
     save();
-    await waitFor(() => expect(edits()).toHaveLength(1));
-    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
-    type('Notes', 'two');
+    await waitFor(() => expect(said()).toContain('the balance is now $200.00'));
+    await ready();
+    type('Balance ($)', '450');
     save();
     await closed();
-    expect(edits()[1].p_idempotency_key).not.toBe(edits()[0].p_idempotency_key);
+    expect(stored().balance_cents).toBe(45000);
+  });
+
+  it('puts the first values back after a save whose reply was lost', async () => {
+    next = [savedButLost];
+    await openEdit();
+    type('Balance ($)', '450');
+    type('Notes', 'call Friday');
+    await loseReply();
+    type('Balance ($)', '500');
+    type('Notes', 'old note');
+    save();
+    await closed();
+    expect(stored()).toMatchObject({ balance_cents: 50000, notes: 'old note' });
+  });
+
+  it('stores a note changed back later, in the same form or a new one', async () => {
+    next = [savedButLost];
+    await openEdit();
+    type('Notes', 'A');
+    await loseReply();
+    type('Notes', 'B');
+    save();
+    await closed();
+    expect(stored().notes).toBe('B');
+    fireEvent.click(await screen.findByTitle('Edit credit'));
+    type('Notes', 'A');
+    save();
+    await closed();
+    expect(stored().notes).toBe('A');
+  });
+
+  it('refuses a lost save that arrives after a newer one', async () => {
+    let late!: Row;
+    next = [(args) => { late = args; return LOST; }];
+    await openEdit();
+    type('Balance ($)', '450');
+    await loseReply();
+    type('Balance ($)', '460');
+    save();
+    await closed();
+    expect(saveNow(late).error).not.toBeNull();
+    expect(stored().balance_cents).toBe(46000);
+  });
+
+  it('reads again when the answer belongs to an earlier send', async () => {
+    let late!: Row;
+    next = [(args) => { late = args; return LOST; }, (args) => { saveNow(late); stored().notes = 'theirs'; return saveNow(args); }];
+    await openEdit();
+    type('Notes', 'mine');
+    await loseReply();
+    await loseReply(2);
+    expect(said()).toContain('had already been saved');
+    expect(said()).not.toContain('Updated prepay credit');
+    save();
+    await closed();
+    expect(stored().notes).toBe('mine');
   });
 
   it('says so when a field cannot be cleared, and when nothing was changed', async () => {
     await openEdit();
     save();
-    expect(said()).toContain('Nothing was changed.');
+    await waitFor(() => expect(said()).toContain('Nothing was changed.'));
+    await ready();
     type('Notes', '');
     save();
-    expect(said()).toContain('The note was not cleared');
+    await waitFor(() => expect(said()).toContain('The note was not cleared'));
+    await ready();
     expect(edits()).toHaveLength(0);
     type('Reference #', 'NEW-REF');
     save();
@@ -196,6 +279,7 @@ describe('Edit Prepay Credit', () => {
     act(() => { save(); save(); });
     await waitFor(() => expect(edits()).toHaveLength(1));
     for (const label of ['Balance ($)', 'Reference #', 'Notes']) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(within(screen.getByRole('dialog')).getByRole('combobox')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('dialog')).toBeInTheDocument();

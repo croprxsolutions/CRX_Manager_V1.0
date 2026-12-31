@@ -109,6 +109,8 @@ function checkView(now, before) {
 
 let code = 0;
 try {
+  // A kept container must be one the harness built: those have no network.
+  if (REUSE) assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
   if (!REUSE) buildContainer({ stopBefore: `${VIEW}.sql` });
   seedFixtures();
   const rules0 = policies(), body0 = loaderBody(), before = snapshot();
@@ -118,6 +120,7 @@ try {
   console.log('BEFORE: every active user reads both products with their prices; inactive users read none');
 
   assert.match(run(viewSql, []).stderr, /PREFLIGHT_FAIL: run this file as one transaction/);
+  assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.products FOR SELECT TO authenticated USING (false);\n${viewSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_select is not the rule/);
   assert.match(run(`BEGIN;\nALTER TABLE public.products DISABLE ROW LEVEL SECURITY;\n${viewSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products must have row level security on/);
   assert.match(run(`BEGIN;\n${viewSql.replace('DO $postflight$', 'GRANT SELECT ON public.products_crew TO anon;\nDO $postflight$')}\nROLLBACK;`, []).stderr, /POSTFLIGHT_FAIL: products_crew grants are wrong/);
   assert.match(applied(viewSql, 'step 1').stderr, /POSTFLIGHT_OK/);

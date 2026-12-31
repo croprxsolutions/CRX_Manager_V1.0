@@ -3,5 +3,5 @@ export const PRODUCT_CREW_COLUMNS = 'id, product_name, sku, category, manufactur
 
 export type ProductLine = { product_id?: string | null; product?: { product_name?: string | null } | null };
 
-/** A line that names a product the read did not return: nobody can check, load or sign for it. */
-export const isUnnamedProductLine = (line: ProductLine): boolean => !!line.product_id && !line.product;
+/** A line whose product the read did not return, or returned without a name: nobody can check, load or sign for it. */
+export const isUnnamedProductLine = (line: ProductLine): boolean => !!line.product_id && !line.product?.product_name?.trim();

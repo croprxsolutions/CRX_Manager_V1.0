@@ -83,7 +83,7 @@ returns no price. Caller-rights code that names `products`: `get_loader_workshee
 5. When a crew member writes through the view, then permission denied.
 6. When an applicator reads loader worksheet weights, then product name and form are the same as before; Office roles get the same payload.
 7. When a driver opens a route stop, delivery detail and Mark Delivered, and an applicator opens Jobs, Job Detail, Field View, Mixer and
-   the prints, then product names, units and label data show, with no failed request, and no response carries a price.
+   the reads behind the prints, then product names, units and label data show, with no failed request, and no response carries a price.
 8. When a delivery line's product cannot be read, then the restricted-use check says it could not run, and Mark Delivered, the route stop
    and bulk receipts do not go ahead with an unnamed product.
 9. PR 1 alone changes no existing read for any role.
@@ -98,7 +98,7 @@ separate change (follow-up).
 Astra (gpt-6.3-astra, high), 2026-12-30, 35 findings on the one-PR draft.
 
 - **Adopted:** 1, 5 (two steps, never a window), 2, 3, 17 (stop on an unnamed product), 13 and 29 (embeds and
-  real completions exercised on the local app), 14 (both joins), 18 (remainders), 25 (undo keeps the restriction), 26 (transaction, policy,
+  the worksheet payload exercised on the local app; completions and print layouts are covered by their screen tests), 14 (both joins), 18 (remainders), 25 (undo keeps the restriction), 26 (transaction, policy,
   grant, column and function-body checks), 33 (office-only reads stay on `products`).
 - **Checked, no change:** 6 (the three role checks require `is_active`; inactive accounts are in the proof), 7, 10, 15 (function and guard
   inventory above), 9 (the picker reads `products` exactly when the user can edit prices), 19, 20 (both already stop on a missing product),

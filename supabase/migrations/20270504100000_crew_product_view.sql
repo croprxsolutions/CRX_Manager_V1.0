@@ -33,6 +33,15 @@ BEGIN
      IS DISTINCT FROM 'be4611c5b52083fad495888822d2e28f' THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: get_loader_worksheet_weights is not the 20270308040000 body';
   END IF;
+  -- The view repeats the read rule on products, so that rule must be the one it was written from, and the only one.
+  IF (SELECT count(*) FROM pg_catalog.pg_policies
+       WHERE schemaname = 'public' AND tablename = 'products' AND cmd IN ('SELECT', 'ALL')) <> 1
+     OR (SELECT qual FROM pg_catalog.pg_policies
+          WHERE schemaname = 'public' AND tablename = 'products' AND policyname = 'products_select' AND cmd = 'SELECT'
+            AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'::name[])
+        IS DISTINCT FROM '( SELECT is_active_profile() AS is_active_profile)' THEN
+    RAISE EXCEPTION 'PREFLIGHT_FAIL: products_select is not the rule products_crew repeats';
+  END IF;
   -- The view reads products as its owner; that only filters correctly while products keeps RLS on, unforced.
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
                   WHERE oid = 'public.products'::regclass AND relrowsecurity AND NOT relforcerowsecurity) THEN
@@ -170,7 +179,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
                   WHERE p.oid = to_regprocedure('public.get_loader_worksheet_weights(uuid[],uuid[])')
-                    AND NOT p.prosecdef AND p.prosrc !~ 'public\.products\M'
+                    AND NOT p.prosecdef AND md5(replace(p.prosrc, E'\r', '')) = '00470050a81417a33d118747fb7d5594'
                     AND p.proconfig = ARRAY['search_path=public, pg_temp']
                     AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')) THEN

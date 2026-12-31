@@ -20,6 +20,10 @@ BEGIN
         IS DISTINCT FROM '( SELECT is_active_profile() AS is_active_profile)' THEN
     RAISE EXCEPTION 'REVERSE_FAIL: products is not in the state 20270504100000 left it in';
   END IF;
+  IF (SELECT md5(replace(prosrc, E'\r', '')) FROM pg_catalog.pg_proc
+       WHERE oid = 'public.get_loader_worksheet_weights(uuid[],uuid[])'::regprocedure) IS DISTINCT FROM '00470050a81417a33d118747fb7d5594' THEN
+    RAISE EXCEPTION 'REVERSE_FAIL: get_loader_worksheet_weights changed after 20270504100000';
+  END IF;
 END
 $reverse_preflight$;
 

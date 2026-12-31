@@ -85,6 +85,7 @@ const COMPONENT_FILES = [
   'products/ProductVendorsSection.tsx',
   'prepay/PrepaymentManagerPanel.tsx',
   'prepay/PrepayWorkspacePanel.tsx',
+  'prepay/usePrepayBatchSave.ts',
   'purchase-orders/BulkPOImport.tsx',
   'purchase-orders/PurchaseOrderVendorBills.tsx',
   'quotes/BulkQuoteImport.tsx',

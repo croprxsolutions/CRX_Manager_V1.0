@@ -1,14 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Beaker } from 'lucide-react';
 import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import PinnedAction from '../ui/PinnedAction';
 import SectionCard from '../ui/SectionCard';
+import MixerAlreadyOnTank from './MixerAlreadyOnTank';
 import MixerField from './MixerField';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
+import MixerLineButtons from './MixerLineButtons';
 import MixerRecipe from './MixerRecipe';
-import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
+import {
+  amountBoxId, amountOf, changeProduct, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, openLines, sameProductRows, toRequest, unlistedProducts,
+  withPlannedProduct, type DraftInput,
+} from './mixerLoadDraft';
 import { tankCode } from './tankCode';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
@@ -34,13 +39,17 @@ interface MixerLoadFormProps {
 export default function MixerLoadForm(props: MixerLoadFormProps) {
   const { jobs, rigs, mixerNames, saving } = props;
   const [rows, setRows] = useState<DraftInput[]>(props.initialRows);
-  const [rigId, setRigId] = useState<string>(jobs.find((j) => j.rig_id)?.rig_id ?? '');
+  // A job's rig that is no longer in use is left to pick, so the box never shows nothing while a rig is sent.
+  const [rigId, setRigId] = useState<string>(jobs.map((j) => j.rig_id).find((id) => rigs.some((rig) => rig.id === id)) ?? '');
   const [mixer, setMixer] = useState<string>(mixerNames.length === 1 ? mixerNames[0] : '');
   const [finished, setFinished] = useState('');
   const [water, setWater] = useState('');
   const [leftover, setLeftover] = useState<LeftoverDisposition | ''>('');
   const [leftoverText, setLeftoverText] = useState('');
   const [tried, setTried] = useState(false);
+  // A row whose product the tank has already, until the mixer says to add more or go to the other row.
+  const [asking, setAsking] = useState<DraftInput | null>(null);
+  const [goTo, setGoTo] = useState<string | null>(null);
 
   const jobLabel = (jobId: string | null) => {
     const job = jobs.find((j) => j.job_id === jobId);
@@ -53,11 +62,51 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     return jobs.length > 1 && new Set(jobs.map((j) => signature(j.job_id))).size > 1;
   }, [jobs, props.initialRows]);
 
+  // A row removed by mistake goes back with one tap as it was proposed, with the last tank's warehouse if it came from there.
+  // A planned line the last tank did not have is offered from the plan.
+  const planned = useMemo(() => jobs.flatMap((job) => draftFromRecipe((props.recipe ?? []).filter((line) => line.job_id === job.job_id), job.acres_left, props.warehouses)),
+    [jobs, props.recipe, props.warehouses]);
+  const takenOff = props.initialRows.filter((row) => !rows.some((r) => r.key === row.key));
+  const leftOff = openLines(planned, rows, takenOff);
+  const lists = { products: props.products, unlisted: unlistedProducts(props.products, [...props.initialRows, ...planned]), warehouses: props.warehouses, jobLabel, disabled: saving };
+  const onTank = (row: DraftInput) => sameProductRows(row, rows).length > 0;
+  const put = (row: DraftInput) => setRows((current) => (current.some((r) => r.key === row.key) ? current.map((r) => (r.key === row.key ? row : r)) : [...current, row]));
+  /** The one way the mixer puts a product on: a pick on any row, a planned line, or a row put back. The proposed rows never ask. */
+  const add = (row: DraftInput) => {
+    if (onTank(row)) setAsking(row); else put(row);
+    return !onTank(row);
+  };
+  // The row whose product was being changed when the question came. An empty one comes off if the mixer goes to another row.
+  const changing = asking && rows.find((row) => row.key === asking.key);
+  const leaving = !changing ? null : changing.product_id
+    ? `the row you were changing stays ${changing.product_name}, ${amountOf(changing)}. Remove it if it was not added.`
+    : 'the row you were filling in comes off and is not saved.';
+  const addMore = () => {
+    if (!asking) return;
+    put(asking);
+    setGoTo(asking.key);
+    setAsking(null);
+  };
+  const goToRow = (key: string) => {
+    if (changing && !changing.product_id) setRows((current) => current.filter((r) => r.key !== changing.key));
+    setGoTo(key);
+    setAsking(null);
+  };
+  useEffect(() => {
+    if (!goTo) return;
+    const box = document.getElementById(amountBoxId(goTo));
+    box?.focus();
+    box?.closest('li')?.scrollIntoView?.({ block: 'center' });
+    setGoTo(null);
+  }, [goTo]);
+  // A substitute picked on a planned row does not name the product it stands for; the plan does.
+  const named = (list: DraftInput[]) => list.map((row) => withPlannedProduct(row, props.recipe ?? [], props.warehouses));
+
   const problems = [
     ...(rigId ? [] : ['Pick the rig this tank is on.']),
     ...(mixer ? [] : ['Pick who mixed it.']),
     ...gallonProblems(finished, water),
-    ...draftProblems(rows, false),
+    ...draftProblems(rows, props.warehouses),
     ...(leftover ? [leftoverProblem(leftover, leftoverText)].filter((p): p is string => p != null) : []),
   ];
 
@@ -101,7 +150,9 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
 
       <MixerRecipe jobs={jobs} recipe={props.recipe} />
 
-      <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
+      <MixerInputRows rows={rows} onChange={setRows} {...lists} onPick={(row, product) => add(changeProduct(row, product))} />
+      <MixerLineButtons id="taken-off-heading" heading="Removed just now: tap to put it back" rows={takenOff} {...lists} onAdd={add} onTank={onTank} />
+      <MixerLineButtons id="left-off-heading" heading="Planned for this tank, but not listed" rows={leftOff} {...lists} onAdd={add} onTank={onTank} />
 
       <div className="grid gap-4 md:grid-cols-2">
         <MixerField label="Gallons mixed now (not counting carry-in)" numeric value={finished} onChange={setFinished} disabled={saving} />
@@ -128,6 +179,8 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
         <Button variant="secondary" size="lg" onClick={props.onCancel} disabled={saving}>Back to jobs</Button>
       </div>
       <PinnedAction onClick={submit} loading={saving}>{saving ? 'Saving…' : 'Confirm load'}</PinnedAction>
+      <MixerAlreadyOnTank row={asking && named([asking])[0]} already={asking ? named(sameProductRows(asking, rows)) : []} leaving={leaving} warehouses={props.warehouses} jobLabel={jobLabel}
+        onAddMore={addMore} onGoTo={goToRow} onClose={() => setAsking(null)} />
     </div>
   );
 }

@@ -38,7 +38,9 @@ async function createApplicator(name: string, active: boolean) {
 async function signIn(page: Page, email: string, password: string) {
   await page.context().clearCookies();
   await page.goto('/login');
-  await page.evaluate(() => window.localStorage.clear());
+  // Both stores: the mixer keeps its place in this login's tank log in sessionStorage. Clearing only localStorage leaves a
+  // place with no log, and the tablet then rightly refuses to start a tank ("This tab lost track of earlier tanks").
+  await page.evaluate(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
   await page.goto('/login');
   await page.fill('#email', email);
   await page.fill('#password', password);
@@ -80,9 +82,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
       (${id('f1')}, ${id('cust')}, 'North 40 ${tag}', 40), (${id('f2')}, ${id('cust')}, 'Back 5 ${tag}', 5);
     INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES
-      (${id('herb')}, 'Invented Herbicide ${tag}', 'liquid', 'gal'),
-      (${id('adj')}, 'Invented Adjuvant ${tag}', 'liquid', 'gal'),
-      (${id('gran')}, 'Invented Granule ${tag}', 'dry', 'lb');
+      (${id('herb')}, 'Invented Herbicide ${tag}', 'liquid', 'Gal'),
+      (${id('adj')}, 'Invented Adjuvant ${tag}', 'liquid', 'Gal'),
+      (${id('gran')}, 'Invented Granule ${tag}', 'dry', 'Lb');
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES
       (${id('herb')}, 'Main Warehouse', 100), (${id('gran')}, 'Main Warehouse', 1000), (${id('herb')}, 'Invented Shed ${tag}', 100);
     INSERT INTO public.warehouses (id, name, is_active) VALUES (${id('shed')}, 'Invented Shed ${tag}', true);
@@ -323,6 +325,10 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await page.getByRole('listitem').filter({ hasText: `${job1} · ` }).getByRole('button', { name: 'Latest load' }).click();
   await page.getByRole('button', { name: 'Correct load' }).click();
   await swapTo(await correctionRow('4'), `Invented Herbicide ${tag}`);
+  // The herbicide is on this tank already: the tablet names the amount and asks, and never blocks (#4649).
+  await expect(page.getByRole('alertdialog')).toContainText('Already on this tank: 10 gal. Add more, or fix that row?');
+  await page.getByRole('button', { name: 'Add more' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page.getByLabel('Reason for the correction').fill('Adjuvant had not arrived');
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
@@ -341,7 +347,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '11-correction-restores-planned-product');
   // Saved: the herbicide substitute's 4 gal go back; the Customer-supplied adjuvant takes no CRX stock.
   await page.getByRole('button', { name: 'Save correction' }).click();
-  await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
+  // The message of the correction before may still be up, so wait for the form to close too.
+  await expect(page.getByRole('button', { name: 'Correct load' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Load corrected. Stock was adjusted to match.').first()).toBeVisible({ timeout: 20_000 });
   expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 4.00; Invented Herbicide ${tag} +Main Warehouse 4.00`)).toBe(true);
   expect(stockRows()).not.toContain('Invented Adjuvant');
 
@@ -401,7 +409,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
       VALUES (${id('l6')}, ${id('j1')}, ${id('gran')}, 40, 'lb', 1, 'lb/ac', 3, 'Main Warehouse', false, NULL); COMMIT;`);
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(/The office changed the plan for this job while this tank was open/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/The job plan changed or could not be checked/)).toBeVisible({ timeout: 20_000 });
   expect(job1Loads()).toBe(loadsBefore);
   await shot(page, info, '12b-plan-changed-while-open');
   await page.getByRole('button', { name: 'Back to jobs' }).click();
@@ -419,6 +427,111 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await expect(page.getByText(`The office changed the plan for ${job1} since the last tank`)).toBeVisible();
   await expect(page.getByLabel('Tank amount')).toHaveCount(0);
   await shot(page, info, '13-emptied-plan-named');
+});
+
+// Mason, 2026-12-26: a new tank asks before a product goes on twice, as a correction does. It warns, and never blocks.
+test('mixer tablet: a new tank asks when a product is on it already', async ({ page }, info) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 820, height: 1180 });
+  const job = `ASK-${tag}`;
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.customers (id, farm_name, account_number) VALUES (${id('ask-cust')}, 'Invented Ask Farm ${tag}', 'ASK-${tag}');
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (${id('ask-f')}, ${id('ask-cust')}, 'Ask 40 ${tag}', 40);
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES
+      (${id('ask-weed')}, 'Invented Weedkiller ${tag}', 'liquid', 'Gal'), (${id('ask-foam')}, 'Invented Foam ${tag}', 'liquid', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available) VALUES (${id('ask-weed')}, 'Main Warehouse', 100), (${id('ask-foam')}, 'Main Warehouse', 100);
+    INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${id('ask-rig')}, 'Ask Rig ${tag}', 'ground', 'active');
+    INSERT INTO public.ground_crews (id, name) VALUES (${id('ask-crew')}, 'Ask Crew ${tag}');
+    INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${id('ask-crew')}, 'Ask Mixer ${tag}');
+    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, vehicle_id, total_acres, stock_path) VALUES
+      (${id('ask-j')}, '${job}', ${id('ask-cust')}, 'scheduled', current_date, ${id('ask-rig')}, 40, 'batch');
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (${id('ask-j')}, ${id('ask-f')}, 40, 0);
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied) VALUES
+      (${id('ask-l')}, ${id('ask-j')}, ${id('ask-weed')}, 8, 'gal', 0.2, 'gal/ac', 0, 'Main Warehouse', false);
+    COMMIT;`);
+  const tanks = () => localSql(`SELECT count(*) FROM public.field_load_jobs WHERE job_id = ${id('ask-j')}`);
+  const onHand = (product: string) => localSql(`SELECT quantity_available::numeric(10,2) FROM public.inventory WHERE product_id = ${id(product)} AND location = 'Main Warehouse'`);
+  /** The newest tank's weedkiller: how many rows, and their total. */
+  const weedkiller = () => localSql(`SELECT count(*) || ' rows ' || sum(i.input_amount)::numeric(10,2) FROM public.field_load_inputs i
+    WHERE i.product_id = ${id('ask-weed')} AND NOT i.is_carried_in AND i.load_id = (SELECT l.id FROM public.field_loads l JOIN public.field_load_jobs j ON j.load_id = l.id
+      WHERE j.job_id = ${id('ask-j')} ORDER BY l.confirmed_at DESC LIMIT 1)`);
+  const amounts = page.getByLabel('Tank amount');
+  const question = page.getByRole('alertdialog');
+  const start = async () => {
+    await page.goto('/mixer');
+    await page.getByLabel(`Mix for ${job}`).check({ timeout: 20_000 });
+    await page.getByRole('button', { name: /Mix a load for 1 job/ }).click();
+    await expect(page.getByRole('heading', { name: 'Confirm load' })).toBeVisible();
+    // The rows the form starts with never ask.
+    await expect(question).toHaveCount(0);
+    await pick(page, 'Mixed by', `Ask Mixer ${tag}`);
+    await page.getByLabel('Gallons mixed now (not counting carry-in)').fill('100');
+    await page.getByLabel('Water gallons').fill('80');
+  };
+  const addProduct = async (product: string) => {
+    await page.getByRole('button', { name: 'Add a product', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Product' }).last().fill(`${product} ${tag}`);
+    await page.getByRole('option', { name: `${product} ${tag}` }).click();
+  };
+  const confirmed = async () => {
+    await page.getByRole('button', { name: 'Confirm load' }).click();
+    await expect(page.getByText(new RegExp(`^Tank [0-9A-F]{6} on Ask Rig ${tag}$`))).toBeVisible({ timeout: 20_000 });
+    // Leaving the saved tank is what lets the tablet start another.
+    await page.getByRole('button', { name: 'Back to jobs' }).click();
+  };
+
+  // 1. "Go to that row" adds nothing: one row at 8.
+  await signIn(page, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+  await start();
+  await fillByHint(page, '0.2 gal/ac × 40 ac = 8 gal', '8');
+  await addProduct('Invented Weedkiller');
+  await expect(question).toContainText('Already on this tank: 8 gal. Add more, or fix that row?');
+  await page.screenshot({ path: info.outputPath('20-new-tank-asks.png'), animations: 'disabled' });
+  await page.getByRole('button', { name: 'Go to that row' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(amounts).toHaveCount(1);
+  await expect(amounts).toBeFocused();
+  await expect(amounts).toHaveValue('8');
+  // Another product asks nothing.
+  await addProduct('Invented Foam');
+  await expect(question).toHaveCount(0);
+  await amounts.last().fill('2');
+  await page.getByLabel('Unit').last().fill('gal');
+  await shot(page, info, '21-one-row-and-another-product');
+  await confirmed();
+  expect(weedkiller()).toBe('1 rows 8.00');
+  expect([onHand('ask-weed'), onHand('ask-foam')]).toEqual(['92.00', '98.00']);
+
+  // 2. "Add more" saves both: 16 on the tank, and 16 out of stock.
+  await start();
+  await page.getByRole('button', { name: `Remove Invented Foam ${tag}` }).click();
+  await amounts.first().fill('8');
+  await addProduct('Invented Weedkiller');
+  await page.getByRole('button', { name: 'Add more' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(amounts).toHaveCount(2);
+  await expect(amounts.last()).toBeFocused();
+  await amounts.last().fill('8');
+  await page.getByLabel('Unit').last().fill('gal');
+  await shot(page, info, '22-add-more-two-rows');
+  await confirmed();
+  expect(weedkiller()).toBe('2 rows 16.00');
+  expect(onHand('ask-weed')).toBe('76.00');
+
+  // 3. The next tank lists both rows and asks nothing. One more unplanned row from the same warehouse is a pair the database
+  //    refuses on a new tank (left as it is): it says so and saves nothing.
+  await start();
+  await expect(amounts).toHaveCount(2);
+  await addProduct('Invented Weedkiller');
+  await expect(question).toContainText('Add more, or fix one of those rows?');
+  await page.getByRole('button', { name: 'Add more' }).click();
+  for (const box of await amounts.all()) await box.fill('1');
+  await page.getByLabel('Unit').last().fill('gal');
+  await page.getByRole('button', { name: 'Confirm load' }).click();
+  await expect(page.getByText('A product is listed twice from the same line and warehouse. Combine them into one row.')).toBeVisible({ timeout: 20_000 });
+  await shot(page, info, '23-two-unplanned-rows-refused');
+  expect(tanks()).toBe('2');
+  expect(onHand('ask-weed')).toBe('76.00');
 });
 
 /** Types a tank amount into the product row whose plan hint contains `hint` (rows keep the last load's order). */

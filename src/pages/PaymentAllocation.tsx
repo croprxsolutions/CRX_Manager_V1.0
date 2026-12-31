@@ -294,6 +294,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // Pay full balance totals the invoices on screen. Only an admin sees all of a customer's
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
   const canPayFullBalance = role === 'admin';
+  // Mason, 2026-12-08: only an admin or Office takes a payment on an opening balance (the database refuses anyone else).
+  const canPayOpeningBalance = role === 'admin' || role === 'office';
   const { toast } = useToast();
   const allocatePaymentIdem = useIdempotencyKey('allocate_payment', profile?.id || '');
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
@@ -613,7 +615,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
     const allocMap = autoAllocate(
       checkCents,
-      invoices.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
+      invoices.filter((inv) => canPayOpeningBalance || inv.invoice_type !== 'opening_balance')
+        .map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
     );
     earlyPayPrior.current.clear();
     setInvoices((prev) =>
@@ -622,7 +625,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountProblem, checkCents, invoices, amountsBlocked, toast]);
+  }, [checkAmountProblem, checkCents, invoices, amountsBlocked, canPayOpeningBalance, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
@@ -672,6 +675,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
 
   /* ── Computed values ──────────────────────────────────────────────── */
 
+  // A rep's check meant for an opening balance must not end up as prepay unnoticed.
+  const officeOnlyCents = canPayOpeningBalance ? 0
+    : invoices.reduce((s, inv) => s + (inv.invoice_type === 'opening_balance' ? inv.balance_cents : 0), 0);
   const remaining = checkCents - totalAllocated;
   const exactBalance = Number.isSafeInteger(checkCents) && Number.isSafeInteger(totalAllocated);
   const hasAllocations = totalAllocated > 0 || heldText !== undefined;
@@ -1297,6 +1303,11 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                 {exceedsLimit(totalAllocated) && (
                   <p role="alert" className="mb-3 text-sm text-red-600">Combined allocations cannot exceed $9,999,999,999.99.</p>
                 )}
+                {officeOnlyCents > 0 && !invoicesNotReady && (
+                  <p role="note" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. Any amount left over here becomes prepay credit.
+                  </p>
+                )}
                 {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
                     <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
@@ -1370,6 +1381,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                               <td className="py-2.5 px-3 text-right text-secondary">{formatPaymentCents(inv.total_amount_cents)}</td>
                               <td className="py-2.5 px-3 text-right font-medium text-red-600">{formatPaymentCents(inv.balance_cents)}</td>
                               <td className="py-2.5 px-3 text-right">
+                                {inv.invoice_type === 'opening_balance' && !canPayOpeningBalance ? (
+                                  <span className="text-xs text-secondary">Send this payment to the office</span>
+                                ) : (
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
                                   <input
@@ -1388,6 +1402,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${allocationColors(inv)}`}
                                   />
                                 </div>
+                                )}
                                 {amountError && (
                                   <p id={errorId} role={amountError === PAYMENT_LIMIT_MESSAGE ? 'alert' : undefined} className="text-xs text-red-500 mt-0.5">{amountError}</p>
                                 )}

@@ -1107,6 +1107,46 @@ describe('Record Payments: faster entry', () => {
     }
   });
 
+  // Mason, 2026-12-08: only an admin or Office takes a payment on an opening balance.
+  describe('opening balance', () => {
+    const withOpening = [{ ...invoice('ob', 'INV-OPEN', '2026-07-01', 9000), invoice_type: 'opening_balance' }, ...openInvoices];
+    beforeEach(() => {
+      mockRpc.mockResolvedValue({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null });
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: withOpening, error: null, count: withOpening.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+    });
+    afterEach(() => { mockAuth.role = 'admin'; });
+
+    it('a sales rep gets no amount box and a notice; Auto-Allocate skips it and the full open list is still sent', async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.queryByLabelText('Allocate to INV-OPEN')).not.toBeInTheDocument();
+      expect(screen.getByText('Send this payment to the office')).toBeInTheDocument();
+      expect(screen.getByRole('note')).toHaveTextContent('opening balance of $90.00');
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('50.00');
+      expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('30.00');
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.anything()));
+      const args = mockRpc.mock.calls.find(([name]) => name === 'allocate_payment')![1];
+      expect(args.p_allocations.map((a: { invoice_id: string }) => a.invoice_id)).toEqual(['i1', 'i2']);
+      expect(args.p_expected_open_invoices.map((a: { invoice_id: string }) => a.invoice_id)).toContain('ob');
+    });
+
+    it.each(['admin', 'office'])('%s allocates to it as before', async (role) => {
+      mockAuth.role = role;
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.queryByRole('note')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      expect(screen.getByLabelText('Allocate to INV-OPEN')).toHaveValue('80.00');
+    });
+  });
+
   it('Pay full balance never fills in the check amount: it waits for the amount on the paper check', async () => {
     // A filled-in balance could re-book a check already posted for a different amount (Sol, #2438).
     renderPayments();

@@ -97,10 +97,13 @@ import { buildReviewerCharterPrompt } from "./write-apply-proofs-lib.mjs";
 import { SOL_FINDING_TOKEN } from "../.claude/hooks/sol-accept-lib.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
 import { missingPrePushReviews, receiptDirFor } from "../.claude/hooks/review-receipt-lib.mjs";
+import { testParts } from "./lib/test-parts.mjs";
+// Blocks run in parts side by side (scripts/lib/test-parts.mjs); a new block needs no number to run.
+const part = await testParts(import.meta.url, 5);
 
 // A clean Sol leaves the receipt Codex's push guard accepts in place of Luna (Mason, 2026-12-09);
 // a git failure is reported and never writes the receipt somewhere else.
-{
+if (part(5)) {
   const root = path.join(tmpdir(), `sol-receipt-${process.pid}`);
   const head = "e".repeat(40);
   try {
@@ -505,7 +508,7 @@ assert.equal(
   "one match redacts the ENTIRE capture, verdict included — that is why precision matters here",
 );
 
-{
+if (part(5)) {
   const source = tempDir("crx-review-source-");
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: source, stdio: "ignore" });
   writeFileSync(path.join(source, ".gitignore"), ".env\n.claude/session-state/\n");
@@ -800,7 +803,7 @@ assert.equal(
 // throwing, so a broken invocation shows up as "this wrapper's own root" rather
 // than as an error. Issue a real call from deep inside a SEPARATE checkout and
 // prove it returns that checkout's own top level.
-{
+if (part(5)) {
   const nestedSource = tempDir("crx-review-nested-");
   try {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: nestedSource, stdio: "ignore" });
@@ -1469,7 +1472,7 @@ assert.equal(
 }
 
 // run() must stay non-injectable and hard-wire the real spawn and binaries.
-{
+if (part(5)) {
   const wrapperSource = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8");
   assert.ok(
     wrapperSource.includes("export function run(argv = process.argv.slice(2)) {"),
@@ -1488,7 +1491,7 @@ assert.equal(
 // A clean review survives origin/main moving forward under it, bound to the base it
 // started from; every other change of context refuses. Real Git, because run() is
 // not injectable: the block below pins run() to this same decision.
-{
+if (part(5)) {
   const repo = tempDir("crx-review-base-");
   const git = (...args) => execFileSync("git", ["-c", "user.name=Review Test", "-c", "user.email=review@example.invalid", ...args], { cwd: repo, encoding: "utf8" }).trim();
   const commit = (file, text) => {
@@ -1714,7 +1717,7 @@ function collisionPromptSkipsWork(prompt) {
 
 // End to end on a throwaway repository: the disjoint path runs no model, so the
 // real script can mint (or refuse) here.
-{
+if (part(2)) {
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
   const repo = tempDir("crx-carry-forward-");
   const git = (...args) => execFileSync("git", ["-c", "user.name=Carry Test", "-c", "user.email=carry@example.invalid", ...args], {
@@ -1807,7 +1810,7 @@ function collisionPromptSkipsWork(prompt) {
 // ── carry-forward after a base merge (Mason, 2026-11-22, #2226) ─────────────
 // A feature branch that merged origin/staging always gets the full review (Sol found a new hole in
 // that carry in each of 7 rounds); hotfix/ and release/ branches merging origin/main still carry.
-{
+if (part(1)) {
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
   const STAGING = "origin/staging";
   const PR_URL = "https://github.com/example/app/pull/77";
@@ -2097,7 +2100,7 @@ function collisionPromptSkipsWork(prompt) {
 }
 
 // ── restamp carry (Mason, 2026-11-04), end to end on a throwaway repository ──
-{
+if (part(2)) {
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
   const repo = tempDir("crx-carry-restamp-");
   const git = (...args) => execFileSync("git", ["-c", "user.name=Restamp Test", "-c", "user.email=restamp@example.invalid", ...args], {
@@ -2220,7 +2223,7 @@ function collisionPromptSkipsWork(prompt) {
 }
 
 // ── post-apply carry (Mason, 2026-11-04), end to end on a throwaway repository ──
-{
+if (part(4)) {
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
   const repo = tempDir("crx-carry-post-apply-");
   const git = (...args) => execFileSync("git", ["-c", "user.name=PostApply Test", "-c", "user.email=post-apply@example.invalid", ...args], {
@@ -2470,7 +2473,7 @@ function collisionPromptSkipsWork(prompt) {
 }
 
 // ── Sol pre-flight: Sol runs only on a quiet head (Mason, 2026-10-23) ────────
-{
+if (part(3)) {
   const head = "f6adfe82ab17e710da063f2d927a9cb74faac90e";
   const now = Date.parse("2026-10-23T18:00:00Z");
   // A summary comment shaped like the App's real one on PR #1069.
@@ -3081,7 +3084,7 @@ not json
 // reads the canonical repository's complete open-PR list (GitHub's commit-to-PR association
 // is unreliable for fork-pushed heads and is never used) and matches by exact head SHA, open
 // state and base repository; anything unreadable, malformed or ambiguous refuses.
-{
+if (part(5)) {
   const OWNER = "croprxsolutions";
   const NAME = "CRX_Manager_V1.0";
   const HEAD = "63ee0fb03f97d8a61f8a97da3ef7f5ca7e401f70";
@@ -3265,7 +3268,7 @@ not json
 
 // Applied history (Mason, 2026-11-08): only an ADDED migration whose text equals the one SQL text the
 // live ledger stored under the same name is named to Sol as history; everything else gets the full review.
-{
+if (part(5)) {
   const name = "20261214100000_ki30_fix";
   const file = `supabase/migrations/${name}.sql`;
   const sql = "UPDATE public.products SET x = 1;\n";
@@ -3374,7 +3377,7 @@ not json
 }
 
 // ── owner-accepted Sol findings (Mason, 2026-11-10), end to end on a throwaway repository ──
-{
+if (part(5)) {
   const { OWNER_TRUST_FILES, OWNER_TRUST_ROOT, recordReplyApproval, writeApprovalRequest } = await import("../.claude/hooks/owner-approval-lib.mjs");
   const { blockersRecordName, buildBlockersRecord, buildSolAcceptPayload, parseSolFindings } = await import("../.claude/hooks/sol-accept-lib.mjs");
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
@@ -3577,7 +3580,7 @@ not json
 
 // ── Decision-log fragments (Mason, 2026-11-22): an entry written ONLY in decision-log.d/ ──
 // must unlock the round-5 stop and be date-checked, exactly like one in DECISION_LOG.md.
-{
+if (part(3)) {
   const { decisionLogAt, DECISION_LOG_DIR } = await import("./write-codex-push-proof.mjs");
   const repo = tempDir("crx-decision-fragments-");
   const git = (...args) => execFileSync("git", ["-c", "user.name=Fragment Test", "-c", "user.email=fragment@example.invalid", ...args], {
@@ -3631,7 +3634,7 @@ not json
 // A clean Sol survives its worktree (2026-12-03: archiving four worker sessions deleted their proofs).
 // The real script mints a carried proof in a linked worktree; the worktree folder is then deleted, and
 // the gates' own search (proofSearchDirs from the main checkout) still finds the identical, valid proof.
-{
+if (part(3)) {
   const scriptPath = fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url));
   const repo = tempDir("crx-durable-proof-");
   const worktree = tempDir("crx-durable-proof-wt-");

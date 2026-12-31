@@ -2,6 +2,7 @@
 import * as Sentry from '@sentry/react';
 // eslint-disable-next-line no-restricted-imports
 import type { Event, StackFrame } from '@sentry/react';
+import { appEnv } from './appEnv';
 import { toSentryError } from './sentryError';
 
 // Network errors that aren't bugs
@@ -147,7 +148,8 @@ export function initSentry() {
 
   Sentry.init({
     dsn,
-    environment: import.meta.env.MODE,
+    // The Dev site is a production build too, so MODE alone would file its errors under the live app.
+    environment: appEnv() === 'dev' ? 'dev' : import.meta.env.MODE,
     // Only send errors in production
     enabled: import.meta.env.PROD,
     // Sample 100% of errors, 10% of transactions for performance

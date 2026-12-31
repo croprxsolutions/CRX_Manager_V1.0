@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Advisory Luna code review: /codex-review Step 3A as one committed command.
 //
-//   node scripts/luna-review.mjs                      branch diff against Sol's base (origin/staging
-//                                                     for a feature branch, else origin/main)
+//   node scripts/luna-review.mjs                      branch diff against the branch it was cut
+//                                                     from (origin/Dev or origin/staging for a
+//                                                     feature branch, else origin/main)
 //   node scripts/luna-review.mjs --base <ref>         branch diff against another base
 //   node scripts/luna-review.mjs --commit <sha>       one commit
 //   node scripts/luna-review.mjs --uncommitted        working tree, including untracked files
@@ -41,6 +42,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -366,13 +368,14 @@ export function exitCodeFor({ outcome }) {
 
 // shortcut: one attempt with no automatic commit-by-commit loop; the caller reruns what it needs.
 // Codex Cloud's connection pair. The advisory reviewers (Luna, Terra, Astra, advisory Sol) fail with a
-// workspace routing error without it on a whole-branch review against origin/staging. Only this exact
+// workspace routing error without it on a whole-branch review against origin/staging or origin/Dev. Only this exact
 // pair, on Linux Cloud; the markers are routing hints, never authentication. Formal proofs are untouched.
+const REMOTE_BASES = new Set([STAGING_BASE, DEV_BASE]);
 const CLOUD_ROUTING_PAIR = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
 
 export function advisoryReviewerEnvironment(env, cwd, packet) {
   const base = codexReviewerEnvironment(env, cwd);
-  const cloud = process.platform === "linux" && packet?.baseLabel === STAGING_BASE && env.CODEX_CI === "1" &&
+  const cloud = process.platform === "linux" && REMOTE_BASES.has(packet?.baseLabel) && env.CODEX_CI === "1" &&
     String(env.CODEX_ENVIRONMENT_ID ?? "").trim() !== "" &&
     Object.entries(CLOUD_ROUTING_PAIR).every(([key, value]) => env[key] === value);
   return cloud ? { ...base, ...CLOUD_ROUTING_PAIR } : base;
@@ -501,12 +504,12 @@ function freezeDiff(git, opts, branch) {
       diff: gitOutput(git, ["show", "--no-ext-diff", "--no-textconv", "--format=", "--no-notes", sha]),
     };
   }
-  // The default base is the one Sol reviews against (#1914): a feature branch bound for staging
-  // reads only its own changes, not the whole unreleased staging week.
+  // The default base is the branch this one was cut from, so a feature branch reads only its own changes, not the whole
+  // unreleased staging week (#1914) or everything waiting in Dev. Sol itself cannot review against Dev yet (#4756).
   const base = opts.base ?? defaultBase(git, branch);
-  // The staging label always means the remote-tracking ref: a same-named local branch must not stand in
+  // The staging and Dev labels always mean the remote-tracking ref: a same-named local branch must not stand in
   // for it, because that label is what lets the Cloud connection pair through.
-  const baseSha = resolveCommit(git, base === STAGING_BASE ? `refs/remotes/${STAGING_BASE}` : base);
+  const baseSha = resolveCommit(git, REMOTE_BASES.has(base) ? `refs/remotes/${base}` : base);
   // Freeze the head too, so the printed result names exactly what was read.
   const headSha = resolveCommit(git, branch === "HEAD" ? "HEAD" : `refs/heads/${branch}`);
   return {
@@ -521,7 +524,10 @@ function freezeDiff(git, opts, branch) {
 
 function defaultBase(git, branch) {
   const staging = git(["rev-parse", "--verify", "--quiet", `refs/remotes/${STAGING_BASE}^{commit}`]);
-  return solTargetRef(branch === "HEAD" ? "" : branch, !staging.error && staging.status === 0 && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
+  const base = solTargetRef(branch === "HEAD" ? "" : branch, !staging.error && staging.status === 0 && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
+  if (base !== STAGING_BASE) return base;
+  const out = (args) => { const r = git(args); return !r.error && r.status === 0 ? r.stdout.trim() : ""; };
+  return carriesDev(out, `refs/heads/${branch}`) ? DEV_BASE : base;
 }
 
 // ── round caps ───────────────────────────────────────────────────────────────

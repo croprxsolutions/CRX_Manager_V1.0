@@ -14,6 +14,10 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const DEFAULT_CONCURRENCY = 2;
 
 export function guardCommands(script) {
+  // `npm run test:agent-workflows` starts a launcher; the suites it runs are listed beside it in package.json.
+  if (script === 'node scripts/run-agent-workflow-tests.mjs') {
+    script = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).scripts['test:agent-workflows:suites'];
+  }
   const commands = script.split('&&').map((command) => command.trim());
   for (const command of commands) {
     // Refuses anything the split cannot run faithfully, rather than dropping a suite.

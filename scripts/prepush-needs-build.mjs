@@ -76,13 +76,14 @@ function vitestFiles() {
     });
 }
 
-// A new branch is compared with whichever of origin/main and origin/staging it forked from last.
+// A new branch is compared with whichever of origin/main, origin/staging and origin/Dev it forked from last.
 // Staging runs ahead of main, so a main-only base made a docs-only staging branch re-run the
 // contract tests and the build (2026-11-21 retro: about 5 minutes per push). If the two bases are
 // unrelated, the earlier one (main) wins, which lists more files and so runs more checks.
 function newBranchBase(localSha, git) {
   const bases = [];
-  for (const ref of ['origin/main', 'origin/staging']) {
+  // refs/remotes/: a local branch that happens to be named origin/Dev must not stand in for the base.
+  for (const ref of ['refs/remotes/origin/main', 'refs/remotes/origin/staging', 'refs/remotes/origin/Dev']) {
     try { bases.push(git('merge-base', localSha, ref)); } catch { /* ref not fetched here */ }
   }
   if (!bases.length) throw new Error('no base branch');

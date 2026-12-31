@@ -26,7 +26,7 @@ Note stale schema registry/doc warnings if they could affect the review.
 Choose exactly one:
 
 - Current uncommitted work.
-- Feature branch vs `origin/staging` or hotfix/release vs `origin/main`. Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`, including for mixed work.
+- Feature branch vs the branch it was cut from (`origin/Dev`, or `origin/staging` for work being moved there) or hotfix/release vs `origin/main`. Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`, including for mixed work.
 - One commit.
 - One audit or finding.
 
@@ -42,7 +42,8 @@ When running from Codex, run the Claude side with the `--scope` that matches you
 # Current uncommitted work:
 node scripts/run-claude-review.mjs --scope uncommitted --reason "Pair review: independently review the current work and cite findings."
 # For a clean feature use claude-review.md Step 2, including trusted checkout checks,
-# --scope base-staging and its mandatory fallback where applicable.
+# --scope base-staging (staging-bound only) and its mandatory fallback where applicable.
+# A branch cut from Dev has no whole-branch scope yet: use --scope commit for each commit.
 # Clean hotfix or release targeting main only:
 node scripts/run-claude-review.mjs --scope base-main --reason "Pair review: review this branch vs main and cite findings."
 # One commit:

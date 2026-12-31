@@ -1,9 +1,10 @@
 // Office review and close of a batch field job (field application milestone 1). Every rule lives in the 2.2 database
 // functions (20270417120000_field_work_entries, 20270418020000, 20270418030000): this panel only shows what
-// get_field_job_work returns and sends the office's decisions. Contract: docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md.
+// get_field_job_work and get_field_job_usage return and sends the office's decisions. Contracts:
+// docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md and 2026-12-21-field-25-lite-CONTRACT.md.
 // shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
 // src/types/supabase.ts is regenerated from staging.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -13,11 +14,17 @@ import Modal from '../ui/Modal';
 import ReasonModal from '../ui/ReasonModal';
 import Select from '../ui/Select';
 import { useToast } from '../ui/Toast';
+import { BEING_CORRECTED_LABEL } from '../../lib/beingCorrected';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { PassActions, PassCard } from './FieldWorkPassCard';
 import { acres, clock, day, fieldWorkErrorMessage, compareLookAlikes, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass, type PassReading } from './fieldWorkReviewModel';
-import { generateIdempotencyKey } from '../../lib/idempotency';
-import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails } from './fieldWorkDetails';
+import { distinctLabels, readFieldTags, type FieldWorkDetails } from './fieldWorkDetails';
+import { usageRights, type FieldJobUsage } from './fieldJobUsageModel';
+import FieldJobUsagePanel from './FieldJobUsagePanel';
+import FieldJobTankLog from './FieldJobTankLog';
+import FieldJobLabelRates from './FieldJobLabelRates';
+import { CorrectionHistory, OpenCorrection, StartCorrection } from './FieldJobCorrection';
+import { replyOf, useFieldWork, type Ok, type Send, type UsageReading } from './useFieldWork';
 
 interface Person { id: string; full_name?: string | null }
 interface Rig { id: string; vehicle_name?: string | null }
@@ -44,102 +51,13 @@ type Pending =
   | { kind: 'close'; seen: string }
   | { kind: 'unsprayed' };
 
-type Ok = { success?: boolean };
-/** Sends one write: `call` runs the RPC with the retry key and returns its checked result. */
-type Send = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], done: string) => Promise<boolean>;
-/** Each call site checks its own reply (assertRpcResult) so the repo's RPC scan can match call and check. */
-const replyOf = ({ error }: { error: { message: string } | null }) => { if (error) throw error; };
-
-/** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
-function useFieldWork(jobId: string, actorId: string) {
-  const { toast } = useToast();
-  const [work, setWork] = useState<FieldJobWork | null>(null);
-  const [createdBy, setCreatedBy] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  // null = the tank and field details could not load; the panel then refuses decisions that need them.
-  const [details, setDetails] = useState<FieldWorkDetails | null>(null);
-  const current = useRef<FieldJobWork | null>(null);
-
-  // One retry key per operation and payload, kept until a confirmed success: a double click or a lost reply replays the
-  // same request, and a changed payload (or a pass's new entry_version after a reload) is a new request.
-  const keys = useRef(new Map<string, string>());
-
-  // Only the newest read may set the panel, so a slow earlier reply cannot undo a later one.
-  const latestLoad = useRef(0);
-  const load = useCallback(async (): Promise<FieldJobWork | null> => {
-    const mine = ++latestLoad.current;
-    try {
-      const creatorRead = supabaseUntyped.from('jobs').select('created_by').eq('id', jobId).maybeSingle();
-      const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
-      const creator = await creatorRead;
-      if (mine !== latestLoad.current) return null;
-      // Only batch jobs have field passes; the reader refuses every other job, which simply has no panel.
-      if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
-        setWork(null);
-        setLoadError(null);
-        return null;
-      }
-      if (error) throw error;
-      const fresh = assertRpcResult<FieldJobWork>(data, 'get_field_job_work');
-      let more: FieldWorkDetails | null = null;
-      try { more = await readFieldWorkDetails(jobId, fresh); } catch { more = null; }
-      if (mine !== latestLoad.current) return null;
-      setDetails(more);
-      current.current = fresh;
-      // A failed creator read only hides Remove on other people's passes; the database decides on submit either way.
-      setCreatedBy(creator.error ? null : (creator.data as { created_by: string | null } | null)?.created_by ?? null);
-      setWork(fresh);
-      setLoadError(null);
-      return fresh;
-    } catch (thrown) {
-      // A failed read replaces the whole panel with the error, so no stale button stays clickable.
-      if (mine === latestLoad.current) setLoadError(fieldWorkErrorMessage(thrown));
-      return null;
-    }
-  }, [jobId]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const send: Send = async (rpc, call, scope, done) => {
-    const id = JSON.stringify(scope);
-    let key = keys.current.get(id);
-    if (!key) {
-      key = generateIdempotencyKey(String(scope[0]), actorId);
-      keys.current.set(id, key);
-    }
-    setBusy(true);
-    let succeeded = false;
-    try {
-      if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
-      // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
-      keys.current.clear();
-      succeeded = true;
-      toast('success', done);
-    } catch (error) {
-      toast('error', fieldWorkErrorMessage(error));
-    } finally {
-      await load();
-      setBusy(false);
-    }
-    return succeeded;
-  };
-
-  // Refresh holds the buttons until the new read lands, so nothing is sent with a version the screen is replacing.
-  const refresh = async () => {
-    setBusy(true);
-    try { await load(); } finally { setBusy(false); }
-  };
-
-  return { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send };
-}
-
 function FieldAcresTable({ fields, names, untold, open, busy, onCloseAcres }: {
   fields: FieldWorkField[]; names: (id: string | null, name: string) => string; untold: (id: string) => boolean;
   open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
 }) {
   return (
-    <div className="overflow-x-auto">
+    // relative: the screen-reader heading is absolutely placed and would otherwise widen the whole page on a phone.
+    <div className="relative overflow-x-auto">
       <table className="min-w-full text-sm">
         <caption className="sr-only">Acres by field</caption>
         <thead>
@@ -180,7 +98,7 @@ function FieldAcresTable({ fields, names, untold, open, busy, onCloseAcres }: {
   );
 }
 
-function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open: boolean; busy: boolean; onRefresh: () => void }) {
+function PanelHeader({ work, open, correcting, busy, onRefresh }: { work: FieldJobWork; open: boolean; correcting: boolean; busy: boolean; onRefresh: () => void }) {
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -188,7 +106,8 @@ function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open
           <ClipboardCheck className="w-5 h-5 text-crx-green" aria-hidden="true" />
           Field work review
         </h3>
-        <span className="flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-2">
+          {correcting && <Badge variant="warning" normalCase>{BEING_CORRECTED_LABEL}</Badge>}
           {!open
             ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
             : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
@@ -202,8 +121,12 @@ function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open
   );
 }
 
-function PassList({ passes, details, names, untold, open, busy, canRemove, who, rig, onReview, onPending }: {
-  passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; untold: (id: string) => boolean; open: boolean; busy: boolean;
+function PassList({ passes, details, names, untold, open, closed, busy, canRemove, who, rig, onReview, onPending }: {
+  passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; untold: (id: string) => boolean; busy: boolean;
+  /** Passes can be changed: the job is open or has an open correction this person may work in. */
+  open: boolean;
+  /** The job itself is closed, so putting a removed pass back is limited like Remove. */
+  closed: boolean;
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
@@ -246,7 +169,7 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
               record={record(pass)} differences={comparison?.lines ?? []}
               actions={open && (
                 <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}, pass ${index + 1}`} busy={busy}
-                  number={index + 1} canRemove={canRemove(pass)} comparison={comparison}
+                  number={index + 1} canRemove={canRemove(pass)} canRestore={!closed || canRemove(pass)} comparison={comparison}
                   fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                   onReview={(decision, message) => onReview(pass, decision, message)}
                   onRemove={() => onPending({ kind: 'remove', pass })}
@@ -430,7 +353,7 @@ function CloseActions({ work, busy, hasUnsavedEdits, jobHasLoad, onUnsprayed, on
 const closeMessage = (work: FieldJobWork) => {
   const filed = work.passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0).length;
   return `This writes the legal spray record for each active pass (${filed} passes, ${acres(work.applied_acres)} sprayed) and marks the job completed. `
-    + `Passes cannot be changed after this. ${work.ready_for_review ? 'The crew marked this job done.' : 'The crew has not marked this job done.'} `
+    + `After this, passes change only through Correct job. ${work.ready_for_review ? 'The crew marked this job done.' : 'The crew has not marked this job done.'} `
     + 'Stock was already taken when the tanks were mixed; closing takes none.';
 };
 
@@ -450,6 +373,12 @@ const workSeen = (work: FieldJobWork) => JSON.stringify([work.applied_acres, wor
   .map((p) => [p.record_id, p.entry_version, p.review_decision, p.segments.map((s) => [s.load_id, s.current_revision_id ?? null, s.applied_acres])])
   .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
 
+/** What the tanks say was used: an earlier tank's correction changes the dose filed without changing this job's own tanks. */
+const usageSeen = (usage: FieldJobUsage) => JSON.stringify([
+  usage.products.map((p) => [p.product_id, p.customer_supplied, p.state, p.actual]),
+  usage.tanks.map((t) => [t.load_id, t.carried_in_gallons, t.contents]),
+]);
+
 // Only completed means closed here; an ended-unsprayed job is completed with no sprayed acres.
 function closedLabel(work: FieldJobWork): string {
   if (work.status === 'completed') return work.applied_acres > 0 ? 'Closed' : 'Closed · nothing sprayed';
@@ -458,9 +387,29 @@ function closedLabel(work: FieldJobWork): string {
   return work.status;
 }
 
+/** Planned vs actual, tanks and label rates. Their read is separate, so a failure here leaves the pass review working. */
+function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, hasUnsavedEdits, busy, send }: {
+  reading: UsageReading | null; error: string | null; work: FieldJobWork; rights: ReturnType<typeof usageRights>; isAdmin: boolean;
+  names: Names; rigName: (id: string | null) => string | null; hasUnsavedEdits: boolean; busy: boolean; send: Send;
+}) {
+  if (error) return <p role="alert" className="text-sm text-red-700">Planned and actual product could not load: {error} Press Refresh to try again.</p>;
+  if (!reading || work.status === 'cancelled') return null;
+  const { usage, lots } = reading;
+  return (
+    <>
+      <FieldJobUsagePanel usage={usage} names={names} closed={rights.closed} canDecide={rights.decide} busy={busy} send={send} />
+      {/* Once work is linked to a tank only an admin may correct it, and an invoiced job's tanks cannot be opened. */}
+      <FieldJobTankLog reading={reading} rigName={rigName} canCorrect={isAdmin && rights.editPasses && !usage.invoiced} />
+      <FieldJobLabelRates usage={usage} passNumber={(id) => work.passes.findIndex((p) => p.record_id === id) + 1} canNote={rights.note} busy={busy} send={send} />
+      <CorrectionHistory usage={usage} lots={lots} />
+      {rights.startCorrection && <StartCorrection usage={usage} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />}
+    </>
+  );
+}
+
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed }: FieldWorkReviewProps) {
   const { toast } = useToast();
-  const { work, details, current, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
+  const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
@@ -509,6 +458,14 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     }
     await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');
   };
+  /** Finish has the same gap as close: read again, and hand back what the confirmation is shown for. */
+  const recheckCorrection = async () => {
+    setBusy(true);
+    const fresh = await load();
+    setBusy(false);
+    const usage = currentUsage.current;
+    return fresh && usage && fresh.close_blockers.length === 0 ? workSeen(fresh) + usageSeen(usage) : null;
+  };
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
     send('review_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('review_field_work_pass',
       { p_record_id: pass.record_id, p_decision: decision, p_reason: reason, p_expected_version: pass.entry_version, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'review_field_work_pass'); },
@@ -532,7 +489,9 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   }
   if (!work) return null;
 
-  const open = work.status === 'scheduled' || work.status === 'in_progress';
+  const usage = reading?.usage ?? null;
+  const rights = usageRights(usage, work.status, isAdmin);
+  const { open } = rights;
   const canRemoveAny = isAdmin || (createdBy !== null && createdBy === actorId);
   const personName = (id: string | null) => applicators.find((a) => a.id === id)?.full_name ?? 'Applicator not on the active list';
   const rigName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? null;
@@ -540,16 +499,20 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   const names = (id: string | null, name: string) => (id && fieldLabels.get(id)) || name;
 
   return (
-    <section aria-labelledby="field-work-review-heading" className="space-y-4">
-      <PanelHeader work={work} open={open} busy={busy} onRefresh={() => { void refresh(); }} />
+    <section aria-labelledby="field-work-review-heading" className="phone-touch space-y-4">
+      <PanelHeader work={work} open={open} correcting={rights.correcting} busy={busy} onRefresh={() => { void refresh(); }} />
 
-      <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={open} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
+      <OpenCorrection work={work} usage={rights.correcting ? usage : null} isAdmin={isAdmin} canFinish={rights.finishCorrection} hasUnsavedEdits={hasUnsavedEdits} busy={busy} onRecheck={recheckCorrection} send={send} />
 
-      <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={open} busy={busy}
+      <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
+
+      <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} closed={!open} busy={busy}
         canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
         who={(pass) => personName(pass.applicator_id)} rig={(pass) => rigName(pass.vehicle_id)}
         onReview={(pass, decision, message) => { void review(pass, decision, null, message); }}
         onPending={setPending} />
+
+      <UsageSections reading={reading} error={usageError} work={work} rights={rights} isAdmin={isAdmin} names={names} rigName={rigName} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />
 
       {open && (
         <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits} jobHasLoad={details?.jobHasLoad ?? false}

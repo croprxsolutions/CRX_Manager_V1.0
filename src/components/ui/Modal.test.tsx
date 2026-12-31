@@ -4,6 +4,8 @@ import { Trash2 } from 'lucide-react';
 import Modal from './Modal';
 import Dropdown from './Dropdown';
 
+const pageLocked = () => document.documentElement.classList.contains('crx-scroll-locked');
+
 describe('Modal', () => {
   it('renders nothing when open is false', () => {
     const { container } = render(
@@ -124,16 +126,21 @@ describe('Modal', () => {
     expect(dialog).toHaveAttribute('aria-modal', 'true');
   });
 
-  it('sets body overflow to hidden when open', () => {
+  // T1.0 F2: the lock goes on <html>, the element react-aria's dropdowns lock too. With <body> also hidden, body became
+  // its own scroll box, so the sticky top bar and sidebar jumped away when a dropdown opened inside a dialog.
+  // Sol r1: it is a counted class (src/lib/scrollLock.ts), never the inline overflow react-aria writes and restores.
+  it('locks page scroll on <html> with the shared class, never <body> or an inline style, when open', () => {
     render(
       <Modal open={true} onClose={() => {}} title="Test">
         Content
       </Modal>
     );
-    expect(document.body.style.overflow).toBe('hidden');
+    expect(pageLocked()).toBe(true);
+    expect(document.documentElement.style.overflow).toBe('');
+    expect(document.body.style.overflow).toBe('');
   });
 
-  it('restores body overflow when closed', () => {
+  it('restores page scroll when closed', () => {
     const { rerender } = render(
       <Modal open={true} onClose={() => {}} title="Test">
         Content
@@ -146,7 +153,36 @@ describe('Modal', () => {
       </Modal>
     );
 
-    expect(document.body.style.overflow).toBe('');
+    expect(pageLocked()).toBe(false);
+  });
+
+  it('keeps the page locked while any of two dialogs is open, whichever closes first', () => {
+    const both = (first: boolean, second: boolean) => (
+      <>
+        <Modal open={first} onClose={() => {}} title="First">One</Modal>
+        <Modal open={second} onClose={() => {}} title="Second">Two</Modal>
+      </>
+    );
+    const { rerender } = render(both(true, true));
+    rerender(both(true, false));
+    expect(pageLocked()).toBe(true);
+    rerender(both(true, true));
+    rerender(both(false, true));
+    expect(pageLocked()).toBe(true);
+    rerender(both(false, false));
+    expect(pageLocked()).toBe(false);
+  });
+
+  it("closing leaves a dropdown's own inline lock alone, and the dropdown closing leaves the dialog's", () => {
+    // What react-aria writes while a dropdown is open, and puts back when it closes.
+    document.documentElement.style.overflow = 'hidden';
+    const { rerender } = render(<Modal open onClose={() => {}} title="Test">Content</Modal>);
+    document.documentElement.style.overflow = '';
+    expect(pageLocked()).toBe(true);
+    document.documentElement.style.overflow = 'hidden';
+    rerender(<Modal open={false} onClose={() => {}} title="Test">Content</Modal>);
+    expect(document.documentElement.style.overflow).toBe('hidden');
+    document.documentElement.style.overflow = '';
   });
 
   it('close button uses the strong focus ring', () => {

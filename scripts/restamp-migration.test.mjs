@@ -183,6 +183,29 @@ try {
   const bareTo = run(OLD, "--to");
   assert.equal(bareTo.status, 2, "restamp command: --to with no value is a usage error, not a generated stamp");
   git("branch", "-f", "staging", base);
+  // A branch cut from Dev (Mason, 2026-12-30): Dev's own migrations are its base, not this branch's work.
+  git("switch", "-q", "-c", "Dev", base);
+  write("supabase/migrations/20270226500000_dev_only.sql", "SELECT 5;\n");
+  write("docs/changelog.d/dev.md", `Dev history naming ${OLD}.\n`);
+  const devTip = commit("dev work");
+  git("switch", "-q", "-c", "claude/on-dev");
+  git("cherry-pick", reviewed);
+  reviewed = git("rev-parse", "HEAD");
+  const onDev = run(OLD, "--to", NEW);
+  assert.equal(onDev.status, 0, `restamp command: a Dev branch succeeds past Dev's own migration (${onDev.stdout}${onDev.stderr})`);
+  assert.equal(read(`supabase/migrations/${NEW}_${STEM}.sql`), header(NEW) + body, "restamp command: the Dev branch's migration is renamed");
+  assert.equal(read("docs/changelog.d/dev.md"), `Dev history naming ${OLD}.\n`, "restamp command: Dev's own files are left alone");
+  assert.match(onDev.stdout, /no Sol proof to carry/);
+  refused("a stamp not above Dev's newest", () => {
+    git("switch", "-q", "Dev");
+    write("supabase/migrations/20270228000000_later.sql", "SELECT 6;\n");
+    commit("later in Dev");
+    git("switch", "-q", "claude/on-dev");
+    return reviewed;
+  }, /is not newer than 20270228000000/);
+  refused("a migration already in Dev", () => { git("branch", "-f", "Dev", reviewed); return reviewed; }, /origin\/Dev already has/);
+  git("branch", "-f", "Dev", devTip);
+  refused("Dev itself", () => { git("switch", "-q", "Dev"); return git("rev-parse", "HEAD"); }, /not a feature branch/);
   refused("staging itself", () => { git("switch", "-q", "staging"); return git("rev-parse", "HEAD"); }, /not a feature branch/);
 } finally {
   rmSync(repo, { recursive: true, force: true });

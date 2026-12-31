@@ -11,6 +11,8 @@
 -- RECOVERY: correct the view or a screen; the reverse script puts the wider rules back and needs Mason's yes.
 
 SET LOCAL lock_timeout = '1s';
+-- The checks compare rule text, which names functions as this path sees them.
+SET LOCAL search_path = public, pg_temp;
 
 CREATE TEMP TABLE service_recipe_office_read_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
@@ -27,8 +29,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
                   WHERE oid = to_regclass('public.application_services_crew') AND relkind = 'v' AND relowner = 'postgres'::regrole
                     AND reloptions = ARRAY['security_barrier=true'] AND has_table_privilege('authenticated', oid, 'SELECT')
-                    AND NOT has_table_privilege('anon', oid, 'SELECT')
-                    AND NOT has_table_privilege('authenticated', oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) THEN
+                    AND has_table_privilege('service_role', oid, 'SELECT') AND NOT has_any_column_privilege('anon', oid, 'SELECT')
+                    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS g(role_name)
+                                     WHERE has_table_privilege(g.role_name, pg_class.oid, 'DELETE,TRUNCATE,TRIGGER')
+                                        OR has_any_column_privilege(g.role_name, pg_class.oid, 'INSERT,UPDATE,REFERENCES'))) THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: application_services_crew must exist as 20270504150000 made it';
   END IF;
   -- Still its 4 columns (no rate) and every service to any active profile.

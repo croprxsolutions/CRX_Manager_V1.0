@@ -1,6 +1,8 @@
 -- Reverse of 20270504160000_service_recipe_office_read.sql. LAST RESORT: it widens the four read rules again, so it needs
 -- Mason's yes and its own reviewed corrective migration. Prefer correcting application_services_crew or the screen.
 SET LOCAL lock_timeout = '1s';
+-- The checks compare rule text, which names functions as this path sees them.
+SET LOCAL search_path = public, pg_temp;
 
 CREATE TEMP TABLE service_recipe_office_read_reverse_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;

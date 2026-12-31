@@ -79,9 +79,11 @@ describe('fieldJobUsageModel', () => {
       .toEqual(['A 10 gal, changed by under 0.0001']);
     const free = (value?: boolean) => [{ ...line('A', 10), zero_price_confirmed: value }];
     expect(billableChanges(correction({ billable_before: free(false), billable_after: free(true) }))).toEqual(['A 10 gal, now no charge']);
-    expect(billableChanges(correction({ billable_before: free(true), billable_after: free(false) }))).toEqual(['A 10 gal, no longer at no charge']);
+    expect(billableChanges(correction({ billable_before: free(true), billable_after: free(false) }))).toEqual(['A 10 gal, its $0 price must be confirmed again']);
     expect(billableChanges(correction({ billable_before: free(), billable_after: free(true) }))).toEqual([]);
     expect(billableChanges(correction({ billable_before: free(false), billable_after: [{ ...line('A', 12), zero_price_confirmed: true }] }))).toEqual(['A 10 gal → 12 gal, now no charge']);
+    expect(billableChanges(correction({ billable_before: [], billable_after: free(true) }))).toEqual(['A none → 10 gal, now no charge']);
+    expect(billableChanges(correction({ billable_before: free(true), billable_after: [{ ...line('A', null), zero_price_confirmed: false }] }))).toEqual(['A 10 gal → not decided']);
   });
 
   it('gives each person what the database allows', () => {

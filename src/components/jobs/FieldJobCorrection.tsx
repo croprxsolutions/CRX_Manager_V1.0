@@ -120,7 +120,7 @@ function PastCorrection({ correction: c }: { correction: UsageCorrection }) {
       <p className="mt-1 text-nav-dark">Reason: {c.reason}</p>
       {c.usage_changed && (
         <p className="mt-1 text-nav-dark">
-          {changes.length > 0 ? `Amount to bill: ${changes.join('; ')}.` : 'The sprayed acres changed; the amounts to bill are the same or not decided yet.'}
+          {changes.length > 0 ? `Amount to bill: ${changes.join('; ')}. The acres on each field may have changed too.` : 'The sprayed acres changed; the amounts to bill are the same or not decided yet.'}
           {c.had_invoice && ' The job was already invoiced, and the invoice was not changed.'}
         </p>
       )}

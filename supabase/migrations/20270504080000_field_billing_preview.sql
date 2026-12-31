@@ -76,23 +76,28 @@ COMMENT ON COLUMN public.field_job_service_rate_snapshots.customer_id IS
 
 -- One place fills it, whichever writer stores the price. The first unit stays when a correction re-reads the price for
 -- another day: the job's tank amounts are in that unit, so a later unit must stay visible as a change. The first customer
--- stays too, because a correction re-reads the price at that customer's tier. A product first stored during a correction is
--- priced at the tier the job was already priced at (2.5), so it takes that earlier price's customer, also when that is not
--- known (a price stored before this file) and when both customers are on one tier.
+-- stays too, because a correction re-reads the price at that customer's tier.
+-- The customer always follows the tier the price was read at. A tank fixed during a correction stores a new product at the
+-- current customer's tier; Finish then moves a sprayed product to the tier the job was already priced at (2.5), and the
+-- customer moves with it. A price at that earlier tier takes the earlier price's customer, also when that is not known (a
+-- price stored before this file) and when both customers are on one tier.
 CREATE FUNCTION public._field_job_price_snapshot_unit()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
+DECLARE v_earlier record;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.product_id = OLD.product_id AND OLD.price_unit IS NOT NULL THEN
     NEW.price_unit := OLD.price_unit;
     NEW.customer_id := OLD.customer_id;
+    IF NEW.customer_tier IS NOT DISTINCT FROM OLD.customer_tier THEN RETURN NEW; END IF;
   ELSE
     SELECT p.inventory_unit INTO NEW.price_unit FROM public.products p WHERE p.id = NEW.product_id;
-    SELECT s.customer_id INTO NEW.customer_id FROM public.field_job_corrections c
-      JOIN public.field_job_price_snapshots s ON s.job_id = c.job_id AND s.product_id = ANY (c.priced_products_before) AND s.id <> NEW.id
-     WHERE c.job_id = NEW.job_id AND c.closed_at IS NULL ORDER BY s.created_at, s.product_id LIMIT 1;
-    IF NOT FOUND THEN SELECT j.customer_id INTO NEW.customer_id FROM public.jobs j WHERE j.id = NEW.job_id; END IF;
+    SELECT j.customer_id INTO NEW.customer_id FROM public.jobs j WHERE j.id = NEW.job_id;
   END IF;
+  SELECT s.customer_id, s.customer_tier INTO v_earlier FROM public.field_job_corrections c
+    JOIN public.field_job_price_snapshots s ON s.job_id = c.job_id AND s.product_id = ANY (c.priced_products_before) AND s.id <> NEW.id
+   WHERE c.job_id = NEW.job_id AND c.closed_at IS NULL ORDER BY s.created_at, s.product_id LIMIT 1;
+  IF FOUND AND v_earlier.customer_tier IS NOT DISTINCT FROM NEW.customer_tier THEN NEW.customer_id := v_earlier.customer_id; END IF;
   RETURN NEW;
 END;
 $function$;
@@ -602,8 +607,9 @@ REVOKE ALL ON FUNCTION public._field_job_supplied_amounts(uuid) FROM PUBLIC, ano
 --     digits (the 12th decimal on a large quantity) times the price must not tip an exact half cent down.
 --     below_cost is NULL on a line whose price is the job screen's and no office price is saved: that price can be edited
 --     without a record, so it is checked against cost only once it is saved under a name (R9). costs always has the answer.
---     A sales rep is told below_cost on purpose, and never the cost: they may bill below cost with a logged reason. What that
---     answer can tell a rep about a cost is accepted (Mason, 2026-12-23, contract R9): every saved price keeps their name.
+--     A sales rep is told that a stored or saved price is below cost, never the cost, because a rep may bill below cost with a
+--     logged reason. That a rep could learn something about a cost by saving prices is accepted: each one keeps their name
+--     (contract R9, Mason, 2026-12-22 and 2026-12-23).
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public._field_job_invoice_lines(p_job_id uuid, p_flip_field uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp

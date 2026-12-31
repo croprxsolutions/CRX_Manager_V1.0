@@ -462,6 +462,28 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 unknown | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
     `${lateProduct(true)} || ${lateProduct(false)} || ${lateProduct(true, P2)}`);
 
+  // The same, watched while the correction is open: the tank fix prices at the new customer's tier, Finish moves a sprayed product to
+  // the first customer's. A product only in an unsprayed tank is never re-priced, so it stays the new customer's.
+  const tierLabel = (sprayedTank) => {
+    const X = mkProduct(); const N = mkProduct({ price: 20 });
+    asFixture(`UPDATE public.products SET tier2_price=15.00 WHERE id='${N}';`);
+    const J = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X, rate: 1, price: 1000 }] });
+    const used = tank(J, [{ product: X, amount: 10, line: J.lines[0] }], { acres: 10 });
+    const spare = tank(J, [{ product: X, amount: 5, line: J.lines[0] }], { acres: 5 });
+    pass(J, J.fields[0], [[used, 10]]); close(J);
+    asFixture(`UPDATE public.jobs SET customer_id='${P4}' WHERE id='${J.job}';`);
+    const id = call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'wrong product','start-${nid()}')`, 'start 8f').correction_id;
+    const [load, amount] = sprayedTank ? [used, 10] : [spare, 5];
+    call(ADMIN, `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'wrong product',${q(JSON.stringify([{ product_id: X, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }, { product_id: N, amount, unit: 'gal', job_id: J.job }]))}::jsonb,'fix-${nid()}')`, 'fix 8f');
+    const row = () => val(`SELECT customer_tier||' '||unit_price_cents||' '||CASE customer_id WHEN '${P1}' THEN 'first' WHEN '${P4}' THEN 'new' ELSE 'OTHER' END FROM public.field_job_price_snapshots WHERE job_id='${J.job}' AND product_id='${N}';`);
+    const open = row();
+    if (sprayedTank) decide(J, N, 'actual');
+    call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${id}'::uuid,'finish-${nid()}')`, 'finish 8f');
+    return `${open} -> ${row()}`;
+  };
+  same('8f', 'A price stored in a correction after the customer changed always names the customer whose tier it was read at, before and after Finish',
+    'sprayed 2 1500 new -> 1 2000 first | unsprayed 2 1500 new -> 2 1500 new', `sprayed ${tierLabel(true)} | unsprayed ${tierLabel(false)}`);
+
   // ---------------------------------------------------------------------------------------------------------------
   // S10: a vendor label is a normal sale; the Customer vendor bills $0; all-$0 payers get no invoice.
   // ---------------------------------------------------------------------------------------------------------------

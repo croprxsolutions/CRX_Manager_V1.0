@@ -22,7 +22,7 @@ part of that step still open: field crews receive only the product fields field 
 - **PR 1 (adds only):** the view, the loader function, every crew screen, and the checks that must notice a missing product. Nobody loses
   a read. Its migration is applied before its app release, because the new screens read the view.
 - **PR 2 (the restriction):** the `products` read rule, and the same rule on `product_rate_events` and `product_parent_events`, whose
-  stored before and after values are product-record values. PR 2 stays out of `Dev` until that release is live. Applied only after an app release with PR 1 is live and crews have reloaded.
+  stored before and after values are product-record values. PR 2 is merged into `Dev` ahead of that release (Mason, 2026-12-31). On live it is applied only after an app release with PR 1 is live and crews have reloaded.
 
 1. New view `public.products_crew`: owned by `postgres`, `security_barrier`, read-only, explicit columns, no price, no free-text notes:
    `id, product_name, sku, category, manufacturer, container_size, unit_size, container_unit, container_type, inventory_unit,

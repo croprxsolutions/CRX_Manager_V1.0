@@ -85,6 +85,10 @@ test('crew screens name products and read no price; office screens still price',
       INSERT INTO public.job_fields (id, job_id, field_id, acres_to_treat, sort_order) VALUES ('${id.jobField}', '${id.job}', '${id.field}', 40, 0);
       INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order)
         VALUES ('${id.chem}', '${id.job}', '${id.product}', 40, 'gal', 1, 'gal', 0), (gen_random_uuid(), '${id.job}', '${id.retired}', 40, 'gal', 1, 'gal', 1);
+      INSERT INTO public.product_rate_events (event_type, product_id, reason, changed_by, after_values)
+        VALUES ('corrected', '${id.product}', 'CPV-${tag}', '${admin}', '{"tier1_price_per_acre": 87.61}');
+      INSERT INTO public.product_parent_events (parent_id, event_type, reason, changed_by, affected)
+        VALUES (gen_random_uuid(), 'rates_set', 'CPV-${tag}', '${admin}', '[{"tier1_price_per_acre": 87.61}]');
       COMMIT;`);
 
     const d = await signIn(browser, baseURL!, 'DRIVER');
@@ -147,13 +151,15 @@ test('crew screens name products and read no price; office screens still price',
     // With step 2's file in this checkout, its rule must be installed: never skip its checks quietly.
     expect(restricted).toBe(readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).some((f) => f.endsWith('_products_office_read.sql')));
     if (restricted) for (const s of [d, a]) expect(await direct(s)).toBe('[]');
-    // The rate and family history keeps per-acre prices, so it closes with the table.
-    if (restricted) for (const s of [d, a]) for (const table of ['product_rate_events', 'product_parent_events']) {
-      const reply = await s.page.request.get(`${s.auth().origin}/rest/v1/${table}?select=id&limit=1`, { headers: s.auth().headers });
-      expect(`${reply.status()} ${await reply.text()}`).toBe('200 []');
-    }
+    // The rate and family history keeps per-acre prices, so it closes with the table. Each has a row here; the office reads it below.
+    const history = async (s: { page: Page; auth: () => { origin: string; headers: Record<string, string> } }, table: string) => {
+      const reply = await s.page.request.get(`${s.auth().origin}/rest/v1/${table}?select=reason&reason=eq.CPV-${tag}`, { headers: s.auth().headers });
+      return `${reply.status()} ${await reply.text()}`;
+    };
+    if (restricted) for (const s of [d, a]) for (const table of ['product_rate_events', 'product_parent_events']) expect(await history(s, table)).toBe('200 []');
     for (const role of ['REP', 'OFFICE', 'TEST'] as const) {
       const s = await signIn(browser, baseURL!, role);
+      for (const table of ['product_rate_events', 'product_parent_events']) expect(await history(s, table)).toBe(`200 [{"reason":"CPV-${tag}"}]`);
       expect(await direct(s)).toBe(JSON.stringify([{ product_name: name, tier1_price: 4321.17 }]));
       if (role !== 'OFFICE') {
         await s.page.goto(`/products/${id.product}`);
@@ -190,6 +196,7 @@ test('crew screens name products and read no price; office screens still price',
     await d.page.context().close(); await a.page.context().close();
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.product_rate_events WHERE reason = 'CPV-${tag}'; DELETE FROM public.product_parent_events WHERE reason = 'CPV-${tag}';
       DELETE FROM public.job_chemicals WHERE job_id = '${id.job}'; DELETE FROM public.job_fields WHERE job_id = '${id.job}'; DELETE FROM public.jobs WHERE id = '${id.job}';
       DELETE FROM public.fields WHERE id = '${id.field}'; DELETE FROM public.delivery_remainders WHERE order_id = '${id.order}';
       DELETE FROM public.delivery_items WHERE order_item_id = '${id.line}'; DELETE FROM public.deliveries WHERE order_id = '${id.order}';

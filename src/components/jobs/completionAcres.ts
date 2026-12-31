@@ -360,7 +360,7 @@ export function confirmAcresMessage(review: CompletionReview, checked: CheckedAc
 export function completionAcresInfo(checked: CheckedAcres, review: CompletionReview, sprayedOn: string) {
   return {
     ...(checked.payload.length > 0 ? { field_acres: checked.payload, acres_confirmed: true } : {}),
-    // The day only. The server works out the time with its own clock (20270503130000), so this computer's cannot matter.
+    // The day only. The server works out the time with its own clock (20270504140000), so this computer's cannot matter.
     sprayed_on: sprayedOn,
     expected_job_updated_at: review.updatedAt,
   };

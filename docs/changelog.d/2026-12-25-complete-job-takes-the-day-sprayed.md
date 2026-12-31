@@ -17,7 +17,7 @@
 
 The phone form, saved offline work and pages opened before the update do what they did. Logged passes keep their own days and times.
 
-Migration `20270503130000_complete_job_takes_the_day_sprayed.sql`, not applied yet. **It must be live before the page:** an older server ignores the day the new page sends and files the job under the day it was started.
+Migration `20270504140000_complete_job_takes_the_day_sprayed.sql`, not applied yet. **It must be live before the page:** an older server ignores the day the new page sends and files the job under the day it was started.
 
 Proof: `node scripts/smoke/prove-complete-job-takes-the-day-sprayed-real-schema.mjs` on a local copy of the database with invented data.
 

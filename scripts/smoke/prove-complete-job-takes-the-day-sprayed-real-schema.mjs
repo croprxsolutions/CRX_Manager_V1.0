@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270503130000_complete_job_takes_the_day_sprayed.sql (#3269; Mason, 2026-12-25). Builds the
+ * Real-schema proof for 20270504140000_complete_job_takes_the_day_sprayed.sql (#3269; Mason, 2026-12-25). Builds the
  * production baseline plus every later migration before the candidate in a network-disabled PostgreSQL container, then:
  *   BEFORE (red): midday sent for today is stored after the completion; sprayed_on is ignored, so a job started earlier is
  *                 filed under the start day (what a new page would do against an older server).
@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { applyAsOneMessage, asUser, attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270503130000_complete_job_takes_the_day_sprayed.sql';
+const CANDIDATE = '20270504140000_complete_job_takes_the_day_sprayed.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const read = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const SMOKE = read(path.join(ROOT, 'scripts/smoke/smoke-complete-job-takes-the-day-sprayed.sql'));

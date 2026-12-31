@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270503130000_complete_job_takes_the_day_sprayed
+-- 20270504140000_complete_job_takes_the_day_sprayed
 -- The office form sends the day a job was sprayed; the server works out the time (Mason, 2026-12-25; #3269).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md ("Date sprayed").

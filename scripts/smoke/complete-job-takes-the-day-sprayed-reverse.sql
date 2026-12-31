@@ -1,10 +1,10 @@
--- Reverse of 20270503130000_complete_job_takes_the_day_sprayed. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270504140000_complete_job_takes_the_day_sprayed. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back complete_job as 20270429140000 left it and removes _sprayed_day_start_20270503. Touches no row.
 -- TAKE THE PAGE BACK FIRST: the earlier complete_job ignores sprayed_on, so the page that sends it would file every job
 -- under the day it was started.
 -- A completion that got no answer and is sent again keeps its first answer: the retry fingerprint is made the same way.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays; deal with it as its own approved step
--- before applying 20270503130000 again.
+-- before applying 20270504140000 again.
 
 DO $reverse_preflight$
 DECLARE

@@ -230,7 +230,7 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
 - **The time sent with the date sprayed when that date is today (settled 2026-12-25).** It went to Mason under the repository's
   stop rule. His answer is built as the next section says.
 
-**The day sprayed (Mason, 2026-12-25: the real time when the date is today).** Migration `20270503130000_complete_job_takes_the_day_sprayed.sql`.
+**The day sprayed (Mason, 2026-12-25: the real time when the date is today).** Migration `20270504140000_complete_job_takes_the_day_sprayed.sql`.
 - **One rule in one place.** The page sends `p_applied_info.sprayed_on` ('YYYY-MM-DD'). `complete_job` turns it into the start
   time through `_sprayed_day_start_20270503`, by the server's clock, in Central time: the day the job was started keeps the
   real start; today is the server's now; an earlier day is midday of that day; a later day is refused with today's date in the

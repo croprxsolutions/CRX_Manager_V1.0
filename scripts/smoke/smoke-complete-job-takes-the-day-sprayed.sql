@@ -1,5 +1,5 @@
 -- ============================================================================
--- SMOKE TEST (rolled back by design): complete_job takes the day sprayed and works out the time (20270503130000).
+-- SMOKE TEST (rolled back by design): complete_job takes the day sprayed and works out the time (20270504140000).
 -- Run AFTER applying it; before, the second case fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Jobs are completed through the real complete_job as an admin. Invented customer, field and product; the one job with product is
 -- refused, so no stock moves.

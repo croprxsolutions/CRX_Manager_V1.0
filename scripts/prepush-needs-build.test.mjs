@@ -45,6 +45,11 @@ assert.deepEqual(edgeSourceTests(['supabase/functions/_shared/x.ts'], edgeTests)
 assert.deepEqual(edgeSourceTests(null, edgeTests), ['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']);
 assert.deepEqual(edgeSourceTests(['src/App.tsx', 'supabase/migrations/1_x.sql', 'supabase/functions/README.md'], edgeTests), []);
 
+// Outside a repository the test files cannot be listed: that must fail, not look like "nothing to run".
+const unlisted = tempDir('crx-prepush-unlisted-');
+assert.notEqual(spawnSync(process.execPath, [path.resolve('scripts/prepush-needs-build.mjs'), '--edge-tests'],
+  { cwd: unlisted, env: scratchHookEnvironment(unlisted), input: 'refs/heads/x abc refs/heads/x def\n', encoding: 'utf8' }).status, 0, 'an unlistable test tree must fail');
+
 const verdict = (stdin) => spawnSync(process.execPath, ['scripts/prepush-needs-build.mjs'], { input: stdin, encoding: 'utf8' }).stdout.trim();
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const zero = '0'.repeat(40);

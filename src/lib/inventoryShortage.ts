@@ -112,3 +112,43 @@ export function findShortDeliveries(
   }
   return short;
 }
+
+/**
+ * Pick list stock for one product on one order (F15).
+ *
+ * inventory.quantity_prebooked already includes THIS order's own undelivered quantity: it is added when
+ * the order is created and lowered as its deliveries complete. Subtracting all of it and then comparing the
+ * order's need again counted the order twice (need 20, no stock printed "Available -20 (Short 40)"). So
+ * Available here leaves out only the other orders' commitments: max(0, on hand − (prebooked − own remaining)),
+ * where that other-orders share never drops below zero. Short = max(0, need − Available).
+ * `ownRemaining` is the order's remaining quantity of the product, summed over its lines.
+ * Only a reservation the order still holds is added back (Sol r1): the database keeps
+ * quantity_prebooked = sum of quantity_remaining over live orders in RESERVING_ORDER_STATUSES
+ * (20261007150200 postflight); cancel_order, a quick delivery's cancel, void and Cancel Remaining release it.
+ * A cancelled, voided or fulfilled order holds nothing, so its whole need is measured against free stock.
+ * No stock row: Available is unknown (null) and nothing is flagged, as before.
+ */
+const RESERVING_ORDER_STATUSES = new Set(['confirmed', 'partially_fulfilled']);
+
+/**
+ * The status to pass to pickListStock, from the order row read at print time (with the stock), never from
+ * a list or page loaded earlier (Sol r1 re-review). A deleted or unreadable order holds nothing.
+ */
+export function liveOrderStatus(row: { status: string; deleted_at: string | null } | undefined): string {
+  return row && !row.deleted_at ? row.status : 'not_holding';
+}
+
+export function pickListStock(
+  stock: { available: number; prebooked: number } | undefined,
+  ownRemaining: number,
+  orderStatus: string,
+): { available: number | null; short: number } {
+  if (!stock) return { available: null, short: 0 };
+  const held = RESERVING_ORDER_STATUSES.has(orderStatus) ? ownRemaining : 0;
+  const others = Math.max(0, stock.prebooked - held);
+  // Other orders' own shortage is not charged to this order: Available never drops below 0,
+  // so Short is never more than this order's need.
+  const available = Math.max(0, stock.available - others);
+  const short = ownRemaining - available > QUANTITY_TOLERANCE ? ownRemaining - available : 0;
+  return { available, short };
+}

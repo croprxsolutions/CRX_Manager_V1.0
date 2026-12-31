@@ -1,4 +1,4 @@
--- Reverse of 20270504150000_crew_service_view.sql (run only as its own reviewed corrective migration, as one transaction,
+-- Reverse of 20270505000000_crew_service_view.sql (run only as its own reviewed corrective migration, as one transaction,
 -- and only while no live app reads application_services_crew). Removes the view.
 SET LOCAL lock_timeout = '1s';
 -- The checks compare rule text, which names functions as this path sees them.
@@ -25,7 +25,7 @@ BEGIN
           WHERE schemaname = 'public' AND tablename = 'application_services' AND policyname = 'application_services_select'
             AND cmd = 'SELECT' AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'::name[])
         IS DISTINCT FROM '( SELECT is_active_profile() AS is_active_profile)' THEN
-    RAISE EXCEPTION 'REVERSE_FAIL: application_services is not in the state 20270504150000 left it in';
+    RAISE EXCEPTION 'REVERSE_FAIL: application_services is not in the state 20270505000000 left it in';
   END IF;
 END
 $reverse_preflight$;

@@ -15482,7 +15482,7 @@ export type Database = {
         }
         Relationships: []
       }
-      // Source-verified pending 20270504150000 overlay; retain until live type regeneration.
+      // Source-verified pending 20270505000000 overlay; retain until live type regeneration.
       application_services_crew: {
         Row: {
           id: string

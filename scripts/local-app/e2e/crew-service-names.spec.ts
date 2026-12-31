@@ -4,7 +4,7 @@ import { expect, test, type Browser } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-// 20270504150000: an applicator's screens name the application service through application_services_crew, no crew reply
+// 20270505000000: an applicator's screens name the application service through application_services_crew, no crew reply
 // carries a service rate, a recipe price or a return credit, and office screens still price. With 20270504160000 applied,
 // the tables themselves answer only office roles. Invented data, removed afterwards.
 const AMOUNTS = ['431719', '287641', '398713', '876553'];

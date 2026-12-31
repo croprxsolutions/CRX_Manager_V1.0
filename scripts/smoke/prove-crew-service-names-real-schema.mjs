@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Real-schema proof for the crew service change (contract: docs/plans/2026-12-31-crew-service-names-CONTRACT.md).
- *   step 1  20270504150000_crew_service_view.sql           adds application_services_crew
+ *   step 1  20270505000000_crew_service_view.sql           adds application_services_crew
  *   step 2  20270504160000_service_recipe_office_read.sql  services and recipe lines are read by admin, Office and sales reps;
  *                                                          returns by admin and sales reps
  * (step 2 lands in its own PR; while its file is absent this proves step 1 and says so).

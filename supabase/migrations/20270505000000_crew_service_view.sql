@@ -1,6 +1,6 @@
 -- Migration: crew service view
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270504150000_crew_service_view.md
+-- Record: docs/reference/migrations.d/20270505000000_crew_service_view.md
 -- Contract: docs/plans/2026-12-31-crew-service-names-CONTRACT.md (same pattern as 20270417190000_crew_customer_columns).
 --
 -- WHAT: adds only; no existing read, rule, grant or row changes.

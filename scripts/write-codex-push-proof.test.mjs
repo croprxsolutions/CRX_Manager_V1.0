@@ -771,6 +771,12 @@ if (part(5)) {
   ]) {
     assert.ok(helperBody.includes(required), `the trusted Git helper always supplies ${required}`);
   }
+  // Its environment reads objects and their history as they are stored.
+  const envStart = wrapperSource.indexOf("function trustedGitEnv(");
+  const envBody = wrapperSource.slice(envStart, wrapperSource.indexOf("\n}\n", envStart));
+  for (const required of ['env.GIT_NO_REPLACE_OBJECTS = "1";', 'env.GIT_GRAFT_FILE = "/dev/null";']) {
+    assert.ok(envStart > 0 && envBody.includes(required), `the trusted Git environment always sets ${required}`);
+  }
 
   // FAIL CLOSED on dubious ownership. Git refuses to operate on a checkout it
   // considers dubiously owned, and this wrapper must let that refusal stand.

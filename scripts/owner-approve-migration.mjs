@@ -54,6 +54,8 @@ function die(code, msg) {
   process.exit(code);
 }
 
+// Every Git command below reads objects and their history as they are stored.
+Object.assign(process.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" });
 const checkout = process.cwd();
 const stateDir = path.join(checkout, ".claude", "session-state");
 // The request records the session that builds it. Since 2026-11-23 his reply counts in any

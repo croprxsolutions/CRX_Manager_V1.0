@@ -53,7 +53,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { carriedSolProof, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
+import { carriedSolProof, fileNameForMessage, proofSearchDirs, SOL_PROOF_MAX_AGE_MS } from "../.claude/hooks/codex-push-lib.mjs";
 import { askTahaAfterSol } from "../.claude/hooks/taha-ready-after-sol.mjs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 
@@ -273,6 +273,7 @@ function trustedGitEnv() {
     if (process.env[name]) env[name] = process.env[name];
   }
   env.GIT_NO_REPLACE_OBJECTS = "1";
+  env.GIT_GRAFT_FILE = "/dev/null"; // history as it is stored; Git for Windows knows this name too
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
   env.GIT_TERMINAL_PROMPT = "0";
@@ -3891,12 +3892,12 @@ function runCarryOwnerAccepted(root, options) {
   const record = readJson(blockersRecordName(fromHead));
   const recordProblem = blockersRecordProblem(record, { headSha: fromHead, nowMs: Date.now() });
   if (recordProblem) return refuse(`${recordProblem} (${fromHead.slice(0, 12)})`);
-  const prFiles = runGit(["diff", "--name-only", "--no-renames", `${record.base_sha}...${fromHead}`], { cwd: root, fallback: null });
+  const prFiles = runGit(["diff", "--name-only", "--no-renames", "-z", `${record.base_sha}...${fromHead}`], { cwd: root, fallback: null });
   if (prFiles === null) return refuse("could not list the pull request's files");
   const forkPoint = runGit(["merge-base", record.base_sha, fromHead], { cwd: root, fallback: null });
-  const gates = gateFilesIn(String(prFiles).split(/\r?\n/).filter(Boolean),
+  const gates = gateFilesIn(String(prFiles).split("\0").filter(Boolean),
     (p) => [forkPoint && gitBlobUtf8(root, forkPoint, p), gitBlobUtf8(root, fromHead, p)]);
-  if (gates.length) return refuse(`the pull request changes gate or approval files (${gates.slice(0, 5).join(", ")}), which a not-clean Sol review cannot vouch for`);
+  if (gates.length) return refuse(`the pull request changes gate or approval files (${gates.slice(0, 5).map(fileNameForMessage).join(", ")}), which a not-clean Sol review cannot vouch for`);
   let got = collectAcceptances({
     record, readAcceptance: (n) => readJson(solAcceptFileName(fromHead, n)), checkShown: assertSkipShown, readSkips: () => readSkipReceipts(stateDir, fromHead), checkReply: assertReplyAlone,
   });

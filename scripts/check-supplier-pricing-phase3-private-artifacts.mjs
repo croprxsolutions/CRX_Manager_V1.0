@@ -152,8 +152,8 @@ const STRUCTURAL_SIGNATURE_HISTORY_EXEMPTION_IDENTITIES = new Set(Object.keys(ST
 export function hermeticGitEnvironment(environment = process.env) {
   const clean = { ...environment };
   for (const key of Object.keys(clean)) if (key.toUpperCase().startsWith('GIT_')) delete clean[key];
-  // Read every object as it is stored, which is also how a push sends it.
-  clean.GIT_NO_REPLACE_OBJECTS = '1';
+  // Read every object and the history as they are stored, without Git's tip about that in an error message.
+  Object.assign(clean, { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_ADVICE: '0' });
   return clean;
 }
 export function gitOutput(args, root = REPO_ROOT, execute = execFileSync, { encoding = 'utf8', input, maxBuffer = GIT_OUTPUT_MAX_BUFFER } = {}) {

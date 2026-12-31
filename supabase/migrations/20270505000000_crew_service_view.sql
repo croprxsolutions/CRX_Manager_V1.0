@@ -6,7 +6,7 @@
 -- WHAT: adds only; no existing read, rule, grant or row changes.
 --   New read-only view application_services_crew: a service's id, name, active flag and list order. Rows: every service,
 --   to any active profile (the application_services read rule today) or a role that bypasses RLS.
--- NEXT STEP: 20270504160000_service_recipe_office_read.sql, applied only after the app that reads this view is live.
+-- NEXT STEP: the service_recipe_office_read migration (numbered after this one), applied only after the app that reads this view is live.
 -- ROLLBACK: scripts/smoke/crew-service-view-reverse.sql, only while no live app reads the view.
 
 SET LOCAL lock_timeout = '1s';

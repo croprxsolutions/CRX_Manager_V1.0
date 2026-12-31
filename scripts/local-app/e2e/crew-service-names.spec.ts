@@ -5,7 +5,7 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
 // 20270505000000: an applicator's screens name the application service through application_services_crew, no crew reply
-// carries a service rate, a recipe price or a return credit, and office screens still price. With 20270504160000 applied,
+// carries a service rate, a recipe price or a return credit, and office screens still price. With step 2 (service_recipe_office_read) applied,
 // the tables themselves answer only office roles. Invented data, removed afterwards.
 const AMOUNTS = ['431719', '287641', '398713', '876553'];
 const KEYS = ['default_rate_per_acre_cents', 'cost_per_acre_cents', 'price_per_unit_cents', 'total_credit_cents', 'unit_price_cents'];

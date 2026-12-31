@@ -30,6 +30,14 @@ BEGIN
                     AND has_table_privilege('authenticated', oid, 'SELECT')) THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: products_crew must exist as 20270504100000 made it';
   END IF;
+  -- Still its 28 columns (no price) and every product to any active profile.
+  IF (SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_catalog.pg_attribute
+       WHERE attrelid = 'public.products_crew'::regclass AND attnum > 0 AND NOT attisdropped)
+     IS DISTINCT FROM 'id,product_name,sku,category,manufacturer,container_size,unit_size,container_unit,container_type,inventory_unit,product_form,packaging_variant,return_policy,is_full_tote_only,is_active,product_family_id,epa_registration,is_rup,signal_word,rei_hours,phi_days,rei_not_applicable,phi_not_applicable,max_label_rate,max_label_rate_unit,rate_per_acre,rate_unit,suggested_rate'
+     OR regexp_replace(split_part(pg_get_viewdef('public.products_crew'::regclass), 'FROM products p', 2), '\s+', '', 'g')
+     IS DISTINCT FROM 'WHERE((SELECTr.rolbypassrlsFROMpg_rolesrWHERE(r.rolname=CURRENT_USER))OR(SELECTis_active_profile()ASis_active_profile));' THEN
+    RAISE EXCEPTION 'PREFLIGHT_FAIL: products_crew no longer has the columns or rows 20270504100000 gave it';
+  END IF;
   IF (SELECT prosrc !~ 'public\.products_crew' FROM pg_catalog.pg_proc
        WHERE oid = 'public.get_loader_worksheet_weights(uuid[],uuid[])'::regprocedure) THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: get_loader_worksheet_weights must read products_crew (20270504100000)';

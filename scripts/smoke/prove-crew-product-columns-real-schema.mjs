@@ -141,6 +141,7 @@ try {
     assert.match(run(ruleSql, []).stderr, /PREFLIGHT_FAIL: run this file as one transaction/);
     assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.products FOR SELECT TO authenticated USING (false);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
     assert.match(run(`BEGIN;\nALTER VIEW public.products_crew SET (security_invoker = true);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew must exist/);
+    assert.match(run(`BEGIN;\nALTER VIEW public.products_crew RENAME COLUMN sku TO tier1_price;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew no longer has/);
     assert.match(applied(ruleSql, 'step 2').stderr, /POSTFLIGHT_OK/);
     assert.match(run(ruleSql).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
     const step2 = snapshot();

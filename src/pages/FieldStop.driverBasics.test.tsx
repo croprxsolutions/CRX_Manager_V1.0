@@ -426,6 +426,13 @@ describe('FieldStop: proof bound to the load', () => {
     expect(screen.queryByRole('button', { name: /Continue/ })).toBeDisabled();
   });
 
+  it('does not start a stop whose products could not be read', async () => {
+    tables.data.delivery_items = [{ ...LINE, product: null }];
+    render(<MemoryRouter><FieldStop /></MemoryRouter>);
+    expect(await screen.findByText('Could not load items — refresh before starting.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Start Delivery/ })).toBeDisabled();
+  });
+
   it('sends the lines shown when the customer signed as p_lines_seen', async () => {
     await signAndReview();
     fireEvent.click(await screen.findByRole('button', { name: /Complete Delivery/ }));

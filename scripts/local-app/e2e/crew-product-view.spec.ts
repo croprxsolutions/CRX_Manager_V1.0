@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
@@ -23,7 +24,7 @@ async function signIn(browser: Browser, baseURL: string, role: Role) {
     if (authorization?.startsWith('Bearer ')) auth = { origin: url.origin, headers: { apikey, authorization } };
     const work = (async () => {
       const response = await route.fetch().catch(() => null);
-      if (!response) { await route.abort().catch(() => undefined); return; }
+      if (!response) { replies.push({ path: url.pathname, select: '', status: 599, text: 'no reply' }); await route.abort().catch(() => undefined); return; }
       const body = await response.body();
       replies.push({ path: url.pathname, select: url.searchParams.get('select') ?? '', status: response.status(), text: body.toString('utf8') });
       await route.fulfill({ response, body }).catch(() => undefined);
@@ -138,6 +139,8 @@ test('crew screens name products and read no price; office screens still price',
       const reply = await s.page.request.get(`${s.auth().origin}/rest/v1/products?select=product_name,tier1_price&id=eq.${id.product}`, { headers: s.auth().headers });
       return JSON.stringify(await reply.json());
     };
+    // With step 2's file in this checkout, its rule must be installed: never skip its checks quietly.
+    expect(restricted).toBe(existsSync(new URL('../../../supabase/migrations/20270504110000_products_office_read.sql', import.meta.url)));
     if (restricted) for (const s of [d, a]) expect(await direct(s)).toBe('[]');
     // The rate and family history keeps per-acre prices, so it closes with the table.
     if (restricted) for (const s of [d, a]) for (const table of ['product_rate_events', 'product_parent_events']) {
@@ -169,7 +172,7 @@ test('crew screens name products and read no price; office screens still price',
           await dialog.getByLabel(/Record without proof/).check();
           await dialog.getByLabel(/Why is there no proof/).fill('Invented reason for the local proof');
           await dialog.getByRole('button', { name: 'Mark Delivered' }).click();
-          await expect(s.page.getByText('The products on this delivery are still loading').first()).toBeVisible();
+          await expect(s.page.getByText('The products on this delivery are not loaded').first()).toBeVisible();
           expect(localSql(`SELECT status FROM public.deliveries WHERE id = '${id.todo}';`)).toBe('scheduled');
         }
       }

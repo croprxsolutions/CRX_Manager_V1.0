@@ -7,7 +7,7 @@
 --   S2  an unknown tank is "not found" for an admin
 --   S3  where an invoiced job has a tank: an active admin reads it, an active sales rep is refused
 --   S4  the pass save refuses a signed-out caller, an unknown job and, where there is a batch job, a future time from the
---       office; anon cannot execute it
+--       office; anon and service_role cannot execute it
 -- The last line names every check that had nothing to test.
 -- Writes nothing. Every role, the correction itself, pass edits, stock and the invoice are proven on a disposable database by
 -- prove-field-closed-job-fixes-real-schema.mjs.
@@ -111,8 +111,9 @@ BEGIN
       v_fails := v_fails || format(' S4 future time: %s;', v_error);
     END IF;
   END IF;
-  IF has_function_privilege('anon', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE') THEN
-    v_fails := v_fails || ' S4: anon can execute the pass save;';
+  IF has_function_privilege('anon', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE') THEN
+    v_fails := v_fails || ' S4: anon or service_role can execute the pass save;';
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;

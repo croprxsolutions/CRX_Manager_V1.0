@@ -22,8 +22,14 @@
 
 SET LOCAL lock_timeout = '5s';
 
+CREATE TEMP TABLE _invoiced_tank_read_tx ON COMMIT DROP AS SELECT pg_current_xact_id() AS transaction_id;
+
 DO $preflight$
 BEGIN
+  -- Run statement by statement, the marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp._invoiced_tank_read_tx') IS NULL THEN
+    RAISE EXCEPTION 'INVOICED_TANK_READ_PREFLIGHT: run this file as one transaction';
+  END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'get_field_load') <> 1
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_field_load(uuid)'))
           IS DISTINCT FROM '3449c4c05410e59dbeb0a38b3793de2a' THEN
@@ -562,6 +568,7 @@ BEGIN
      OR has_function_privilege('service_role', 'public.get_field_load(uuid)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.get_field_load(uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: grants are not as reviewed';
   END IF;

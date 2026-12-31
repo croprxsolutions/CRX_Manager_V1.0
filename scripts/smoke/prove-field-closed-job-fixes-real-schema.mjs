@@ -298,6 +298,10 @@ function proveUndo({ stateBefore, readTank, readBefore, readAfter }) {
   check('U1', 'the undo is refused while a later migration is in the ledger, by its stamp or, as on production, by the time it was applied',
     `${later('29990101000000_later')} | ${later('29990101000000_later')} | ${later('20260101000000_older_file')}`,
     [refused(...row('29990101000000', '29990101000000_later')), refused(...row('20261201000000', '29990101000000_later')), refused(...row('20270601000000', '20260101000000_older_file'))].join(' | '));
+  const early = functionState();
+  const older = psql(readFileSync(path.join(ROOT, 'scripts', 'smoke', 'field-25-lite-reverse.sql'), 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
+  check('U0', 'the older undo of field 2.5 is refused while this migration is on: the pass save uses what it drops', 'Run field-closed-job-fixes-reverse.sql first, nothing changed',
+    `${older.status === 0 ? 'IT RAN' : (/Run field-closed-job-fixes-reverse\.sql first/.exec(older.stderr) ?? [older.stderr])[0]}, ${functionState() === early ? 'nothing changed' : 'SOMETHING CHANGED'}`);
   const drift = (sig, from) => refused(`CREATE SCHEMA cjf_undo; CREATE TABLE cjf_undo.def AS SELECT pg_get_functiondef('${sig}'::regprocedure) AS def;
       DO $drift$ BEGIN EXECUTE (SELECT replace(def,'${from}','${from}_X') FROM cjf_undo.def); END $drift$;`,
     'DO $drift$ BEGIN EXECUTE (SELECT def FROM cjf_undo.def); END $drift$; DROP SCHEMA cjf_undo CASCADE;');
@@ -579,6 +583,10 @@ function prove() {
   check('D2', 'an admin\'s edit is filed; the invoice and the captured price day stay', `2026-11-16, ${mark3}, 2026-11-18`,
     `${record(pass3).day}, ${invoiceMark(J3.job, invoice3)}, ${priceDay(J3.job)}`);
 
+  const smoke = psql(readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-invoiced-tank-read.sql'), 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
+  const said = (/(SMOKE_[^\n]*)/.exec(smoke.stderr) ?? [smoke.stderr])[0];
+  check('S', 'the rolled-back smoke passes here, where an invoiced job has a tank and every check has something to test', 'SMOKE_PASS_ROLLBACK, all checked',
+    said.startsWith('SMOKE_PASS_ROLLBACK') ? `SMOKE_PASS_ROLLBACK, ${said.includes('not checked') ? said : 'all checked'}` : said);
   proveUndo({ stateBefore, readTank: () => codes(readAs(L1)), readBefore: `admin:FIELD_LOAD_ALREADY_INVOICED, ${REFUSED}`, readAfter: `admin:ok, ${REFUSED}` });
 }
 

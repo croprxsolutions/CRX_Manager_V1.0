@@ -42,3 +42,13 @@ Database functions and rules, who may save, tank and acreage checks on a new ent
 ## Proof
 
 Unit tests for the storage check and the refusal rule (also against the migrations); page tests for 1-5 and 7-17; one browser test with the real local database (`applicator-phone-keeps-entry.spec.ts`).
+
+## Moved onto Dev, 2026-12-31: findings and answers
+
+One Opus security review on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 0 MED, 6 LOW.
+
+- **Fixed:** "a closed job already used this tank" (`FIELD_LOAD_FILED_TANK_OVERDRAWN`) also unlocks the form, and a test now fails when such a refusal
+  is missing from the list; expired entries leave the phone when its page opens, also for a field nobody opens again.
+- **An app update within the 24 hours** must keep building the same request from a kept entry: noted beside the type.
+- **A kept entry whose job has left the phone's list** is not shown: on Mason's private findings list.
+- **Full storage and two tabs open** can lose the note that an entry was sent again (rule 10). Accepted: the same-day check catches a double entry.

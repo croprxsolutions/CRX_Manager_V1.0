@@ -33,3 +33,14 @@ Undo: `scripts/smoke/field-tank-leftover-current-reverse.sql`. The screen may st
 
 - The applicator phone: `docs/plans/2026-12-29-phone-old-finish-CONTRACT.md`, in the same PR, reads `leftover_is_current` there.
 - A repeated first save of a tank shows the tank as first saved, even if it was corrected in between. Correcting it or recording its leftover reads it again first.
+
+## Moved onto Dev, 2026-12-31: findings and answers
+
+Two Opus database reviews on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 2 MED, 11 LOW (six of them about the phone: its own contract).
+
+- **Fixed:** `rpc-functions.md` describes both functions; this contract no longer says the phone keeps its rule, nor that the order does not matter; the
+  migration refuses by name outside one transaction.
+- **The number must be the highest when it lands** (MED): checked right before the merge.
+- **The phone's pass save still refuses a taken carry recorded again** (LOW): on purpose, see `2026-12-29-phone-old-finish-CONTRACT.md`, item 6.
+- **Access is not checked again after waiting for a busy tank** (LOW, older): on Mason's private findings list.
+- **The undo's last check compares less than the migration's** (LOW): the proof's case U2 compares owner and grants.

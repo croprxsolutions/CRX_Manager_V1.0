@@ -1,0 +1,3 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270504110000_products_office_read.sql` (SQL sha256: `0a726d991e5da5c7bfecd17418763d7d1cc331c71e698ccfcb1c93b3959a99ec`). The `products` read rule becomes admin, Office and sales reps; every other active user reads `products_crew`. No write rule, grant, function or row changes.
+
+**Order: apply only after an app release that reads `products_crew` (`20270504100000`) is live and crews have reloaded.** Contract: `docs/plans/2026-12-30-crew-product-columns-CONTRACT.md` (step 2 of 2). Proof: `node scripts/smoke/prove-crew-product-columns-real-schema.mjs` (local database only), both steps and both undos. Recovery: correct the view or the screen; `scripts/smoke/products-office-read-reverse.sql` is a last resort that needs Mason's yes.

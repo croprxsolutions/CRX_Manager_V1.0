@@ -323,3 +323,17 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   (it has one record, under one day), and the date for field-work (batch) jobs once they can be billed.
 - Follow-ups from the security read, not built here: the check for a day still to come on the other ways to complete a job; what a
   date sprayed in a closed month should do; marking a midday start as assumed.
+
+## Moved onto Dev (2026-12-31)
+
+The three migrations were numbered again above Dev's newest; their logic is unchanged. Two reviewer agents and Luna read the result:
+0 BLOCKER, 0 HIGH.
+
+- **Fixed:** the proof email stated the size of the field when no pass was logged. For an ordinary job it now states the filed acres
+  and leaves out a field filed at 0.
+- **Refuted: a product job with no fields is started and then refused.** `complete_job` keeps `sprayed_revision` empty for such a job
+  (`WHERE ... v_field_count > 0`), so `SPRAYED_ON_NEEDS_PLAN` does not apply and the job completes as before.
+- **Accepted (#4681):** a pass date edited in the instant after the form's last read; a correction opened between the notice's check
+  and its email; the harvest warning on a job sprayed over several days counts from the later of the start day and the planned day
+  (Dev counted from the planned day only); a past harvest of the other season can give a warning that is not needed.
+- **Checked:** live has no finished job, so no finished job without a spray record can lose its notice.

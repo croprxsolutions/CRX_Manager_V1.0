@@ -348,6 +348,35 @@ describe('JobDetail Use catalog cost, as saved (#4717)', () => {
   });
 });
 
+describe('JobDetail Use catalog cost on a batch job (#4717)', () => {
+  const clearCostAndUseCatalog = async (source: string | null, moveToStock: boolean) => {
+    cleanup();
+    vi.clearAllMocks();
+    sourceReadiness.stockPath = { available: true, path: 'batch' };
+    sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': source } };
+    sourceReadiness.vendorNamesAvailable = true;
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_job' ? { success: true, job_id: 'job-1', is_new: false } : null, error: null }));
+    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, quantity: 400, unit: 'qt', customer_supplied: false, cost_per_unit_cents: 300, price_per_unit_cents: 500 }] },
+      [], { ...PRODUCT, current_cost: 15 });
+    if (moveToStock) fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
+    const costBox = screen.getByText('Cost ¢/unit').nextElementSibling as HTMLInputElement;
+    await waitFor(() => expect(costBox).toBeEnabled());
+    // From another source the cost is already automatic; typing and clearing one asks again.
+    fireEvent.change(costBox, { target: { value: '1' } });
+    fireEvent.change(costBox, { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use catalog cost' }));
+  };
+
+  it('MONEY: takes the catalog cost on a line moved off its supplier, and refuses where its own saved cost would be kept', async () => {
+    await clearCostAndUseCatalog('vendor-1', true);
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/saving would keep that one/));
+    expect((await saveJob()).p_chemicals[0]).toMatchObject({ unit: 'qt', source_vendor_id: null, cost_from_catalog: true });
+    await clearCostAndUseCatalog(null, false);
+    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/saving would keep that one/));
+  });
+});
+
 describe('JobDetail closing a batch job (#4717)', () => {
   it('STOCK: tells the close step while a recipe is loading into the job', async () => {
     vi.clearAllMocks();

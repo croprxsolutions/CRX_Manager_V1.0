@@ -702,10 +702,10 @@ function pickedChemicalCost(
 
 interface SavedCosts { rows: ChemRow[]; form: ProductForm | null; batch: boolean }
 
-/** The save keeps a saved cost for a line in the same product and unit, however the screen asks: its own, or on a batch job a matching line's. */
+/** The save keeps a saved cost in the same product and unit, however the screen asks: the line's own, or on a batch job any line's from the same source. */
 function saveKeepsSavedCost(row: ChemRow, { rows, form, batch }: SavedCosts): boolean {
-  return rows.some((saved) => (saved.id === row.id && sameJobCostMaterial(row, saved, form)))
-    || (batch && hasSavedDestinationRate(row, rows, form));
+  return batch ? hasSavedDestinationRate(row, rows, form)
+    : rows.some((saved) => saved.id === row.id && sameJobCostMaterial(row, saved, form));
 }
 
 /**
@@ -716,7 +716,7 @@ function saveKeepsSavedCost(row: ChemRow, { rows, form, batch }: SavedCosts): bo
 function refillsCatalogCost(row: ChemRow, value: string, admin: boolean, product: Product | undefined, saved: SavedCosts): boolean {
   if (row.cost_from_catalog) {
     return !saved.rows.some((s) => s.id === row.id && s.catalog_cost_per_line_unit_dollars == null
-      && sameJobCostMaterial({ ...row, unit: value }, s, saved.form));
+      && (s.source_vendor_id ?? null) === (row.source_vendor_id ?? null) && sameJobCostMaterial({ ...row, unit: value }, s, saved.form));
   }
   return admin && !row.source_vendor_id && product?.current_cost != null && row.catalog_cost_per_line_unit_dollars != null;
 }

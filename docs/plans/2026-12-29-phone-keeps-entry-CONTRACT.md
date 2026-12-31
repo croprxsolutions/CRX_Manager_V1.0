@@ -52,3 +52,5 @@ One Opus security review on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 0 MED, 6 LOW.
 - **An app update within the 24 hours** must keep building the same request from a kept entry: noted beside the type.
 - **A kept entry whose job has left the phone's list** is not shown: on Mason's private findings list.
 - **Full storage and two tabs open** can lose the note that an entry was sent again (rule 10). Accepted: the same-day check catches a double entry.
+
+Luna on `38ebe3f30c`: 0 BLOCKER, 0 HIGH, 2 MED, 1 LOW. One is about the phone: with full storage and the same field open in two tabs, sending from one can clear what the other kept (MED). Accepted with the full-storage case above: a stored entry must be exactly what was sent, or nothing.

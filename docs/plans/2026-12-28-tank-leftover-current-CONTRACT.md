@@ -44,3 +44,5 @@ Two Opus database reviews on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 2 MED, 11 LOW (six
 - **The phone's pass save still refuses a taken carry recorded again** (LOW): on purpose, see `2026-12-29-phone-old-finish-CONTRACT.md`, item 6.
 - **Access is not checked again after waiting for a busy tank** (LOW, older): on Mason's private findings list.
 - **The undo's last check compares less than the migration's** (LOW): the proof's case U2 compares owner and grants.
+
+Luna on `38ebe3f30c`: 0 BLOCKER, 0 HIGH, 2 MED, 1 LOW (one MED is about the phone). Access is not checked again after waiting for a busy tank (MED, older): as above, on Mason's private findings list. The browser walk leaves its invented job in the local test database (LOW): as the other walks do; each run uses new names.

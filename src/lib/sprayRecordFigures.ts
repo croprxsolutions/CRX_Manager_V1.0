@@ -5,6 +5,7 @@
  */
 import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
+import { exactRatioText, gridDecimal } from './chemCalculator';
 import type { FiledBatchPass, FiledProductSource, RawSheetField, RawSheetProduct } from './applicatorSheetData';
 
 interface RecordedField {
@@ -349,14 +350,23 @@ export function sprayedProducts(
   return figures.batch.products.map((p) => ({ ...p, product_form: null, rei_hours: null, phi_days: null }));
 }
 
+/** A database number as an exact decimal. Acres are summed here, so 15 digits drop the sum's binary noise. */
+function exactNumber(value: number) {
+  const text = String(Number(value.toPrecision(15)));
+  return gridDecimal(/e/i.test(text) ? value.toFixed(12) : text);
+}
+
 /**
  * A job line's sprayed quantity: its planned quantity scaled by sprayed / planned acres, rounded to 4 places, exactly as
- * billing and stock compute it (_job_sprayed_qty_20270418). Not matched by line id: a later save of the job replaces
+ * billing and stock compute it (_job_sprayed_qty_20270418): in exact decimals, so a tie rounds the same way. Not matched by line id: a later save of the job replaces
  * the line ids (Codex review on #3402).
  */
 export function sprayedQuantity(figures: SprayedFigures | null, planned: number | null): number | null {
   if (!figures || planned == null || figures.plannedAcres == null) return planned;
   const { plannedAcres, sprayedAcres } = figures;
   if (sprayedAcres === plannedAcres || plannedAcres <= 0) return planned;
-  return Math.round((planned * sprayedAcres / plannedAcres) * 10000) / 10000;
+  const [quantity, sprayed] = [exactNumber(planned), exactNumber(sprayedAcres)];
+  const exact = quantity && sprayed ? exactRatioText({ coefficient: quantity.coefficient * sprayed.coefficient,
+    scale: quantity.scale + sprayed.scale }, 1, exactNumber(plannedAcres)) : null;
+  return exact == null ? planned * sprayedAcres / plannedAcres : Number(exact);
 }

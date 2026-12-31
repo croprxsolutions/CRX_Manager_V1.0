@@ -51,6 +51,7 @@ import { fmtNum } from './applicatorSheetData';
 import { toGallonOrLbEquivalent } from './chemCalculator';
 import {
   computeLoaderWorksheet,
+  isOverOnePercent,
   type LoaderProductInput,
   type LoaderWorksheet,
 } from './loaderWorksheet';
@@ -240,10 +241,11 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
   if ('unavailable' in weights) return weights.unavailable;
   const weighed = lines.map((p) => {
     const basis = currentBasis(p.product_id, weights);
+    const quantity = p.total_applied == null ? null : loadTotal(p); // the same amount the row's total adds
     return {
-      quantity: p.total_applied,
+      quantity,
       weight: basis
-        ? lineWeightLb({ name: p.product_name, quantity: p.total_applied, unit: p.total_unit, form: p.product_form, weight: basis }, weights.units)
+        ? lineWeightLb({ name: p.product_name, quantity, unit: p.total_unit, form: p.product_form, weight: basis }, weights.units)
         : { refused: true as const, reason: `${p.product_name}: weights unavailable` },
     };
   });
@@ -262,27 +264,37 @@ function perAcreFraction(amount: number, per: number): string {
   return `${n / a}/${d / a}`;
 }
 
+/** The line's total before the sheet rounds it, so the loads refuse what the job's own worksheet refuses. */
+function loadTotal(p: ApplicatorSheetData['products'][number]): number {
+  return p.total_unrounded ?? (p.total_applied as number);
+}
+/** A sum without its binary noise. 15 digits, so a total just under a rounding step is never moved over it. */
+const cleanSum = (x: number): number => Number(x.toPrecision(15));
+
 /**
  * Amount per acre in the total's own unit, precise enough that two different rates never look alike: 0.52 and
  * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is rounded to 4 decimals when it is stored, and
  * again when only part of the job was sprayed, so the same rate on different acres would come out slightly
  * different; when the line's rate accounts for the total, the rate is used. Never when the office typed the
  * total: that rate was worked out from it, and two different totals can round to one rate. Compared as an exact
- * fraction, so no division can round two different amounts to the same text.
+ * fraction, so no division can round two different amounts to the same text. When the total is
+ * over half a percent from its rate, the job loads on its own, also beside a job that is off by the same share.
  */
-function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number): string {
-  const total = p.total_applied as number;
+function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number, jobId: string): string {
+  const total = loadTotal(p);
+  // The job's own worksheet refuses a total that 4 decimals move over 1%; added to another job's it would look fine.
+  if (isOverOnePercent(round4(total), total)) return `own\u0000${jobId}`;
   const sizes = p.rate_per_acre == null || p.driver === 'qty' ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
   const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
-  const fromTotal = perAcreFraction(total, acres);
-  if (sizes == null || p.rate_per_acre == null || fromRate == null) return fromTotal;
+  if (sizes == null || p.rate_per_acre == null || fromRate == null) return perAcreFraction(total, acres);
   const off = Math.abs(fromRate * acres - total);
   // The job's acres are rounded to 4 decimals too. A line with no known side may come from a quote, whose total
   // keeps 2 decimals. Any total must also be within half of the 1% a load may be off, so that no two jobs sharing
   // a tank are over 1% apart: at 1 fl oz/ac, 0.1 ac saves 0.0008 gal, 2.4% more than its rate gives.
   const fromQuote = p.driver == null && Math.abs(total * 100 - Math.round(total * 100)) < 1e-6;
   const explained = off <= (fromQuote ? 0.0050001 : 0.0001001) + fromRate * 0.00005 && off <= total * 0.0049;
-  return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to) : fromTotal;
+  return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to)
+    : off <= total * 0.0049 ? perAcreFraction(total, acres) : `own\u0000${jobId}`;
 }
 
 /**
@@ -304,7 +316,7 @@ function concentrationKey(p: ApplicatorSheetData['products'][number], acres: num
  * (the capacity/rate guards above exclude a zero-acre job's loads), but we still emit a
  * stable 'na' so two such recipes only merge when their raw totals match too.
  */
-function recipeSignature(products: ApplicatorSheetData['products'], totalAcres: number): string {
+function recipeSignature(products: ApplicatorSheetData['products'], totalAcres: number, jobId: string): string {
   const acres = Number.isFinite(totalAcres) && totalAcres > 0 ? totalAcres : 0;
   return products
     .filter((p) => p.total_applied != null && Number.isFinite(p.total_applied))
@@ -312,7 +324,7 @@ function recipeSignature(products: ApplicatorSheetData['products'], totalAcres: 
       const unit = (p.total_unit ?? '').trim();
       // Effective per-acre concentration drives the load split — derive it from the total
       // and the acre basis, falling back to the raw total when there is no acre basis.
-      const effRate = acres > 0 ? concentrationKey(p, acres) : `q${round4(p.total_applied as number)}`;
+      const effRate = acres > 0 ? concentrationKey(p, acres, jobId) : `q${round4(p.total_applied as number)}`;
       // NUL-delimited (not "|"): a product name could in principle contain a pipe, which
       // would let two distinct recipes collide into one signature (Codex P2 sibling case).
       // The same product identity the load groups combine by, so two products sharing a name never share loads.
@@ -380,7 +392,7 @@ export function buildMasterMixSummaryData(
       const key = lineKey(p, unit);
       const existing = acc.get(key);
       if (existing) {
-        existing.total = round4(existing.total + p.total_applied);
+        existing.total = cleanSum(existing.total + loadTotal(p));
         existing.job_ids.add(job_id);
         existing.lines.push(p);
         // Flag a product_form conflict (null treated as distinct) so gal/lb renders '—'
@@ -390,7 +402,7 @@ export function buildMasterMixSummaryData(
         acc.set(key, {
           product_name: p.product_name,
           unit,
-          total: round4(p.total_applied),
+          total: loadTotal(p),
           job_ids: new Set([job_id]),
           form: p.product_form,
           form_conflict: false,
@@ -408,7 +420,7 @@ export function buildMasterMixSummaryData(
       return {
         product_name: a.product_name,
         unit: a.unit,
-        total_quantity: a.total,
+        total_quantity: round4(a.total),
         total_quantity_display: `${fmtNum(a.total)} ${a.unit}`.trim(),
         gl_lb_display: conv ? `${fmtNum(conv.value)} ${conv.unit}` : '—',
         job_count: a.job_ids.size,
@@ -509,7 +521,7 @@ function buildLoadGroups(jobs: MasterMixJobInput[], weights?: MasterMixWeights):
     // tank mix is genuinely identical, for which scaling up to one combined batch is exact.
     // Jobs that differ in recipe/rate land in SEPARATE groups, each with its own correct
     // per-load split — never averaged, never cross-contaminated.
-    const recipe = recipeSignature(j.data.products, j.data.total_acres);
+    const recipe = recipeSignature(j.data.products, j.data.total_acres, j.job_id);
     const key = `${capacity}|${carrier}|${recipe}`;
     let g = groups.get(key);
     if (!g) {
@@ -535,9 +547,9 @@ function buildLoadGroups(jobs: MasterMixJobInput[], weights?: MasterMixWeights):
       const pk = lineKey(p, unit);
       const existing = g.products.get(pk);
       if (existing) {
-        existing.total_quantity = round4((existing.total_quantity ?? 0) + p.total_applied);
+        existing.total_quantity = cleanSum((existing.total_quantity ?? 0) + loadTotal(p));
       } else {
-        g.products.set(pk, { _key: pk, product_name: p.product_name, total_quantity: round4(p.total_applied), unit: unit || null,
+        g.products.set(pk, { _key: pk, product_name: p.product_name, total_quantity: loadTotal(p), unit: unit || null,
           product_id: p.product_id ?? null, product_form: p.product_form, source_line_id: pk, epa: p.epa_registration });
       }
     }

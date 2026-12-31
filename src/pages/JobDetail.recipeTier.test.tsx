@@ -526,6 +526,65 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Cost ¢/unit')).toBeEnabled();
   });
 
+  it('MONEY: a total typed with more than 4 decimals is cleared with a message when the product counts it in another unit', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+    fireEvent.change(unit, { target: { value: 'pt' } });
+    fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe(''));
+    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide is counted in Gal, so the total of 1.00015 pt was cleared. Type the total in Gal, with 4 decimals or fewer.');
+    fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
+    fireEvent.change(unit, { target: { value: 'pt' } });
+    expect(box('Total Applied').value).toBe('8.0012');
+    fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
+    fireEvent.change(unit, { target: { value: 'Gal' } });
+    expect(box('Total Applied').value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', 'The total of 1.00015 pt cannot be kept in Gal, so it was cleared. Type the total in Gal, with 4 decimals or fewer.');
+  });
+
+  it('MONEY: a line too small to split between the job\'s two owners says so, and one owner is not told', async () => {
+    const line = {
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 0.005, unit: 'Gal', rate_per_acre: 0.008,
+      rate_unit: 'fl oz/ac', price_per_unit_cents: 100, customer_supplied: false, sort_order: 0, driver: 'qty',
+    };
+    const share = (customer_id: string, split_pct: number) => ({ field_id: 'f-1', customer_id, split_pct, is_primary: customer_id === 'cust-inactive' });
+    const open = async (shares: object[]) => {
+      serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_fields: [{ id: 'jf-1', field_id: 'f-1', acres_to_treat: 80, field: { field_name: 'North' } }], job_field_shares: shares, job_chemicals: [line] } as object);
+      const view = render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+      await screen.findByDisplayValue('0.005');
+      await pageSettled();
+      return view;
+    };
+    const one = await open([share('cust-inactive', 100)]);
+    expect(screen.queryByText(/Too small to split/)).toBeNull();
+    one.unmount();
+    await open([share('cust-inactive', 50), share('cust-active', 50)]);
+    expect(screen.getByText(/Too small to split between 2 owners/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['', 'Gal', 'its Rate Unit is blank. Pick the unit the rate is measured in, such as fl oz or Gal.'],
+    ['fl oz', '', 'its Unit is blank. Pick the unit the total is counted in, such as Gal or Lb.'],
+    ['', '', 'its Unit and its Rate Unit are both blank. Pick the unit the total is counted in, such as Gal or Lb, and the unit the rate is measured in, such as fl oz or Gal.'],
+    ['/ac', 'Gal', 'its Rate Unit, /ac, names no unit. Pick the unit the rate is measured in, such as fl oz or Gal.'],
+  ])('MONEY: a priced line with rate unit "%s" and unit "%s" is refused in plain words', async (rate_unit, unit, reason) => {
+    const line = {
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 20, unit, rate_per_acre: null,
+      rate_unit, price_per_unit_cents: 2700, customer_supplied: false, sort_order: 0, driver: null,
+    };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+    await waitFor(() => expect(document.body.textContent).toContain(`This line cannot be saved because ${reason}`));
+    await pageSettled();
+    mockToast.mockClear();
+    fireEvent.change(box('REI (hrs)'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save( Job| Changes)?$/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining(reason.slice(0, -1))));
+    expect(mockRpc.mock.calls.map(([name]) => name)).not.toContain('save_job');
+  });
+
   it('STOCK: re-picking the product after a unit change never guesses a rate, and a blank price is filled', async () => {
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();
@@ -806,6 +865,43 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(again.keys()).toEqual([key]);
   });
 
+  it('a changed recipe cannot take the name of a lost save after the job is left and reopened', async () => {
+    const first = await copyRecipe();
+    await first.save();
+    first.view.unmount();
+    mockRpc.mockClear();
+    const again = await copyRecipe();
+    expect(await again.save(/16 fl oz per acre/)).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^The last save of "Copy" may have gone through/));
+  });
+
+  it('MONEY: a reopened recipe retried just before its 10 minutes end still reuses its request after them', async () => {
+    const first = await copyRecipe();
+    await first.save();
+    const [key] = first.keys();
+    first.view.unmount();
+    mockRpc.mockClear();
+    const again = await copyRecipe();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockImplementation(() => start + 9 * 60_000);
+      await again.save();
+      clock.mockImplementation(() => start + 11 * 60_000);
+      expect(await again.save(/16 fl oz per acre/)).toBe(false);
+      await again.save();
+    } finally { clock.mockRestore(); }
+    expect(again.keys()).toEqual([key, key]);
+  });
+
+  it('a recipe refused outright leaves its name free, also after the job is reopened', async () => {
+    const first = await copyRecipe({ code: '22003', message: 'numeric field overflow' });
+    await first.save();
+    first.view.unmount();
+    const again = await copyRecipe();
+    expect(await again.save(/16 fl oz per acre/)).toBe(true);
+  });
+
   it('the recipe dialog stays as it is while its save is on the way', async () => {
     serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
     serveRecipe(TOTAL_ONLY);
@@ -857,6 +953,26 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await pageSettled();
     expect(screen.queryByText('Rate/ac')).toBeNull();
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('STOCK: Use Last Recipe can be cancelled when its read never answers, and its late answer fills nothing', async () => {
+    localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    let answer: (value: unknown) => void = () => {};
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    serveRecipe({}, lookup);
+    render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+    const useLast = await screen.findByRole('button', { name: /Use Last Recipe/ });
+    await pageSettled();
+    expect(screen.queryByRole('button', { name: 'Cancel Loading' })).toBeNull();
+    fireEvent.click(useLast);
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel Loading' }));
+    expect(screen.getByRole('button', { name: /Select Recipe/ })).toBeEnabled();
+    await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    await pageSettled();
+    localStorage.removeItem('crx-last-recipe-id');
+    expect(screen.queryByText('Rate/ac')).toBeNull();
   });
 
   it('STOCK: Use Last Recipe does not replace a line typed while it was loading', async () => {

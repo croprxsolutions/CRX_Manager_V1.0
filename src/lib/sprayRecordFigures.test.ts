@@ -25,6 +25,18 @@ const SPRAYED = {
 
 beforeEach(() => { vi.clearAllMocks(); });
 
+describe('sprayedQuantity', () => {
+  const on = (plannedAcres: number, sprayedAcres: number) => ({ fieldAcres: new Map(), plannedAcres, sprayedAcres });
+  it('MONEY: rounds a tie as the database does, not as binary numbers fall', () => {
+    // 0.0003 x 0.5 / 3 is exactly 0.00005, which billing records as 0.0001.
+    expect(sprayedQuantity(on(3, 0.5), 0.0003)).toBe(0.0001);
+    expect(sprayedQuantity(on(75, 60), 18.75)).toBe(15);
+    expect(sprayedQuantity(on(3, 1), 10)).toBe(3.3333);
+    expect(sprayedQuantity(on(0.3, 0.1 + 0.2), 7)).toBe(7);
+    expect(sprayedQuantity(on(75, 0), 18.75)).toBe(0);
+  });
+});
+
 describe('the day a job was sprayed', () => {
   const PLANNED = '2026-06-01';
   /** Answers the completion-record read, then the read of the passes. */

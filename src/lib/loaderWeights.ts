@@ -69,7 +69,9 @@ function roundsBadly(ws: LoaderWorksheet, index: number, total: number): boolean
 
 /** An on-page load amount: the same refusal as the printed worksheet, so the two never give different doses. */
 export function previewAmountText(ws: LoaderWorksheet, index: number, load: LoaderWorksheet['loads'][number]): string {
-  if (roundsBadly(ws, index, ws.product_totals[index] ?? 0)) return 'Too small per load';
+  const total = ws.product_totals[index];
+  if (total == null) return 'No amount';
+  if (roundsBadly(ws, index, total)) return 'Too small per load';
   return fmtNum(load.products[index]?.amount) || '—';
 }
 

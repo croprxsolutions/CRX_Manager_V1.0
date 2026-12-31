@@ -116,7 +116,8 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
-  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' ORDER BY id LIMIT 1;`);
+  // Not a sales rep: another rep's job is asked about first, which other-rep-job-warning.spec.ts walks through.
+  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' AND role IS DISTINCT FROM 'sales_rep' ORDER BY id LIMIT 1;`);
   expect(someoneElse).toMatch(/^[0-9a-f-]{36}$/);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {

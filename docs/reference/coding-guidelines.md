@@ -1,6 +1,6 @@
 # Coding Guidelines
 
-Search `docs/manual/DECISION_LOG.md` and `docs/manual/decision-log.d/` by keyword before reopening a settled design choice, and `docs/manual/KNOWN_ISSUES.md`, older GitHub issues (`gh issue list --search`) and Mason's private findings list before claiming a problem is new. A new decision is a new file in `decision-log.d/` (its `README.md`); a new problem goes on that list, not in a new issue (`ship.md` Step 6). Search the logs for the area you are touching; never read them whole.
+Search `docs/manual/DECISION_LOG.md` and `docs/manual/decision-log.d/` by keyword before reopening a settled design choice, and `docs/manual/KNOWN_ISSUES.md`, older GitHub issues (`gh issue list --search`) and Mason's private findings list before claiming a problem is new (`known-issues.d/` holds older notes). A new decision is a new file in `decision-log.d/` (its `README.md`); a new problem goes on that list, not in a new issue (`ship.md` Step 6). Search the logs for the area you are touching; never read them whole.
 
 Read this for every code change. `AGENTS.md` carries the short always-loaded version; this file explains how to apply it.
 

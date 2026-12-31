@@ -39,7 +39,7 @@ Current code, migrations, tests, grants and live reads outrank history. Load onl
 | Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` (handoff, resume, second opinion, closeout) and relevant `docs/reference/agent-guardrails.md` sections |
 | Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
-| Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, GitHub issues (`gh issue list --search`) + `docs/manual/KNOWN_ISSUES.md`; `docs/manual/CURRENT_STATE.md` |
+| Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, GitHub issues (`gh issue list --search`) + `docs/manual/KNOWN_ISSUES.md`, Project board; `docs/manual/CURRENT_STATE.md` |
 | Research, app history or asking Mason to decide | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
 | Mason asks how the system or agent process works | `docs/manual/OWNER_PLAYBOOK.md` |
 
@@ -78,7 +78,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 ## Knowledge Vaults
 
-Business context and decisions: `docs/reference/knowledge-vaults.md`. Code and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
+Business context: `docs/reference/knowledge-vaults.md`. Code and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
 
 ## Guidance Ownership
 

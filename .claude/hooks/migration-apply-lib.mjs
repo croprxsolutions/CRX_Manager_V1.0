@@ -658,7 +658,7 @@ export function evaluateMigrationApply({
         `tracked, reviewable change and take it through review — do not route around this by pasting the ` +
         `body under a canonical-looking name. If it is parked or rejected, it is not meant to ship: check ` +
         `docs/manual/DECISION_LOG.md, docs/manual/decision-log.d/, docs/manual/KNOWN_ISSUES.md and the older ` +
-        `known-issues.d/ entries before doing anything else.`);
+        `known-issues.d/ entries (and Mason's private findings list) before doing anything else.`);
     }
     migrationSourceFile = source.file;
   }

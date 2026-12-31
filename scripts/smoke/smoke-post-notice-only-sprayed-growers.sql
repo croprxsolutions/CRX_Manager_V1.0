@@ -1,5 +1,5 @@
 -- ============================================================================
--- SMOKE TEST (rolled back by design): the notice after spraying goes only to customers with acres sprayed (20270502220000).
+-- SMOKE TEST (rolled back by design): the notice after spraying goes only to customers with acres sprayed (20270504130000).
 -- Run AFTER applying it; before, the second case fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Jobs are completed through the real complete_job as an admin. Invented customers and fields; no product, so no stock.
 --   1. One payer; two growers with one at 0 (either one, the job's own customer too); a shared field; a job-only payer.

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270502210000_field_invoice_date_sprayed
+-- 20270504120000_field_invoice_date_sprayed
 -- A field invoice made from a job carries the date the job was sprayed (Mason, 2026-12-23; #3269).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md.
@@ -11,7 +11,7 @@
 -- WHAT: one trigger. When a draft or unposted field-application invoice with a source job is inserted, or a save names
 --   its application_date or job_id, application_date becomes the application_date of that job's completion record: the
 --   record that kept the sprayed acres (as _job_sprayed_record_20270418), else the older one without them. That date is
---   the day sprayed as confirmed when the job was completed (20270503130000). A completion that sends no day (the phone
+--   the day sprayed as confirmed when the job was completed (20270504140000). A completion that sends no day (the phone
 --   form, saved offline work, a page opened before the update, or any before that migration) is filed under the day the
 --   job was started, or the planned day when no start was recorded.
 --   A job with no such record keeps the date the caller sent, as today. Field-work (batch) jobs are among these: they

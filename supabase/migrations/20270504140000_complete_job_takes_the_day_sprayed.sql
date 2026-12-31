@@ -92,7 +92,7 @@ $function$;
 ALTER FUNCTION public._sprayed_day_start_20270503(date, timestamptz, timestamptz) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._sprayed_day_start_20270503(date, timestamptz, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
 
--- The body of 20270429140000 with the three blocks marked 20270503130000 and v_applied_info in the call at the end.
+-- The body of 20270429140000 with the three blocks marked 20270504140000 and v_applied_info in the call at the end.
 CREATE OR REPLACE FUNCTION public.complete_job(p_job_id uuid, p_applied_info jsonb, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -119,7 +119,7 @@ BEGIN
   END IF;
   -- v0.5.0 apply review 17 (H1, H2), 18 Dec: work the writer refuses is refused before it can match a saved completion.
   PERFORM public._complete_job_work_check(p_applied_info);
-  -- 20270503130000 (#3269): the day sprayed must be a plain calendar day, sent without a start or end time. What is wrong with it
+  -- 20270504140000 (#3269): the day sprayed must be a plain calendar day, sent without a start or end time. What is wrong with it
   -- is only noted here and refused at the end, after the body behind this one has said whether the caller may complete the job.
   IF jsonb_typeof(p_applied_info) = 'object' AND p_applied_info->>'sprayed_on' IS NOT NULL THEN
     IF jsonb_typeof(p_applied_info->'sprayed_on') = 'string' AND p_applied_info->>'sprayed_on' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
@@ -174,7 +174,7 @@ BEGIN
       IF NOT public._job_visible_to_caller() THEN RAISE EXCEPTION 'Not authorized to complete this job'; END IF;
       RAISE EXCEPTION 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review';
     END IF;
-    -- 20270503130000 (#3269): the day becomes a time here, by this server's clock, after the job row is locked.
+    -- 20270504140000 (#3269): the day becomes a time here, by this server's clock, after the job row is locked.
     IF v_sprayed_on IS NOT NULL AND v_day_refused IS NULL THEN
       v_start := public._sprayed_day_start_20270503(v_sprayed_on,
         (SELECT jai.actual_start_time FROM public.job_applied_info jai WHERE jai.job_id = p_job_id), now());
@@ -193,7 +193,7 @@ BEGIN
   PERFORM set_config('crx.complete_job_rpc', p_job_id::text, true);
   v_result := public._complete_job_replay_impl_20261015(p_job_id, v_applied_info, p_performed_by, p_idempotency_key);
   PERFORM set_config('crx.complete_job_rpc', '', true);
-  -- 20270503130000 (#3269): the caller may complete this job, so the day can be answered now. Each refusal undoes everything above.
+  -- 20270504140000 (#3269): the caller may complete this job, so the day can be answered now. Each refusal undoes everything above.
   IF v_replay IS NULL AND v_day_refused IS NOT NULL THEN
     RAISE EXCEPTION '%', v_day_refused USING ERRCODE = '22023';
   END IF;
@@ -226,7 +226,7 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.complete_job(uuid,jsonb,uuid,text)', 'fc29d8a22aa377459ac0dc40802a5ff5', 'v', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.complete_job(uuid,jsonb,uuid,text)', '18b44ae2c1dab112ffdd58ff35ae79e5', 'v', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._sprayed_day_start_20270503(date,timestamp with time zone,timestamp with time zone)', '27c0ca82455be02c7d73d7878c84eaa7', 'i', false, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, volatility, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)

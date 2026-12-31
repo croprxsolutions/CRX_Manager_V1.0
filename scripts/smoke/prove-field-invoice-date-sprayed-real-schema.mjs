@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270502210000_field_invoice_date_sprayed.sql (#3269; Mason, 2026-12-23: the invoice uses the
+ * Real-schema proof for 20270504120000_field_invoice_date_sprayed.sql (#3269; Mason, 2026-12-23: the invoice uses the
  * date sprayed). Builds the production baseline plus every later migration before the candidate in a network-disabled
  * PostgreSQL container, then:
  *   BEFORE (red): the smoke fails, because the draft keeps the planned date.
@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, docker, scalar, ROOT, NAME } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270502210000_field_invoice_date_sprayed.sql';
+const CANDIDATE = '20270504120000_field_invoice_date_sprayed.sql';
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8').replaceAll('\r\n', '\n');
 const MIGRATION = read(`supabase/migrations/${CANDIDATE}`);
 const REVERSE = read('scripts/smoke/field-invoice-date-sprayed-reverse.sql');

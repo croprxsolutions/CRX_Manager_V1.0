@@ -1,15 +1,15 @@
--- Reverse of 20270502220000_post_notice_only_sprayed_growers. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270504130000_post_notice_only_sprayed_growers. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back the earlier notice body (text of 20260701210000): every customer on the job is notified again, sprayed or not.
 -- Touches no row: notices already sent or logged stay.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays; deal with it as its own approved step
--- before applying 20270502220000 again.
+-- before applying 20270504130000 again.
 
 DO $reverse_preflight$
 BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)'))
-       IS DISTINCT FROM 'd5de2b9d8dae15d66eb634f84497141c' THEN
+       IS DISTINCT FROM '4c29597638e9b1c1853974fa862c616e' THEN
     RAISE EXCEPTION 'POST_NOTICE_SPRAYED_REVERSE_PREFLIGHT: the notice function is not the body this file reverses';
   END IF;
 END

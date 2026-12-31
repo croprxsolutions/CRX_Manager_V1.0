@@ -1,7 +1,7 @@
--- Reverse of 20270502210000_field_invoice_date_sprayed. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270504120000_field_invoice_date_sprayed. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Removes the trigger and its function. Touches no row: drafts made while it was on keep the date sprayed.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays; deal with it as its own approved step
--- before applying 20270502210000 again.
+-- before applying 20270504120000 again.
 
 DO $reverse$
 BEGIN

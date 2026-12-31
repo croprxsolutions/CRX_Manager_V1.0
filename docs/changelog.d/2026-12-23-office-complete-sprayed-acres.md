@@ -13,7 +13,7 @@ The Complete Job form on the job page never asked for acres, so it filed, drew s
 - When a try gets no answer, the form says the job may already be completed, locks the entries and sends the same ones again, so it is never completed twice (#3727, item 1).
 
 - The harvest warning on the job page and the notice telling a grower their field was sprayed use the date sprayed instead of the planned date. The harvest warning never counts from earlier than the planned day.
-- The draft invoice made from a job keeps the date sprayed too (Mason, 2026-12-23). Migration `20270502210000_field_invoice_date_sprayed.sql`, not applied yet. The invoice does not print this date, and amounts do not change.
+- The draft invoice made from a job keeps the date sprayed too (Mason, 2026-12-23). Migration `20270504120000_field_invoice_date_sprayed.sql`, not applied yet. The invoice does not print this date, and amounts do not change.
 
 Jobs already completed and invoices already made are not corrected (#3266).
 

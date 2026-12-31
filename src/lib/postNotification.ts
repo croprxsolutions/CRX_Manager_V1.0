@@ -213,7 +213,7 @@ export function describePostNotificationSend(alreadySentCount: number): {
 }
 
 /**
- * The two answers that tell nobody and are no fault (20270502220000); null for any other error.
+ * The two answers that tell nobody and are no fault (20270504130000); null for any other error.
  * `newKey`: the answer is definite, so a later try after a correction is not held to the first try's list. While the record is
  * being corrected the key stays: an earlier try with it may already have recorded the notice.
  */

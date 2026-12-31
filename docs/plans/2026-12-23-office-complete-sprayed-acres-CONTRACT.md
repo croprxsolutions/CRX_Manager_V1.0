@@ -214,7 +214,7 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   That is older behavior. Refusing it would change what the crew can do and what is billed, so it is Mason's decision.
   **Decided 2026-12-26: the phone warns and still lets them finish.** The confirm box on My Day says the full amount will be
   billed and to tell the office if less was sprayed. What is filed, drawn and billed is unchanged.
-- **The notice after spraying (fixed in the database).** Migration `20270502220000_post_notice_only_sprayed_growers.sql` changes
+- **The notice after spraying (fixed in the database).** Migration `20270504130000_post_notice_only_sprayed_growers.sql` changes
   only who `record_job_post_notifications` picks: a customer stays only when a field they were found on has more than 0 acres
   on the filed spray record. Both screens that send it, the job page and the field invoice, get the rule. It also covers a
   job ended unsprayed. When nobody is left the server saves nothing (`NO_RECIPIENTS`) and the screen says nothing was sent.
@@ -312,7 +312,7 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   post-notice states the day on the filed record itself, read when it is sent; a field-work job files one record per pass, so there
   it is the day of the last pass (Mason, 2026-12-26), and the start day only when nothing is filed. If that read fails nothing is sent. This is the harvest check office users reach: an invoice made from a job opens
   on `InvoiceDetail`, which has none, and `FieldApplicationInvoice` sends such an invoice there.
-- Invoice: migration `20270502210000_field_invoice_date_sprayed.sql`, one trigger on `invoices`. A draft or unposted
+- Invoice: migration `20270504120000_field_invoice_date_sprayed.sql`, one trigger on `invoices`. A draft or unposted
   field-application invoice with a source job stores the completion record's date, for Transfer to Invoice and the split save
   alike. No screen or PDF prints it today. Amounts, due dates, seasons and posted invoices are unchanged, nothing is
   backfilled, and the split save still decides whether a quote price is valid by the planned day.

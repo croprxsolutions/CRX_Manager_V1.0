@@ -81,7 +81,7 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
 export interface FiledSprayDays { day: string | null; byField: Map<string, string> }
 
 /**
- * An ordinary job has one completion record, picked as a field invoice's date is (20270502210000): the record that kept the
+ * An ordinary job has one completion record, picked as a field invoice's date is (20270504120000): the record that kept the
  * sprayed acres, else the older one without them. A field-work job files one per pass instead: the last one with acres is the
  * day it was completed. A removed pass has no filed record. The day is null when nothing is filed.
  */

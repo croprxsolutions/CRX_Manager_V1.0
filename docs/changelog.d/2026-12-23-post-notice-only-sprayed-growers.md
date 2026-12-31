@@ -14,7 +14,7 @@
 
 **Still open: the phone form is unchanged.** It still accepts a job with product amounts and no planned acres, and stock and the bill then use the full typed amount. That is older behavior and is waiting for Mason's decision.
 
-Notices already sent are not changed. Retrying an unfinished send leaves out anyone who no longer qualifies. Migration `20270502220000_post_notice_only_sprayed_growers.sql`, not applied yet.
+Notices already sent are not changed. Retrying an unfinished send leaves out anyone who no longer qualifies. Migration `20270504130000_post_notice_only_sprayed_growers.sql`, not applied yet.
 
 Proof: `node scripts/smoke/prove-post-notice-only-sprayed-growers-real-schema.mjs` on a local copy of the database with invented data. Before: with grower B at 0 acres, both A and B were told. After: only A. Nobody sprayed: refused, nothing logged.
 Not verified: a real email (the send itself is unchanged).

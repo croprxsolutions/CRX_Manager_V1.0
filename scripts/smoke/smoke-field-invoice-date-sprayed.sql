@@ -1,5 +1,5 @@
 -- ============================================================================
--- SMOKE TEST (rolled back by design): a field invoice made from a job carries the date sprayed — 20270502210000.
+-- SMOKE TEST (rolled back by design): a field invoice made from a job carries the date sprayed — 20270504120000.
 -- Run AFTER applying it; before, the first check fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Through the real actions, on jobs planned 3 days ago and completed through complete_job as sprayed yesterday:
 --   1. Transfer to Invoice stores the date sprayed. Grower B's field was filed at 0 acres: only A is billed, for 30 of 80 acres.

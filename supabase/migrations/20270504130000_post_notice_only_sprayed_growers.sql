@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270502220000_post_notice_only_sprayed_growers
+-- 20270504130000_post_notice_only_sprayed_growers
 -- The notice after spraying goes only to customers who had acres sprayed (#3269, review round 6).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md.
@@ -159,7 +159,7 @@ BEGIN
 
   -- Resolve the DISTINCT share customers with the SAME precedence the compliance
   -- resolver uses (get_job_billed_customers), as record_job_pre_notifications does, then
-  -- keep those with acres sprayed on the filed spray record (20270502220000).
+  -- keep those with acres sprayed on the filed spray record (20270504130000).
   FOR v_recipient IN
     WITH job_field_ids AS (
       SELECT DISTINCT jf.field_id
@@ -317,7 +317,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)')
-         AND md5(replace(p.prosrc, chr(13), '')) = 'd5de2b9d8dae15d66eb634f84497141c'
+         AND md5(replace(p.prosrc, chr(13), '')) = '4c29597638e9b1c1853974fa862c616e'
          AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
          AND p.proacl::text = '{postgres=X/postgres}') THEN

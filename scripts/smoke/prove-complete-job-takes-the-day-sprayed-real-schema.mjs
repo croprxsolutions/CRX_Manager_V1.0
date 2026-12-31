@@ -182,7 +182,7 @@ try {
     assert.match(drift.out, /COMPLETE_JOB_DAY_SPRAYED_PREFLIGHT/);
   }
   // The check after the change: a body that is not the reviewed one, or a rule that is not marked immutable, undoes everything.
-  for (const [from, to] of [['fc29d8a22aa377459ac0dc40802a5ff5', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
+  for (const [from, to] of [['18b44ae2c1dab112ffdd58ff35ae79e5', '0'.repeat(32)], ['27c0ca82455be02c7d73d7878c84eaa7', '0'.repeat(32)], ['LANGUAGE sql\nIMMUTABLE', 'LANGUAGE sql\nSTABLE']]) {
     assert.ok(read(FILE).includes(from), from);
     assert.match(applyFile(read(FILE).replace(from, to), 'post.sql').out, /COMPLETE_JOB_DAY_SPRAYED_POSTFLIGHT/);
   }

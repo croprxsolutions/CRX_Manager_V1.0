@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270502220000_post_notice_only_sprayed_growers.sql (#3269, review round 6). Builds the production
+ * Real-schema proof for 20270504130000_post_notice_only_sprayed_growers.sql (#3269, review round 6). Builds the production
  * baseline plus every later migration before the candidate in a network-disabled PostgreSQL container, then:
  *   PLAN OF 0:  why the office form refuses a job with product and no planned acres: complete_job files and takes the full
  *               typed amount whatever was sprayed, and refuses when no acres are sent; one field planned at 0 beside a
@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { applyAsOneMessage, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270502220000_post_notice_only_sprayed_growers.sql';
+const CANDIDATE = '20270504130000_post_notice_only_sprayed_growers.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const read = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const SMOKE = read(path.join(ROOT, 'scripts/smoke/smoke-post-notice-only-sprayed-growers.sql'));
@@ -164,8 +164,8 @@ try {
     assert.notEqual(drift.status, 0);
     assert.match(drift.out, new RegExp(`POST_NOTICE_SPRAYED_PREFLIGHT: not the reviewed .*public\\.${name}`));
   }
-  assert.ok(read(FILE).includes('d5de2b9d8dae15d66eb634f84497141c'));
-  assert.match(applyFile(read(FILE).replace('d5de2b9d8dae15d66eb634f84497141c', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
+  assert.ok(read(FILE).includes('4c29597638e9b1c1853974fa862c616e'));
+  assert.match(applyFile(read(FILE).replace('4c29597638e9b1c1853974fa862c616e', '0'.repeat(32)), 'post.sql').out, /POST_NOTICE_SPRAYED_POSTFLIGHT: the notice function/);
   assert.equal(bodyMd5(), oldBody);
   console.log('[refusals] statement by statement, a changed notice function or record helper, and a wrong result after the change are refused; nothing replaced');
 

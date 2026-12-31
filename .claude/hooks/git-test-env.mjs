@@ -5,6 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 
 const LOCAL_ENV_FALLBACK = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -56,7 +57,9 @@ export function scratchHookEnvironment(projectDir, inheritedEnv = process.env) {
 
 // Runs `run` while Git logs every command it starts, and returns each command with
 // the settings it really received. `inherited` stands in for the caller's shell.
+// `run` must be synchronous. An unusable log throws, so a test cannot pass on an empty list.
 export function gitCommandsSeen(run, { logFile, settings, inherited = {} }) {
+  if (!path.isAbsolute(logFile) || existsSync(logFile)) throw new Error(`gitCommandsSeen needs a new file with a full path: ${logFile}`);
   const changed = {
     ...Object.fromEntries(settings.map((name) => [name, undefined])),
     ...inherited,
@@ -78,7 +81,12 @@ export function gitCommandsSeen(run, { logFile, settings, inherited = {} }) {
     if (!line) continue;
     const event = JSON.parse(line);
     if (event.event === "start") commands.set(event.sid, { args: event.argv.slice(1), received: {} });
-    if (event.event === "def_param" && settings.includes(event.param)) commands.get(event.sid).received[event.param] = event.value;
+    if (event.event === "def_param" && settings.includes(event.param)) {
+      const command = commands.get(event.sid);
+      if (!command) throw new Error(`Git's log gives a setting for a command it never started: ${line}`);
+      command.received[event.param] = event.value;
+    }
   }
+  if (commands.size === 0) throw new Error("Git logged no command, so there is nothing to check");
   return { result, commands: [...commands.values()] };
 }

@@ -1230,7 +1230,8 @@ ok(path.resolve(OWNER_TRUST_ROOT, ".claude", "hooks") === HERE, "the files are r
   ok(!OWNER_TRUST_FILES.some((rel) => /hello|owner-approval-key/.test(rel)), "no Windows Hello file is still part of the approval");
 
   // The real reader, in a scratch repository, and the setting its Git command gets.
-  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete process.env[key];
+  const shellGit = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("GIT_")));
+  for (const key of Object.keys(shellGit)) delete process.env[key];
   const root = tempDir("crx-owner-stored-");
   const git = (...args) => {
     const run = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
@@ -1249,6 +1250,7 @@ ok(path.resolve(OWNER_TRUST_ROOT, ".claude", "hooks") === HERE, "the files are r
   writeFileSync(path.join(root, "lib.mjs"), "export const x = 2;\n", "utf8");
   assert.throws(readReal(reviewed), /differ from the reviewed commit/, "an edited file is refused"); pass++;
   rmSync(root, { recursive: true, force: true });
+  Object.assign(process.env, shellGit);
 }
 
 console.log(`owner-approval-lib: ${pass} assertions passed`);

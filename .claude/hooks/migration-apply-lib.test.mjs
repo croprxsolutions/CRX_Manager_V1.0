@@ -2550,6 +2550,7 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
 
 // ── Both libraries give their own Git reads the same setting ──
 {
+  const shellGit = Object.fromEntries(GIT_ENV_KEYS.map((key) => [key, process.env[key]]));
   for (const key of GIT_ENV_KEYS) delete process.env[key]; // the libraries' own Git calls inherit this process
   const root = fixture();
   makeOriginMain(root);
@@ -2570,6 +2571,7 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
   ok(landing.result.reason.includes("could not find or read the open pull request"), `the landing gate got past its local reads: ${landing.result.reason}`);
   allSet(landing.commands, "show", "the landing gate");
   rmSync(root, { recursive: true, force: true });
+  Object.assign(process.env, shellGit);
 }
 
 console.log(`migration-apply-lib: ${pass} assertions passed`);

@@ -36,7 +36,7 @@ export function leftOutGroups(held: HeldPass[], blendOnly: BlendOnlyAcres[]): Le
   const besideCompleteJob = held.filter((p) => p.completed_acres_in_totals > 0 && p.reason !== 'office_filed_less');
   const groups: LeftOutGroup[] = [
     { title: 'Job not finished', state: 'waiting', entries: open, lines: passLines(open),
-      help: 'Logged on jobs the office has not finished yet. They count once the job is finished.' },
+      help: 'Logged on jobs the office has not finished yet. They count once the job is finished, unless they may repeat another pass.' },
     { title: 'Job being corrected', state: 'waiting', entries: correcting, lines: passLines(correcting),
       help: 'These jobs were reopened for a correction. They count again once the correction is finished.' },
     { title: 'May repeat another pass', state: 'waiting', entries: repeats, lines: passLines(repeats),

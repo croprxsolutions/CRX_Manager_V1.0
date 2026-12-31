@@ -273,3 +273,17 @@ no BLOCKER or HIGH. Fixed: the page's words, the Record Book number on a listed 
   (`FIELD_WORK_BATCH_ONLY`), and Complete Job refuses those.
 - *An empty season shows no zero total and has no CSV:* kept. The page says "No finished acres for this season".
 - *A job with no fields is credited to its customer:* kept, as billed; rule 3 now says it.
+
+**Codex Sol on the move (2026-12-31, `cc1981d789`, advisory): no BLOCKER or HIGH, 7 MED, 3 LOW, 1 older.** The SQL did not change after it.
+
+- *1, products saved by Complete Job are not shown:* the page now says they are in the Record Book. Showing them here is new work.
+- *2, crew entries can add up to a millionth of an acre over the filed acres:* kept. It shows at no place the page prints.
+- *3, the page before its database change:* on Dev the change runs right after the merge and is checked then. A release applies it first.
+- *4, one read for the whole season:* kept. A season of 3,000 jobs and 12,000 fields takes 3.5 seconds (3.2 before the new rule); the live limit is 8.
+- *5, the live smoke with batch stock on:* left out, as before.
+- *6, a tank carried from more than 100 loads in a row:* kept, as before. A job cannot close past that limit.
+- *7, two outside companies with one name in the CSV lines:* kept. The totals keep them apart; the lines have the job number.
+- *8, "waiting" acres that never count:* fixed. The page says "not in the totals", and an open pass may still be a repeat.
+- *9 and 10, the kept proof database and the smoke's blend rows:* test tools only. A full proof builds its database new, and it
+  covers the blend rows.
+- *Older, an entry with only a note on the record itself is not listed:* unchanged. It has no field and no acres.

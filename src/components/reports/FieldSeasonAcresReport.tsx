@@ -23,7 +23,7 @@ const NOTES = [
   'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   'Product amounts are the ones on the spray record, which can differ from the tank amounts on the job when the gallons per acre do not match the tank.',
-  '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
+  '"No tank record" means the pass was logged without a mixed load. Its acres still count. The products of a job finished with Complete Job are in the Record Book, not here.',
   'Acres show two decimals, so shares of a split field can look 0.01 off the total. The spreadsheet has the exact acres.',
   'Cancelled jobs, acres closed without spraying, and entries the office removed are left out.',
 ];
@@ -63,7 +63,7 @@ function NotInTotals({ idPrefix, groups }: { idPrefix: string; groups: LeftOutGr
     <SectionCard id={`${idPrefix}acres-not-in-totals`} icon={<AlertTriangle className="h-5 w-5" />} title="Not in the totals">
       <div className="space-y-4 p-4 text-sm text-nav-dark sm:p-5">
         <div className="font-semibold">
-          {waiting.length > 0 && <p>{totalAcresText(waiting)} acres are waiting and are not in the totals.</p>}
+          {waiting.length > 0 && <p>{totalAcresText(waiting)} acres are not in the totals.</p>}
           {maybe.length > 0 && <p>{totalAcresText(maybe)} acres may already be in the totals another way. The records do not say.</p>}
           {replaced.length > 0 && <p>{totalAcresText(replaced)} acres logged by the crew are not used: the jobs were finished with fewer acres on those fields.</p>}
         </div>

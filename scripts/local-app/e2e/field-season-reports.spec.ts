@@ -178,7 +178,7 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   const whoPays = page.locator('#acres-check-who-pays');
   await expect(byGrower).not.toContainText('check who pays');
   await expect(whoPays).toContainText('Crew-added field: check who pays10.00 ac'); // 25 + 80 + 10 = the report's 115
-  await expect(waiting).toContainText('100.50 acres are waiting and are not in the totals.');
+  await expect(waiting).toContainText('100.50 acres are not in the totals.');
   await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · North ${tag} · 12/08/2026 · ${ground}40.00 ac`);
   await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · South ${tag} · 12/08/2026 · ${ground}30.50 ac`);
   await expect(waiting).toContainText('May repeat another pass24.00 ac');
@@ -202,7 +202,7 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(page.getByText('185.50 acres on 6 lines')).toBeVisible();
   await expect(byGrower).toContainText(`${farm}83.30 ac`); // 25 + 40 + 60% of 30.5
   await expect(byGrower).toContainText(`${neighbor}92.20 ac`); // 80 + 40% of 30.5
-  await expect(waiting).toContainText('30.00 acres are waiting and are not in the totals.');
+  await expect(waiting).toContainText('30.00 acres are not in the totals.');
   await expect(waiting).not.toContainText(`GROUND-${tag}`);
   await expect(page.getByRole('row').filter({ hasText: `GROUND-${tag}` }).filter({ hasText: `North ${tag}` })).toContainText('8.55 gal (1.5 gal of it customer supplied)');
   const all = await csv(page);
@@ -224,7 +224,7 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(page.locator('.crx-print-report')).toContainText('185.50 acres on 6 lines');
   await expect(page.locator('.crx-print-report #print-acres-acres-by-grower')).not.toContainText('check who pays');
   await expect(page.locator('.crx-print-report #print-acres-check-who-pays')).toContainText('10.00 ac');
-  await expect(page.locator('.crx-print-report')).toContainText('30.00 acres are waiting and are not in the totals.');
+  await expect(page.locator('.crx-print-report')).toContainText('30.00 acres are not in the totals.');
   await shot(page, '04-admin-acres-print');
   await page.pdf({ path: test.info().outputPath('04-admin-acres-print.pdf'), format: 'Letter' });
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));

@@ -55,7 +55,7 @@ describe('season acres', () => {
     answerAcres([acres(), acres({ record_id: 'r2', outside_vendor_id: 'v1', outside_vendor_name: 'Air Co', acres: 12.5, billed_by_crx: false })], { held: [held()] });
     render(<FieldSeasonReports />);
     expect(await screen.findByText('52.50 acres on 2 lines')).toBeInTheDocument();
-    expect(screen.getByText('25.00 acres are waiting and are not in the totals.')).toBeInTheDocument();
+    expect(screen.getByText('25.00 acres are not in the totals.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /All services/ }));
     fireEvent.click(await screen.findByRole('option', { name: 'Ground · Air Co' }));
     expect(await screen.findByText('12.50 acres on 1 line')).toBeInTheDocument();
@@ -87,7 +87,7 @@ describe('season acres', () => {
   it('shows acres that are not in the totals on screen, in print and in the CSV, even when nothing counts yet', async () => {
     answerAcres([], { held: [held(), held({ job_id: 'j8', job_number: 'JOB-8', reason: 'no_field', field_name: null, completed_acres_in_totals: 55, acres: 60 })] });
     render(<FieldSeasonReports />);
-    expect(await screen.findByText('25.00 acres are waiting and are not in the totals.')).toBeInTheDocument();
+    expect(await screen.findByText('25.00 acres are not in the totals.')).toBeInTheDocument();
     expect(screen.getByText('No finished acres for this season')).toBeInTheDocument();
     expect(screen.getByText(/^Figures read \d/)).toBeInTheDocument();
     expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Report total0.00 ac');

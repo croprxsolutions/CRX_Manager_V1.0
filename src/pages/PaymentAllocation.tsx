@@ -191,11 +191,13 @@ interface PaymentEntry {
 }
 
 /** A validated payment waiting on one warning that names every question it raises (an old date,
- * invoices dated after the payment, all prepay). */
+ * invoices dated after the payment, an opening balance only the office can settle, all prepay). */
 interface PaymentToConfirm {
   payment: PaymentEntry;
   oldDays: number | null;
   laterInvoices: string[];
+  /** The opening balance the customer owes that this user cannot record a payment on; 0 when none. */
+  officeOnlyCents: number;
 }
 
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
@@ -225,6 +227,9 @@ const laterInvoiceMessage = (numbers: string[], day: string): string =>
   `${numbers.join(', ')} ${numbers.length === 1 ? 'is' : 'are'} dated after this payment `
   + `(${parseLocalDate(day).toLocaleDateString('en-US')}). Check the payment date before saving.`;
 
+const officeOnlyMessage = (cents: number): string =>
+  `This customer also owes an opening balance of ${formatPaymentCents(cents)}. If any of this payment is for it, cancel and send the whole payment to the office.`;
+
 /** The database refused a check it already holds a receipt for. Record Anyway resends this exact attempt. */
 interface DuplicateToConfirm {
   payment: PaymentEntry;
@@ -233,21 +238,23 @@ interface DuplicateToConfirm {
   paymentDate: string;
 }
 
-function confirmTitle({ oldDays, laterInvoices }: PaymentToConfirm): string {
+function confirmTitle({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
   if (oldDays !== null) return `Record a payment dated ${oldDays} days ago?`;
-  return laterInvoices.length > 0 ? 'Pay an invoice dated after this payment?' : 'Full Prepay Credit';
+  if (laterInvoices.length > 0) return 'Pay an invoice dated after this payment?';
+  return officeOnlyCents > 0 ? 'Is any of this for the opening balance?' : 'Full Prepay Credit';
 }
 
-function confirmMessage({ payment, oldDays, laterInvoices }: PaymentToConfirm): string {
+function confirmMessage({ payment, oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
   return [
+    ...(officeOnlyCents > 0 ? [officeOnlyMessage(officeOnlyCents)] : []),
     ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
     ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
     ...(payment.allocations.length === 0 ? [prepayMessage(payment.cents)] : []),
   ].join(' ');
 }
 
-function confirmLabel({ oldDays, laterInvoices }: PaymentToConfirm): string {
-  return oldDays !== null || laterInvoices.length > 0 ? 'Record payment' : 'Continue';
+function confirmLabel({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
+  return oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 ? 'Record payment' : 'Continue';
 }
 
 /** The short line under the payment date: how far back it is, so a carried-over date is noticed. */
@@ -806,14 +813,14 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       refuseDate(closedPeriodMessage(payment.paymentDate, closedPeriod));
       return;
     }
-    // Ask first for an old date, an invoice dated after the payment, or a check going
-    // 100% to prepay (no invoice allocations).
+    // Ask first for an old date, an invoice dated after the payment, an opening balance the check may be
+    // meant for, or a check going 100% to prepay (no invoice allocations).
     const oldDays = oldPaymentDateDays(payment.paymentDate);
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    if (oldDays !== null || laterInvoices.length > 0 || payment.allocations.length === 0) {
-      setPaymentToConfirm({ payment, oldDays, laterInvoices });
+    if (oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents });
       return;
     }
 

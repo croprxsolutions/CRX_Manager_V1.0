@@ -1130,6 +1130,11 @@ describe('Record Payments: faster entry', () => {
       expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('50.00');
       expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('30.00');
       fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      // Asked again at the save, where the notice above the list may be scrolled away.
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('send the whole payment to the office');
+      expect(mockRpc).not.toHaveBeenCalledWith('allocate_payment', expect.anything());
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.anything()));
       const args = mockRpc.mock.calls.find(([name]) => name === 'allocate_payment')![1];
       expect(args.p_allocations.map((a: { invoice_id: string }) => a.invoice_id)).toEqual(['i1', 'i2']);
@@ -1147,6 +1152,11 @@ describe('Record Payments: faster entry', () => {
       expect(screen.getByRole('note')).toHaveTextContent('If one check covers both, send the whole check.');
       fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
       expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+      // Saving it all as prepay repeats the office handoff.
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('opening balance of $90.00');
+      expect(dialog).toHaveTextContent('$80.00 will be added as prepay credit');
     });
 
     it.each(['admin', 'office'])('%s allocates to it as before', async (role) => {

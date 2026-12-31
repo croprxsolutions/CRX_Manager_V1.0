@@ -34,7 +34,7 @@ const prepay = (uid) => `PERFORM public.apply_prepay_to_invoice('${PREPAY}', ${O
 const credit = (uid) => `PERFORM public.apply_credit_memo_to_invoice('${MEMO}', ${OB}, 1000, '${uid}', 'obo-credit');`;
 // Every row of every table a payment, prepay or credit writes, by content.
 const everything = ['invoices', 'allocation_sets', 'invoice_line_allocations', 'payments', 'prepay_applications', 'prepay_credits',
-  'credit_memo_applications', 'financial_audit_log', 'idempotency_keys', 'customers']
+  'credit_memo_applications', 'financial_audit_log', 'idempotency_keys', 'activity_feed', 'customers']
   .map((t) => `coalesce((SELECT md5(string_agg(x::text, '' ORDER BY x::text)) FROM public.${t} x), '-')`).join(' || ');
 const settled = `(SELECT concat_ws(',', paid_amount_cents, prepay_applied_cents, credit_applied_cents, write_off_cents, balance_cents) FROM public.invoices WHERE id = ${OB})`;
 const normalPaid = `(SELECT paid_amount_cents FROM public.invoices WHERE id = '${INV}')`;
@@ -99,7 +99,11 @@ function check(stage) {
 }
 
 function seedFixtures() {
-  if (scalar(`SELECT count(*) FROM public.customers WHERE id = '${CUST}';`) === '1') return;
+  if (scalar(`SELECT count(*) FROM public.customers WHERE id = '${CUST}';`) === '1') {
+    assert.equal(scalar(`SELECT count(*) FROM public.invoices WHERE customer_id = '${CUST}' AND invoice_type = 'opening_balance';`), '1',
+      'an earlier run stopped while seeding: remove this container and build a new one');
+    return;
+  }
   psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     ('${OFFICE}', 'obo-office@example.invalid', '{"full_name":"[OBO] Office","role":"office"}'::jsonb),
     ('${REP_B}', 'obo-rep-b@example.invalid', '{"full_name":"[OBO] Rep B","role":"sales_rep"}'::jsonb);
@@ -122,8 +126,9 @@ function seedFixtures() {
 let installed = false;
 function undoChange() {
   docker(['cp', REVERSE, `${NAME}:/tmp/obo-reverse.sql`]);
-  docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/obo-reverse.sql']);
-  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}';`);
+  // One transaction, so the ledger row never outlives the trigger.
+  docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/obo-reverse.sql',
+    '-c', `DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}'`]);
   installed = false;
 }
 

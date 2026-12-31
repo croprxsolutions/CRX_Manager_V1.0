@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pre-push skips the app type check and build only when no app file changed, and builds on any doubt.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { allDeletes, edgeSourceTests, needsAppBuild, needsFreshnessCheck, needsMapCheck, needsPinCheck, needsRegistryCheck } from './prepush-needs-build.mjs';
@@ -161,47 +161,67 @@ npm() {
   esac
 }
 . .husky/pre-push`;
-  const runHook = ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip' } = {}) => {
+  // Every hook run has its own marks and log folders, so they all run at once, a few at a time.
+  const runHook = async ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip' } = {}) => {
     const marks = tempDir('crx-prepush-marks-');
     const logs = tempDir('crx-prepush-logs-');
     try {
-      const run = spawnSync(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
-        encoding: 'utf8', input: 'refs/heads/x abc refs/heads/x def\n',
-        env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map },
+      const run = await new Promise((resolve, reject) => {
+        const child = spawn(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
+          env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map },
+        });
+        let out = '';
+        child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+        child.stderr.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, out }));
+        child.stdin.end('refs/heads/x abc refs/heads/x def\n');
       });
-      return { status: run.status, out: `${run.stdout}${run.stderr}`, marks: readdirSync(marks), leftovers: readdirSync(logs) };
+      return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs) };
     } finally {
       rmSync(marks, { recursive: true, force: true });
       rmSync(logs, { recursive: true, force: true });
     }
   };
-  const good = runHook();
-  assert.equal(good.status, 0, `all checks passing must allow the push, and they must overlap: ${good.out}`);
-  assert(good.marks.includes('build'), 'an app push must build');
-  assert.deepEqual(good.leftovers, [], 'the hook must remove its log folder');
   const messages = {
     containment: 'PRIVATE ARTIFACT CONTAINMENT FAILED', list: 'WHOLE-APP LIST TESTS FAILED', typecheck: 'TYPE CHECK FAILED',
     'code-health': 'CODE-HEALTH CHECK FAILED', build: 'BUILD FAILED',
   };
+  const cases = {
+    good: {},
+    ...Object.fromEntries(Object.keys(messages).map((fail) => [fail, { fail }])),
+    two: { fail: 'list code-health' },
+    early: { map: 'check', overlap: '1', fail: 'containment' },
+    docs: { app: 'no', overlap: '1' },
+    docsBadScan: { app: 'no', overlap: '1', fail: 'containment' },
+  };
+  const queue = Object.entries(cases);
+  const results = {};
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) results[next[0]] = await runHook(next[1]);
+  }));
+  assert.equal(Object.keys(results).length, Object.keys(cases).length, 'every hook case ran');
+  const { good, two, early } = results;
+  assert.equal(good.status, 0, `all checks passing must allow the push, and they must overlap: ${good.out}`);
+  assert(good.marks.includes('build'), 'an app push must build');
+  assert.deepEqual(good.leftovers, [], 'the hook must remove its log folder');
   for (const [fail, message] of Object.entries(messages)) {
-    const bad = runHook({ fail });
+    const bad = results[fail];
     assert.equal(bad.status, 1, `a failing ${fail} check must block the push: ${bad.out}`);
     assert(bad.out.includes(message), `a failing ${fail} check must say so: ${bad.out}`);
     assert.deepEqual(bad.leftovers, [], `the hook must remove its log folder after a failing ${fail} check`);
   }
-  assert(!runHook({ fail: 'containment' }).marks.includes('build'), 'a failed scan must stop the build');
-  const two = runHook({ fail: 'list code-health' });
+  assert(!results.containment.marks.includes('build'), 'a failed scan must stop the build');
   assert.equal(two.status, 1);
   assert(two.out.includes(messages.list) && two.out.includes(messages['code-health']), `one push must report every failed check: ${two.out}`);
   // A quick check that fails while the scan is still running must not hide the scan's own failure.
-  const early = runHook({ map: 'check', overlap: '1', fail: 'containment' });
   assert.equal(early.status, 1);
   assert(early.out.includes('WORKFLOW MAP OUT OF DATE') && early.out.includes('containment broke') && early.out.includes(messages.containment),
     `an early stop must still show the scan's result: ${early.out}`);
   assert(!early.marks.includes('typecheck.start'), 'a failed quick check must stop before the slow app checks');
   // A push with no app files runs only the scan, and the scan must still block it.
-  assert.equal(runHook({ app: 'no', overlap: '1' }).status, 0, 'a clean docs push must pass');
-  assert.equal(runHook({ app: 'no', overlap: '1', fail: 'containment' }).status, 1, 'a failed scan must block a docs push');
+  assert.equal(results.docs.status, 0, 'a clean docs push must pass');
+  assert.equal(results.docsBadScan.status, 1, 'a failed scan must block a docs push');
 }
 
 console.log('PASS - pre-push skips the build and the map check only when none of their inputs changed, and its slow checks overlap and each one blocks.');

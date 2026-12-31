@@ -30,6 +30,9 @@ import {
   runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
 import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
+import { testParts } from "./lib/test-parts.mjs";
+// Blocks run in parts side by side (scripts/lib/test-parts.mjs); a new block needs no number to run.
+const part = await testParts(import.meta.url, 5);
 
 const canary = "CRXDIFF-TEST";
 const banner = (model) => `OpenAI Codex v0.166\n--------\nmodel: ${model}\nreasoning effort: xhigh\n--------\nuser\n`;
@@ -159,8 +162,12 @@ const clean = runLunaReview({
 });
 assert.equal(clean.outcome, "clean");
 
+// Every block that changes folder comes back here.
+const realCwd = process.cwd();
+
 // End to end in a throwaway repo (CI's own HEAD is a merge commit with no diff): the real void
 // exits "did not run" and says so.
+if (part(5)) {
 const repo = tempDir("crx-luna-test-");
 const gitIn = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", ...gitArgs], { cwd: repo });
 gitIn("init", "-q");
@@ -169,7 +176,6 @@ gitIn("add", "a.txt");
 gitIn("commit", "-q", "-m", "one");
 const printed = [];
 const realLog = console.log;
-const realCwd = process.cwd();
 console.log = (line = "") => printed.push(line);
 process.chdir(repo);
 const voidExit = main(["--commit", "HEAD"], {
@@ -182,10 +188,11 @@ rmSync(repo, { recursive: true, force: true });
 assert.equal(voidExit, EXIT_DID_NOT_RUN);
 assert.match(printed.join("\n"), /DID NOT RUN.*NOT A REVIEW AND NOT A CLEAN RESULT/);
 assert.match(printed.join("\n"), /max_output_tokens/);
+}
 
 // Codex Cloud's connection pair reaches the advisory reviewers (Luna, Terra, Astra, advisory Sol) only on a
 // whole-branch review against origin/staging, on Linux Cloud, as the exact pair. Observed at the stubbed spawn.
-{
+if (part(1)) {
   const dir = tempDir("crx-luna-cloud-");
   const gitC = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8" });
   gitC("init", "-q");
@@ -380,6 +387,7 @@ function lunaRoundsOn(file, counter, runs = ["luna", "luna", "luna"], health = (
   return { exits, spawned, overlappingExit, packets, printed: out.join("\n"), counter: savedCounter };
 }
 
+if (part(2)) {
 {
   const detached = lunaRoundsOn("src/pages/Inventory.tsx", undefined, undefined, undefined, { detached: true });
   const overlap = lunaRoundsOn("docs/a.md", JSON.stringify({ "feature luna-rounds": 5 }), ["luna", "luna"], undefined, { overlap: true });
@@ -434,10 +442,11 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
   assert.equal(damaged.spawned, 0, counter);
   assert.deepEqual(damaged.exits, [EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN, EXIT_DID_NOT_RUN], counter);
 }
+}
 
 // Whole-branch round cap: after 6 Luna rounds on any branch the 7th is a STOP that names the three
 // ways forward and never reaches Codex. One --after-* flag with a reason buys 6 more and is recorded.
-{
+if (part(3)) {
   const seven = lunaRoundsOn("src/a.ts", undefined, Array(7).fill("luna"));
   assert.equal(seven.spawned, 6);
   assert.deepEqual(seven.exits, [...Array(6).fill(EXIT_FINDINGS), EXIT_FINDINGS]);
@@ -514,7 +523,7 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
 
 // Sol-list changes get 2 Luna rounds, then Sol (Mason, 2026-12-09). The stop sends the author to Sol;
 // no flag buys more Luna rounds there, and off-list branches keep 6.
-{
+if (part(4)) {
   const three = lunaRoundsOn("supabase/migrations/x.sql", undefined, Array(3).fill("luna"));
   assert.equal(three.spawned, 2);
   assert.deepEqual(three.exits, [EXIT_FINDINGS, EXIT_FINDINGS, EXIT_FINDINGS]);
@@ -544,7 +553,7 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
 
 // Code health runs before the model when src/ changed: its FAIL stops the round with no model
 // call and exit 2; a check that could not run is a warning in the result, never a block.
-{
+if (part(4)) {
   const fail = { status: 1, stdout: "", stderr: "FAIL - new oversized, tangled, or unused code in src/:\n  complexity Orders — 1 found, baseline allows 0\n" };
   let ran = 0;
   const spawnFail = () => { ran += 1; return fail; };
@@ -574,7 +583,7 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
 }
 
 // A merge stopped on a conflict is refused before Codex is called, in every scope.
-{
+if (part(4)) {
   const dir = tempDir("crx-luna-conflict-");
   const git = (...gitArgs) => execFileSync(fixedGitExecutable(), ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...gitArgs], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   git("init", "-q", "-b", "main");
@@ -675,7 +684,7 @@ assert.match(nextStepHint("- MED: b.ts:2\n**PRE-EXISTING FOLLOW-UPS**\n- HIGH [P
 }
 
 // --settled (retro, Mason, 2026-11-09): Luna re-raised one refuted finding in 4 of 8 rounds on PR #1688.
-{
+if (part(5)) {
   // No flag: the prompt is fixed (hash re-pinned 2026-12-10: brief names data migrations that break empty replay, #3382; partial rounds drop the pre-existing rule).
   assert.equal(
     createHash("sha256").update(buildLunaPrompt({ diff: "+x\n", canary })).digest("hex"),
@@ -764,7 +773,7 @@ assert.match(nextStepHint("- MED: b.ts:2\n**PRE-EXISTING FOLLOW-UPS**\n- HIGH [P
 
 // Contract as settled list (retro, Mason, 2026-11-26): on PR #2610 Luna rounds 3 and 4 re-raised
 // findings the plan contract had already refuted, because no --settled file was passed.
-{
+if (part(5)) {
   const contract = [
     "# Example — behavior contract",
     "## 1. Outcome",

@@ -150,10 +150,11 @@ function sampleUrl(pattern: string): string {
   return pattern.replace(/ \(index\)$/, '').replace(/:[a-z]+/gi, 'id-123');
 }
 
+// Route redirects and the mocked sidebar setting settle inside async act, without timers.
 async function visit(routes: RouteObject[], url: string): Promise<string> {
   const router = createMemoryRouter(routes, { initialEntries: [url] });
   const { container } = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  await act(async () => {});
   const { pathname, search } = router.state.location;
   const rendered = container.querySelector('output')?.getAttribute('data-route') ?? 'nothing';
   cleanup();
@@ -195,7 +196,7 @@ async function sidebarLinks(): Promise<string[]> {
       <Sidebar mobileOpen onClose={() => {}} />
     </MemoryRouter>,
   );
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  await act(async () => {});
   const lines: string[] = [];
   // The phone drawer lists every group heading and every link, always expanded.
   const drawer = container.querySelector('#mobile-navigation-drawer nav');

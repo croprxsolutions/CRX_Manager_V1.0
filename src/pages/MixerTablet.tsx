@@ -22,7 +22,7 @@ import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useU
 import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
+  confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadRecipe,
   mixerErrorMessage,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
@@ -205,7 +205,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          leftoverMayBeOld={leftoverMayBeOld(view.load, jobs) && leftoverSavedFor !== view.load.current_revision_id}
+          leftoverMayBeOld={leftoverMayBeOld(view.load, jobs, leftoverSavedFor === view.load.current_revision_id)}
           backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
           onBack={() => back(view.load.load_id)}
           onStartCorrection={(open) => otherRep.ask(() => void startCorrection(view.load, open))}
@@ -223,17 +223,18 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
 }
 
 /**
- * A correction leaves an earlier leftover out of date until it is recorded again; on a closed job it follows the correction.
- * shortcut: get_field_load does not say which revision the leftover belongs to, so this can also show when it is current.
+ * A correction leaves an earlier leftover out of date until it is recorded again, and no open job on the tank can close until then.
+ * The tank says which it is; one that does not say (the database not updated yet) is asked about unless it was saved here. A tank
+ * never corrected is not asked about: the reply of its first save is made before the leftover is stamped.
  */
-function leftoverMayBeOld(load: FieldLoad, openJobs: MixableJob[]): boolean {
-  return load.leftover_disposition != null && load.revisions.length > 1
-    && load.jobs.every((job) => openJobs.some((open) => open.job_id === job.job_id));
+function leftoverMayBeOld(load: FieldLoad, openJobs: MixableJob[], savedHere: boolean): boolean {
+  return load.leftover_disposition != null && load.revisions.length > 1 && !(load.leftover_is_current ?? savedHere)
+    && load.jobs.some((job) => openJobs.some((open) => open.job_id === job.job_id));
 }
 
 /** The ticked jobs as they are now, so the plan's acres are today's, not from when the list loaded (mr-a); null if one has closed. */
-async function readTicked(ticked: MixableJob[]): Promise<MixableJob[] | null> {
-  const fresh = await loadMixableJobs();
+async function readTicked(ticked: MixableJob[], readJobs: () => Promise<MixableJob[]>): Promise<MixableJob[] | null> {
+  const fresh = await readJobs();
   const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
   return picked.length === ticked.length ? picked : null;
 }
@@ -294,7 +295,7 @@ function useTankChanges(profileId: string | undefined, { start, setSaving, refre
   const dismissTyped = (loadId: string) => setTyped(({ [loadId]: _gone, ...others }) => others);
   const leftoverUnanswered = useRef(new Set<string>());
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
-  // The revision whose leftover was saved here, so the tablet does not ask for it again.
+  // The revision whose leftover was saved here, for a tank that does not say whether its leftover is up to date.
   const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);
 
   async function afterLoadChange(ticket: Ticket, loadId: string, fallback: FieldLoad | null, message: string) {
@@ -435,7 +436,7 @@ function useTankChanges(profileId: string | undefined, { start, setSaving, refre
 
 function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof useMixerJobs>) {
   const { toast } = useToast();
-  const { jobs, choices, selected, setSelected, refresh } = mixer;
+  const { jobs, choices, selected, setSelected, refresh, readJobs } = mixer;
   const screen = useScreen();
   const { view } = screen;
   const [saving, setSaving] = useState(false);
@@ -492,7 +493,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       showSaved(ticket, saved);
       return;
     }
-    const picked = await readTicked(ticked);
+    const picked = await readTicked(ticked, readJobs);
     if (!picked) {
       toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
       void refresh();

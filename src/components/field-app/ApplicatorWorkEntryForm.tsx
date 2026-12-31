@@ -1,15 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useFormDraft } from '../../hooks/useFormDraft';
-import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { useToast } from '../ui/Toast';
 import { type DropdownOption } from '../ui/Dropdown';
 import {
-  applicatorErrorMessage,
+  finishRefusalMessage,
   earlierTankGallons,
-  isUncertainApplicatorSaveError,
-  saveApplicatorWorkEntry,
   tankOverdrawMessage,
   tankShortMessage,
   type ApplicatorLoadChoice,
@@ -17,11 +14,10 @@ import {
   type ApplicatorPhoneJob,
   type ApplicatorWorkEntryDraft,
   type CrewMemberChoice,
-  type GaugeDisposition,
   type NextLoadProposal,
   type WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
-import { getTankSizeProblem } from './applicatorTankRead';
+import { getTankSizeProblem, isFinishRecorded, savedFinishMessage } from './applicatorTankRead';
 import {
   CrewSection,
   GaugeSection,
@@ -39,39 +35,30 @@ import {
   KeptEntryChanges,
   RestoredDraftNotice,
 } from './ApplicatorWorkEntrySections';
+import ApplicatorSentEntry from './ApplicatorSentEntry';
 import useApplicatorWorkEntryResources from './useApplicatorWorkEntryResources';
 import {
   areSegmentsReady,
   centralSprayDate,
   choiceKey,
   firstMissingAnswer,
-  getSegmentDrafts,
   instantOf,
+  isGaugeDisposition,
+  isGaugeReady,
+  isPauseReady,
   localDateTimeValue,
   nowTime,
   pinnedTime,
   timingProblem,
+  type ResourceState,
   type SegmentInput,
   type TappedTime,
 } from './applicatorPhoneFormUtils';
 import {
-  forPhoneZone, isBlankSnapshot, phoneTimeZone, readWorkEntrySnapshot, type WorkEntrySnapshot,
+  forPhoneZone, holdsDraftOf, isBlankSnapshot, isDraftOf, phoneTimeZone, readWorkEntrySnapshot, storedDraftKey, workEntryDraftOf,
+  type WorkEntrySnapshot,
 } from './applicatorWorkEntryDraft';
-
-function isGaugeDisposition(value: string): value is GaugeDisposition {
-  return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
-}
-
-// An answer is required (Mason 2026-12-07): a finished tank left unanswered would carry nothing into the next load.
-function isGaugeReady(outcome: string, gallonsLeft: string, finishAlreadyRecorded: boolean): boolean {
-  if (finishAlreadyRecorded) return outcome === 'not_finished';
-  return outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositiveAmount(gallonsLeft));
-}
-
-function isPositiveAmount(value: string): boolean {
-  const amount = Number(value);
-  return Number.isFinite(amount) && amount > 0;
-}
+import { UNKEPT_NOTICE, useWorkEntrySave } from './applicatorWorkEntryRetry';
 
 const acreageFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
 const acreageEstimateFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
@@ -114,12 +101,11 @@ function useAcreageConfirmation(message: string | null, figures: readonly (strin
   };
 }
 
-function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, paused: boolean, retryDraft: ApplicatorWorkEntryDraft | undefined) {
+function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, paused: boolean) {
   const figures = [field.fieldId, acres, field.plannedAcres, field.plannedAcresLeft, field.sprayedAcres, field.closedAcres];
   const sprayed = Number(acres);
-  // The refreshed balances may already include the pass whose receipt we are recovering.
-  const abovePlan = useAcreageConfirmation(retryDraft ? null : acreageWarning(field, sprayed), figures);
-  const unfinished = useAcreageConfirmation(retryDraft || paused ? null : unfinishedFieldWarning(field, sprayed), [
+  const abovePlan = useAcreageConfirmation(acreageWarning(field, sprayed), figures);
+  const unfinished = useAcreageConfirmation(paused ? null : unfinishedFieldWarning(field, sprayed), [
     ...figures, paused, field.reportedAcresLeft,
   ]);
   return { abovePlan: abovePlan.notice, unfinished: unfinished.notice, abovePlanReady: abovePlan.ready, unfinishedReady: unfinished.ready };
@@ -128,19 +114,17 @@ function useWorkEntryAcreageChecks(field: ApplicatorPhoneField, acres: string, p
 // Over the tank refuses the save; well short of it needs the applicator's confirmation.
 function workEntryTankChecks(
   draft: ApplicatorWorkEntryDraft,
-  retryDraft: ApplicatorWorkEntryDraft | undefined,
   jobs: ApplicatorPhoneJob[],
   segments: SegmentInput[],
 ) {
-  const tank = (retryDraft ?? draft).segments[0];
+  const tank = draft.segments[0];
   const readings = {
-    finishAlreadyRecorded: typeof tank?.savedLeftoverGallons === 'number',
+    finishAlreadyRecorded: isFinishRecorded(tank),
+    finishMessage: savedFinishMessage(tank),
     tankSizeProblem: getTankSizeProblem(tank),
     mixedAt: tank?.mixedAt ?? null,
   };
-  // A refresh can include the pass whose receipt we are trying to recover.
-  // shortcut: the skip also applies when the first attempt never reached the server (offline before send), so new tank info and the acreage warning in between go unchecked; upgrade with a receipt lookup by key.
-  if (!tank || retryDraft) return { ...readings, overTank: null, shortTank: null, shortKey: null };
+  if (!tank) return { ...readings, overTank: null, shortTank: null, shortKey: null };
   const { carrierRateGpa } = draft;
   const gauge = readings.finishAlreadyRecorded ? null : draft.gauge;
   // shortcut: earlier passes only cover this applicator's own open jobs (scheduled/in_progress), excluding closed jobs
@@ -149,50 +133,8 @@ function workEntryTankChecks(
   const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
   const overTank = tankOverdrawMessage(tank, carrierRateGpa, gauge, earlier);
   const shortTank = tankShortMessage(tank, carrierRateGpa, gauge, earlier);
-  const shortKey = shortTank && JSON.stringify([shortTank, segments, carrierRateGpa, gauge]);
+  const shortKey = shortTank && JSON.stringify([shortTank, tank.tankGallons, segments, carrierRateGpa, gauge]);
   return { ...readings, overTank, shortTank, shortKey };
-}
-
-// Retries keep their key in memory only: after a reload, a repeated entry is a new save, and the same-day duplicate
-// warning and office review catch a pass that had already gone through (Mason, 2026-12-09, PR #3340).
-function useWorkEntrySave(draft: ApplicatorWorkEntryDraft) {
-  const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_work_entry', draft.applicatorId || 'signed-out');
-  const [unresolvedDrafts, setUnresolvedDrafts] = useState(() => new Map<string, ApplicatorWorkEntryDraft>());
-  // A refreshed tank finish is validation context, so it does not change the scope of a receipt.
-  const keyScope = JSON.stringify(draft, (key, value: unknown) => key === 'savedLeftoverGallons' ? undefined : value);
-  const retryDraft = unresolvedDrafts.get(keyScope);
-
-  async function save() {
-    const idempotencyKey = getKeyFor(keyScope);
-    // Typed times are pinned to their exact moment, so a retry sends the same moment as the first try.
-    const sent = retryDraft ?? {
-      ...draft,
-      startedNow: pinnedTime(draft.startedAt, draft.startedNow),
-      finishedNow: pinnedTime(draft.finishedAt, draft.finishedNow),
-    };
-    try {
-      const result = await saveApplicatorWorkEntry(sent, idempotencyKey);
-      resetKeyFor(keyScope);
-      if (retryDraft) {
-        setUnresolvedDrafts((current) => new Map([...current].filter(([scope]) => scope !== keyScope)));
-      }
-      return result;
-    } catch (error) {
-      // Keep the original validated readings and key until the service confirms the save.
-      if (!retryDraft && isUncertainApplicatorSaveError(error)) {
-        setUnresolvedDrafts((current) => new Map(current).set(keyScope, sent));
-      }
-      throw error;
-    }
-  }
-
-  return { retryDraft, save };
-}
-
-// A paused field must say how many acres are left (zero or more).
-function isPauseReady(paused: boolean, acresLeft: string): boolean {
-  const acres = Number(acresLeft);
-  return !paused || (acresLeft.trim() !== '' && Number.isFinite(acres) && acres >= 0);
 }
 
 // A pause typed now wins over the proposal from earlier passes.
@@ -248,24 +190,20 @@ function useActiveCrewSelection(crewChoices: CrewMemberChoice[], listReady: bool
 }
 
 /**
- * What a re-read load list does to the picked tank. A restored draft's tank is kept if that exact revision is still
- * offered; a retried failed size lookup for the same mix keeps it too; anything else starts the tank over.
+ * What a re-read load list does to the picked tank. The same choice (load, sprayed and current mix, rig) keeps the
+ * tank, acres and finish; a corrected mix asks for the tank again and keeps the acres (Sol r5); a tank that is gone
+ * starts over.
  */
 function tankAfterRefresh(
-  previous: ApplicatorLoadChoice | undefined,
   refreshed: ApplicatorLoadChoice | undefined,
-  awaitingRestored: boolean,
   selectedKey: string,
-  sameLoadOffered = false,
+  sameLoadOffered: boolean,
 ): 'keep' | 'clear-finish' | 'repick' | 'reset' {
-  // A restored draft with acres but no tank picked yet keeps its acres when the list arrives (Sol r4).
-  if (awaitingRestored && selectedKey === '') return 'keep';
-  // The mixer corrected a restored tank: its revision is gone but the load is still offered, so only the pick and its
-  // gauge are asked again and the acres stay (Sol r5).
-  if (awaitingRestored && !refreshed && sameLoadOffered) return 'repick';
-  const retriedSizeRead = previous !== undefined && refreshed !== undefined && (previous.tankGallons === null || refreshed.tankGallons === null);
-  if (!refreshed || !(awaitingRestored || retriedSizeRead)) return 'reset';
-  return refreshed.savedLeftoverGallons !== null ? 'clear-finish' : 'keep';
+  // With no tank picked, typed acres stay (Sol r4).
+  if (selectedKey === '') return 'keep';
+  if (!refreshed) return sameLoadOffered ? 'repick' : 'reset';
+  // A finish typed for a corrected tank is kept while the saved one is still out of date.
+  return isFinishRecorded(refreshed) ? 'clear-finish' : 'keep';
 }
 
 function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoadChoice[], restored: WorkEntrySnapshot | null) {
@@ -275,8 +213,6 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
   // One pass files one rate; with several loads the applicator confirms they all ran at it.
   const [oneRateConfirmed, setOneRateConfirmed] = useState(false);
   const [gallonsLeft, setGallonsLeft] = useState(restored?.gallonsLeft ?? '');
-  // A restored tank waits for the first load list: it is kept only if that exact load revision is still offered.
-  const [awaitingRestoredTank, setAwaitingRestoredTank] = useState(restored !== null);
   // The confirmation holds the exact tank and readings it answered, so any change asks again.
   const [shortConfirmedFor, setShortConfirmedFor] = useState<string | null>(null);
   const [tankCorrected, setTankCorrected] = useState(false);
@@ -293,15 +229,12 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
   if (previousLoadChoices !== loadChoices) {
     setPreviousLoadChoices(loadChoices);
     // Revisit this if areSegmentsReady and buildWorkPassPayload ever allow more than one tank per entry.
-    const selectedKey = segments[0]?.choiceKey;
+    const selectedKey = segments[0]?.choiceKey ?? '';
     const action = tankAfterRefresh(
-      previousLoadChoices.find((choice) => choiceKey(choice) === selectedKey),
       loadChoices.find((choice) => choiceKey(choice) === selectedKey),
-      awaitingRestoredTank,
-      selectedKey ?? '',
-      loadChoices.some((choice) => choice.loadId === selectedKey?.split(':')[0]),
+      selectedKey,
+      loadChoices.some((choice) => choice.loadId === selectedKey.split(':')[0]),
     );
-    setAwaitingRestoredTank(false);
     if (action === 'repick') {
       setSegments(segments.map((segment) => ({ ...segment, choiceKey: '' })));
       clearGauge();
@@ -314,7 +247,8 @@ function useWorkEntryTank(plannedRate: number | null, loadChoices: ApplicatorLoa
       if (isGaugeDisposition(gaugeOutcome)) setGaugeOutcome('');
       setGallonsLeft('');
     }
-    setShortConfirmedFor(null);
+    // A kept tick still has to match the exact numbers it confirmed.
+    if (action !== 'keep') setShortConfirmedFor(null);
   }
 
   const loadOptions: DropdownOption[] = useMemo(
@@ -380,77 +314,49 @@ const EMPTY_FIELDS = {
 // A whole field day and the next morning's catch-up (Sol r4: four hours could drop a shift's entry unseen).
 const WORK_ENTRY_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
-// The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is removed.
-function useSaveRunner(onSavingChange: (saving: boolean) => void, toast: ReturnType<typeof useToast>['toast']) {
-  const [saving, setSaving] = useState(false);
-  async function runSave(send: () => Promise<{ duplicate: boolean }>, onDone: () => void) {
-    setSaving(true);
-    onSavingChange(true);
-    try {
-      const result = await send();
-      onDone();
-      if (result.duplicate) {
-        toast('warning', 'Work entry saved. Another entry exists for this field today, so the office will review both.');
-      } else {
-        toast('success', 'Work entry saved.');
-      }
-    } catch (error) {
-      toast('warning', applicatorErrorMessage(error, 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.'));
-    } finally {
-      setSaving(false);
-      onSavingChange(false);
-    }
-  }
-  return { saving, runSave };
-}
-
 /**
- * Saved or discarded in another tab: this form starts over, so later answers are kept again (Codex App on #3340).
- * A save still in flight here finishes first, keeping its lock and key until it settles.
+ * The unsaved entry is written to this phone as it changes and when the form closes; a saved or discarded entry is
+ * removed. Saved or discarded in another tab: this form starts over, so it cannot bring the entry back (Sol r5) and
+ * later answers are kept again (Codex App on #3340). A save still in flight here finishes first.
  */
-function useStartOver(saving: boolean, toast: ReturnType<typeof useToast>['toast'], onDiscard: () => void) {
-  const closedWhileSaving = useRef(false);
-  function startOver() {
-    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
-    onDiscard();
-  }
-  return {
-    onClosedElsewhere: () => {
-      if (saving) closedWhileSaving.current = true;
-      else startOver();
-    },
-    afterSave: (saved: boolean) => {
-      if (closedWhileSaving.current && !saved) startOver();
-      closedWhileSaving.current = false;
-    },
-  };
-}
-
-function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null, onClosedElsewhere: () => void) {
+function useKeptDraft(draftKey: string, snapshot: WorkEntrySnapshot, plannedRate: number | null, saving: boolean, onClosedElsewhere: () => void) {
   const hasInput = !isBlankSnapshot(snapshot, plannedRate);
-  // Saved or discarded in another tab: this tab stops keeping its copy, so it cannot bring the entry back (Sol r5).
   const [closedElsewhere, setClosedElsewhere] = useState(false);
-  const onClosedElsewhereRef = useLatestRef(onClosedElsewhere);
-  const doneRef = useRef(false);
+  const latest = useLatestRef({ snapshot, onClosedElsewhere });
+  // Whether anything changed here since this form opened or sent its entry. An untouched copy is never written over
+  // what another tab typed since, nor over an entry that has just been saved.
+  const changed = useRef(false);
+  const answers = JSON.stringify(snapshot);
+  const unchangedAnswers = useRef(answers);
+  useEffect(() => { if (answers !== unchangedAnswers.current) changed.current = true; }, [answers]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === `crx_form_draft_${draftKey}` && event.newValue === null) {
-        doneRef.current = true;
-        setClosedElsewhere(true);
-        onClosedElsewhereRef.current();
-      }
+      if (event.key !== storedDraftKey(draftKey) || event.newValue !== null) return;
+      // The other tab cleared the draft it had sent; newer answers typed here stay.
+      if (changed.current && event.oldValue !== null && !isDraftOf(event.oldValue, latest.current.snapshot)) return;
+      setClosedElsewhere(true);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [draftKey, onClosedElsewhereRef]);
-  const { clearDraft, flushLatest } = useFormDraft<WorkEntrySnapshot>(
+  }, [draftKey, latest]);
+  const { clearDraft, flushNow, flushLatest } = useFormDraft<WorkEntrySnapshot>(
     draftKey, hasInput && !closedElsewhere ? snapshot : undefined, WORK_ENTRY_DRAFT_TTL_MS,
   );
   // Erasing everything typed removes the kept copy, so reopening cannot bring the erased answers back. Clearing also
   // cancels a write still waiting when another tab closed the entry.
   useEffect(() => { if (!hasInput || closedElsewhere) clearDraft(); }, [hasInput, closedElsewhere, clearDraft]);
-  useEffect(() => () => { if (!doneRef.current) flushLatest(); }, [flushLatest]);
-  return () => { doneRef.current = true; clearDraft(); };
+  useEffect(() => { if (closedElsewhere && !saving) latest.current.onClosedElsewhere(); }, [closedElsewhere, saving, latest]);
+  useEffect(() => () => { if (changed.current) flushLatest(); }, [flushLatest]);
+  return {
+    drop: () => { changed.current = false; clearDraft(); },
+    /** Before a send: the stored draft is exactly what is sent, or nothing when the phone refuses the write. */
+    keepNow: () => {
+      flushNow(snapshot);
+      if (!holdsDraftOf(draftKey, snapshot)) clearDraft();
+      unchangedAnswers.current = answers;
+      changed.current = false;
+    },
+  };
 }
 
 interface WorkEntryFormProps {
@@ -458,42 +364,76 @@ interface WorkEntryFormProps {
   /** The applicator's other open jobs: one tank can spray several of them (Mason 2026-12-07). */
   otherJobs: ApplicatorPhoneJob[];
   field: ApplicatorPhoneField;
+  /** The job list with its saved entries: being read again, read, or unreadable (an older copy shows). */
+  listState: ResourceState;
   onSaved: (fieldId: string) => void;
   onSavingChange: (saving: boolean) => void;
 }
 
 // Discard starts a fresh form; the unsaved entry is kept on this phone until it is saved or discarded.
 export default function ApplicatorWorkEntryForm(props: WorkEntryFormProps) {
+  const { job, field, listState, onSaved, onSavingChange } = props;
   const { profile } = useAuth();
-  const draftKey = `applicator-phone:${profile?.id ?? 'signed-out'}:${props.job.id}:${props.field.fieldId}`;
+  const place = `${profile?.id ?? 'signed-out'}:${job.id}:${field.fieldId}`;
+  const draftKey = `applicator-phone:${place}`;
   const [generation, setGeneration] = useState(0);
-  return <WorkEntryForm key={generation} {...props} draftKey={draftKey} onDiscard={() => setGeneration((value) => value + 1)} />;
+  const save = useWorkEntrySave({ place, draftKey, onSaved: () => onSaved(field.fieldId), onSavingChange });
+  if (save.locked) {
+    return (
+      <ApplicatorSentEntry
+        save={save.locked}
+        saving={save.saving}
+        problem={save.failed?.key === save.locked.key ? save.failed.reason : null}
+        listState={listState}
+        savedEntries={job.entries.filter((entry) => entry.fieldId === field.fieldId)}
+        onSendAgain={save.sendAgain}
+        onDiscard={save.discard}
+      />
+    );
+  }
+  return (
+    <WorkEntryForm
+      key={generation}
+      {...props}
+      draftKey={draftKey}
+      save={save}
+      onDiscard={() => { save.forgetReturned(); setGeneration((value) => value + 1); }}
+    />
+  );
+}
+
+function finishAnswerOf(form: WorkEntrySnapshot): string {
+  return JSON.stringify([form.segments[0]?.choiceKey, form.gaugeOutcome]);
+}
+
+// A refused finish stays explained on the form for as long as the same answer is on it; the toast is gone in seconds.
+function refusedFinishMessage(failed: { form: WorkEntrySnapshot | null; error: unknown } | null, form: WorkEntrySnapshot): string | null {
+  return failed?.form && finishAnswerOf(failed.form) === finishAnswerOf(form) ? finishRefusalMessage(failed.error) : null;
 }
 
 function WorkEntryForm({
   job,
   otherJobs,
   field,
-  onSaved,
-  onSavingChange,
   draftKey,
+  save,
   onDiscard,
-}: WorkEntryFormProps & { draftKey: string; onDiscard: () => void }) {
+}: Omit<WorkEntryFormProps, 'listState' | 'onSaved' | 'onSavingChange'> & { draftKey: string; save: ReturnType<typeof useWorkEntrySave>; onDiscard: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
+  const { saving } = save;
   // Typed times mean wall-clock times in the zone the form opened in, even if the phone's zone changes while it is open.
   const [entryZone] = useState(phoneTimeZone);
   const applicatorId = profile?.id ?? '';
   const { draft: storedDraft } = useFormDraft<object>(draftKey, undefined, WORK_ENTRY_DRAFT_TTL_MS);
   const [{ snapshot: restored, timesCleared }] = useState(() => {
-    const kept = readWorkEntrySnapshot(storedDraft);
+    const kept = readWorkEntrySnapshot(save.returned ?? storedDraft);
     return kept ? forPhoneZone(kept, phoneTimeZone()) : { snapshot: null, timesCleared: false };
   });
   const {
     startedAt, setStartedAt, finishedAt, setFinishedAt, startedNow, setStartedNow, finishedNow, setFinishedNow, weather, setWeather,
     notes, setNotes, pauseField, setPauseField, acresLeft, setAcresLeft, resumeNote, setResumeNote, restrictedUseValues, setRestrictedUseValues,
   } = useWorkEntryFields(restored);
-  const { saving, runSave } = useSaveRunner(onSavingChange, toast);
   const {
     savedEntries,
     loadChoices,
@@ -527,31 +467,17 @@ function WorkEntryForm({
     startedAt, finishedAt, startedNow, finishedNow, weather, notes, pauseField, acresLeft, resumeNote, restrictedUseValues,
     crewMemberIds: crew.rawIds, noCrew: crew.noCrew, segments, gaugeOutcome, gallonsLeft, carrierRateGpa, timeZone: entryZone,
   };
-  const startOver = useStartOver(saving, toast, onDiscard);
-  const dropDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, startOver.onClosedElsewhere);
+  const keptDraft = useKeptDraft(draftKey, snapshot, job.carrierRateGpa, saving, () => {
+    toast('warning', 'This entry was saved or discarded in another tab, so this form started over.');
+    onDiscard();
+  });
 
-  const draft: ApplicatorWorkEntryDraft = {
-    jobId: job.id,
-    fieldId: field.fieldId,
-    applicatorId,
-    startedAt,
-    finishedAt,
-    startedNow: startedNow?.local === startedAt ? startedNow : null,
-    finishedNow: finishedNow?.local === finishedAt ? finishedNow : null,
-    segments: getSegmentDrafts(segments, loadChoices),
-    gauge: isGaugeDisposition(gaugeOutcome) ? { disposition: gaugeOutcome, gallonsLeft } : null,
-    weather,
-    // A refresh can replace the questions, so send only the answers on screen.
-    restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, restrictedUseValues[prompt.promptId] ?? ''])),
-    notes,
-    pause: pauseField ? { acresLeft, resumeNote } : null,
-    carrierRateGpa,
-    crewMemberIds: crew.ids,
-  };
-  const { retryDraft, save } = useWorkEntrySave(draft);
-  const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField, retryDraft);
-  const { finishAlreadyRecorded, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
-    workEntryTankChecks(draft, retryDraft, [job, ...otherJobs], segments);
+  const draft = workEntryDraftOf(snapshot, {
+    jobId: job.id, fieldId: field.fieldId, applicatorId, loadChoices, restrictedFields, crewMemberIds: crew.ids,
+  });
+  const acreageChecks = useWorkEntryAcreageChecks(field, segments[0].acres, pauseField);
+  const { finishAlreadyRecorded, finishMessage, tankSizeProblem, mixedAt, overTank, shortTank, shortKey } =
+    workEntryTankChecks(draft, [job, ...otherJobs], segments);
 
   // Until a start time is entered, the same-day warning checks today.
   const sprayDate = centralSprayDate(instantOf(startedAt, startedNow)?.toISOString() ?? localDateTimeValue(new Date()));
@@ -587,19 +513,24 @@ function WorkEntryForm({
 
   function saveEntry() {
     if (!canSave) return;
-    let saved = false;
-    void runSave(save, () => { saved = true; dropDraft(); onSaved(field.fieldId); }).then(() => startOver.afterSave(saved));
+    keptDraft.keepNow();
+    save.sendFirst({
+      form: snapshot,
+      // Typed times are pinned to their exact moment, so a resend sends the same moment as the first try.
+      sent: { ...draft, startedNow: pinnedTime(startedAt, startedNow), finishedNow: pinnedTime(finishedAt, finishedNow) },
+      names: Object.fromEntries([
+        ...loadChoices.filter((choice) => choiceKey(choice) === segments[0].choiceKey).map((choice) => [choice.loadId, choice.label]),
+        ...crewChoices.map((member) => [member.id, [member.name, member.detail].filter(Boolean).join(' · ')]),
+        ...restrictedFields.map((prompt) => [prompt.promptId, prompt.label]),
+      ]),
+    });
   }
 
   return (
     <div className="pb-28">
       {/* Locked while a save is in flight, so what was sent is what the screen shows. */}
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 p-0">
-      {restored && (
-        <RestoredDraftNotice
-          onDiscard={() => { dropDraft(); onDiscard(); }}
-        />
-      )}
+      {restored !== null && <RestoredDraftNotice onDiscard={() => { keptDraft.drop(); onDiscard(); }} />}
       <KeptEntryChanges timesCleared={timesCleared} tankCorrected={tankCorrected} />
       <WorkEntryTimingSection
         field={field}
@@ -631,6 +562,7 @@ function WorkEntryForm({
       <GaugeSection
         gaugeOutcome={gaugeOutcome}
         finishAlreadyRecorded={finishAlreadyRecorded}
+        finishMessage={finishMessage}
         gallonsLeft={gallonsLeft}
         carrierRateGpa={carrierRateGpa}
         plannedRateGpa={job.carrierRateGpa}
@@ -640,6 +572,7 @@ function WorkEntryForm({
         onCarrierRateChange={(value) => { setCarrierRateGpa(value); setOneRateConfirmed(false); }}
         onOneRateConfirmedChange={setOneRateConfirmed}
       />
+      <EntryProblemNotice message={refusedFinishMessage(save.failed, snapshot)} />
       <EntryProblemNotice message={overTank} />
       <EntryConfirmationNotice
         message={shortTank}
@@ -671,7 +604,7 @@ function WorkEntryForm({
       <NextLoadProposalSection proposalLabel={proposalLabel} proposalNote={proposalNote} />
       <SavedWorkEntriesSection entries={savedEntries} matchingEntries={matchingEntries} sprayDate={sprayDate} />
       </fieldset>
-      <WorkEntrySaveAction canSave={canSave} saving={saving} hint={missingAnswer} onSave={() => saveEntry()} />
+      <WorkEntrySaveAction canSave={canSave} saving={saving} hint={missingAnswer} notice={save.unkept ? UNKEPT_NOTICE : null} onSave={saveEntry} />
     </div>
   );
 }

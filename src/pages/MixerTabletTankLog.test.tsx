@@ -196,6 +196,69 @@ describe('MixerTablet tank log', () => {
     expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
   });
 
+  const endedJob = { job_id: '99999999-2222-4333-8444-555555555555', job_number: 'J-9', customer_name: 'Acme', field_names: [] };
+  it.each([
+    ['recorded for the mix it holds now, as after a reload', { ...corrected, leftover_is_current: true }, false],
+    ['recorded before the correction', { ...corrected, leftover_is_current: false }, true],
+    ['recorded before the correction, with another job on it ended', { ...corrected, leftover_is_current: false, jobs: [endedJob, ...corrected.jobs] }, true],
+    ['recorded before the correction, with every job on it ended', { ...corrected, leftover_is_current: false, jobs: [endedJob] }, false],
+    ['of a new tank, whose first reply comes before the stamp', { ...load({ leftover_disposition: 'to_tote', leftover_gallons: 20 }), leftover_is_current: false }, false],
+  ])('a leftover %s', async (_name, tank, asked) => {
+    api.loadFieldLoad.mockResolvedValue(tank);
+    open(`/mixer?load=${id}`);
+    expect(await screen.findByText(/^Leftover:/)).toHaveTextContent('20 gal');
+    expect(screen.queryAllByRole('button', { name: 'Record leftover again' })).toHaveLength(asked ? 1 : 0);
+  });
+
+  it.each([
+    [undefined, /^This load was corrected\. If its leftover was recorded before the correction, record it again/],
+    [false, /^This load was corrected after its leftover was recorded\. Record the leftover again, even if it is the same/],
+  ])('says what is known of a corrected tank (leftover_is_current %s)', async (current, words) => {
+    api.loadFieldLoad.mockResolvedValue({ ...corrected, leftover_is_current: current });
+    api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }]);
+    const first = open(`/mixer?load=${id}`);
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    first.unmount();
+    open('/mixer');
+    fireEvent.click(await screen.findByRole('button', { name: 'All loads' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('Leftover: To a tote, 20 gal');
+    expect(within(dialog).queryAllByText(/corrected after its leftover was recorded/)).toHaveLength(current === false ? 1 : 0);
+  });
+
+  it('what the tank says wins over what was saved here', async () => {
+    api.loadFieldLoad.mockResolvedValue({ ...corrected, leftover_is_current: false });
+    rpc.mockResolvedValue({ data: { success: true }, error: null });
+    open(`/mixer?load=${id}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
+    expect(screen.getByText(/corrected after its leftover was recorded|Record leftover/)).toBeInTheDocument();
+  });
+
+  it('the list of loads names only the tank whose leftover is out of date', async () => {
+    api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }, { load_id: otherTank, confirmed_at: load().confirmed_at }]);
+    api.loadFieldLoad.mockImplementation(async (which: string) => ({ ...corrected, load_id: which, leftover_is_current: which === otherTank }));
+    open('/mixer');
+    fireEvent.click(await screen.findByRole('button', { name: 'All loads' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findAllByText('Leftover: To a tote, 20 gal')).toHaveLength(2);
+    const [old, ...others] = within(dialog).getAllByText('This tank was corrected after its leftover was recorded. Open it to record the leftover again.');
+    expect(others).toHaveLength(0);
+    expect(old.closest('li')).toHaveTextContent('Tank ABCDEF');
+  });
+
+  it('says to enter a leftover the next tank took as it is shown', async () => {
+    api.loadFieldLoad.mockResolvedValue({ ...corrected, leftover_is_current: false });
+    rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'FIELD_LOAD_CARRY_ALREADY_TAKEN: a later load already used this carry; leftover details cannot change' } });
+    open(`/mixer?load=${id}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'The next tank already took this leftover, so it cannot change. Enter it the same as shown on this tank. Nothing was saved.'));
+  });
+
   it('sends the same leftover save again after an empty reply, so it cannot count twice', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
     rpc.mockResolvedValueOnce({ data: null, error: null }).mockResolvedValue({ data: { success: true }, error: null });

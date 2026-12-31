@@ -10,7 +10,6 @@ import type {
   WorkEntryWeatherDraft,
 } from './applicatorPhoneApi';
 import { formatDate, helperFor, type ResourceState, type SegmentInput } from './applicatorPhoneFormUtils';
-import { SAVED_TANK_FINISH_MESSAGE } from './applicatorTankRead';
 
 export function WorkEntryTimingSection({
   field,
@@ -154,15 +153,18 @@ export function EntryProblemNotice({ message }: { message: string | null }) {
   return message ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</p> : null;
 }
 
-export function WorkEntrySaveAction({ canSave, saving, hint, onSave }: {
+export function WorkEntrySaveAction({ canSave, saving, hint, notice, onSave }: {
   canSave: boolean;
   saving: boolean;
   /** The first answer still missing, top to bottom. */
   hint: string | null;
+  /** What to know while it is saving. */
+  notice: string | null;
   onSave: () => void;
 }) {
   return (
     <div className="fixed inset-x-0 bottom-14 z-20 border-t border-gray-200 bg-white p-3 md:static md:border-0 md:bg-transparent md:p-0">
+      {notice && <p role="alert" className="mb-2 rounded-lg bg-amber-50 p-3 text-sm font-bold text-amber-800">{notice}</p>}
       <Button
         className="h-14 w-full font-heading text-lg font-bold"
         icon={<Save className="h-5 w-5" aria-hidden="true" />}
@@ -191,7 +193,7 @@ export function KeptEntryChanges({ timesCleared, tankCorrected }: { timesCleared
   return (
     <div role="status" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
       {timesCleared && <p>This phone's time zone changed since the entry was kept, so the typed times were cleared. Enter them again.</p>}
-      {tankCorrected && <p>The mixer corrected this tank since the entry was kept. Pick the tank and its finish again; the acres were kept.</p>}
+      {tankCorrected && <p>The mixer corrected this tank since you picked it. Pick the tank and its finish again; the acres were kept.</p>}
     </div>
   );
 }
@@ -219,11 +221,13 @@ function LookAlikeWarning() {
 }
 
 export function GaugeSection({
-  gaugeOutcome, finishAlreadyRecorded, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
+  gaugeOutcome, finishAlreadyRecorded, finishMessage, gallonsLeft, carrierRateGpa, plannedRateGpa, oneRateConfirmation,
   onGaugeOutcomeChange, onGallonsLeftChange, onCarrierRateChange, onOneRateConfirmedChange,
 }: {
   gaugeOutcome: string;
   finishAlreadyRecorded: boolean;
+  /** What to say about the tank's saved finish; null when it has none. */
+  finishMessage: string | null;
   gallonsLeft: string;
   carrierRateGpa: string;
   plannedRateGpa: number | null;
@@ -267,7 +271,7 @@ export function GaugeSection({
         ]}
         onChange={onGaugeOutcomeChange}
         placeholder="Choose…"
-        helper={finishAlreadyRecorded ? SAVED_TANK_FINISH_MESSAGE : 'Record this on the pass that finishes the last load you chose above.'}
+        helper={finishMessage ?? 'Record this on the pass that finishes the last load you chose above.'}
       />
       {(gaugeOutcome === 'carried' || gaugeOutcome === 'to_tote') && (
         <Input label="Gallons left" type="number" inputMode="decimal" step="any" value={gallonsLeft} onChange={(event) => onGallonsLeftChange(event.target.value)} className="mt-3 h-11 text-base" />

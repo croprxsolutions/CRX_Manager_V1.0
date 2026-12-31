@@ -301,7 +301,10 @@ export default function PrepaymentManagerPanel() {
 
   const closeEdit = () => {
     // Shows whether the unanswered save has landed by now.
-    if (unansweredEdit && editCredit && openCustomerRef.current === editCredit.customer_id) void fetchCredits(editCredit.customer_id);
+    if (unansweredEdit && editCredit) {
+      if (openCustomerRef.current === editCredit.customer_id) void fetchCredits(editCredit.customer_id);
+      void fetchCustomers();
+    }
     setUnansweredEdit(null);
     setEditCredit(null);
   };

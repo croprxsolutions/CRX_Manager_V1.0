@@ -61,5 +61,6 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 55 findings.
 overwriting a newer one, the first values not put back) and changed the design to a read before every save.
 Its second look (ed528226dc): 0 BLOCKER, 0 HIGH, 2 MED, 5 LOW, all from guessing afterwards whether a lost save had landed. The guess is gone: the form is held on the lost save instead.
 Its third look (1d09a3b534): 0 BLOCKER, 0 HIGH, 1 MED, 6 LOW, all fixed (untouched fields on a held form, a refused repeat, an unreadable answer, when the list is read again).
+Its last look (5c3cd82ef4): 0 BLOCKER, 0 HIGH, 0 MED, 1 LOW, fixed (the customer totals are read again too).
 The first LOWs are fixed or named above, except a
 bucket that is no longer in Settings showing as "No bucket" in the form, which was there before (findings list).

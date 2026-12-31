@@ -56,10 +56,10 @@ test('a sales rep applies prepay only to their own invoices, and Office and an a
     return { context, page, call };
   };
   const single = (uid: string, target: string, cents: number) => ({
-    p_prepay_credit_id: credit, p_invoice_id: target, p_amount_cents: cents, p_performed_by: uid, p_idempotency_key: randomUUID(),
+    p_prepay_credit_id: credit, p_invoice_id: target, p_amount_cents: cents, p_performed_by: uid, p_idempotency_key: `prepay-own-${tag}-${randomUUID()}`,
   });
   const batch = (uid: string, cents: number) => ({
-    p_allocations: [own, other].map((id) => ({ prepay_credit_id: credit, invoice_id: id, amount_cents: cents })), p_performed_by: uid, p_idempotency_key: randomUUID(),
+    p_allocations: [own, other].map((id) => ({ prepay_credit_id: credit, invoice_id: id, amount_cents: cents })), p_performed_by: uid, p_idempotency_key: `prepay-own-${tag}-${randomUUID()}`,
   });
   const opened: Array<{ context: { close: () => Promise<void> }; page: Page }> = [];
   try {
@@ -90,6 +90,8 @@ test('a sales rep applies prepay only to their own invoices, and Office and an a
   } finally {
     for (const { context } of opened) await context.close();
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.idempotency_keys WHERE idempotency_key LIKE 'prepay-own-${tag}-%';
+      DELETE FROM public.financial_audit_log WHERE new_values->>'prepay_credit_id' = '${credit}';
       DELETE FROM public.prepay_applications WHERE prepay_credit_id = '${credit}';
       DELETE FROM public.prepay_credits WHERE id = '${credit}';
       DELETE FROM public.invoices WHERE customer_id = '${farm}';
@@ -97,5 +99,7 @@ test('a sales rep applies prepay only to their own invoices, and Office and an a
       DELETE FROM public.profiles WHERE id IN ('${rep}', '${otherRep}', '${office}');
       DELETE FROM auth.users WHERE id IN ('${rep}', '${otherRep}', '${office}');
       COMMIT;`);
+    expect(localSql(`SELECT (SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key LIKE 'prepay-own-${tag}-%')
+      + (SELECT count(*) FROM public.financial_audit_log WHERE new_values->>'prepay_credit_id' = '${credit}');`)).toBe('0');
   }
 });

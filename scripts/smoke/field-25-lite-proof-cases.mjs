@@ -308,7 +308,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // 6. $0 product: blocks billing until confirmed; Customer-supplied never; confirmation bound to the quantity.
   // ---------------------------------------------------------------------------------------------------------------
   // List price $0 as well: from 20270504080000 on, a blank or $0 job price bills the list price.
-  // A paid product too: from 20270505010000 on, a job whose whole total is $0 has nothing to bill.
+  // A paid product too: from 20270505030000 on, a job whose whole total is $0 has nothing to bill.
   const P6 = mkProduct({ price: 0 }); const P6cs = mkProduct(); const P6paid = mkProduct();
   const officePrices = val("SELECT to_regclass('public.field_job_billing_choices') IS NOT NULL;") === 't';
   const V6 = mkVehicle();

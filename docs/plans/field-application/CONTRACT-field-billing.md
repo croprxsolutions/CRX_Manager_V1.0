@@ -106,7 +106,7 @@ Quotes are not locked: a quote never sets a price by itself, so one saved during
 
 ## Before PR 2: the database items (2026-12-23, moved to Dev 2026-12-31)
 
-Migration `20270505010000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's bill is the same, worked out faster. A preview's answer changes only where it offered a split pick the save refuses, hid an impossible quantity behind another question, or asked for a catalog cost on a job whose whole total is $0; a screen open on such a job is asked to review it again. The retry keys of a quantity decision and "Usage changed" for a $0 price came with `20270504080000` (PR 4655); this file leaves both as they are.
+Migration `20270505030000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's bill is the same, worked out faster. A preview's answer changes only where it offered a split pick the save refuses, hid an impossible quantity behind another question, or asked for a catalog cost on a job whose whole total is $0; a screen open on such a job is asked to review it again. The retry keys of a quantity decision and "Usage changed" for a $0 price came with `20270504080000` (PR 4655); this file leaves both as they are.
 
 | Item | Before | After |
 |---|---|---|
@@ -152,7 +152,7 @@ FIELDBILL_PASS=2 FIELDBILL_CONTAINER=fbill-two FIELDBILL_PROOF_DIR=../field-db-p
 
 ```bash
 FIELD25_CONTAINER=f25-proof \
-FIELD25_ON_TOP=20270504080000_field_billing_preview.sql,20270505010000_field_billing_before_invoices.sql \
+FIELD25_ON_TOP=20270504080000_field_billing_preview.sql,20270505030000_field_billing_before_invoices.sql \
 FIELD25_ON_TOP_REVERSE=field-billing-before-invoices-reverse.sql,field-billing-preview-reverse.sql \
 node scripts/smoke/prove-field-25-lite-real-schema.mjs
 ```

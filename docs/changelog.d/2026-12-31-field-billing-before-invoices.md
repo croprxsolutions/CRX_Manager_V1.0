@@ -1,6 +1,6 @@
 ## 2026-12-31 - Field job billing: the database items to finish before invoices are made
 
-New migration `20270505010000_field_billing_before_invoices.sql` (not applied anywhere live), issue #4654. It creates no invoice, and every job's bill is the same as before.
+New migration `20270505030000_field_billing_before_invoices.sql` (not applied anywhere live), issue #4654. It creates no invoice, and every job's bill is the same as before.
 
 - **Who pays on a job** (the split saved on the job) is written only when the job is saved. Direct table writes are closed; no screen used them.
 - **The ready list** now says "nothing to bill" when a job's whole total is $0, and names a line too large for an invoice, as the preview already did. A quantity too large to print is named also when the product has a price question or a changed stock unit. A job whose whole total is $0 is no longer asked for a missing catalog cost.
@@ -9,4 +9,4 @@ New migration `20270505010000_field_billing_before_invoices.sql` (not applied an
 - **A price, rate or split choice sent again** gets its own first result, also when another action used its retry key meanwhile.
 - **The preview is faster** when many fields have a different split saved on the job.
 
-Not changed: a quote's written-on date (the quotes side owns it), and what happens when a picked job split changes later (a question for Mason, in the contract). Proof: `scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs`, PROOF_COUNT.
+Not changed: a quote's written-on date (the quotes side owns it), and what happens when a picked job split changes later (a question for Mason, in the contract). Proof: `scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs`, 233 of 233 (103 with the preview, 130 of its own).

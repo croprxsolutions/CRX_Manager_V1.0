@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for the database items billing PR 2 needs first:
- * supabase/migrations/20270505010000_field_billing_before_invoices.sql.
+ * supabase/migrations/20270505030000_field_billing_before_invoices.sql.
  * Contract: docs/plans/field-application/CONTRACT-field-billing.md, "Before PR 2".
  *
  * Every migration between the billing preview (20270504080000) and this one is applied first, as on the Dev database.
@@ -29,7 +29,7 @@ const { H, CASES, OUT, SQL, HASH, CANDIDATE, REVERSE, say, prepareDatabase } = B
 const { applyAsOneMessage, attempt, docker, NAME, psql, ROOT, scalar } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
-const MINE = '20270505010000_field_billing_before_invoices.sql';
+const MINE = '20270505030000_field_billing_before_invoices.sql';
 const MINE_PATH = path.join(ROOT, 'supabase', 'migrations', MINE);
 const MINE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
 const SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-job-split-one-writer.sql');
@@ -404,7 +404,7 @@ async function newCases(x) {
     ];
     same('B15a', 'The undo is refused while the ledger holds any later migration, by its name or by when it was applied, when one of these bodies is not the one this file wrote, or when a function that is in no migration uses them',
       '29990101000000_later | 20270401000000_applied_after | choose_field_job_billing | by_hand()',
-      `${waits.slice(0, 2).map((w) => w.match(/later migrations are applied: (\S+)\. Undo/)?.[1] ?? w).join(' | ')} | ${/not the body 20270505010000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]} | ${waits[3].match(/other functions use this calculation: (.+)\. Take them/)?.[1] ?? waits[3]}`);
+      `${waits.slice(0, 2).map((w) => w.match(/later migrations are applied: (\S+)\. Undo/)?.[1] ?? w).join(' | ')} | ${/not the body 20270505030000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]} | ${waits[3].match(/other functions use this calculation: (.+)\. Take them/)?.[1] ?? waits[3]}`);
     const r = runFile(MINE_REVERSE);
     store('proof_undone');
     // Jobs made or changed since are left out: only what was stored before the apply is compared.

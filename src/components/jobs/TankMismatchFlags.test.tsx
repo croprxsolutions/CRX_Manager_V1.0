@@ -17,10 +17,11 @@ const flag = (over: Partial<TankFlag> = {}): TankFlag => ({
   percent_over: 15, unrated: false, state_hash: 'h1', confirmed_at: '2026-12-01T15:00:00Z', vehicle_id: 'v1',
   accepted: false, accepted_at: null, ...over,
 });
-const show = (isAdmin: boolean) => render(
-  <TankMismatchFlags jobId="J1" actorId="u1" isAdmin={isAdmin}
-    vehicles={[{ id: 'v1', vehicle_name: 'Sprayer 3' } as never]} />,
+const panel = (isAdmin: boolean, workVersion = 0) => (
+  <TankMismatchFlags jobId="J1" actorId="u1" isAdmin={isAdmin} workVersion={workVersion}
+    vehicles={[{ id: 'v1', vehicle_name: 'Sprayer 3' } as never]} />
 );
+const show = (isAdmin: boolean) => render(panel(isAdmin));
 
 describe('TankMismatchFlags', () => {
   beforeEach(() => { rpc.mockReset(); toast.mockReset(); });
@@ -32,6 +33,36 @@ describe('TankMismatchFlags', () => {
     expect(screen.getByText(/Sprayer 3/)).toBeInTheDocument();
     expect(rpc).toHaveBeenCalledWith('get_field_job_tank_flags', { p_job_id: 'J1' });
     expect(screen.queryByRole('button', { name: /^Accept mismatch for / })).not.toBeInTheDocument();
+  });
+
+  it('reads the list again after a pass is saved, and holds Accept until the new numbers are in', async () => {
+    let answer: (reply: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null }).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const { rerender } = show(true);
+    expect(await screen.findByRole('button', { name: /^Accept mismatch for / })).toBeEnabled();
+    rerender(panel(true, 1));
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['get_field_job_tank_flags', 'get_field_job_tank_flags']);
+    expect(screen.getByRole('button', { name: /^Accept mismatch for / })).toBeDisabled();
+    answer({ data: [flag({ percent_over: 22, state_hash: 'h2' })], error: null });
+    expect(await screen.findByText(/Sprayed 22% more/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Accept mismatch for / })).toBeEnabled();
+  });
+
+  it('an open acceptance closes when the list is read again', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null }).mockReturnValueOnce(new Promise(() => {}));
+    const { rerender } = show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
+    expect(await screen.findByRole('button', { name: 'Accept mismatch' })).toBeEnabled();
+    rerender(panel(true, 1));
+    await waitFor(() => expect(screen.queryByText('Accept this tank mismatch?')).not.toBeInTheDocument());
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['get_field_job_tank_flags', 'get_field_job_tank_flags']);
+  });
+
+  it('a list that could not load can be tried again', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_AUTH: Sign in again.' } }).mockResolvedValueOnce({ data: [flag()], error: null });
+    show(true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/Sprayed 15% more/)).toBeInTheDocument();
   });
 
   it('shows nothing when the job has no flags', async () => {
@@ -96,6 +127,18 @@ describe('TankMismatchFlags', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Accept mismatch' }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This tank changed after you opened it.'));
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+  });
+
+  it('when the list cannot be read after an acceptance, the old rows go and it can be tried again', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null }).mockResolvedValueOnce({ data: { success: true }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_AUTH: Sign in again.' } }).mockResolvedValueOnce({ data: [flag({ accepted: true })], error: null });
+    show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept mismatch' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign in again.');
+    expect(screen.queryByRole('button', { name: /^Accept mismatch for / })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/^Accepted/)).toBeInTheDocument();
   });
 
   it('says why the list could not load, in the database words', async () => {

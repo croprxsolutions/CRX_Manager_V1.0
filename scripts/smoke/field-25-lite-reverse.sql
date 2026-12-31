@@ -22,6 +22,10 @@ BEGIN
   IF to_regclass('public.field_job_corrections') IS NULL OR to_regprocedure('public.get_field_job_usage(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: 20270502010000 is not applied here';
   END IF;
+  -- The pass save of 20270504200000 calls _field_job_open_correction, which this file drops: every pass save would fail.
+  IF (SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) LIKE '%\_field\_job\_open\_correction%' THEN
+    RAISE EXCEPTION 'FIELD_25_REVERSE: the pass save (20270504200000) uses these functions. Run field-closed-job-fixes-reverse.sql first.';
+  END IF;
   IF to_regprocedure('public.preview_field_job_invoices(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: the billing preview (20270504080000) uses these functions. Run field-billing-preview-reverse.sql first.';
   END IF;

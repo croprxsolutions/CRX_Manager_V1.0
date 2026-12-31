@@ -97,6 +97,8 @@ export interface LoaderWorksheet {
   /** Volume of the partial last load (0 when the volume divides evenly). */
   partial_load_volume: number;
   loads: LoaderLoad[];
+  /** Each product's job total as given, unrounded, in the order of every load's `products`. */
+  product_totals: number[];
 }
 
 /** Round to 4 dp (matches the chem calculator + applicator-sheet rounding). */
@@ -140,6 +142,38 @@ export const LOAD_ACRES_TOLERANCE = 0.01;
  */
 const MANUAL_LOAD_CAPACITY_TOLERANCE = 0.005;
 
+/** More than 1% from the exact share. One test for the split, the screen and the printed sheet; the slack is only binary noise at the limit. */
+export function isOverOnePercent(amount: number, exact: number): boolean {
+  return Math.abs(amount - exact) > exact * 0.01 * (1 + 1e-9);
+}
+
+const jobTotal = (p: LoaderProductInput): number =>
+  (p.total_quantity != null && Number.isFinite(p.total_quantity) ? p.total_quantity : 0);
+
+/**
+ * The last load takes what rounding left over, and an earlier one can be cut short by what is left. On a small
+ * amount (1 fl oz/ac totalled in gallons) either can put a load over 1% off, and the worksheet would refuse to
+ * print the product. Every load then gets its own rounded share and what is left is spread 0.0001 at a time, each
+ * to the load it moves the least. The sum stays the job total. A total too small to split within 1% either way is
+ * left as it was, for the worksheet to refuse.
+ */
+function spreadRoundingLeftover(loads: LoaderLoad[], total: number, shares: number[]): void {
+  const lines = loads.map((load) => load.products[load.products.length - 1]);
+  const exact = shares.map((share) => total * share);
+  if (!lines.some((line, index) => isOverOnePercent(line.amount, exact[index]))) return;
+  const amounts = exact.map(round4);
+  const leftover = Math.round(total * 10000) - amounts.reduce((sum, amount) => sum + Math.round(amount * 10000), 0);
+  const change = Math.sign(leftover) * 0.0001;
+  const offBy = (index: number) => Math.abs(amounts[index] + change - exact[index]) / exact[index];
+  const takers = shares.map((_, index) => index).filter((index) => exact[index] > 0);
+  for (let step = 0; step < Math.abs(leftover) && takers.length > 0; step += 1) {
+    const best = takers.reduce((least, index) => (offBy(index) < offBy(least) ? index : least));
+    amounts[best] = round4(amounts[best] + change);
+  }
+  if (amounts.some((amount, index) => isOverOnePercent(amount, exact[index]))) return;
+  lines.forEach((line, index) => { line.amount = amounts[index]; });
+}
+
 function formatGallons(value: number): string {
   return round4(value).toLocaleString(undefined, { maximumFractionDigits: 4 });
 }
@@ -166,6 +200,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
     loads_count: 0,
     partial_load_volume: 0,
     loads: [],
+    product_totals: [],
   };
 
   // ── Guard: every divisor / driver must be a real positive number ──────────────
@@ -279,7 +314,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
   }));
 
   for (const p of input.products) {
-    const total = p.total_quantity != null && Number.isFinite(p.total_quantity) ? p.total_quantity : 0;
+    const total = jobTotal(p);
     let allocated = 0;
     for (let i = 0; i < loadsCount; i++) {
       // The remaining un-allocated amount — every load is capped at this so the
@@ -304,6 +339,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
       loads[i].products.push({ product_name: p.product_name, amount, unit: p.unit,
         product_id: p.product_id, product_form: p.product_form, source_line_id: p.source_line_id });
     }
+    spreadRoundingLeftover(loads, total, perLoadAcres?.map((acres) => acres / totalAcres) ?? loadVolumes.map((vol) => vol / sprayVolume));
   }
 
   return {
@@ -314,6 +350,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
     loads_count: loadsCount,
     partial_load_volume: lastIsPartial ? remainder : 0,
     loads,
+    product_totals: input.products.map(jobTotal),
   };
 }
 

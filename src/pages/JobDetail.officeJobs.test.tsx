@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -169,12 +169,18 @@ const JOB = {
   applied_info: null,
 };
 
-async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
+async function mountJob(job: unknown = JOB, fields: unknown[] = [], programs: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
     if (table === 'products' || table === 'products_crew') return chain({ data: [PRODUCT], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
+    if (table === 'app_settings') {
+      const settings = chain({ data: [], error: null });
+      settings.eq = (_column: string, key: string) => (key === 'crop_programs'
+        ? chain({ data: { setting_value: JSON.stringify(programs) }, error: null }) : settings);
+      return settings;
+    }
     if (table === 'blend_recipes') return chain({ data: [{ id: 'recipe-1', name: 'Spring Mix', is_active: true }], error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
     return chain({ data: [], error: null });
@@ -334,6 +340,7 @@ describe('JobDetail closing a batch job (#4717)', () => {
     vi.clearAllMocks();
     sourceReadiness.stockPath = { available: true, path: 'batch' };
     localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    onTestFinished(() => localStorage.removeItem('crx-last-recipe-id'));
     let answer: (value: unknown) => void = () => {};
     await mountJob();
     const serve = mockFrom.getMockImplementation()!;
@@ -350,7 +357,23 @@ describe('JobDetail closing a batch job (#4717)', () => {
     expect(await screen.findByText('Close waits for products')).toBeInTheDocument();
     await act(async () => { answer({ data: null, error: { message: 'offline' } }); });
     expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
-    localStorage.removeItem('crx-last-recipe-id');
+  });
+
+  it('STOCK: tells the close step while a crop program is loading into the job', async () => {
+    vi.clearAllMocks();
+    sourceReadiness.stockPath = { available: true, path: 'batch' };
+    const program = { id: 'program-1', name: 'Early Post', crop_type: 'Corn', season: '2026', is_active: true,
+      items: [{ product_id: 'discontinued-1', product_name: 'Old Product', rate: 1, rate_unit: 'Gal' }] };
+    await mountJob(JOB, [], [program]);
+    const serve = mockFrom.getMockImplementation()!;
+    // Its product is no longer active, so the page looks it up before anything loads.
+    mockFrom.mockImplementation((table: string) => (table === 'products'
+      ? Object.assign(chain({ data: [], error: null }), { in: () => new Promise(() => {}) }) : serve(table)));
+    expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load Program' }));
+    fireEvent.change(await screen.findByLabelText('Select crop program'), { target: { value: 'program-1' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Load Program' }).at(-1)!);
+    expect(await screen.findByText('Close waits for products')).toBeInTheDocument();
   });
 });
 

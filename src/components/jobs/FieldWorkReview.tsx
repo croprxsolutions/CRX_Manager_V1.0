@@ -466,7 +466,11 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     setBusy(true);
     const fresh = await load();
     setBusy(false);
-    if (fresh && holds.current === holdsBefore && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
+    if (holds.current !== holdsBefore) {
+      toast('info', 'The job changed, or products started loading into it. Press Close job again when it is saved.');
+      return;
+    }
+    if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
   };
   /** close_field_job takes no version, so re-read and refuse if the passes moved since the confirmation was shown. */
   // Busy stays on through the re-checks so Cancel cannot be pressed while the close still goes ahead.

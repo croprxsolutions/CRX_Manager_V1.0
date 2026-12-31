@@ -1271,8 +1271,6 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       // An agreed cost can equal the catalog's, and nothing saved tells them apart: never guessed.
       expect(box('Cost ¢/unit')).toMatchObject({ value: '', placeholder: '' });
       expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/cost and price were entered per Gal, so they were cleared/));
-      const said = mockToast.mock.calls.some(([, text]) => /cost matched the catalog\. To use the exact catalog cost, delete the line and add the product again/.test(String(text)));
-      expect(said).toBe(cost === 2000);
       fireEvent.change(priceInput(), { target: { value: '21' } });
       expect(screen.getByText(/its cost is blank/)).toBeInTheDocument();
       fireEvent.change(box('Cost ¢/unit'), { target: { value: '16' } });

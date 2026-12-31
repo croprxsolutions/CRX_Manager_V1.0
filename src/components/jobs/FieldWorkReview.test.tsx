@@ -725,6 +725,7 @@ describe('FieldWorkReview', () => {
     page.rerender(view(false));
     await act(async () => { answer({ data: work(), error: null }); });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
+    expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/Press Close job again/));
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
   });
 

@@ -210,7 +210,7 @@ describe('Edit Prepay Credit', () => {
   });
 
   it('holds the form on an answer that cannot be read', async () => {
-    next = [() => ({ data: null, error: null })];
+    next = [() => ({ data: { success: 'false' }, error: null })];
     await openEdit();
     type('Notes', 'call Friday');
     await loseReply();

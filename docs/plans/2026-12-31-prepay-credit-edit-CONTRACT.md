@@ -24,7 +24,8 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
   nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit with a new key.
 - **During a save,** the check included: one save at a time, and the fields and the window are locked.
 - **Late reply:** the credits list is reloaded only while it still shows that customer.
-- **Emptying a field** is not supported by the database (it keeps the old value) and today still says "Updated". The screen now says it was not cleared.
+- **Emptying a field** is not sent by this screen, today either, and today it still says "Updated". The screen now says it was not cleared. The database would store an empty text; letting the
+  screen send it is a separate change, since an emptied check number also weakens the duplicate-check warning.
 - **What is left:** a change that lands in the instant between the check and the save is not caught, including two admins saving together. Closing that needs the database to compare the
   balance under its row lock: a separate database change, kept on Mason's findings list. The same goes for a send still on its way after its form was closed, or after the balance moved.
   A save that never gets any answer keeps the window locked until the page is reloaded. Tabs still on the old screen behave as before until they reload.
@@ -70,3 +71,7 @@ bucket that is no longer in Settings showing as "No bucket" in the form, which w
 **Sol advisory** (92f5b6897e): 0 BLOCKER, 0 HIGH, 5 MED, 6 LOW. Fixed: no save starts after the page was left; a refused retry key frees the form to plan again; a balance others brought to the
 typed amount also counts as moved; exact dollars for very large amounts; no repeat after a day; three test gaps. Accepted: a field typed to a value someone else stored, then changed again, follows
 the stored one; the balance shown on a held note-only save can be older (nothing is sent from it). An unread balance stays on the form next to the message that it could not be read.
+
+**Sol advisory** (be9be93e3d): 0 BLOCKER, 0 HIGH, 8 MED, 6 LOW. Fixed: only a clear "saved" answer counts, the list is read again when nothing was changed, and two wordings here. Accepted: a save
+still on its way after its form was closed (named above); balances past $90 trillion; a device clock set back after a day; a refused retry key, which frees the form to plan again from what is
+stored; a field typed to what someone else had stored; a balance read that never ends (named above); test data left on the local copy.

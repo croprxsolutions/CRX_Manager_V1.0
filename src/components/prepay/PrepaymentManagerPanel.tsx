@@ -361,6 +361,7 @@ export default function PrepaymentManagerPanel() {
         }
         if (plan.balanceMoved) throw balanceMoved(stored.balance_cents);
         if (plan.empty) {
+          refresh();
           toast('info', keptNote || 'Nothing was changed.');
           throw new CriticalActionHandledError('prepay credit unchanged');
         }
@@ -388,7 +389,7 @@ export default function PrepaymentManagerPanel() {
         // An answer that cannot be read says nothing about the save either.
         setUnansweredEdit(held);
         const result = assertRpcResult<{ success: boolean; idempotent?: boolean }>(data, 'edit_prepay_credit');
-        if (!result?.success) throw new Error('Edit failed');
+        if (result?.success !== true) throw new Error('Edit failed');
         setUnansweredEdit(null);
         if (result.idempotent) keptNote = `This was saved by the earlier try; the credit may have changed since. ${keptNote}`.trim();
         resetScopedKey(editKeysRef.current, creditId);

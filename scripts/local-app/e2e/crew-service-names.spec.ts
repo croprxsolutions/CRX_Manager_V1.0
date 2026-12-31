@@ -124,7 +124,7 @@ test('crew screens name the service and read no price; office screens still pric
     await a.page.getByRole('button', { name: 'More', exact: true }).click();
     await a.page.getByText('All Types', { exact: true }).click();
     await a.page.getByLabel(service, { exact: true }).check();
-    await a.page.getByRole('button', { name: 'Search', exact: true }).click();
+    await a.page.getByRole('button', { name: 'Search *', exact: true }).click();
     await expect(a.page.getByText(`CSNO-${tag}`)).toHaveCount(0);
     await expect(a.page.getByText(`CSNJ-${tag}`).first()).toBeVisible();
     await a.settle();

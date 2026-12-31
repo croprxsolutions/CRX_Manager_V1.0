@@ -207,9 +207,11 @@ describe('InvoiceDetail: Apply Credit', () => {
   it('never re-sends a credit older than the saved result, even in a window left open', async () => {
     await loseReply();
     const sentAt = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(sentAt + 25 * 60 * 60 * 1000);
+    vi.spyOn(Date, 'now').mockReturnValue(sentAt + 13 * 60 * 60 * 1000);
+    const reads = h.invoiceReads;
     await send();
     expect(await screen.findByText(/too old to send again safely/i)).toBeInTheDocument();
+    expect(h.invoiceReads).toBeGreaterThan(reads); // the balance to check is fresh
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
@@ -234,11 +236,15 @@ describe('InvoiceDetail: Apply Credit', () => {
     expect(sent(2)).toEqual(sent(0));
   });
 
-  it('unlocks when the retry is refused after the saved result was looked up', async () => {
+  it('closes for a fresh start when the retry is refused after the saved result was looked up', async () => {
     await loseReply();
     h.apply.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'AMOUNT_EXCEEDS_CREDIT: $50.00 requested' } });
     await send();
-    await waitFor(() => expect(amount()).toBeEnabled());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull());
+    await clickApplyCredit();
+    await dialog();
+    expect(amount()).toBeEnabled();
+    expect(screen.getByText(/80\.00 available/)).toBeInTheDocument();
     await send();
     await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(3));
     expect(sent(2).p_idempotency_key).not.toBe(sent(0).p_idempotency_key);

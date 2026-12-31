@@ -100,7 +100,7 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await heading(page, `SECOND-${tag}`);
     const late = page.waitForResponse(/invoice_type=eq\.credit_memo/);
     release();
-    await late;
+    await (await late).finished();
     await page.waitForTimeout(500);
     await expect(dialog).toHaveCount(0);
     await openCredit(page);
@@ -115,6 +115,11 @@ test('a credit whose reply was lost is applied once, and its window stays with i
   await heading(page, `FIRST-${tag}`);
   await expect(page.getByRole('button', { name: 'Print…' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Apply credit…' })).toHaveCount(0);
+  const more = page.getByRole('button', { name: 'More actions' });
+  if (await more.count()) {
+    await more.click();
+    await expect(page.getByRole('menuitem', { name: 'Apply credit…' })).toHaveCount(0);
+  }
   const { origin, headers } = auth();
   const reply = await page.request.post(`${origin}/rest/v1/rpc/apply_credit_memo_to_invoice`, { headers, data: {
     p_credit_memo_id: memo, p_target_invoice_id: first, p_amount_cents: 1000, p_performed_by: office, p_idempotency_key: `office-${first}`,

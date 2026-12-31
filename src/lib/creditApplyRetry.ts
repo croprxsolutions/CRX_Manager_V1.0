@@ -9,8 +9,8 @@ export interface CreditApplyRequest {
   amountCents: number;
 }
 
-/** An hour short of the 24 hours the server keeps a saved result, so a slow retry still finds it. */
-const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
+/** Half of the 24 hours the server keeps a saved result: a slow retry, or a computer clock set back by hours, still finds it. */
+const RETRY_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 /** Requests waiting for a reply. Module-level: a send outlives the page that made it. */
 export const creditSends = new Set<string>();

@@ -281,7 +281,7 @@ DECLARE v_old_zero integer; v_which text;
 BEGIN
   SELECT count(*), string_agg(COALESCE(j.job_number, z.job_id::text)||' '||p.product_name, '; ' ORDER BY j.job_number, p.product_name) INTO v_old_zero, v_which
     FROM (SELECT DISTINCT b.job_id, b.product_id FROM public.field_job_billing_decisions b
-    JOIN public.field_job_billing_choices c ON c.job_id=b.job_id AND c.product_id=b.product_id AND c.kind='price' AND c.decided_at>b.decided_at
+    JOIN public.field_job_billing_choices c ON c.job_id=b.job_id AND c.product_id=b.product_id AND c.kind='price' AND c.choice='amount' AND c.decided_at>b.decided_at
     WHERE b.kind='zero_price') z JOIN public.jobs j ON j.id=z.job_id JOIN public.products p ON p.id=z.product_id;
   IF v_old_zero>0 THEN
     RAISE WARNING 'FIELD_BILLING_REVERSE: % product(s) on a job have a $0 confirmed before the preview and an office price after it. That $0 counts again; check them before billing: %', v_old_zero, v_which;

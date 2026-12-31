@@ -610,13 +610,15 @@ REVOKE ALL ON FUNCTION public._field_job_supplied_amounts(uuid) FROM PUBLIC, ano
 --     A customer-supplied product shows the job's rate x acres, or what the tanks held when the recipe has no amount. It
 --     bills $0, but its line must print a quantity (R7), so an amount that is unknown, or was recorded in another stock
 --     unit, holds the bill until it is fixed.
---     The quantity is read at eight decimals before the one rounding (R4): a tank shared over acres is a division, whose last
---     digits (the 12th decimal on a large quantity) times the price must not tip an exact half cent down.
+--     Quantity x price is read at a millionth of a cent before the one rounding (R4): a tank shared over acres is a division, whose
+--     last digits (the 12th decimal on a large quantity) times the price must not tip an exact half cent down. Rounding the quantity
+--     itself would: a third of 2.5 gal at $30.03 is exactly $25.025.
 --     below_cost is NULL on a line whose price is the job screen's and no office price is saved: that price can be edited
 --     without a record, so it is checked against cost only once it is saved under a name (R9). costs always has the answer.
 --     A sales rep is told that a stored or saved price is below cost, never the cost, because a rep may bill below cost with a
 --     logged reason. That a rep could learn something about a cost by saving prices is accepted: each one keeps their name
---     (contract R9, Mason, 2026-12-22 and 2026-12-23).
+--     (contract R9, Mason, 2026-12-22 and 2026-12-23). That reason belongs to the invoice: whoever makes it types it then (PR 2).
+--     Saving a listed price here is one click with no reason, also below cost (R9), so below_cost is told and never holds up ready.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public._field_job_invoice_lines(p_job_id uuid, p_flip_field uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -654,9 +656,9 @@ AS $function$
       LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
   ), lines AS (
     -- A customer-supplied amount too small to print shows 0.0001, never nothing (R7).
-    -- An amount or quantity too large to be real is left blank: the job is then not complete and is never billed.
-    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 THEN round(round(u.qty, 8) * u.price)::bigint END AS cents,
-           CASE WHEN u.qty < 1e11 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 8) * 10000))::bigint END AS units
+    -- An amount too large to be real, or a quantity an invoice line cannot hold (8 digits), is left blank: the job is then not complete and is never billed.
+    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 AND round(u.qty, 4) < 1e8 THEN round(round(u.qty * u.price, 6))::bigint END AS cents,
+           CASE WHEN round(u.qty, 4) < 1e8 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 8) * 10000))::bigint END AS units
       FROM u WHERE u.qty IS NULL OR u.qty > 0
     UNION ALL
     SELECT 'service', NULL, false, svc.service_name, 'ac', svc.acres, 'sprayed', svc.rate_cents, svc.source,
@@ -696,6 +698,18 @@ AS $function$
         j.customer_id, l.cents, l.units) x
      -- A priced line that rounds to no cents is not made.
      WHERE NOT COALESCE(l.price > 0 AND l.cents = 0, false)
+  ), line_fields AS MATERIALIZED (
+    -- The fields each payer's own lines come from: for a line shared by tank, only where a tank that held the product was sprayed.
+    SELECT s.customer_id, p.field_id
+      FROM shared s JOIN by_tank b ON b.product_id = s.product_id AND b.cs = s.cs
+      JOIN used t ON t.product_id = s.product_id AND t.customer_supplied = s.cs AND t.used > 0
+      JOIN segs g ON g.load_id = t.load_id
+      JOIN pay p ON p.record_field_id = g.record_field_id AND p.customer_id = s.customer_id AND p.product_share > 0
+     WHERE s.kind = 'product'
+    UNION
+    SELECT s.customer_id, p.field_id FROM shared s JOIN pay p ON p.customer_id = s.customer_id AND p.acres > 0
+     WHERE CASE WHEN s.kind = 'service' THEN p.application_share > 0
+                ELSE p.product_share > 0 AND NOT EXISTS (SELECT 1 FROM by_tank b WHERE b.product_id = s.product_id AND b.cs = s.cs) END
   ), done AS (
     SELECT NOT EXISTS (SELECT 1 FROM lines l WHERE l.units IS NULL OR (NOT l.cs AND l.cents IS NULL))
        AND NOT EXISTS (SELECT 1 FROM passes p WHERE NOT EXISTS (SELECT 1 FROM pay y WHERE y.record_field_id = p.record_field_id AND y.product_share > 0)
@@ -714,24 +728,24 @@ AS $function$
         'is_job_customer', c.id = j.customer_id, 'sales_rep_id', c.assigned_sales_rep,
         'sales_rep_name', (SELECT pr.full_name FROM public.profiles pr WHERE pr.id = c.assigned_sales_rep),
         'total_cents', t.cents, 'gets_invoice', CASE WHEN d.complete THEN t.cents > 0 END,
-        -- Only the fields where a line on this payer's bill has a share of theirs (R7).
+        -- Only the fields the lines on this payer's bill come from (R7).
         'fields', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', f.field_id, 'field_name', fl.field_name,
               'acres', round(CASE WHEN t.has_service THEN f.application_acres ELSE f.product_acres END, 4),
               'product_acres', round(f.product_acres, 4), 'application_acres', round(f.application_acres, 4))
               ORDER BY fl.field_name, f.field_id)
             FROM (SELECT p.field_id, sum(p.acres * p.product_share) AS product_acres, sum(p.acres * p.application_share) AS application_acres
                     FROM pay p WHERE p.customer_id = c.id GROUP BY p.field_id) f LEFT JOIN public.fields fl ON fl.id = f.field_id
-           WHERE (t.has_service AND f.application_acres > 0) OR (t.has_product AND f.product_acres > 0)), '[]'::jsonb),
+           WHERE EXISTS (SELECT 1 FROM line_fields i WHERE i.customer_id = c.id AND i.field_id = f.field_id)), '[]'::jsonb),
         'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', s.kind, 'product_id', s.product_id, 'name', s.product_name,
               'customer_supplied', s.cs, 'unit', s.unit, 'quantity', round(s.units / 10000.0, 4), 'billed_as', s.billed_as,
               'unit_price_cents', s.price, 'amount_cents', s.cents) ORDER BY s.kind, s.product_name, s.product_id, s.cs)
             FROM shared s WHERE s.customer_id = c.id), '[]'::jsonb))
         ORDER BY (c.id = j.customer_id) DESC, c.farm_name, c.id)
       FROM acre_weights a JOIN public.customers c ON c.id = a.customer_id
-      CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents, COALESCE(bool_or(s.kind = 'service'), false) AS has_service,
-          COALESCE(bool_or(s.kind = 'product'), false) AS has_product FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
+      CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents, COALESCE(bool_or(s.kind = 'service'), false) AS has_service
+          FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
     'costs', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'unit_cost_cents', l.cost,
-        'cost_cents', round(round(l.qty, 8) * l.cost), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
+        'cost_cents', round(round(l.qty * l.cost, 6)), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
         FROM lines l WHERE NOT l.cs), '[]'::jsonb))
     FROM j CROSS JOIN svc CROSS JOIN done d
 $function$;
@@ -740,7 +754,9 @@ REVOKE ALL ON FUNCTION public._field_job_invoice_lines(uuid,uuid) FROM PUBLIC, a
 -- ---------------------------------------------------------------------------------------------------------------
 -- 4a. 2.5's price half, now the same answer the bill uses. Everything else in these bodies is 2.5's text.
 -- has_price: the product has a price above zero, or its price question is not "is this free?" (a pick is needed, or its
--- stock unit changed; both have their own reason below). zero_price_confirmed: the office's current price is $0,
+-- stock unit changed; both have their own reason below). It is also true for a no-cost item, so nobody is asked whether that is free.
+-- A rep can tell from this that the product is always given at $0, as the refusal PRICE_FIXED_AT_ZERO already says; the mark, its
+-- reason and who set it are never sent (decision log, 2026-12-21). zero_price_confirmed: the office's current price is $0,
 -- given for this billed quantity. state also covers the price day, the job's customer, the stock unit and the latest
 -- price pick, so a $0 or an amount confirmed on a screen from before one of them changed is refused.
 -- ---------------------------------------------------------------------------------------------------------------

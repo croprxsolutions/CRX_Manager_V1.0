@@ -106,6 +106,7 @@ function prepareDatabase() {
 const isMain = import.meta.url === `file://${process.argv[1]?.replaceAll('\\', '/')}` || process.argv[1]?.endsWith('prove-field-billing-preview-real-schema.mjs');
 if (isMain) {
   try {
+    if (process.env.FIELDBILL_BUILD_ONLY === '1' && !KEEP) throw new Error('FIELDBILL_BUILD_ONLY needs FIELDBILL_CONTAINER, or there is no template to keep');
     prepareDatabase();
     if (process.env.FIELDBILL_BUILD_ONLY === '1') { say('BUILD_ONLY_DONE'); process.exit(0); }
     const { prove } = await import('./field-billing-preview-proof-cases.mjs');

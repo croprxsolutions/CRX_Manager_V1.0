@@ -427,6 +427,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   decide(JR4b, O4, 'actual');
   same('R4b', 'A large shared quantity never loses a cent to division', '33751.75=3442679', lineText(preview(JR4b), O4).split(':')[0]);
 
+  // Two jobs on one tank: a third of 2.5 gal is 5/6, which never ends in decimals, and at 30.03 is exactly 2502.5 cents.
+  const JR4c = mkJob({ fields: [{ acres: 1 }], recipe: [{ product: X, rate: 1, price: 3003 }] });
+  const JR4d = mkJob({ fields: [{ acres: 2 }], recipe: [{ product: X, rate: 1, price: 3003 }] });
+  const both4 = nid();
+  call(ADMIN, `public.confirm_field_load('${both4}'::uuid,'${V}'::uuid,'[UNDO] Applicator',130,0,0,'ran_dry',ARRAY['${JR4c.job}'::uuid,'${JR4d.job}'::uuid],
+    ${q(JSON.stringify([{ product_id: X, amount: 2.5, unit: 'gal', job_id: JR4c.job, job_chemical_id: JR4c.lines[0] }]))}::jsonb,${q(`confirm-${both4}`)})`, 'two-job tank');
+  pass(JR4c, JR4c.fields[0], [[both4, 1]]); pass(JR4d, JR4d.fields[0], [[both4, 2]]); close(JR4c);
+  decide(JR4c, X, 'actual');
+  same('R4c', 'An exact half cent on a share that never ends in decimals rounds up too', '0.8333=2503', lineText(preview(JR4c), X).split(':')[0]);
+
   // A payer whose service share comes to no cents has a product-only bill, so it prints their product acres.
   const JR7 = mkJob({ fields: [{ acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: [50, 99.9999], [P2]: [50, 0.0001] } }] }], service: SVC, recipe: [{ product: X, rate: 1, price: 1000 }] });
   spray(JR7, [10]);
@@ -442,6 +452,17 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     return `${payer.lines.map((l) => l.kind).join(',')} on ${payer.fields.length} field(s)`;
   };
   same('R7b', 'A payer\'s bill lists only the fields where one of its lines has a share of theirs', 'product on 1 field(s) | product,service on 2 field(s)', `${JR7b(null)} | ${JR7b(SVC)}`);
+
+  // P2 shares both fields. Only the first field's product bills; the second field's own product is decided at zero.
+  const Y7c = mkProduct();
+  const JR7c = mkJob({ fields: [{ acres: 10, split: HALF }, { acres: 10, split: HALF }], recipe: [{ product: X, rate: 1, price: 1000 }] });
+  const tank7c = [X, Y7c].map((product) => tank(JR7c, [{ product, amount: 10, ...(product === X ? { line: JR7c.lines[0] } : {}) }], { acres: 10 }));
+  tank7c.forEach((load, i) => pass(JR7c, JR7c.fields[i], [[load, 10]])); close(JR7c);
+  decide(JR7c, X, 'actual'); decide(JR7c, Y7c, 'typed', 0);
+  const p7c = preview(JR7c);
+  same('R7c', 'A field whose only product bills nothing is on no payer\'s bill', 'P1 first field 10=5000 | P2 first field 10=5000',
+    [P1, P2].map((c, i) => { const y = p7c.payers.find((x) => x.customer_id === c);
+      return `P${i + 1} ${y.fields.map((f) => (f.field_id === JR7c.fields[0] ? 'first field' : 'SECOND')).join('+')} ${y.lines.map((l) => `${Number(l.quantity) * 2}=${l.amount_cents}`).join(',')}`; }).join(' | '));
 
   // The job's customer is changed after spraying: the first customer's tier price and season rate are never used.
   const J8d = mkJob({ fields: [{ acres: 10 }], service: SVC8, recipe: [{ product: X, rate: 1, price: 4137 }, { product: W8, rate: 1, price: null }] });
@@ -818,7 +839,11 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   spray(J17j, [10], { inputs: [{ product: B17, amount: 20, line: J17j.lines[0] }] });
   decide(J17j, B17, 'typed', 999999); choose(J17j, 'price', B17, '9999999999', 'slipped keys');
   const p17j = preview(J17j);
-  same('17j', 'An amount too large to be real never bills and never breaks the preview', 'AMOUNT_NOT_SETTLED ready false amount null', `${codes(p17j)} ready ${p17j.ready} amount ${p17j.lines[0].amount_cents}`);
+  // An invoice line holds eight digits before the decimal.
+  choose(J17j, 'price', B17, '100', 'by phone');
+  const sized17j = ['99999999', '100000000'].map((n) => { decide(J17j, B17, 'typed', n); const s = preview(J17j); return `${n} ${codes(s)} ${s.lines[0].amount_cents}`; }).join(' | ');
+  same('17j', 'An amount too large to be real never bills and never breaks the preview', 'AMOUNT_NOT_SETTLED ready false amount null | 99999999 (ready) 9999999900 | 100000000 AMOUNT_NOT_SETTLED null',
+    `${codes(p17j)} ready ${p17j.ready} amount ${p17j.lines[0].amount_cents} | ${sized17j}`);
 
   // The grower's own product, not planned, in a tank whose amount is unknown: its line has no quantity to print.
   const G17 = mkProduct(); const J17k = mkJob({ fields: [{ acres: 10 }], recipe: [XLINE, { product: G17, rate: 0, cs: true }] });

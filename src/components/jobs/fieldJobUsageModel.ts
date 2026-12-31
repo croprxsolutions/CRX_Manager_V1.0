@@ -95,7 +95,7 @@ export const decisionText = (d: NonNullable<UsageProduct['decision']>) =>
   `${CHOICE_TEXT[d.choice]}, ${d.decided_by_name ?? 'office'}, ${when(d.decided_at)}${d.reason ? `: ${d.reason}` : ''}`;
 
 const PRICE_WHY: Record<string, string> = {
-  job_unit: "the job's price does not come to whole cents in the unit it is stocked in",
+  job_unit: "the job's price cannot be turned into whole cents in the unit it is stocked in",
   two_job_prices: 'the job lists it at two prices',
   customer_changed: "the job's customer was changed after it was priced",
   quote: 'the customer was quoted a different price',

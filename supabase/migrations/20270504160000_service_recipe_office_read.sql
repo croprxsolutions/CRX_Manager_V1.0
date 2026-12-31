@@ -26,6 +26,8 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.service_recipe_office_read_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
   END IF;
+  -- First, so neither the rules nor the view (its undo takes the same lock) can change after the checks below.
+  LOCK TABLE public.application_services, public.blend_recipe_items, public.returns, public.return_items IN ACCESS EXCLUSIVE MODE;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
                   WHERE oid = to_regclass('public.application_services_crew') AND relkind = 'v' AND relowner = 'postgres'::regrole
                     AND reloptions = ARRAY['security_barrier=true'] AND has_table_privilege('authenticated', oid, 'SELECT')
@@ -43,7 +45,6 @@ BEGIN
      IS DISTINCT FROM 'SELECTid,name,is_active,sort_orderFROMapplication_servicessWHERE((SELECTr.rolbypassrlsFROMpg_rolesrWHERE(r.rolname=CURRENT_USER))OR(SELECTis_active_profile()ASis_active_profile));' THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: application_services_crew no longer has the columns or rows 20270504150000 gave it';
   END IF;
-  LOCK TABLE public.application_services, public.blend_recipe_items, public.returns, public.return_items IN ACCESS EXCLUSIVE MODE;
   FOR v IN SELECT * FROM (VALUES
       ('application_services', 'authenticated', '( SELECT is_active_profile() AS is_active_profile)'),
       ('blend_recipe_items', 'authenticated', '( SELECT is_active_profile() AS is_active_profile)'),

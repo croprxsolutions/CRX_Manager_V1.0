@@ -55,7 +55,8 @@ function scanCrew(who: string, replies: Reply[]) {
   expect(replies.filter((r) => new RegExp(`/rest/v1/(${priced})$`).test(r.path) || new RegExp(`(^|[,(:\\s])(${priced})(!\\w+)?\\s*\\(`).test(r.select))
     .map((r) => `${who} ${r.path}?${r.select}`)).toEqual([]);
   expect(replies.filter(isFailure).map((r) => `${who} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
-  for (const text of [...AMOUNTS, ...KEYS]) expect(replies.filter((r) => r.text.includes(text)).map((r) => `${who} ${r.path}: ${text}`)).toEqual([]);
+  // An amount counts where a value stands, so a random id that happens to hold its digits does not.
+  for (const text of [...AMOUNTS.map((n) => `[:,[]\\s*"?${n}\\b`), ...KEYS]) expect(replies.filter((r) => new RegExp(text).test(r.text)).map((r) => `${who} ${r.path}: ${text}`)).toEqual([]);
 }
 
 // Each page must really open: a redirect or an error page would make the scan pass on nothing.
@@ -125,9 +126,9 @@ test('crew screens name the service and read no price; office screens still pric
     await a.page.getByText('All Types', { exact: true }).click();
     await a.page.getByLabel(service, { exact: true }).check();
     await a.page.getByRole('button', { name: 'Search *', exact: true }).click();
-    await expect(a.page.getByText(`CSNO-${tag}`)).toHaveCount(0);
-    await expect(a.page.getByText(`CSNJ-${tag}`).first()).toBeVisible();
     await a.settle();
+    await expect(a.page.getByText(`CSNJ-${tag}`).first()).toBeVisible();
+    await expect(a.page.getByText(`CSNO-${tag}`)).toHaveCount(0);
     await a.page.goto(`/jobs/${id.job}`);
     await expect(a.page.getByText('Application Service', { exact: true })).toBeVisible();
     await expect(a.page.getByText(service, { exact: true })).toBeVisible();

@@ -18,7 +18,7 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
   equal to the balance in cents is unchanged, however it was typed. So a note saved from an old form leaves alone a balance, reference or bucket changed since.
 - **A changed balance** is sent only while the stored one is still the form's. Otherwise nothing is sent: the form shows the stored
   balance, keeps the other fields typed, and asks for the balance again. Saving then without touching the balance saves only the other fields.
-- **Credit cannot be read, or is not found:** nothing is sent and the screen says so. No amount is shown as current.
+- **Credit cannot be read, or is not found:** nothing is sent and the screen says so.
 - **Lost reply:** the form is held on that very save, says it may or may not be saved, and Save sends the same request under the same key: it counts once. A changed balance is repeated only
   while the stored one is still the form's or already the one sent; otherwise nothing is sent, as above. A refused repeat keeps it held, since that says
   nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit with a new key.
@@ -64,3 +64,5 @@ Its third look (1d09a3b534): 0 BLOCKER, 0 HIGH, 1 MED, 6 LOW, all fixed (untouch
 Its last look (5c3cd82ef4): 0 BLOCKER, 0 HIGH, 0 MED, 1 LOW, fixed (the customer totals are read again too).
 The first LOWs are fixed or named above, except a
 bucket that is no longer in Settings showing as "No bucket" in the form, which was there before (findings list).
+
+**Luna** (1d09a3b534): 0 BLOCKER, 0 HIGH, 1 MED, 1 LOW. The MED, a refused repeat that frees the form, was already gone (5c3cd82ef4). The LOW was this contract's wording about an unread balance.

@@ -69,7 +69,7 @@ function cases() {
     PERFORM public.void_payment((r ->> 'allocation_set_id')::uuid, 'obo proof', '${ADMIN}', 'obo-4d');`, 'saved 0,0,0,0,30000 / 0');
   // A credit that came from an opening balance still pays a normal invoice, by the own rep.
   x.push(['4 own rep applies an opening credit to a normal invoice', attempt(REP, `SET LOCAL session_replication_role = replica;
-    UPDATE public.prepay_credits SET source_type = 'opening_balance' WHERE id = '${PREPAY}'; SET LOCAL session_replication_role = origin;
+    UPDATE public.prepay_credits SET source_type = 'opening_balance', payment_method = 'opening_balance' WHERE id = '${PREPAY}'; SET LOCAL session_replication_role = origin;
     BEGIN ${asUser(`PERFORM public.apply_prepay_to_invoice('${PREPAY}', '${INV}', 1000, '${REP}', 'obo-open-credit');`)}
     v := 'saved ' || (SELECT prepay_applied_cents FROM public.invoices WHERE id = '${INV}') || ' / ' || ${settled}; EXCEPTION WHEN OTHERS THEN v := SQLERRM; END;`).replace(/^ok\|/, ''),
   'saved 1000 / 0,0,0,0,30000', 'saved 1000 / 0,0,0,0,30000']);

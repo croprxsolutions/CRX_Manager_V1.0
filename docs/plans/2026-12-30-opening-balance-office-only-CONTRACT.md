@@ -12,7 +12,7 @@ decision was found (Slack, decision log, vault, PR comments).
 **Rule:** only an active admin or Office user may change what has been settled on an opening-balance invoice: payment, prepay, credit
 memo or write-off, applied or taken back. A sales rep cannot, even on an own customer.
 
-**Not changed:** who may *view* the opening invoice (open question 1); the rep's statement and AR scope (own customers only); how an
+**Not changed:** who may *view* the opening invoice (Mason, 2026-12-31: the own rep still may, view only); the rep's statement and AR scope (own customers only); how an
 opening balance is recorded; a rep's payments on every other invoice; a rep applying an opening *credit* (money the customer has with
 us, kept as prepay) to a normal invoice.
 
@@ -24,7 +24,7 @@ us, kept as prepay) to a normal invoice.
 | `apply_prepay_to_invoice` (and its batch forms) | admin, Office; the single form also takes a sales rep | rep refused on an opening balance |
 | `apply_credit_memo_to_invoice` | admin, sales rep (own invoices) | rep refused on an opening balance |
 | `reverse_credit_memo_application` | admin, sales rep (own invoices) | rep refused on an opening balance |
-| `void_payment`, `record_returned_check`, write-off and its reversal, void | admin | unchanged |
+| `unapply_credit_memo` (the whole memo), `void_payment`, `record_returned_check`, write-off and its reversal, void | admin | unchanged |
 | Direct `UPDATE` of the columns | none granted to app roles | still covered by the guard |
 
 **Design:** one `BEFORE UPDATE` row trigger on `invoices`, firing only when `invoice_type = 'opening_balance'` and `paid_amount_cents`,
@@ -66,7 +66,7 @@ guard in place.
 Astra `gpt-6.3-astra` high, 2026-12-30: 24 findings.
 - **Fixed:** 2, 3, 4, 23 (a rep's check for the opening balance would quietly become prepay or pay a newer invoice: notice and row text
   added; a warning, not a block); 15, 19, 20 (wording above).
-- **To Mason:** 1 (viewing, below).
+- **To Mason:** 1 (viewing: answered 2026-12-31, below).
 - **Settled by evidence:** 5 (`canPayFullBalance` is admin only); 7 (the prepay screens are admin and Office pages; the only credit
   target picker is Invoice Detail); 10 (Office keeps exactly today's actions; the table lists them); 12 (`is_admin()` and `is_office()`
   read the active profile at the update, after the invoice lock; the payment functions keep their own checks); 13 (no path without a
@@ -76,10 +76,10 @@ Astra `gpt-6.3-astra` high, 2026-12-30: 24 findings.
 - **Decided earlier, unchanged:** 8, 9 (the invoice keeps its recorded rep: Taha, 2026-12-10).
 - **Scope note:** 11: prepay and credits are treated as payments, because either would let a rep settle the balance another way.
 
-## Open business decisions
+## Business decisions
 
-1. **May the customer's own rep still open (view only) the opening-balance invoice?** Built as: yes, unchanged. If no, the invoice stops
-   carrying the rep's name in a follow-up change.
+1. **May the customer's own rep still open (view only) the opening-balance invoice?** Mason, 2026-12-31: "Yes, view only". That is
+   how it is built.
 
 ## Settled for Luna
 

@@ -1186,15 +1186,24 @@ describe('Record Payments: faster entry', () => {
     };
     const sends = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
 
-    it('a retry of a payment that may already be saved is not sent to the office', async () => {
-      const dialog = await rep80();
-      mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
-      expect(await screen.findByText(/may already be saved/)).toBeVisible();
-      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
-      await waitFor(() => expect(sends()).toHaveLength(2));
-      expect(screen.queryByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).not.toBeInTheDocument();
-      expect(sends()[1][1]).toEqual(sends()[0][1]); // the same payment and retry key
+    it('a retry of a payment that may already be saved asks again and warns the office to check first', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+        const dialog = await rep80();
+        mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+        expect(await screen.findByText(/may already be saved/)).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+        const again = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+        expect(again).toHaveTextContent('Say it may already be saved, so they check before recording it.');
+        expect(again).not.toHaveTextContent('send the whole payment');
+        // Past midnight the retry still goes through: the same payment and retry key return the saved receipt.
+        vi.setSystemTime(new Date('2026-10-06T06:00:00Z'));
+        fireEvent.click(within(again).getByRole('button', { name: 'Record payment' }));
+        await waitFor(() => expect(sends()).toHaveLength(2));
+        expect(sends()[1][1]).toEqual(sends()[0][1]);
+      } finally { vi.useRealTimers(); }
     });
 
     it('the database refusing an opening balance is shown but not reported as an app error', async () => {
@@ -1204,17 +1213,6 @@ describe('Record Payments: faster entry', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('OPENING_BALANCE_OFFICE_ONLY')));
       expect(mockReport).not.toHaveBeenCalled();
-    });
-
-    it('a different check after a lost reply is still asked about', async () => {
-      const dialog = await rep80();
-      mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
-      expect(await screen.findByText(/may already be saved/)).toBeVisible();
-      fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '2002' } });
-      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
-      expect(await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).toBeVisible();
-      expect(sends()).toHaveLength(1);
     });
 
     it('a question left open past midnight saves nothing', async () => {

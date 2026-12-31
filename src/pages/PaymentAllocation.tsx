@@ -192,14 +192,14 @@ interface PaymentEntry {
 
 /** A validated payment waiting on one warning that names every question it raises (an old date,
  * invoices dated after the payment, an opening balance only the office can settle, all prepay). */
-const checkIdentity = (p: PaymentEntry): string => JSON.stringify([p.customerId, p.cents, p.method, p.checkNumber, p.reference]);
-
 interface PaymentToConfirm {
   payment: PaymentEntry;
   oldDays: number | null;
   laterInvoices: string[];
   /** The opening balance the customer owes that this user cannot record a payment on; 0 when none. */
   officeOnlyCents: number;
+  /** An earlier send got no reply, so a check may already be saved: the office must look before recording it. */
+  mayBeSaved: boolean;
 }
 
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
@@ -229,8 +229,10 @@ const laterInvoiceMessage = (numbers: string[], day: string): string =>
   `${numbers.join(', ')} ${numbers.length === 1 ? 'is' : 'are'} dated after this payment `
   + `(${parseLocalDate(day).toLocaleDateString('en-US')}). Check the payment date before saving.`;
 
-const officeOnlyMessage = (cents: number): string =>
-  `This customer also owes an opening balance of ${formatPaymentCents(cents)}. If any of this payment is for it, cancel and send the whole payment to the office.`;
+const officeOnlyMessage = (cents: number, mayBeSaved: boolean): string =>
+  `This customer also owes an opening balance of ${formatPaymentCents(cents)}. If any of this payment is for it, cancel and ${mayBeSaved
+    ? 'tell the office. Say it may already be saved, so they check before recording it.'
+    : 'send the whole payment to the office.'}`;
 
 /** The database refused a check it already holds a receipt for. Record Anyway resends this exact attempt. */
 interface DuplicateToConfirm {
@@ -246,10 +248,10 @@ function confirmTitle({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConf
   return officeOnlyCents > 0 ? 'Is any of this for the opening balance?' : 'Full Prepay Credit';
 }
 
-function confirmMessage({ payment, oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
+function confirmMessage({ payment, oldDays, laterInvoices, officeOnlyCents, mayBeSaved }: PaymentToConfirm): string {
   const leftOver = payment.cents - payment.allocations.reduce((sum, line) => sum + line.amount_cents, 0);
   return [
-    ...(officeOnlyCents > 0 ? [officeOnlyMessage(officeOnlyCents)] : []),
+    ...(officeOnlyCents > 0 ? [officeOnlyMessage(officeOnlyCents, mayBeSaved)] : []),
     ...(officeOnlyCents > 0 && payment.allocations.length > 0 && leftOver > 0 ? [`Recording it adds ${formatPaymentCents(leftOver)} as prepay credit.`] : []),
     ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
     ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
@@ -312,8 +314,6 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
   // replays a save that committed before its reply was lost even if the month has since been closed.
   const saveUnresolvedRef = useRef(false);
-  // Which check the last send was for, so a retry of it is told apart from a different check of the same amount.
-  const lastSentCheckRef = useRef('');
   const recovery = usePaymentRecovery(profile?.id ?? '', onChecked);
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
@@ -825,19 +825,18 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    // Not on a retry of a check that may already be saved: sending it to the office could record it twice.
-    const askOffice = saveUnresolvedRef.current && lastSentCheckRef.current === checkIdentity(payment) ? 0 : officeOnlyCents;
-    if (oldDays !== null || laterInvoices.length > 0 || askOffice > 0 || payment.allocations.length === 0) {
-      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents: askOffice });
+    if (oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents, mayBeSaved: saveUnresolvedRef.current });
       return;
     }
 
     void executeSubmit(payment, attempt);
   };
 
-  const handleConfirmed = ({ payment, officeOnlyCents: asked }: PaymentToConfirm) => {
+  const handleConfirmed = ({ payment, officeOnlyCents: asked, mayBeSaved }: PaymentToConfirm) => {
     // The opening-balance question left open past midnight: the checks above ran for the day before.
-    if (asked > 0 && !payment.dateChosen && payment.paymentDate !== todayInBusinessTz()) {
+    // A payment that may already be saved goes on: its retry returns the saved receipt.
+    if (asked > 0 && !mayBeSaved && !payment.dateChosen && payment.paymentDate !== todayInBusinessTz()) {
       setPaymentToConfirm(null);
       toast('warning', 'The day changed while this was open. Nothing was saved. Check the amounts and apply the payment again.');
       return;
@@ -956,7 +955,6 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       if (!mountedRef.current || submitAttemptRef.current !== attempt) return;
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
       saveUnresolvedRef.current = true;
-      lastSentCheckRef.current = checkIdentity(payment);
       const args = paymentArgs(payment, profile.id, idemKey, day, override?.token);
       const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;

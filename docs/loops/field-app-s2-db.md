@@ -1,5 +1,7 @@
 # MISSION: field application, slice 2 database lane
 
+> **Since 2026-12-30:** start from `origin/Dev` and open PRs into `Dev`. No agent merges into `staging` or `main`. Where this brief says staging, read `ship.md` › Dev first.
+
 You build slice 2's database: loads and stock, work entries and statuses, application services, FP-4, review checks, FP-3 and the mixer account. Read `docs/plans/field-application/BUILD-PLAN.md` (rules every session follows) and `PROGRESS.md` › Slice 2 before anything else. Written 2026-11-25 from the merged slice 1 code (#2487, #2498, #2558, #2539), not from the plan alone.
 
 ## Start gate (check before the first migration)

@@ -41,9 +41,9 @@ assert.match(startup, /Post a short plan, then continue routine implementation w
 assert.doesNotMatch(startup, /get his approval after a short plan/);
 assert.match(startup, /Every hard-gated live action listed in AGENTS\.md/);
 assert.match(startup, /each destructive migration.*current approval immediately beforehand/);
-// Landing is attributed per role: both agents land guarded staging merges; Codex never touches production.
+// Work goes to Dev and no agent merges into staging or main (Mason, 2026-12-30); Codex never touches production.
 assert.match(startup, /Landing follows AGENTS\.md and \.claude\/commands\/ship\.md/);
-assert.match(startup, /Claude and Codex both land guarded staging merges, and Codex never touches production/);
+assert.match(startup, /New work starts from origin\/Dev and its PR targets Dev\. No agent merges into staging or main, and Codex never touches production/);
 assert.match(startup, /and Codex never touches production\. Mason's explicit holds apply to both roles/);
 assert.doesNotMatch(startup, /need no ask/);
 assert.doesNotMatch(startup, /CodeRabbit/);
@@ -144,7 +144,7 @@ assert.match(codexStartup, /AGENTS\.md \(the shared contract\) is already in con
 assert.doesNotMatch(codexStartup, /CLAUDE\.md/, "Codex does not load CLAUDE.md");
 assert.match(codexStartup, /Load only the workflow and reference documents/);
 assert.match(codexStartup, /Every hard-gated live action listed in AGENTS\.md/);
-assert.match(codexStartup, /Claude and Codex both land guarded staging merges, and Codex never touches production/);
+assert.match(codexStartup, /New work starts from origin\/Dev and its PR targets Dev\. No agent merges into staging or main, and Codex never touches production/);
 assert.match(codexStartup, /and Codex never touches production\. Mason's explicit holds apply to both roles/);
 assert.doesNotMatch(codexStartup, /need no ask/);
 assert.ok(codexStartup.length < 1_200, `Codex startup reminder grew to ${codexStartup.length} characters`);

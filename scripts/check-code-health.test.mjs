@@ -12,6 +12,7 @@ import {
   summarizeNativeControls,
   summarizeUnusedResults,
 } from './check-code-health-lib.mjs';
+import './check-code-health-measure.test.mjs';
 
 const ROOT = 'C:\\repo';
 const parse = (source) => () => tseslint.parser.parseForESLint(source, { jsx: true, loc: true, range: true }).ast;

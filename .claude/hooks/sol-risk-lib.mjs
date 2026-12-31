@@ -140,7 +140,8 @@ export function solRiskOnGitHub(args) {
 // guards give staging every gate main has. The Sol proof stays bound to
 // origin/main (write-codex-push-proof.mjs), so a merge into staging needs staging
 // to already contain the main that Sol reviewed against.
-export const GATED_MERGE_BASES = Object.freeze(["main", "staging"]);
+// `dev` is GitHub's `Dev` (the guards lowercase the base): field work, gated like staging except its release checks (Mason, 2026-12-27).
+export const GATED_MERGE_BASES = Object.freeze(["main", "staging", "dev"]);
 
 // Staging-first: feature work, migrations included, merges into staging, and the
 // staging database job applies a migration after the merge. Only the weekly
@@ -273,11 +274,22 @@ export function stagingDestructiveProblem({ repo, gh, number, headSha, baseSha }
   return null;
 }
 
+// Mason, 2026-12-30: agents work in Dev, so no agent, Claude or Codex, merges or arms auto-merge into staging, whatever
+// the branch. Kept apart from agentMergeProblem below, whose staging reasons are narrower. null for any other base.
+export function stagingMergeProblem(base) {
+  return base === "staging"
+    ? "no agent merges into staging (Mason, 2026-12-30): agent work goes into Dev, and Mason, Max or Taha merges a staging pull request by hand (ship.md › Dev)"
+    : null;
+}
+
 // null when an agent may merge this PR (its other gates still apply).
 export function agentMergeProblem(base, headRef) {
   if (base === "main") {
     return "an agent never merges into main: only the weekly release PR (release/next) and hotfix/<name> PRs go there, " +
-      "and Taha or Mason merges them. Feature PRs, migrations included, target staging (ship.md › Staging)";
+      "and Taha or Mason merges them. Agent work, migrations included, targets Dev (ship.md › Dev)";
+  }
+  if (base === "staging" && headRef === "Dev") {
+    return "moving Dev into staging puts all of its unreleased work in the next release: nobody merges this one, so close it. Finished work moves on its own branch cut from staging (ship.md › Dev)";
   }
   if (base === "staging" && headRef === "main") {
     return "the back-merge (main into staging) is Taha's or Mason's to merge, with \"Create a merge commit\"";

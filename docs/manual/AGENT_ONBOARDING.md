@@ -85,7 +85,7 @@ If a guard blocks you, the correct response is to **fix the underlying problem t
 
 | Situation | Entry point | Scope |
 |---|---|---|
-| Wrote or changed a migration | Migration Review and Ship | Specialist review and apply proofs. Staging migrations run through CI after merge. A live apply belongs to Claude and follows the Ship gates. |
+| Wrote or changed a migration | Migration Review and Ship | Specialist review and apply proofs. Dev and staging migrations run through CI after merge. A live apply belongs to Claude and follows the Ship gates. |
 | Preparing a Codex push | Codex Review and Ship | Review the whole committed branch against its current PR base with Luna at extra-high effort. A qualifying Sol proof can cover a Sol-list push under Ship's rules. |
 | Ordinary qualifying code | Ship | Terra final review under the workflow's off-list rules. |
 | A change on the Sol list | Ship | At most two Luna rounds, then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
@@ -93,7 +93,7 @@ If a guard blocks you, the correct response is to **fix the underlying problem t
 | Foundation-wide review | Codex Gauntlet or Review Workflow | Wide review that complements review of a specific change. |
 | Compare Claude and Codex findings | Agent Pair Review | Reconciles evidence and verdicts. |
 
-Use the authority in `AGENTS.md`. Codex opens the PR and stops at readiness. Claude handles eligible staging merges and live applies. Taha or Mason merges releases and hotfixes into production. Destructive live migrations need Mason's explicit approval of the exact SQL. Follow the generated approval request and apply workflow.
+Use the authority in `AGENTS.md`. Work goes into `Dev` (`ship.md` › Dev). Codex opens the PR and stops at readiness. No agent merges into staging or `main`. Claude handles live applies. Taha or Mason merges releases and hotfixes into production. Destructive live migrations need Mason's explicit approval of the exact SQL. Follow the generated approval request and apply workflow.
 
 ---
 

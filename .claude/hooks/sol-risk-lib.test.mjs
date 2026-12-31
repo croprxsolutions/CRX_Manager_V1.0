@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   classifySolRisk, GATED_MERGE_BASES, solRiskOnGitHub, solRiskPathProblem, SOL_REQUIRED_PATHS, SOL_RISK_MAX_FILES,
-  agentMergeProblem, mainCommitsInPrOnGitHub, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem,
+  agentMergeProblem, stagingMergeProblem, mainCommitsInPrOnGitHub, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem,
 } from "./sol-risk-lib.mjs";
 
 let passed = 0;
@@ -86,8 +86,15 @@ check("GitHub failures and mismatched comparisons need Sol", () => {
 
 // staging-first release flow: feature work, migrations included, merges into staging; only Taha or
 // Mason merges into main (the weekly release PR and hotfixes) and the back-merge of main into staging.
-check("main and staging are the merge bases every gate covers", () => {
-  assert.deepEqual([...GATED_MERGE_BASES], ["main", "staging"]);
+check("main, staging and Dev are the merge bases every gate covers", () => {
+  assert.deepEqual([...GATED_MERGE_BASES], ["main", "staging", "dev"]);
+});
+check("field work into Dev is the agent's, behind the gates in GATED_MERGE_BASES", () => {
+  for (const head of ["claude/x", "codex/y"]) assert.equal(agentMergeProblem("dev", head), null, head);
+});
+check("an agent never moves Dev into staging", () => {
+  assert.match(agentMergeProblem("staging", "Dev"), /moving Dev into staging/);
+  for (const head of ["dev", "claude/dev-tools"]) assert.equal(agentMergeProblem("staging", head), null, head);
 });
 check("an agent never merges into main, whatever the branch", () => {
   for (const head of ["release/next", "hotfix/cents", "claude/x", "taha/x", "main", "", undefined]) {
@@ -97,7 +104,11 @@ check("an agent never merges into main, whatever the branch", () => {
 check("an agent never merges the back-merge (main into staging)", () => {
   assert.match(agentMergeProblem("staging", "main"), /back-merge.*Taha's or Mason's/);
 });
-check("feature work into staging is the agent's, migrations included", () => {
+check("no agent merges into staging (Mason, 2026-12-30)", () => {
+  assert.match(stagingMergeProblem("staging"), /no agent merges into staging.*Mason, Max or Taha/);
+  for (const base of ["main", "dev", "Dev", "claude/feature", "", undefined]) assert.equal(stagingMergeProblem(base), null, String(base));
+});
+check("agentMergeProblem names only the branches that never belong in staging; stagingMergeProblem refuses the rest", () => {
   for (const head of ["claude/x", "codex/y", "ship/z", "taha/x", "release/nextish", "hotfixes"]) assert.equal(agentMergeProblem("staging", head), null, head);
   for (const head of ["hotfix/x", "release/next"]) assert.match(agentMergeProblem("staging", head), /go into main, not staging/, head);
 });

@@ -1,4 +1,4 @@
-For a routine staging PR handoff, use **Hand the PR to Claude** in `.claude/skills/screen-walkthrough/SKILL.md` instead. Only continue here for a requested durable packet or offline fallback. Keep any such packet outside a checkout needed for clean review unless Mason specifies its location.
+For a routine PR handoff, use **Hand the PR to Claude** in `.claude/skills/screen-walkthrough/SKILL.md` instead. Only continue here for a requested durable packet or offline fallback. Keep any such packet outside a checkout needed for clean review unless Mason specifies its location.
 
 Create a durable Codex-to-Claude handoff packet when a separate Claude session needs a context file to review, challenge or continue Codex's work.
 
@@ -6,7 +6,7 @@ This is the durable fallback/continuation path. For a direct Claude review from 
 
 The latest file above is overwritten by parallel runs. Never use it as evidence. Use only the individual Per-run capture for the exact request.
 
-A **routine staging PR handoff** above means transfer to the designated Claude owner only. For a transfer to Codex, incoming continuation packet or fresh chat use the continuation steps below. For “send this to Codex for review” use direct review. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
+A **routine PR handoff** above means transfer to the designated Claude owner only. For a transfer to Codex, incoming continuation packet or fresh chat use the continuation steps below. For “send this to Codex for review” use direct review. Never redirect an explicit recipient to Claude. For a Claude-only action keep the hold and explain the role limit.
 
 Use this for Claude to Codex, Codex to Claude or a fresh session in the same app. Substitute the actual sender and recipient throughout, including the title, filename, questions, boundaries and response. For incoming work go straight to **Receive and resume**. For intent and direct reviews use “Choose from the request” in `docs/workflows/AGENT_COLLABORATION.md`.
 
@@ -65,7 +65,7 @@ Note session staleness warnings if they affect the review. A stale schema regist
 Choose exactly one primary scope:
 
 - Current uncommitted work.
-- Current branch against its verified PR target (feature against `origin/staging`, release or hotfix against `origin/main`). Record base, merge base and head. For mixed work list committed and uncommitted changes separately, including untracked files. Never commit to prepare a review.
+- Current branch against its verified PR target (feature against `origin/Dev`, or `origin/staging` for work being moved there; release or hotfix against `origin/main`). Record base, merge base and head. For mixed work list committed and uncommitted changes separately, including untracked files. Never commit to prepare a review.
 - One commit.
 - One finding or proposed fix.
 - One audit or report file.
@@ -191,7 +191,7 @@ Verify current state from git and disk before trusting this packet — it is a d
 
 Never overwrite a packet. Preserve prior files. Keep review checkouts clean. If Mason requests a repository audit artifact, identify the new file and its untracked state. Give the absolute packet and work paths, risk and missing proof. For context only, report **prepared** and stop. Never send to another session without authorization.
 
-For an authorized transfer, stop writing before sending. Use the existing recipient and native session messaging where available. For any staging PR follow `ship.md` for claims, role, holds, base and exact PR/head checks. Only for a transfer **to Claude** use **Hand the PR to Claude** in screen-walkthrough.
+For an authorized transfer, stop writing before sending. Use the existing recipient and native session messaging where available. For any PR follow `ship.md` for claims, role, holds, base and exact PR/head checks. Only for a transfer **to Claude** use **Hand the PR to Claude** in screen-walkthrough.
 
 For a transfer to Codex or other continuation, verify the intended session and send once with the task, revision, paths, holds and requested action. Require an independent reply accepting that task and revision (including PR number and full head for a PR). The sender owns follow-through until acceptance, without further edits. A delivery notice is **sent**, never **accepted**. Never launch a second writer on silence. If transport is unavailable give one paste-ready sentence naming the absolute packet and the intended action. Report a pending transfer honestly.
 

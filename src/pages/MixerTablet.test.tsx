@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MixableJob, RecipeLine } from '../components/field-app/mixerTabletApi';
 
@@ -34,7 +35,7 @@ const line = (jobId: string): RecipeLine => ({
 });
 
 async function pickAndMix(ids: string[]) {
-  render(<MixerTablet />);
+  render(<MemoryRouter><MixerTablet /></MemoryRouter>);
   for (const id of ids) fireEvent.click(await screen.findByLabelText(`Mix for ${id.toUpperCase()}`));
   fireEvent.click(screen.getByRole('button', { name: /mix a load/i }));
 }
@@ -299,7 +300,7 @@ describe('MixerTablet across tabs of one login', () => {
 
   async function openTab(name: string) {
     switchTo(name);
-    const page = render(<MixerTablet />);
+    const page = render(<MemoryRouter><MixerTablet /></MemoryRouter>);
     const ui = within(page.container);
     await ui.findByLabelText('Mix for J-1');
     const go = <T,>(act: () => T) => { switchTo(name); return act(); };

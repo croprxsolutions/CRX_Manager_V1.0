@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { allDeletes, edgeSourceTests, needsAppBuild, needsFreshnessCheck, needsMapCheck, needsPinCheck, needsRegistryCheck } from './prepush-needs-build.mjs';
+import { scratchHookEnvironment } from '../.claude/hooks/git-test-env.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
 
 assert.equal(needsAppBuild(['scripts/a.mjs', 'docs/x.md', 'supabase/migrations/1_x.sql']), false);
@@ -160,6 +161,7 @@ node() {
     *--pins) if [ -n "$PINS_REPO" ]; then (cd "$PINS_REPO" && command node "$PINS_SCRIPT" --pins); else echo "$PINS"; fi ;;
     *--freshness) echo "$FRESHNESS" ;;
     *--registry) echo "$REGISTRY" ;;
+    *--edge-tests) [ "$FAIL" != edge-list ] ;;
     *private-artifacts.mjs*) check containment ;;
     "scripts/prepush-needs-build.mjs") [ "$APP" = no ] && echo skip; return 0 ;;
     *) return 0 ;;
@@ -200,7 +202,7 @@ npm() {
   };
   // The checks must judge the commit as it is stored, whatever this computer shows in its place.
   const storedRepo = tempDir('crx-prepush-stored-');
-  const inStored = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: storedRepo, encoding: 'utf8' }).trim();
+  const inStored = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: storedRepo, env: scratchHookEnvironment(storedRepo), encoding: 'utf8' }).trim();
   inStored('init', '-q');
   inStored('commit', '-qm', 'base', '--allow-empty');
   const storedBase = inStored('rev-parse', 'HEAD');
@@ -224,6 +226,7 @@ npm() {
     blankPins: { app: 'no', overlap: '1', pins: '' },
     blankFreshness: { app: 'no', overlap: '1', freshness: '' },
     blankRegistry: { app: 'no', overlap: '1', registry: '', fail: 'list' },
+    noEdgeList: { app: 'no', overlap: '1', fail: 'edge-list' },
     stored: { app: 'no', overlap: '1', pinsRepo: storedRepo, refs: `refs/heads/x ${storedTip} refs/heads/x ${storedBase}` },
   };
   const queue = Object.entries(cases);
@@ -253,7 +256,7 @@ npm() {
   // Only the answer "skip" skips a check; the stubbed archive makes each check that runs fail.
   for (const [name, message] of Object.entries({
     blankMap: 'WORKFLOW MAP OUT OF DATE', blankPins: 'MIGRATION SQL SHA256 PIN WRONG', blankFreshness: 'LIVE-STATE DOC STAMP STALE',
-    blankRegistry: 'CONTRACT TESTS FAILED', stored: 'MIGRATION SQL SHA256 PIN WRONG',
+    blankRegistry: 'CONTRACT TESTS FAILED', noEdgeList: 'COULD NOT LIST THE EDGE FUNCTION SOURCE TESTS', stored: 'MIGRATION SQL SHA256 PIN WRONG',
   })) {
     assert.equal(results[name].status, 1, `${name} must run its check: ${results[name].out}`);
     assert(results[name].out.includes(message), `${name} must run its check: ${results[name].out}`);

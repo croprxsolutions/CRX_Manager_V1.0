@@ -181,7 +181,11 @@ if [ "$(printf '%s
 fi
 
 # Tests that read an Edge Function's source break when it changes (PR #1515 found out in CI).
-EDGE_TESTS="$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --edge-tests)"
+if ! EDGE_TESTS="$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --edge-tests)"; then
+  echo ""
+  echo "❌ COULD NOT LIST THE EDGE FUNCTION SOURCE TESTS — push blocked."
+  exit 1
+fi
 if [ -n "$EDGE_TESTS" ]; then
   echo ""
   echo "Running tests that read the changed Edge Function source..."

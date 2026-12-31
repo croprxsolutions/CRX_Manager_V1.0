@@ -14,6 +14,7 @@ const temp = tempDir('crx-check-commands-');
 const scratch = path.join(temp, 'scratch');
 const env = scratchHookEnvironment(scratch);
 delete env.CRX_PHASE3_PRIVATE_ARTIFACT_DIR;
+env.CRX_HOOK_TIMING_DIR = path.join(temp, 'hook-timing');
 const git = (...args) => {
   const result = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: scratch, env, encoding: 'utf8' });
   assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
@@ -110,7 +111,8 @@ const cases = [
   { script: 'scripts/install-git-hooks.mjs', env: noTools, status: 0, output: /could not set core\.hooksPath/ },
   { script: 'scripts/smoke/run-smoke.mjs', args: ['--spec', 'other'], status: 2, output: /no spec covers/ },
   { script: 'scripts/smoke/check-smoke-not-null-inserts.mjs', status: 0, output: /PASS: 1 live smoke chains/ },
-  // Its run-sweeps.mjs is a stand-in that fails, so it stops before it would read a login or reach a database.
+  { script: 'scripts/regenerate-schema-registry.mjs', args: ['--staging'], status: 1, output: /--staging needs/ },
+  // Its run-sweeps.mjs is a stand-in that fails, so it stops before it would ask for a login.
   { script: 'scripts/db-invariant-sweeps/run-live.mjs', env: noTools, status: 3, output: /made-up stop/ },
   { script: 'scripts/verify-supplier-pricing-phase3-classification-manifest.mjs', status: 1, output: /snapshot path required/ },
   { script: 'scripts/verify-supplier-pricing-phase3-owner-decision-sheet.mjs', status: 1, output: /snapshot path required/ },
@@ -132,6 +134,9 @@ for (const node of ['current', 'older']) {
   writeIn(folder, 'scripts/smoke/made-up.sql', 'select 1;\n');
   writeIn(folder, 'scripts/made-up-suite.mjs', 'process.exit(1);\n');
   writeIn(folder, 'scripts/db-invariant-sweeps/run-sweeps.mjs', "console.error('made-up stop');\nprocess.exit(1);\n");
+  // No copy can find the real Codex app or a real database login.
+  writeIn(folder, 'scripts/lib/local-codex.mjs', "export function localCodexExecutable() { throw new Error('made-up stop'); }\n");
+  writeIn(folder, 'scripts/lib/supabase-credential.mjs', "export const CREDENTIAL_TARGET = 'made-up';\nexport function readCredentialToken() { throw new Error('made-up stop'); }\n");
   writeIn(folder, 'package.json', json({ scripts: {
     'made-up': 'node scripts/made-up-suite.mjs',
     'test:agent-workflows': 'node scripts/run-agent-workflow-tests.mjs',

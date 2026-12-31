@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+
 const reports = readFileSync('src/pages/Reports.tsx', 'utf8').replace(/\r\n/g, '\n');
 const payments = readFileSync('src/pages/CommissionPayments.tsx', 'utf8').replace(/\r\n/g, '\n');
+const attributes = readFileSync('.gitattributes', 'utf8').replace(/\r\n/g, '\n');
 const historyProver = readFileSync('scripts/smoke/prove-commission-history-as-of.mjs', 'utf8');
 const labelRepairProver = readFileSync('scripts/smoke/prove-commission-history-label-repair.mjs', 'utf8');
 const snapshotProver = readFileSync('scripts/smoke/prove-commission-report-snapshot-contract.mjs', 'utf8');
@@ -23,6 +25,12 @@ describe('commission payment Chicago business-date guard', () => {
     expect(payments).toContain('useState(todayInBusinessTz())');
     expect(payments).toContain('setPayDate(todayInBusinessTz())');
     expect(payments).not.toContain('setPayDate(localToday())');
+  });
+
+  it('keeps the applied payment-date migration on LF, so its bytes match what went live', () => {
+    expect(attributes).toContain(
+      'supabase/migrations/20260914100400_enforce_commission_payment_business_date.sql text eol=lf',
+    );
   });
 
   it('keeps the commission-history chain container-only and its lock probes stable', () => {

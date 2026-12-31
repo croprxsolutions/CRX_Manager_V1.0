@@ -17,7 +17,7 @@ Who may read a tank, record a leftover or correct a tank. How much a later tank 
 
 ## Database
 
-`20270504230000_tank_leftover_is_current.sql` re-emits two functions: the private read `_field_load_public_json(uuid)`, from `20270504210000`, with the one key added, and `record_field_load_leftover`, from `20270413210000`, with one condition changed (6). Bodies pinned before and after; owner, settings and grants unchanged. No table, row, stock, money or permission change. Database first, then the screen; either order is safe (5).
+`20270504230000_tank_leftover_is_current.sql` re-emits two functions: the private read `_field_load_public_json(uuid)`, from `20270504210000`, with the one key added, and `record_field_load_leftover`, from `20270413210000`, with one condition changed (6). Bodies pinned before and after; owner, settings and grants unchanged. No table, row, stock, money or permission change. Database first, then the screen. The other way round nothing is saved wrongly (5), but the tablet's advice to enter a taken leftover "the same as shown" is refused until the database is updated.
 
 `confirm_field_load` builds its reply before it stamps a leftover entered with a new tank, so that one reply says false for a tank that is up to date. The tablet does not ask then, because a tank never corrected is never asked about (2).
 
@@ -31,5 +31,5 @@ Undo: `scripts/smoke/field-tank-leftover-current-reverse.sql`. The screen may st
 
 ## Left out
 
-- The applicator phone still treats an out-of-date finish as recorded. It can read `leftover_is_current` in a later change.
+- The applicator phone: `docs/plans/2026-12-29-phone-old-finish-CONTRACT.md`, in the same PR, reads `leftover_is_current` there.
 - A repeated first save of a tank shows the tank as first saved, even if it was corrected in between. Correcting it or recording its leftover reads it again first.

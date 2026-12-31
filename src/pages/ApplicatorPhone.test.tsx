@@ -1672,6 +1672,23 @@ describe('ApplicatorPhone', () => {
       }
     });
 
+    it('removes an entry more than a day old when the page opens, also for a field nobody opens, and keeps a newer one', async () => {
+      const view = await sendWithNoAnswer();
+      view.unmount();
+      const reads = mocks.loadApplicatorPhoneJobs.mock.calls.length;
+      render(page('same day'));
+      await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(reads + 1));
+      expect(slot()).not.toBeNull();
+      cleanup();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DAY_AND_AN_HOUR);
+      try {
+        render(page('next day'));
+        await waitFor(() => expect(localStorage.getItem(slotKey)).toBeNull());
+      } finally {
+        now.mockRestore();
+      }
+    });
+
     it('puts the answers back when another tab was first to drop the expired entry', async () => {
       await sendWithNoAnswer();
       const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DAY_AND_AN_HOUR);

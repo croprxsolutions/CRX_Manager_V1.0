@@ -17,6 +17,8 @@ import { isGaugeReady, isPauseReady, isPositive, type TappedTime } from './appli
 import { isFinishRecorded } from './applicatorTankRead';
 import { dropDraftOf, isTextMap, readWorkEntrySnapshot, type WorkEntrySnapshot } from './applicatorWorkEntryDraft';
 
+// The request is built again from `sent` on every send, so for a day after an app update an older `sent` must still pass
+// buildWorkPassPayload and give the same request: add to it, do not change what is there.
 export interface UnansweredSave {
   key: string;
   /** When it was first sent; it is kept for a day from then. */
@@ -45,7 +47,7 @@ export const NOT_SAVED_REFUSALS = [
   'FIELD_WORK_JOB_CLOSED', 'FIELD_WORK_FIELD_SCOPE', 'FIELD_PASS_RIG_INVALID', 'FIELD_PASS_RIG_MISMATCH',
   'FIELD_PASS_FIELD_REQUIRED', 'FIELD_PASS_SEGMENT_INVALID', 'FIELD_PASS_LOAD_SCOPE', 'FIELD_PASS_CREW_INVALID',
   'FIELD_EXTRA_NOT_ELIGIBLE', 'FIELD_LOAD_CHANGED', 'FIELD_LOAD_LEFTOVER_INVALID', 'FIELD_LOAD_CARRY_REQUIRES_LAST',
-  'FIELD_LOAD_CARRY_ALREADY_TAKEN', 'FIELD_LOAD_ALREADY_INVOICED',
+  'FIELD_LOAD_CARRY_ALREADY_TAKEN', 'FIELD_LOAD_ALREADY_INVOICED', 'FIELD_LOAD_FILED_TANK_OVERDRAWN',
 ];
 
 export function provesNotSaved(error: unknown): boolean {
@@ -138,6 +140,16 @@ function readSlot(place: string): string | null {
   if (save && !isExpired(save)) return stored;
   clearSlot(place);
   return null;
+}
+
+/** Requests past their day leave the phone when its page opens, also for a field nobody opens again. */
+export function dropExpiredSaves() {
+  try {
+    const prefix = slotKey('');
+    Object.keys(localStorage).filter((key) => key.startsWith(prefix)).forEach((key) => readSlot(key.slice(prefix.length)));
+  } catch {
+    // Blocked storage holds none.
+  }
 }
 
 function heldIn(place: string): UnansweredSave | null {

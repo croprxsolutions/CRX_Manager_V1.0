@@ -141,6 +141,11 @@ describe('provesNotSaved', () => {
     expect(raisedEarly(body)).toEqual([]);
     // Each is really raised there, or for a closed job by _field_work_assert_access, checked below.
     expect(refusals.filter((code) => code !== JOB_CLOSED && !body.includes(`'${code}:`))).toEqual([]);
+    // And none is missing: every other refusal raised only after that lookup is about editing a saved pass, which the phone never does.
+    const codes = (sql: string) => new Set([...sql.matchAll(/'(field_[a-z_]+):/g)].map(([, code]) => code));
+    const before = codes(body.slice(0, lastLookup));
+    expect([...codes(body.slice(lastLookup))].filter((code) => !before.has(code) && !refusals.includes(code)).sort())
+      .toEqual(['field_pass_editor', 'field_pass_not_found', 'field_pass_removed']);
     // Before the lookup the save asks that helper only for read access.
     const early = [...body.slice(0, lastLookup).matchAll(/_field_work_assert_access\(([^)]*)\)/g)].map(([, given]) => given.split(',').pop()!.trim());
     expect(early.length).toBeGreaterThan(0);

@@ -12,8 +12,10 @@ export interface TankInfo {
   mix: 'complete' | 'missing' | 'tooLong';
   /** Only water: nothing in it or carried into it has an amount. Close and Finish refuse a pass sprayed from it. */
   noProduct: boolean;
+  revisionId: string | null; vehicleId: string | null;
 }
 export interface FieldWorkDetails {
+  /** The tanks the passes sprayed; on a closed job, where a correction can add a pass, every tank mixed for the job. */
   tanks: Map<string, TankInfo>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
   jobHasLoad: boolean;
@@ -31,8 +33,8 @@ export interface FieldWorkDetails {
 const unique = (values: string[]) => [...new Set(values)];
 /** The API returns at most this many rows per read (Supabase default max-rows). */
 const TANK_INPUT_READ_CAP = 1000;
-/** Tanks per input read: about 100 ids in one address made the gateway answer 502, losing every tank (#3858). */
-const INPUT_READ_BATCH = 50;
+/** Ids per read: about 100 in one address made the gateway answer 502, losing every tank (#3858). */
+export const READ_BATCH = 50;
 const amount = (value: number) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface FieldTagRow {
@@ -101,13 +103,13 @@ async function readPassRates(recordIds: string[]): Promise<Map<string, number | 
 
 interface LoadRow {
   id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null;
-  carried_in_gallons: number | null; carried_in_from_load_id: string | null;
+  carried_in_gallons: number | null; carried_in_from_load_id: string | null; vehicle_id: string | null;
 }
 interface InputRow {
   load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string; is_carried_in?: boolean;
   stock_amount: number | null; stock_unit: string | null;
 }
-const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons, carried_in_from_load_id';
+const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons, carried_in_from_load_id, vehicle_id';
 /** The same depth limit as the database's carried-mix walk (_field_load_carried_mix). */
 const CARRY_DEPTH = 100;
 const TOO_LONG = Symbol('history beyond filing limit');
@@ -209,7 +211,7 @@ function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRo
       carried += ' (its products could not be read)';
     } else if (products) carried += ` holding ${products}`;
   }
-  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix,
+  return { loadId: load.id, revisionId: load.current_revision_id, vehicleId: load.vehicle_id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix,
     noProduct: holdsNoProduct(load, loads, inputRows), contents: `${contents || 'no products listed'}${carried}` };
 }
 
@@ -222,9 +224,11 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const asked = new Set<string>();
   for (let want = ids; want.length > 0 && asked.size <= CARRY_DEPTH * ids.length;) {
     want.forEach((id) => asked.add(id));
-    const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want);
-    if (read.error) throw read.error;
-    for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
+    for (let at = 0; at < want.length; at += READ_BATCH) {
+      const read = await supabaseUntyped.from('field_loads').select(LOAD_COLUMNS).in('id', want.slice(at, at + READ_BATCH));
+      if (read.error) throw read.error;
+      for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
+    }
     if (loads.size >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
     want = unique([...loads.values()].flatMap((l) => carries(l) && l.carried_in_from_load_id && !asked.has(l.carried_in_from_load_id)
       ? [l.carried_in_from_load_id] : []));
@@ -232,8 +236,8 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
   // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.
   const inputRows: InputRow[] = [];
-  for (let at = 0; at < revisions.length; at += INPUT_READ_BATCH) {
-    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + INPUT_READ_BATCH), (chunk, from, to) =>
+  for (let at = 0; at < revisions.length; at += READ_BATCH) {
+    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + READ_BATCH), (chunk, from, to) =>
       supabaseUntyped.from('field_load_inputs')
         .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
         .in('revision_id', chunk).order('id').range(from, to));
@@ -255,8 +259,9 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
-  // Only pass cards display mixes. A job with no passes needs just the confirmed link.
-  const ids = unique(work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)));
+  // Only pass cards display mixes, and only the pass form on a closed job needs the other tanks.
+  const closed = work.status === 'completed' || work.status === 'invoiced';
+  const ids = unique([...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)), ...(closed ? jobLoads : [])]);
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());

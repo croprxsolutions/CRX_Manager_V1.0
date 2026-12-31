@@ -122,14 +122,19 @@ const projectDir = path.resolve(
 );
 // Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
 // settings: only for naming the commit a push will send, so the guard judges that same commit.
+// All Git commands together stop 9 s after this process started, well inside the hook's 15 s: a hook killed
+// at its limit allows the push, while a Git command that fails here refuses it.
+const GIT_DEADLINE_MS = 9_000;
 function git(args, cwd, { asPushed = false, maxBuffer = 1024 * 1024 } = {}) {
+  const left = Math.floor(GIT_DEADLINE_MS - performance.now());
+  if (left <= 0) throw new Error("this command takes too long to inspect; push one branch at a time");
   const env = { ...process.env, ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_DIFF_OPTS"]) delete env[key];
   return execFileSync("git", args, {
     cwd,
     env,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: Math.min(5000, left),
     maxBuffer,
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
@@ -303,7 +308,7 @@ for (const pushCmd of pushCommands) {
     ? `changes ${risky.length} risky file(s) that need an independent Codex verdict FIRST:\n` +
       risky.slice(0, 6).map((f) => "  " + f).join("\n") +
       (risky.length > 6 ? `\n  ... and ${risky.length - 6} more` : "")
-    : describeRiskyContent(contentDiffText);
+    : describeRiskyContent(contentDiffText.length > 1024 * 1024 ? "" : contentDiffText); // naming the words in a huge change is slow
 
   deny(
     `CODEX GATE: this push to main ${riskyDescription}\n\n"Review is queued/scheduled" is NOT reviewed. Before pushing:\n` +

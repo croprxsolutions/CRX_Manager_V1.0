@@ -1287,8 +1287,8 @@ for (const command of [
       `settings of git ${args.join(" ")}`);
   }
 
-  // (e) main is looked up by its full name, and every option of a diff is stated, so saved Git
-  // settings do not decide what the guard reads. An ordinary push is read all three ways and passes.
+  // (e) main is looked up by its full name and the options of each diff are stated, so every computer
+  // reads a change the same way. An ordinary push is read all three ways and passes.
   git("switch", "-q", "-c", "ordinary", "refs/remotes/origin/main");
   fs.writeFileSync(path.join(repo, "notes.md"), "hello\n");
   fs.writeFileSync(path.join(repo, "picture.bin"), Buffer.from([0, 1, 2, 3]));
@@ -1301,9 +1301,15 @@ for (const command of [
   ok(plain.commands.some(({ args }) => args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/main"), "main is looked up by its full name");
   const range = `${git("rev-parse", "HEAD~1").stdout.trim()}...${git("rev-parse", "HEAD").stdout.trim()}`;
   const stated = "diff --no-color --no-ext-diff --no-textconv --no-relative --ignore-submodules=none";
+  const content = "--find-renames --unified=3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/";
   eq(plain.commands.filter(({ args }) => args[0] === "diff").map(({ args }) => args.join(" ")).join("\n"), [
-    `${stated} --no-renames --name-only -z ${range}`, `${stated} --find-renames ${range}`, `${stated} --find-renames --text ${range}`,
+    `${stated} --no-renames --name-only -z ${range}`, `${stated} ${content} ${range}`, `${stated} ${content} --text ${range}`,
   ].join("\n"), "the options of the guard's three diffs");
+  // Its Git commands stop well inside the time the settings give this hook.
+  const limits = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "settings.json"), "utf8")).hooks.PreToolUse
+    .flatMap(({ hooks }) => hooks).filter(({ command }) => command.includes("codex-push-guard.mjs")).map(({ timeout }) => timeout * 1000);
+  const deadline = Number(/const GIT_DEADLINE_MS = ([\d_]+);/.exec(fs.readFileSync(path.join(__dirname, "codex-push-guard.mjs"), "utf8"))?.[1].replaceAll("_", ""));
+  ok(limits.length > 0 && limits.every((limit) => deadline > 0 && deadline <= limit - 5000), `the guard's own deadline (${deadline}) leaves 5 s of ${limits}`);
 
   fs.rmSync(repo, { recursive: true, force: true });
 }

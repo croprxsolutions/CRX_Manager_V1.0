@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -4674,8 +4675,8 @@ try {
     // A feature push goes on to the review-record check.
     assert.equal(settingsOf("feature", "rev-parse --verify --end-of-options HEAD^{commit}").result.blocked, false, "a reviewed feature push passes as before");
   }
-  // Main is looked up by its full name, and every option of a diff is stated, so saved Git settings do not
-  // decide what the guard reads. An ordinary push is read all three ways and passes.
+  // Main is looked up by its full name and the options of each diff are stated, so every computer reads a
+  // change the same way. An ordinary push is read all three ways and passes.
   {
     const plain = makeRepo("notes.md", "hello\n");
     const { result, commands } = gitCommandsSeen(() => evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:main" }, repoDir: plain.repo }), {
@@ -4685,14 +4686,20 @@ try {
     assert.ok(commands.some(({ args }) => args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/main"), "main is looked up by its full name");
     const range = `${plain.base}...${plain.sha}`;
     const stated = "diff --no-color --no-ext-diff --no-textconv --no-relative --ignore-submodules=none";
+    const content = "--find-renames --unified=3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/";
     assert.deepEqual(commands.filter(({ args }) => args[0] === "diff").map(({ args }) => args.join(" ")), [
-      `${stated} --no-renames --name-only -z ${range}`, `${stated} --find-renames ${range}`, `${stated} --find-renames --text ${range}`,
+      `${stated} --no-renames --name-only -z ${range}`, `${stated} ${content} ${range}`, `${stated} ${content} --text ${range}`,
     ], "the options of the guard's three diffs");
     // What the two readers do with that output.
     assert.deepEqual(splitChangedFiles("docs/a.md\0docs/b c.md\0"), ["docs/a.md", "docs/b c.md"]);
-    assert.equal(allContentIsRisky("diff --git a/x b/x\n+total_cents\n"), true, "text is judged in full");
-    assert.equal(allContentIsRisky("diff --git a/x b/x\n+\0\x01 rls \x02\0\n"), false, "a short word among a binary's bytes is not a finding");
-    assert.equal(allContentIsRisky("diff --git a/x b/x\n+\0\x01\ndiff --git a/y b/y\n+total_cents\n"), true, "a text file beside a binary is still judged");
+    const inDiff = (...files) => files.map((body, i) => `diff --git a/${i} b/${i}\n${body}\n`).join("");
+    assert.equal(allContentIsRisky(inDiff("+total_cents")), true, "a text file is judged in full");
+    assert.equal(allContentIsRisky(inDiff("+\0\x01\x02", "+total_cents")), true, "so is a text file beside a binary one");
+    assert.equal(allContentIsRisky(inDiff("+\0\x01\n+total = 5\r\n+\x02")), true, "a binary file's plain lines are judged");
+    assert.equal(allContentIsRisky(inDiff("+\0\x01the invoice total_cents\x02")), true, "and its longer plain text");
+    let noise = "\0", hash = createHash("sha512").update("seed").digest();
+    while (noise.length < 4_000_000) { hash = createHash("sha512").update(hash).digest(); noise += hash.toString("latin1"); }
+    assert.equal(allContentIsRisky(inDiff(`+${noise}`)), false, "an ordinary binary file is not flagged by chance");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

@@ -2565,6 +2565,8 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
   // Main by its full name, and file names exactly as Git stores them.
   ok(JSON.stringify(queue.commands.filter(({ args }) => args[0] === "ls-tree").map(({ args }) => args.join(" "))) === JSON.stringify(
     ["refs/remotes/origin/main", "HEAD"].map((ref) => `ls-tree -r -z --name-only ${ref} -- supabase/migrations`)), "how the pending queue is listed");
+  ok(evaluate(root, { gitTrackedMigrations: () => "supabase/migrations/20260810120000_made\nup.sql\0" }).decision === "block",
+    "a NUL-separated listing is split only on NUL");
   // The queue is read from the checkout it was asked about, whatever repository the shell points at.
   const elsewhere = path.join(root, "nowhere", ".git");
   process.env.GIT_DIR = elsewhere;

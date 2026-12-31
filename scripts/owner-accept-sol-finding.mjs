@@ -82,7 +82,7 @@ const showAt = (sha, p) => {
     return String(execFileSync("git", ["show", `${sha}:${p}`], { cwd: checkout, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }));
   } catch { return null; }
 };
-const gates = gateFilesIn(git(["diff", "--name-only", "--no-renames", `${record.base_sha}...${head}`]).split(/\r?\n/).filter(Boolean),
+const gates = gateFilesIn(git(["diff", "--name-only", "--no-renames", "-z", `${record.base_sha}...${head}`]).split("\0").filter(Boolean),
   (p) => [showAt(forkPoint, p), showAt(head, p)]);
 if (gates.length) die(`this pull request changes gate or approval files (${gates.slice(0, 5).join(", ")}); a Sol review that was not clean cannot vouch for them, so its findings must be fixed, not accepted.`);
 

@@ -884,9 +884,9 @@ export function evaluateMigrationApply({
         timeout: GIT_CALL_TIMEOUT_MS,
         stdio: ["ignore", "pipe", "ignore"],
       });
-      // -z below: names separated by NUL, which is how Git gives them unchanged.
+      // -z below: names separated by NUL, which is how Git gives them unchanged. An injected listing uses lines.
       const sqlLines = (out) => String(out ?? "")
-        .split(/[\0\r\n]+/)
+        .split(String(out).includes("\0") ? "\0" : /\r?\n/)
         .map((l) => l.trim())
         .filter((l) => /\.sql$/i.test(l));
 

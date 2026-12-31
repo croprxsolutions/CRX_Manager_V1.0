@@ -417,6 +417,15 @@ describe('FieldStop: proof bound to the load', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue to Review/ }));
   }
 
+  it('stops when a product on the load could not be read, and shows no unnamed line', async () => {
+    tables.data.deliveries = [{ ...baseStop, status: 'in_progress' }];
+    tables.data.delivery_items = [{ ...LINE }, { ...LINE, id: 'item-2', product_id: 'prod-2', product: null }];
+    render(<MemoryRouter><FieldStop /></MemoryRouter>);
+    expect(await screen.findByText('Could not load items — refresh before completing.')).toBeInTheDocument();
+    expect(screen.queryByText('Test Chem')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Continue/ })).toBeDisabled();
+  });
+
   it('sends the lines shown when the customer signed as p_lines_seen', async () => {
     await signAndReview();
     fireEvent.click(await screen.findByRole('button', { name: /Complete Delivery/ }));

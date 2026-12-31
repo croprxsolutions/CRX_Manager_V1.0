@@ -43,6 +43,7 @@ import StartDeliveryModal from '../components/deliveries/StartDeliveryModal';
 import FixDeliveryModal from '../components/deliveries/FixDeliveryModal';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { hasSignal, NO_SIGNAL_MESSAGE } from '../lib/connectivity';
+import { isUnnamedProductLine, type ProductLine } from '../lib/crewProducts';
 import { countOrdinaryPhotos, hasPaperTicketPhoto, MAX_ORDINARY_DELIVERY_PHOTOS, MAX_PAPER_TICKET_PHOTOS, PAPER_TICKET_PHOTO_CAPTION, isValidPaperDeliveredOn, paperDeliveredAt, completedAtForKey, isValidNoProofReason, NO_PROOF_REASON_MAX_CHARS, NO_PROOF_REASON_MIN_CHARS, NO_PROOF_SIGNER, noProofReasonLength } from '../lib/paperTicket';
 import type { Json } from '../types/supabase';
 import { compressImage } from '../lib/imageCompression';
@@ -467,7 +468,7 @@ export default function DeliveryDetail() {
         const [custRes, itemsRes, addrRes, driverRes, photosRes] = await Promise.all([
           // A driver reads the farm through get_driver_customers (#2018): nothing financial.
           fetchDeliveryFarm(del.customer_id, loadAsDriver),
-          supabase.from('delivery_items').select('*, product:products(id, product_name, sku, unit_size, packaging_variant, container_size, container_unit, inventory_unit, return_policy, is_full_tote_only, product_family:product_families(name))').eq('delivery_id', id!),
+          supabase.from('delivery_items').select('*, product:products_crew(id, product_name, sku, unit_size, packaging_variant, container_size, container_unit, inventory_unit, return_policy, is_full_tote_only, product_family:product_families(name))').eq('delivery_id', id!),
           del.delivery_address_id
             ? supabase.from('customer_addresses').select('*').eq('id', del.delivery_address_id).maybeSingle()
             : Promise.resolve({ data: null, error: null }),
@@ -482,7 +483,8 @@ export default function DeliveryDetail() {
 
         // No list, or no customer row read, is a failed load too: with no lines on screen
         // Edit would offer every order line as new and save over the real ones.
-        if (itemsRes.error || !itemsRes.data || custRes.error) {
+        // Nor does a line whose product was not read: the customer signs for named products.
+        if (itemsRes.error || !itemsRes.data || custRes.error || (itemsRes.data as unknown as ProductLine[]).some(isUnnamedProductLine)) {
           Sentry.captureException(itemsRes.error ?? custRes.error ?? new Error('delivery_items read returned no list'), { extra: { context: 'load_delivery_items', deliveryId: del.id } });
           failLoad('Failed to load delivery items');
           return;
@@ -637,12 +639,12 @@ export default function DeliveryDetail() {
         if (del.status === 'completed') {
           const { data: remData, error: remError } = await supabase
             .from('delivery_remainders')
-            .select('*, product:products(product_name)')
+            .select('*, product:products_crew(product_name)')
             .eq('original_delivery_id', id!);
           if (isStale()) return;
           // Without its remainders a completed delivery would show none (or another
           // delivery's) under "Remaining Items", so a failed read fails the page.
-          if (remError || !remData) {
+          if (remError || !remData || (remData as unknown as ProductLine[]).some(isUnnamedProductLine)) {
             Sentry.captureException(remError ?? new Error('delivery_remainders read returned no list'), { extra: { context: 'load_delivery_remainders', deliveryId: del.id } });
             failLoad('Failed to load this delivery\'s remaining items');
             return;

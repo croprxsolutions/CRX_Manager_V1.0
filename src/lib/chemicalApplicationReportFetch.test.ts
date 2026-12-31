@@ -67,7 +67,7 @@ const PRODUCT_LABEL_ROWS = [
 /**
  * Wire mockFrom to answer the three reads the fetch makes:
  *  - jobs:     .select(...).eq('id', jobId).maybeSingle()  -> { data: jobRow }
- *  - products: .select(...).in('id', pids)                 -> { data: labelRows }
+ *  - products_crew: .select(...).in('id', pids)                 -> { data: labelRows }
  *  - profile_public_view: only hit when applicator_id is set (not in these tests)
  *  - job_product_epa: .select(...).eq('job_id').in('product_id') -> { data: keptRows } (KI-195)
  */
@@ -88,7 +88,7 @@ function wireSupabase(jobRow: unknown, labelRows: unknown, keptRows: unknown = [
         }),
       };
     }
-    if (table === 'products') {
+    if (table === 'products_crew') {
       return { select: () => ({ in: () => Promise.resolve({ data: labelRows, error: null }) }) };
     }
     if (table === 'profile_public_view') {

@@ -49,14 +49,17 @@ export async function checkRUPCompliance(
 
   try {
     // 1. Check which products are RUP
-    const { data: rupProducts, error: rupError } = await supabase
-      .from('products')
-      .select('id, product_name')
-      .in('id', productIds)
-      .eq('is_rup', true);
+    const { data: products, error: rupError } = await supabase
+      .from('products_crew')
+      .select('id, product_name, is_rup')
+      .in('id', productIds);
 
-    if (rupError || !Array.isArray(rupProducts)) return failed();
+    if (rupError || !Array.isArray(products)) return failed();
+    // A product the read did not return was not checked, so it is never "not restricted".
+    const read = new Set(products.map((p) => p.id));
+    if (productIds.some((id) => !read.has(id))) return failed();
 
+    const rupProducts = products.filter((p) => p.is_rup === true);
     if (!rupProducts.length) return result;
 
     result.hasRUPProducts = true;

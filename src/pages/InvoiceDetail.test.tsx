@@ -2247,6 +2247,7 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
         // The picker list reads a list; the credit check asks customer_credit_exposure (no limit).
         return buildChain({ data: [], error: null });
       }
+      if (table === 'products_crew') return buildChain({ data: [{ id: 'p-1', product_name: 'Chem', is_rup: false }], error: null });
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
@@ -2330,7 +2331,7 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     it(`stops before the confirm when the RUP products read ${mode === 'nodata' ? 'returns nothing' : mode}`, async () => {
       const base = mockFrom.getMockImplementation()!;
       mockFrom.mockImplementation((table: string) => {
-        if (table !== 'products') return base(table);
+        if (table !== 'products_crew') return base(table);
         if (mode !== 'throws') return failing();
         const { chain, reject } = buildDeferredChain();
         reject(new Error('Failed to fetch'));
@@ -2609,6 +2610,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
       // Preflight and full read return the row; later reads (siblings, credit memos) return none.
       if (table === 'invoices') return buildChain({ data: ++reads <= 2 ? invoice : [], error: null });
       if (table === 'invoice_items') return buildChain({ data: items, error: null });
+      if (table === 'products_crew') return buildChain({ data: [{ id: 'p-1', product_name: 'Herbicide', is_rup: false }], error: null });
       return buildChain({ data: [], error: null });
     });
   }

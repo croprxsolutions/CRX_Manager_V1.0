@@ -637,7 +637,7 @@ export default function Jobs() {
         raw.map((job) => job.id as string),
         (ids, from, to) => pageWithList(supabase
           .from('job_chemicals_crew')
-          .select('id, job_id, rate_per_acre, rate_unit, product:products(product_name)', { count: 'exact' })
+          .select('id, job_id, rate_per_acre, rate_unit, product:products_crew(product_name)', { count: 'exact' })
           .in('job_id', ids)
           .order('id')
           .range(from, to)),

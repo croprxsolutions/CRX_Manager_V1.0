@@ -651,7 +651,7 @@ describe('JobDetail cross-record binding', () => {
     });
     mockFrom.mockImplementation((table: string) => (table === 'jobs'
       ? buildChain({ data: jobWithVendorLine, error: null })
-      : table === 'products'
+      : table === 'products' || table === 'products_crew'
         ? buildChain({ data: [{
           id: 'product-1', product_name: 'Job Chemical', product_form: 'liquid', unit_size: 'gal',
           inventory_unit: 'gal', rate_unit: 'gal/ac', tier1_price: 1, tier2_price: 1, tier3_price: 1,
@@ -707,7 +707,7 @@ describe('JobDetail cross-record binding', () => {
     });
     mockFrom.mockImplementation((table: string) => (table === 'jobs'
       ? buildChain({ data: dryJob, error: null })
-      : table === 'products'
+      : table === 'products' || table === 'products_crew'
         ? buildChain({ data: [{
           id: 'product-1', product_name: 'Dry Chemical', product_form: 'dry', unit_size: 'oz',
           inventory_unit: 'oz', rate_unit: 'fl oz/ac', tier1_price: 1.5, tier2_price: 1.5, tier3_price: 1.5,

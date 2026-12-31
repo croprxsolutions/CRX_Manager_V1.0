@@ -126,6 +126,15 @@ beforeEach(() => {
 const renderPage = () => render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
 
 describe('Delivery Detail load failures', () => {
+  it.each([
+    ['delivery_items', { id: 'item-1', delivery_id: 'del-1', order_item_id: 'oi-1', product_id: 'prod-1', quantity: 2, product: null }],
+    ['delivery_remainders', { id: 'rem-1', original_delivery_id: 'del-1', product_id: 'prod-1', quantity_remaining: 1, product: null }],
+  ])('a %s row whose product could not be read fails the load', async (table, row) => {
+    tables.data[table] = [row];
+    renderPage();
+    expect(await screen.findByText('This delivery could not be loaded')).toBeInTheDocument();
+  });
+
   it('a failure on one delivery does not follow the page to the next delivery', async () => {
     failing.set('delivery_items', 'error');
     const view = renderPage();

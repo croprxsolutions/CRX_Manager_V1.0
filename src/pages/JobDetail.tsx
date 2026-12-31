@@ -43,6 +43,7 @@ import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/bille
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
 import { readCrewJobsUnchanged } from '../lib/crewJobSnapshot';
+import { PRODUCT_CREW_COLUMNS } from '../lib/crewProducts';
 import { newJobLoaderPrint } from '../lib/newJobLoaderPrint';
 import { computeLoaderWorksheet, isGallonCapacityUnit } from '../lib/loaderWorksheet';
 import { stampJobPrinted } from '../lib/printStamp';
@@ -440,7 +441,7 @@ async function fetchJobApplicationServiceBillingColumns(jobId: string): Promise<
 async function fetchCrewJobDetailRows(jobId: string) {
   const [chemicals, shares, payers] = await Promise.all([
     supabase.from('job_chemicals_crew')
-      .select(`${JOB_CHEMICAL_CREW_COLUMNS}, product:products(product_name)`)
+      .select(`${JOB_CHEMICAL_CREW_COLUMNS}, product:products_crew(product_name)`)
       .eq('job_id', jobId),
     supabase.from('job_field_shares_crew')
       .select(JOB_FIELD_SHARE_CREW_COLUMNS)
@@ -1503,7 +1504,7 @@ export default function JobDetail() {
       const labelById = new Map<string, { product_name: string; epa_registration: string | null; signal_word: string | null; rei_hours: number | null; phi_days: number | null }>();
       if (wpsPids.length > 0) {
         const { data: lp, error: lpErr } = await supabase
-          .from('products')
+          .from('products_crew')
           .select('id, product_name, epa_registration, signal_word, rei_hours, phi_days')
           .in('id', wpsPids);
         // A WPS notice is a compliance document — never print it with missing label
@@ -1590,7 +1591,7 @@ export default function JobDetail() {
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
       const { data: lp, error: lpErr } = await supabase
-        .from('products')
+        .from('products_crew')
         .select('id, rei_hours, phi_days, epa_registration, product_form')
         .in('id', pids);
       if (lpErr || !lp) return null;
@@ -2364,7 +2365,7 @@ export default function JobDetail() {
     if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
     (async () => {
       const { data, error } = await supabase
-        .from('products')
+        .from('products_crew')
         .select('id, max_label_rate, max_label_rate_unit, product_form')
         .in('id', ids);
       if (cancelled) return;
@@ -2646,7 +2647,9 @@ export default function JobDetail() {
         ? fetchAllRows((from, to) => supabase.from('customers').select(JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to))
         : fetchAllRows((from, to) => supabase.from('customers_crew').select(CREW_JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('fields').select('*', { count: 'exact' }).order('field_name').order('id').range(from, to)),
-      fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
+      isEditable
+        ? fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to))
+        : fetchAllRows((from, to) => supabase.from('products_crew').select(`${PRODUCT_CREW_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
       supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
       // PR-07 follow-up: applicator picker only uses a.id + a.full_name + a.role; safe via view.
       supabase.from('profile_public_view').select('id, full_name, role, is_active').in('role', ['applicator', 'admin', 'sales_rep']).eq('is_active', true).order('full_name'),

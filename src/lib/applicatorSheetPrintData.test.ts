@@ -238,7 +238,7 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
   it('lists exactly the job order lines, each with its own product signal word, even when names repeat', async () => {
     reply({ data: [{ id: 'p-1', epa_registration: '100-1', signal_word: 'Caution', rei_hours: 24, phi_days: 7 }, { id: 'p-2', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null }], error: null });
     const result = await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true });
-    expect(mockFrom).toHaveBeenCalledWith('products');
+    expect(mockFrom).toHaveBeenCalledWith('products_crew');
     expect(result.safety).toEqual([
       // Every value from today's product record, never the line's saved REI/PHI (Mason: "Yes, today's records").
       { product_name: 'TEST Same', epa_registration: '100-1', signal_word: 'Caution', rei_hours: 24, phi_days: 7 },

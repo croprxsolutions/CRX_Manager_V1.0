@@ -121,7 +121,7 @@ function serveTables(customerById: { data: unknown; error: unknown }, product: o
       };
       return chain;
     }
-    if (table === 'products') return buildChain({ data: [product, ...extraProducts], error: null });
+    if (table === 'products' || table === 'products_crew') return buildChain({ data: [product, ...extraProducts], error: null });
     if (table === 'blend_recipes') return buildChain({ data: [RECIPE], error: null });
     if (table === 'blend_recipe_items') { recipeItemReads += 1; return buildChain({ data: [RECIPE_ITEM], error: null }); }
     return buildChain({ data: [], error: null });

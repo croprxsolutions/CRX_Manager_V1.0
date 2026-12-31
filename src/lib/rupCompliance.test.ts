@@ -67,7 +67,7 @@ describe('checkRUPCompliance', () => {
 
   it('returns no warnings when no products are RUP', async () => {
     mockSupabaseFrom({
-      products: { data: [], error: null },
+      products_crew: { data: [{ id: 'prod-1', product_name: 'A', is_rup: false }, { id: 'prod-2', product_name: 'B', is_rup: null }], error: null },
     });
 
     const result = await checkRUPCompliance('customer-1', ['prod-1', 'prod-2']);
@@ -83,7 +83,7 @@ describe('checkRUPCompliance', () => {
 
   it('warns when RUP product and customer has no license', async () => {
     mockSupabaseFrom({
-      products: { data: [{ id: 'rup-1', product_name: 'Atrazine' }], error: null },
+      products_crew: { data: [{ id: 'rup-1', product_name: 'Atrazine', is_rup: true }], error: null },
       applicator_licenses: { data: [], error: null },
     });
 
@@ -97,7 +97,7 @@ describe('checkRUPCompliance', () => {
 
   it('warns when RUP product and customer license is expired', async () => {
     mockSupabaseFrom({
-      products: { data: [{ id: 'rup-1', product_name: 'Paraquat' }], error: null },
+      products_crew: { data: [{ id: 'rup-1', product_name: 'Paraquat', is_rup: true }], error: null },
       applicator_licenses: {
         data: [{ id: 'lic-1', expiry_date: '2020-01-01' }],
         error: null,
@@ -113,7 +113,7 @@ describe('checkRUPCompliance', () => {
 
   it('returns no warnings when RUP product and license is valid', async () => {
     mockSupabaseFrom({
-      products: { data: [{ id: 'rup-1', product_name: 'Atrazine' }], error: null },
+      products_crew: { data: [{ id: 'rup-1', product_name: 'Atrazine', is_rup: true }], error: null },
       applicator_licenses: {
         data: [{ id: 'lic-1', expiry_date: '2030-12-31' }],
         error: null,
@@ -128,10 +128,10 @@ describe('checkRUPCompliance', () => {
 
   it('returns multiple RUP product names in warnings', async () => {
     mockSupabaseFrom({
-      products: {
+      products_crew: {
         data: [
-          { id: 'rup-1', product_name: 'Atrazine' },
-          { id: 'rup-2', product_name: 'Paraquat' },
+          { id: 'rup-1', product_name: 'Atrazine', is_rup: true },
+          { id: 'rup-2', product_name: 'Paraquat', is_rup: true },
         ],
         error: null,
       },
@@ -156,7 +156,7 @@ describe('checkRUPCompliance', () => {
 
   for (const [mode, failure] of Object.entries(FAILURES)) {
     it(`a products read that ${mode} is a failed check, never a pass`, async () => {
-      mockSupabaseFrom({ products: failure });
+      mockSupabaseFrom({ products_crew: failure });
       const result = await checkRUPCompliance('customer-1', ['rup-1']);
       expect(result.checkFailed).toBe(true);
       expect(result.warnings).toEqual([RUP_CHECK_FAILED_MESSAGE]);
@@ -164,7 +164,7 @@ describe('checkRUPCompliance', () => {
 
     it(`a license read that ${mode} is a failed check, never "no license" or a pass`, async () => {
       mockSupabaseFrom({
-        products: { data: [{ id: 'rup-1', product_name: 'Atrazine' }], error: null },
+        products_crew: { data: [{ id: 'rup-1', product_name: 'Atrazine', is_rup: true }], error: null },
         applicator_licenses: failure,
       });
       const result = await checkRUPCompliance('customer-1', ['rup-1']);
@@ -176,8 +176,16 @@ describe('checkRUPCompliance', () => {
   }
 
   it('a clean read is not a failed check', async () => {
-    mockSupabaseFrom({ products: { data: [], error: null } });
+    mockSupabaseFrom({ products_crew: { data: [{ id: 'p-1', product_name: 'A', is_rup: false }], error: null } });
     expect((await checkRUPCompliance('customer-1', ['p-1'])).checkFailed).toBe(false);
+  });
+
+  it('a product the read did not return is a failed check, never "not restricted"', async () => {
+    for (const data of [[], [{ id: 'p-1', product_name: 'A', is_rup: false }]]) {
+      mockSupabaseFrom({ products_crew: { data, error: null } });
+      const result = await checkRUPCompliance('customer-1', ['p-1', 'p-2']);
+      expect(result).toMatchObject({ checkFailed: true, hasRUPProducts: false, warnings: [RUP_CHECK_FAILED_MESSAGE] });
+    }
   });
 });
 

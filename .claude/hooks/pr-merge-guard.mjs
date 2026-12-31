@@ -80,7 +80,7 @@ import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipState
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 
-import { stagingMergeProblem } from "./sol-risk-lib.mjs";
+import { stagingCatchUpProblem, stagingMergeProblem } from "./sol-risk-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -696,6 +696,8 @@ function gateRequest(request) {
 
   // The PR's own commits: a Sol proof of an earlier one counts, with no GitHub call per proof file.
   const prCommits = new Set((Array.isArray(pr.commits) ? pr.commits : []).map((c) => String(c?.oid || "").toLowerCase()));
+  const catchUp = base === "dev" ? stagingCatchUpProblem({ devSha: baseSha, prCommits, repo: request.repo, gh: hardGateGh }) : null;
+  if (catchUp) deny(`PR MERGE GATE: this merge into Dev is refused: ${catchUp}.`);
   const proofs = [];
   const found = [];
   let siblingSearchSkipped = false;

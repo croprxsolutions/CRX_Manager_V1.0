@@ -820,6 +820,8 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/const notInDev = base === "dev" \? devMergeProblem\(pr\) : null;\s*if \(notInDev\) deny\(/.test(gateRequestSource),
     "a merge into Dev refuses Taha's own PR and an armed auto-merge");
   ok(gateRequestSource.indexOf("devMergeProblem(pr)") < gateRequestSource.indexOf("advisoryQueue.push(request)"), "that refusal runs before any allow point");
+  const catchUpAt = gateRequestSource.search(/const catchUp = base === "dev" \? stagingCatchUpProblem\(\{ devSha: baseSha, prCommits, repo: request\.repo, gh: hardGateGh \}\) : null;\s*if \(catchUp\) deny\(/);
+  ok(catchUpAt > 0 && catchUpAt < gateRequestSource.indexOf("advisoryQueue.push(request)"), "a catch-up from staging into Dev is refused before any allow point");
   ok(!/base === "dev"/.test(gateRequestSource.slice(riskCall)) &&
     /deny\(\s*`PR MERGE GATE: this merge into \$\{pr\.baseRefName\} needs a clean/.test(gateRequestSource.slice(riskCall)),
     "a Sol-list PR into Dev with no proof is refused like any other base (#4756)");

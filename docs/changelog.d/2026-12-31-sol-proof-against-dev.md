@@ -7,6 +7,8 @@ Closes #4756. Rule: `docs/manual/decision-log.d/2026-12-31-claude-merges-sol-lis
 - **Merge check:** a proof made against Dev counts for a PR into `Dev` only, and a `staging` or `main` proof never counts there.
   A Sol-list PR into `Dev` without a clean, current proof is refused with the usual steps. `pr-readiness` and the Taha review
   request use the same rule, so both now work for such a PR.
+- **Catch-ups stay with a person:** Claude's merge check refuses a PR into `Dev` that carries `staging`'s own commits, because
+  an agent's squash would drop them from Dev's history (Luna's finding on this change).
 - **Restamp:** a Dev branch's proof carries over a migration restamp, as a staging branch's does.
 - **Not changed:** a `skip` of a Sol finding works only for `staging` and `main`.
 

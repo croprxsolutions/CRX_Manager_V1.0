@@ -1,6 +1,6 @@
 ## 2026-12-30 — Agent tools that do not know the Dev branch yet
 
-**Severity:** MED (items 1-4, 7, 8, 12, 14 and 15); LOW (items 5, 9, 11 and 13). Items 6 and 10 are fixed. **Area:** agent tooling, Dev database job. **Status:** OPEN.
+**Severity:** MED (items 1-4, 7, 8, 12 and 14); LOW (items 5, 9, 11 and 13). Items 6, 10 and 15 are fixed. **Area:** agent tooling, Dev database job. **Status:** OPEN.
 **Owner:** unassigned (items 3 and 4 are in `.github/`, so they need Max's approval; Serhii runs that job). The Sol proof tool (#4756) was fixed on 2026-12-31.
 
 Found by the four advisory Sol reviews of the change that made `Dev` the default for agent work. None of them touches the live app or staging.
@@ -19,4 +19,4 @@ Found by the four advisory Sol reviews of the change that made `Dev` the default
 12. **MED — Do Taha's areas still need his approval in Dev?** Max wrote on 2026-12-24 that nobody's approval is needed there. Mason said on 2026-12-27 that Taha's areas keep the same gates as staging. The rules follow Mason's answer until he changes it.
 13. **LOW — Some tools name the Dev base by its short name.** The restamp, stamp and docs checks read `origin/Dev`, so a local branch with that same name could be read instead. A checkout that has never fetched Dev is compared with staging without a warning.
 14. **MED — The workflow review accepts only staging or production.** `review-workflow` and the field plan's screen gate have no way to look at a function that is only in Dev.
-15. **MED — Nothing stops an agent squashing a catch-up from staging into Dev.** The rules give it to a person, merged with a merge commit. The merge gate does not recognise a catch-up, so one with no file on the Sol list, or (since 2026-12-31) one with a clean Sol proof, could be squashed, and the next catch-up would then meet the same commits again.
+15. **FIXED 2026-12-31 — Nothing stopped an agent squashing a catch-up from staging into Dev.** Claude's merge check now refuses a PR into Dev that carries staging's own commits; a person merges it with a merge commit.

@@ -1,0 +1,5 @@
+## 2026-12-23 — The main folder warns when it is behind staging; it never updates itself
+
+**Decision (Mason, 2026-11-22, confirmed 2026-12-23):** when `C:\CRX_Manager` is behind `origin/staging`, the session-start check only warns. Nothing updates that folder automatically.
+**Why:** every session's hooks and merge gates load from that folder, so a lag means old rules. But Sol's review of the first version (2026-11-22, branch `fix/main-folder-auto-sync-staging`, never merged) showed that a background update could move the wrong branch, overwrite ignored files, or be cut off half-way by the hook timeout. Later rounds on the warn-only version also objected that it ordered every session, read-only ones included, to update the folder.
+**What this forbids/implies:** no hook, script or scheduled job fast-forwards the main folder. The warning is a notice, not an instruction; the update is done by hand when Mason wants it, with `merge --ff-only --no-overwrite-ignore` after checking for clashing files. An automatic version needs a new decision from Mason.

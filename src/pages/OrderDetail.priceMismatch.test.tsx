@@ -82,8 +82,8 @@ function setUp(order: Record<string, unknown> = orderData, lines: unknown[] = [m
 }
 
 async function edit() {
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit order' }, { timeout: 3000 }));
-  await screen.findByRole('button', { name: 'Save changes' }, { timeout: 3000 });
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit order' }));
+  await screen.findByRole('button', { name: 'Save changes' });
 }
 const priceBox = (name: string) => screen.getByRole('spinbutton', { name: `Price for ${name}` });
 const pageSave = () => screen.getAllByRole('button', { name: 'Save changes' })[0];
@@ -99,7 +99,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
 
   it('no lookup while only reading the order', async () => {
     setUp();
-    await screen.findByRole('button', { name: 'Edit order' }, { timeout: 3000 });
+    await screen.findByRole('button', { name: 'Edit order' });
     await new Promise((r) => setTimeout(r, 400));
     expect(H.lookup).not.toHaveBeenCalled();
   });
@@ -107,11 +107,11 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
   it('an edited line over the quote shows the note, with its own quote line, and Use sets the price', async () => {
     setUp();
     await edit();
-    expect(await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00')).toBeInTheDocument();
     expect(screen.getByRole('status', { name: '' })).toHaveTextContent('(+$2.10/gal)');
     expect(H.lookup).toHaveBeenCalledWith('cust-1', { productId: 'prod-meso', unitSize: 'gal', quoteItemId: null });
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' }));
-    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(45.9), { timeout: 3000 });
+    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(45.9));
     expect(screen.queryByText(/Quoted \$45\.90/)).toBeNull();
     // Use asked the lookup again before it applied the price (R74).
     expect(H.lookup).toHaveBeenCalledTimes(2);
@@ -121,23 +121,23 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1200 });
     setUp(orderData, [{ ...meso, price_per_unit: 15 }]);
     await edit();
-    await screen.findByText('Quoted $12.00 on Q-1077; this line $15.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $12.00 on Q-1077; this line $15.00');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1000 });
     await edit();
     expect(screen.queryByText(/Quoted \$12\.00/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Use the quoted \$12\.00/ })).toBeNull();
-    fireEvent.click(await screen.findByRole('button', { name: 'Use the quoted $10.00 for Mesotrione 4SC' }, { timeout: 3000 }));
-    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(10), { timeout: 3000 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the quoted $10.00 for Mesotrione 4SC' }));
+    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(10));
   });
 
   it('the quote changed since the note was drawn: Use applies nothing, says so and shows the new note', async () => {
     setUp();
     await edit();
-    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00');
     H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 4000 });
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' }));
-    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('The quote changed. Check the new price.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The quote changed. Check the new price.');
     expect(priceBox('Mesotrione 4SC')).toHaveValue(48);
     expect(screen.getByText('Quoted $40.00 on Q-1077; this line $48.00')).toBeInTheDocument();
   });
@@ -145,10 +145,10 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
   it('the fresh lookup fails: Use applies nothing and says so', async () => {
     setUp();
     await edit();
-    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00');
     H.lookup.mockRejectedValue(new Error('network'));
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' }));
-    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent("Couldn't check the quote. Try again.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't check the quote. Try again.");
     expect(priceBox('Mesotrione 4SC')).toHaveValue(48);
   });
 
@@ -156,17 +156,17 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.lookup.mockRejectedValueOnce(new Error('network'));
     setUp();
     await edit();
-    await waitFor(() => expect(H.lookup).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await waitFor(() => expect(H.lookup).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await edit();
-    expect(await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00')).toBeInTheDocument();
   });
 
   it('a confirmed rush order: the pricing-pending line gets no note and no Use (Finalize Pricing prices it); the priced line does', async () => {
     const pending = { ...meso, id: 'line-atz', product_id: 'prod-atz', product_name: 'Atrazine 4L', price_per_unit: 0, pricing_pending: true, suggested_price: 5 };
     setUp(orderData, [meso, pending]);
     await edit();
-    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00');
     await new Promise((r) => setTimeout(r, 400));
     expect(H.lookup).not.toHaveBeenCalledWith('cust-1', expect.objectContaining({ productId: 'prod-atz' }));
     expect(screen.queryByRole('button', { name: /^Use the quoted .* for Atrazine 4L/ })).toBeNull();
@@ -177,10 +177,10 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.lookup.mockResolvedValue({ ...QUOTE, price_cents: cents });
     setUp();
     await edit();
-    fireEvent.click(await screen.findByRole('button', { name: /^Use the quoted/ }, { timeout: 3000 }));
-    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(cents / 100), { timeout: 3000 });
+    fireEvent.click(await screen.findByRole('button', { name: /^Use the quoted/ }));
+    await waitFor(() => expect(priceBox('Mesotrione 4SC')).toHaveValue(cents / 100));
     fireEvent.click(pageSave());
-    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
     const sent = (saveCalls()[0][1] as { p_items: { price_per_unit: number }[] }).p_items[0].price_per_unit;
     expect(Math.round(sent * 100)).toBe(cents);
     expect(String(sent)).toBe((cents / 100).toFixed(2).replace(/\.?0+$/, ''));
@@ -192,22 +192,22 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
       ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: null, error: null })));
     setUp();
     await edit();
-    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00');
     fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
-    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50');
     fireEvent.click(pageSave());
-    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' })).toBeDisabled();
     expect(saveCalls()[0][1]).toMatchObject({ p_items: [expect.objectContaining({ id: 'line-meso', price_per_unit: 48.5 })] });
     await act(async () => { finish({ data: savedReceipt, error: null }); });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'), { timeout: 3000 });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'));
     expect(mockRpc.mock.calls.map(([name]) => name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
   });
 
   it.each(['fulfilled', 'partially_fulfilled'])('a %s order (prices read only, lines invoiced): no Edit, no lookup, no note, no Use', async (status) => {
     setUp({ ...orderData, status });
-    await screen.findAllByText('Mesotrione 4SC', undefined, { timeout: 3000 });
+    await screen.findAllByText('Mesotrione 4SC');
     await new Promise((r) => setTimeout(r, 400));
     expect(screen.queryByRole('button', { name: 'Edit order' })).toBeNull();
     expect(H.lookup).not.toHaveBeenCalled();
@@ -217,7 +217,7 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
 
   it('a booking-draw order is never looked up', async () => {
     setUp({ ...orderData, booking_draw: true });
-    await screen.findAllByText('Mesotrione 4SC', undefined, { timeout: 3000 });
+    await screen.findAllByText('Mesotrione 4SC');
     await new Promise((r) => setTimeout(r, 400));
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
@@ -227,9 +227,9 @@ describe('OrderDetail price mismatch while editing (T1.4)', () => {
     H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 4800 });
     setUp();
     await edit();
-    await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(saveCalls()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(saveCalls()[0][1]).toEqual({
       p_order_id: 'ord-2210', p_performed_by: 'user-1', p_idempotency_key: 'test-idem-key', p_expected_row_version: 1,

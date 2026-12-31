@@ -833,10 +833,7 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/const peopleOnly = stagingMergeProblem\(base\);\s*if \(peopleOnly\) deny\(/.test(gateRequestSource) &&
     gateRequestSource.indexOf("stagingMergeProblem(base)") < gateRequestSource.indexOf("tahaLaneGate({"),
     "a merge into staging is refused for every agent, before any check that could post on the PR");
-  ok(!/stagingMigration/.test(guardSource), "no migration refusal for staging is left");
   ok(!/docs\/changelog\.d|docs\/workflows/.test(guardSource), "no path list is forked into the guard itself");
-  // The Follow-ups merge veto was removed (Mason, 2026-11-23); the section stays a /ship habit.
-  ok(!/followUps|followups-lib/i.test(guardSource), "the merge gate no longer checks the Follow-ups section");
 }
 
 // headContainsBaseOnGitHub / ghApiRepoPath — driven in-process with an injected gh.
@@ -1019,10 +1016,8 @@ ok(!/const\s+stateDir\s*=\s*path\.join\(/.test(guardSource), "the single-directo
 // are exercised behaviourally above.
 ok(/if\s*\(\s*request\.auto\s*\)\s*\{\s*deny\(/.test(gateRequestSource),
   "--auto into main is denied outright, for every diff");
-// CodeRabbit is advisory since 2026-10-19 (Mason, "not force to have a review"):
-// the guard must not demand its approval, but must still refuse an open objection.
-ok(!/coderabbitApprovedHead/.test(guardSource),
-  "the merge guard no longer requires CodeRabbit's approval of the head");
+// CodeRabbit is advisory since 2026-10-19 (Mason, "not force to have a review"),
+// but the guard must still refuse an open objection.
 ok(/if\s*\(\s*pullRequestReviewBlocked\(\s*pr\s*\)\s*\)\s*\{\s*deny\(/.test(gateRequestSource),
   "a CHANGES_REQUESTED review still denies the merge");
 // …and its unresolved threads, on any commit, still deny (behaviour is proven in

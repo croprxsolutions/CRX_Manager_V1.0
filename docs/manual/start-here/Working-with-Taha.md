@@ -64,7 +64,7 @@ Everything else is your call. Mason would rather hear "here's what I did and how
 3. **Open a pull request.** Write the description in plain English: what changes for the business, what could go wrong, and how you proved it works.
 4. **Required checks must be green.** Changes that touch money, invoices, payments, inventory or cost get extra review. The full landing procedure is in `.claude/commands/ship.md` and `AGENTS.md`.
 5. **Database changes go in a new migration file.** Never edit one that's already been applied. See [[workflows/DATABASE_CHANGE_CHECKLIST|Database Change Checklist]].
-6. **Record what shipped.** Add a dated file in `changelog.d/`, and update [[manual/CURRENT_STATE|Current State]] or [[manual/KNOWN_ISSUES|Known Issues]] if they changed (a new known issue is a new file in `manual/known-issues.d/`).
+6. **Record what shipped.** Add a dated file in `changelog.d/`, and update [[manual/CURRENT_STATE|Current State]] or [[manual/KNOWN_ISSUES|Known Issues]] if they changed (a new known issue is a new GitHub issue).
 
 ## Talking to Mason
 

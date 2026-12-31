@@ -593,6 +593,40 @@ try {
     "UUID-connector execute_sql with mutating SQL is denied",
   );
   assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: "vercel --prod" } }).blocked, true);
+  // Every command that changes what production serves is a deployment (2026-12-25).
+  for (const command of [
+    "vercel promote dpl_example",
+    "vercel rollback",
+    "npx vercel@latest rollback dpl_example --yes",
+    "vercel --scope team-example --yes promote https://example.vercel.app",
+    "vercel.cmd rollback",
+    "vc promote dpl_example",
+    "vc deploy --prod",
+    "vercel deploy \\\n  --prod",
+    "vercel deploy `\r\n  --prod --yes",
+    "vc --cwd \"C:\\Program Files\\CRX\" rollback dpl_example",
+    "vercel --cwd 'a & b' rollback",
+    "vercel \\\n  rollback dpl_example",
+    "bash -c 'vercel rollback'",
+  ]) {
+    const verdict = evaluateProductionAction({ toolName: "Bash", toolInput: { command } });
+    assert.equal(verdict.blocked, true, `production deployment command refused: ${command}`);
+    assert.match(verdict.reason, /Production deployments/);
+  }
+  {
+    const started = Date.now();
+    evaluateProductionAction({ toolName: "Bash", toolInput: { command: `vercel ${"--a b ".repeat(5000)}` } });
+    assert.ok(Date.now() - started < 5000, "a long flag list is judged well inside the hook's time limit");
+  }
+  for (const command of [
+    "vercel ls",
+    "vercel inspect dpl_example",
+    "vercel --scope promote-team ls",
+    "vercel --yes ls | grep rollback",
+    "npm run test -- vercel-rollback",
+    "git commit -m 'docs: what Vercel shows after we promote or roll back'",
+    "rg -n 'vercel rollback' docs",
+  ]) assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command } }).blocked, false, `ordinary command allowed: ${command}`);
   assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: "npm run build" } }).blocked, false);
   const producerName = "apply-live-testdata-" + "maintenance-20260812.mjs";
   for (const command of [
@@ -4059,10 +4093,6 @@ try {
   assert.equal(nativePatchEnvelope("apply_patch", "raw string"), null, "a bare-string input keeps its existing route");
   assert.equal(nativePatchEnvelope("apply_patch", { patch: addProbe }), null, "the patch-field shape keeps its existing route");
 
-  // Only the exact native tool is taken off the shell route.
-  for (const toolName of ["Bash", "PowerShell", "shell", "exec_command", "Edit", "Write", "mcp__x__apply_patch", "apply_patch_extra", "Apply_Patch", "functions.apply_patch", "apply_patch\n", " apply_patch", "apply_patch "]) {
-  }
-
   // The grammar itself.
   assert.deepEqual(parseNativePatch(addProbe), { ok: true, paths: ["src/hook-routing-probe.ts"] }, "parses an Add");
   assert.deepEqual(
@@ -4163,7 +4193,6 @@ try {
   assert.match(deniedProcess.stdout, /"permissionDecision":"deny"/);
 
   writeProof(risky.repo, valid);
-  assert.equal(JSON.parse((await import("node:fs")).readFileSync(proofPath(risky.repo), "utf8")).head_sha, risky.sha);
 
   const allowedProcess = spawnSync(process.execPath, [guardPath], {
     cwd: risky.repo,

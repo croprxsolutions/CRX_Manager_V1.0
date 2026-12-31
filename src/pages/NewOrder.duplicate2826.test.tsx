@@ -449,7 +449,7 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     const first = await openFilledForm();
     press();
     await waitFor(() => expect(createCalls()).toHaveLength(1));
-    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not finish updating/)), { timeout: 3000 });
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/could not finish updating/)));
     first.unmount();
     H.crashAfterDraft.armed = false;
 

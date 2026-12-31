@@ -236,7 +236,7 @@ describe('ClearExpiredIntentButton (KI-27)', () => {
     render(<ClearExpiredIntentButton intent={intent} operation="receive_po_items" />);
     fireEvent.click(screen.getByText(LABEL));
     fireEvent.click(screen.getByRole('button', { name: /clear it/i }));
-    await waitFor(() => expect(mockReload).toHaveBeenCalledTimes(1), { timeout: 3500 });
+    await waitFor(() => expect(mockReload).toHaveBeenCalledTimes(1));
     expect(document.body.inert).toBe(true);
   });
 

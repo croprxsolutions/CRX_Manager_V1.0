@@ -112,7 +112,7 @@ function setup(status: string, quantityDelivered: number, otherOpen: Array<{ ord
 }
 
 async function productRow() {
-  const table = (await screen.findByText('Remaining After', {}, { timeout: 3000 })).closest('table') as HTMLElement;
+  const table = (await screen.findByText('Remaining After')).closest('table') as HTMLElement;
   const row = within(table).getByText('Test Chem').closest('tr') as HTMLElement;
   return within(row).getAllByRole('cell').map((c) => c.textContent?.trim());
 }

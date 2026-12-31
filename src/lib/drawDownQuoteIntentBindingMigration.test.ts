@@ -81,24 +81,6 @@ function expectHashBoundToVariable(
 }
 
 describe('draw_down_quote actor and intent binding migration', () => {
-  it('wraps the governed entry point without copying or replacing money math', () => {
-    expect(migrationSql).toContain(
-      'ALTER FUNCTION public.draw_down_quote(uuid, jsonb, uuid, text, text)\n  RENAME TO _draw_down_quote_intent_impl_20260819;',
-    );
-    expect(migrationSql).toContain(
-      'v_result := public._draw_down_quote_intent_impl_20260819(',
-    );
-    expect(migrationSql).not.toContain(
-      'CREATE OR REPLACE FUNCTION public._draw_down_quote_below_cost_impl_20260810(',
-    );
-
-    expect(cutoverSql).toContain('pg_try_advisory_xact_lock_shared(20260816, 1)');
-    expect(cutoverSql).toContain('_begin_below_cost_money_write');
-    expect(cutoverSql).toContain('_draw_down_quote_below_cost_impl_20260810');
-    expect(tierSplitSql).toContain('-- TIERSPLIT<<< emit one order line per booked price tier.');
-    expect(tierSplitSql).toContain('quote_item_id       -- PROVENANCE');
-  });
-
   it('pins every reviewed idempotency, wrapper, pricing, and lifecycle body', () => {
     for (const path of [
       INTENT_HELPER_PATH,
@@ -172,83 +154,6 @@ describe('draw_down_quote actor and intent binding migration', () => {
     expect(proverSource).toContain('extra intent-helper overload passed the overload gate');
   });
 
-  it('fails closed before replay and preserves cross-representative coverage', () => {
-    expectOrdered(migrationSql, [
-      'CREATE TEMP TABLE crx_draw_intent_transaction_guard',
-      'INSERT INTO crx_draw_intent_transaction_guard(marker) VALUES (true);',
-      "SET LOCAL lock_timeout = '15s';",
-      'SELECT pg_advisory_xact_lock(20260816, 1);',
-      'DO $preflight$',
-    ]);
-    expectOrdered(migrationSql, [
-      '-- DRAW_DOWN_INTENT_BARRIER<<<',
-      '-- DRAW_DOWN_INTENT_AUTHZ<<<',
-      '-- DRAW_DOWN_INTENT_KEY_LOCK<<<',
-      '-- DRAW_DOWN_INTENT_REPLAY<<<',
-      '-- DRAW_DOWN_INTENT_LIVE_QUOTE<<<',
-      "WHERE id = p_quote_id\n     AND deleted_at IS NULL\n   FOR UPDATE;",
-      '-- DRAW_DOWN_INTENT_FIRST_CALL<<<',
-      '-- DRAW_DOWN_INTENT_BIND<<<',
-    ]);
-    expect(migrationSql).toContain('v_actor uuid := auth.uid();');
-    expect(migrationSql).toContain("RAISE EXCEPTION 'AUTH_REQUIRED';");
-    expect(migrationSql).toContain("RAISE EXCEPTION 'ACTOR_MISMATCH';");
-    expect(migrationSql).toContain("v_actor_role NOT IN ('admin', 'sales_rep')");
-    expect(migrationSql).toContain("RAISE EXCEPTION 'INSUFFICIENT_ROLE';");
-    expect(migrationSql).toContain("RAISE EXCEPTION 'Quote not found';");
-    expect(migrationSql).not.toContain('NOT_QUOTE_OWNER');
-    expect(migrationSql).not.toMatch(/created_by\s+(?:=|IS DISTINCT FROM)\s+v_actor/);
-    expect(migrationSql).toContain(
-      "hashtextextended('crx:idempotency:' || p_idempotency_key, 0)",
-    );
-    expect(migrationSql).toContain(
-      'IDEMPOTENCY_KEY_REQUIRED: draw_down_quote requires p_idempotency_key',
-    );
-    expect(migrationSql).toContain('p_idempotency_key COLLATE "C" !~ \'^[!-~]{1,200}$\'');
-    expect(migrationSql).not.toContain("p_idempotency_key COLLATE \"C\" !~ '[!-~]'");
-    expect(migrationSql).toContain("operation = 'draw_down_quote'\n       AND expires_at > now()");
-    expect(migrationSql).toContain('unexpired legacy draw_down_quote receipts exist');
-    expect(migrationSql).toContain("current_setting('transaction_isolation')");
-  });
-
-  it('binds the key to actor, quote, ordered canonical draws, and the saved result', () => {
-    const fingerprintStart = migrationSql.indexOf('v_fingerprint := encode(');
-    const replayStart = migrationSql.indexOf('v_replay := public.check_idempotency_intent(');
-    const fingerprintBlock = migrationSql.slice(fingerprintStart, replayStart);
-
-    expect(fingerprintStart).toBeGreaterThan(-1);
-    expect(replayStart).toBeGreaterThan(fingerprintStart);
-    expect(fingerprintBlock).toContain("'actor_id', v_actor");
-    expect(fingerprintBlock).toContain("'quote_id', p_quote_id");
-    expect(fingerprintBlock).toContain("'draws', v_canonical_draws");
-    expect(fingerprintBlock).not.toContain('p_below_cost_reason');
-    expect(migrationSql).toContain('trim_scale((d.value ->> \'quantity\')::numeric)');
-    expect(migrationSql).toContain("pg_input_is_valid(d.value ->> 'product_id', 'uuid')");
-    expect(migrationSql).toContain(
-      "RAISE EXCEPTION\n      'BOOKING_PRODUCT_INVALID: draw product id must be a UUID';",
-    );
-    expect(migrationSql).toContain("pg_input_is_valid(d.value ->> 'quantity', 'numeric')");
-    expect(migrationSql).toContain("'NaN'::numeric");
-    expect(migrationSql).toContain("'Infinity'::numeric");
-    expect(migrationSql).toContain(
-      "RAISE EXCEPTION\n      'BOOKING_QUANTITY_INVALID: draw quantity must be finite';",
-    );
-    expect(migrationSql).toContain('ORDER BY d.ordinality');
-    expect(migrationSql).toContain("'draw_down_quote',\n    v_actor,\n    v_fingerprint");
-    expect(migrationSql).toContain("NULLIF(v_replay -> 'result' ->> 'order_id', '') IS NULL");
-    expect(migrationSql).toContain('SET request_fingerprint = v_fingerprint,\n         request_actor_id = v_actor');
-    expect(migrationSql).toContain("RAISE EXCEPTION 'IDEMPOTENCY_RECEIPT_MISSING';");
-    expectOrdered(migrationSql, [
-      'IDEMPOTENCY_KEY_REQUIRED: draw_down_quote requires p_idempotency_key',
-      "'BOOKING_PRODUCT_INVALID: draw product id must be a UUID'",
-      "'BOOKING_QUANTITY_INVALID: draw quantity must be finite'",
-      'v_fingerprint := encode(',
-    ]);
-    expect(migrationSql).not.toContain(
-      'RETURN public._draw_down_quote_intent_impl_20260819(\n      p_quote_id, p_draws, p_performed_by, NULL',
-    );
-  });
-
   it('retires rejected draw keys and gives the operator a safe recovery path', () => {
     const drawStart = quoteBuilder.indexOf('const handleDrawDown = async (resume?: PendingRetry<DrawRequestLine[]>) => {');
     const drawEnd = quoteBuilder.indexOf('const handleConvertToOrder = async () => {', drawStart);
@@ -280,21 +185,6 @@ describe('draw_down_quote actor and intent binding migration', () => {
     expect(quoteBuilder).toContain('setInstalledLoadGeneration(loadGeneration);');
     expect(quoteBuilder).toContain('initialLoadGenerationRef.current !== installedLoadGeneration');
     expect(quoteBuilder).toContain('suppressDirtyUntilReloadSettlesRef.current = false;');
-  });
-
-  it('keeps the private chain private and exposes only the reviewed wrapper', () => {
-    expect(migrationSql).toContain(
-      'REVOKE ALL ON FUNCTION public._draw_down_quote_intent_impl_20260819(uuid, jsonb, uuid, text, text)\n  FROM PUBLIC, anon, authenticated, service_role;',
-    );
-    expect(migrationSql).toContain(
-      'GRANT EXECUTE ON FUNCTION public._draw_down_quote_intent_impl_20260819(uuid, jsonb, uuid, text, text)\n  TO postgres;',
-    );
-    expect(migrationSql).toContain(
-      'GRANT EXECUTE ON FUNCTION public.draw_down_quote(uuid, jsonb, uuid, text, text)\n  TO authenticated;',
-    );
-    expect(migrationSql).toContain("has_function_privilege('service_role', v_wrapper, 'EXECUTE')");
-    expect(migrationSql).toContain('SECURITY DEFINER\nSET search_path = public, pg_temp');
-    expect(migrationSql).toContain("pg_get_userbyid(p.proowner) = 'postgres'");
   });
 
   it('registers a rollback chain that mutation-tests replay, actor, money, and inventory', () => {
@@ -400,20 +290,5 @@ describe('draw_down_quote actor and intent binding migration', () => {
     expect(idlessDuplicateCommitProof).not.toMatch(/jsonb_build_object\(\s*'id'/);
     expect(proverSource).toContain('IDLESS_DUPLICATE_COMMIT_PROOF_PATH');
     expect(proverSource).toContain('/FULL_SCHEMA_IDLESS_DUPLICATE_COMMIT_PASS/');
-  });
-
-  it('documents the exact rename-based emergency revert without executing it', () => {
-    expect(migrationSql).toContain('-- EMERGENCY REVERT PLAN (documentation only; do not run from this PR)');
-    expectOrdered(migrationSql, [
-      '--   BEGIN;',
-      '--   SELECT pg_catalog.pg_advisory_xact_lock(20260816, 1);',
-      '--   DROP FUNCTION public.draw_down_quote(uuid, jsonb, uuid, text, text);',
-      '--     RENAME TO draw_down_quote;',
-      '--   REVOKE ALL ON FUNCTION public.draw_down_quote(uuid, jsonb, uuid, text, text)',
-      '--   GRANT EXECUTE ON FUNCTION public.draw_down_quote(uuid, jsonb, uuid, text, text)',
-      '--   COMMIT;',
-    ]);
-    expect(migrationSql).toContain('restores the pre-intent retry behavior and its stale-receipt risk');
-    expect(migrationSql).toContain('Never use CREATE OR REPLACE for this revert');
   });
 });

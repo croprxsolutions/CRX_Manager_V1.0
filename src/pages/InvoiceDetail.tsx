@@ -2298,12 +2298,17 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // Only for a request that cannot be read: the person has checked the invoice, so a new credit may be entered.
   const startCreditOver = async () => {
     if (!profile || !id || !appliedCredits) return;
+    // Only the latest click counts, so a slower earlier one cannot clear what a later one asked to check.
+    creditOpeningRef.current += 1;
     const opening = creditOpeningRef.current;
     let applied: AppliedCredit[];
-    try { applied = await readAppliedCredits(id); } catch (err: unknown) { toast('error', sanitizeError(err)); return; }
+    try { applied = await readAppliedCredits(id); } catch (err: unknown) {
+      if (creditOpeningRef.current === opening) toast('error', sanitizeError(err));
+      return;
+    }
     if (creditOpeningRef.current !== opening) return;
     // A send still on its way may have been saved since the list was read: show it before anything is given up.
-    if (applied.length !== appliedCredits.length) {
+    if (applied.map((row) => row.id).join() !== appliedCredits.map((row) => row.id).join()) {
       setAppliedCredits(applied);
       toast('info', 'The credits on this invoice just changed. Check the list again.');
       return;

@@ -146,6 +146,15 @@ FIELDBILL_PASS=1 FIELDBILL_CONTAINER=fbill-one FIELDBILL_PROOF_DIR=../field-db-p
 FIELDBILL_PASS=2 FIELDBILL_CONTAINER=fbill-two FIELDBILL_PROOF_DIR=../field-db-proof/before-invoices-2 node scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs
 ```
 
+2.5's own proof with the two billing files on top:
+
+```bash
+FIELD25_CONTAINER=f25-proof \
+FIELD25_ON_TOP=20270504080000_field_billing_preview.sql,20270505010000_field_billing_before_invoices.sql \
+FIELD25_ON_TOP_REVERSE=field-billing-before-invoices-reverse.sql,field-billing-preview-reverse.sql \
+node scripts/smoke/prove-field-25-lite-real-schema.mjs
+```
+
 ## States, timing and undo
 
 | Situation | Result |

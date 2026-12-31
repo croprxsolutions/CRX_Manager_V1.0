@@ -307,8 +307,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // ---------------------------------------------------------------------------------------------------------------
   // 6. $0 product: blocks billing until confirmed; Customer-supplied never; confirmation bound to the quantity.
   // ---------------------------------------------------------------------------------------------------------------
-  // List price $0 as well: from 20270502150000 on, a blank or $0 job price bills the list price.
-  // A paid product too: from 20270502230000 on, a job whose whole total is $0 has nothing to bill.
+  // List price $0 as well: from 20270504080000 on, a blank or $0 job price bills the list price.
+  // A paid product too: from 20270505010000 on, a job whose whole total is $0 has nothing to bill.
   const P6 = mkProduct({ price: 0 }); const P6cs = mkProduct(); const P6paid = mkProduct();
   const officePrices = val("SELECT to_regclass('public.field_job_billing_choices') IS NOT NULL;") === 't';
   const V6 = mkVehicle();
@@ -328,7 +328,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const z6 = call(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,${q(st6)},'promo product','z6-key')`, 'zero');
   const after6 = codes(ready(J6.job).reasons);
   // 6b. Only the latest confirmation counts: a newer one for another quantity brings the block back (Sol r1).
-  // From 20270502150000 on, a confirmed $0 is an office price pick, kept in that migration's own table.
+  // From 20270504080000 on, a confirmed $0 is an office price pick, kept in that migration's own table.
   psql(officePrices
     ? `INSERT INTO public.field_job_billing_choices(job_id,kind,product_id,choice,value_cents,source,customer_id,price_day,stock_unit,quantity,reason,decided_by,idempotency_key,request_fingerprint)
       SELECT job_id,kind,product_id,choice,value_cents,source,customer_id,price_day,stock_unit,20,'newer quantity',decided_by,'z6-newer','fp' FROM public.field_job_billing_choices WHERE id='${z6.decision_id}';`

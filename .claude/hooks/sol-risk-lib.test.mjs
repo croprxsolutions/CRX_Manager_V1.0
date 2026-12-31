@@ -89,8 +89,8 @@ check("GitHub failures and mismatched comparisons need Sol", () => {
 check("main, staging and Dev are the merge bases every gate covers", () => {
   assert.deepEqual([...GATED_MERGE_BASES], ["main", "staging", "dev"]);
 });
-check("an agent never merges into Dev, whatever the branch", () => {
-  for (const head of ["claude/x", "staging", "main", "", undefined]) assert.match(agentMergeProblem("dev", head), /Mason, Max or Taha merges it by hand/, String(head));
+check("field work into Dev is the agent's, behind the gates in GATED_MERGE_BASES", () => {
+  for (const head of ["claude/x", "codex/y"]) assert.equal(agentMergeProblem("dev", head), null, head);
 });
 check("an agent never moves Dev into staging", () => {
   assert.match(agentMergeProblem("staging", "Dev"), /moving Dev into staging/);

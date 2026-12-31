@@ -10,6 +10,8 @@ Mason, 2026-12-30 (`docs/manual/decision-log.d/2026-12-30-all-agent-work-goes-to
 - **Tools:** `luna-review.mjs`, `restamp-migration.mjs` and `agent-health-check.mjs` compare a branch cut from Dev with
   Dev (`scripts/lib/dev-base.mjs` reads it from the branch's history). The restamp refuses a migration already in Dev.
   The pre-push scope, the migration stamp check, the doc freshness check and the known-issues queue know Dev too.
+- **Merges into `Dev`:** Claude may merge a checked PR there since #4757. A person still merges a Sol-list PR, a `.github/`
+  change and Taha's own PRs, and the refusals now say so. The rules no longer wait for a go-ahead Max already gave.
 - **PR-opening guard and session start note:** same rules as before, wording now names Dev first.
 
 Not changed: `.github/`, releases and hotfixes, and Taha's and Max's teams' work on staging. The Sol proof tool still

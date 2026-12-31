@@ -1,6 +1,6 @@
 # MISSION: known-issues orchestrator
 
-One orchestrator session works through the logged follow-ups in `docs/manual/known-issues.d/`. It hands each fixable item to a worker subagent, and when a worker's PR is clean it hands the PR to the merge captain, who gets it ready to merge into `Dev`. Until PR 4757 lands, Mason does the merge (`ship.md` › Dev). Written 2026-12-01 for Mason ("built a orchestrator to use subagents to go through and fix known issues we have logged for follow ups").
+One orchestrator session works through the logged follow-ups in `docs/manual/known-issues.d/`. It hands each fixable item to a worker subagent, and when a worker's PR is clean it hands the PR to the merge captain, who merges it into `Dev`, or hands Mason the link when a person must merge it (`ship.md` › Dev). Written 2026-12-01 for Mason ("built a orchestrator to use subagents to go through and fix known issues we have logged for follow ups").
 
 Launch: `/run-loop docs/loops/known-issues-orchestrator.md`, or Mason in plain words ("work through the known issues", "fix the logged follow-ups").
 

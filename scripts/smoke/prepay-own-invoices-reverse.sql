@@ -1,4 +1,5 @@
--- Reverse of 20270504170000_prepay_apply_own_invoices_only. Run as ONE transaction (psql -1).
+-- Reverse of 20270504170000_prepay_apply_own_invoices_only. Run as ONE transaction (psql -1 with ON_ERROR_STOP),
+-- on production only as a reviewed corrective migration: run alone it would leave the ledger saying the rule is on.
 -- Puts back the 20270405130000 body of _apply_prepay_to_invoice_replay_impl_20261015 byte for byte (md5 checked at the end).
 -- Recorded applications stay as they are. Deletes nothing.
 SET LOCAL lock_timeout = '5s';

@@ -172,7 +172,7 @@ function proveRule() {
   check('P5 Office retries after the same move: the first result', attempt(OFFICE,
     `${first} ${move} ${asUser(`t := ${again}::text;`)} v := (t = u::text) || ' | ' || ${ledger(INV.own)};`), 'ok|true | 1,2500');
   check('P5 another rep sending the same request gets nothing', attempt(REP_A,
-    `${first} ${signIn(REP_B)} ${refuse(`PERFORM ${again};`)} v := (t = 'NOT REFUSED') || ' | ' || ${ledger(INV.own)};`), 'ok|false | 1,2500');
+    `${first} ${signIn(REP_B)} ${refuse(`PERFORM ${again};`)} v := split_part(t, ':', 1) || ' | ' || ${ledger(INV.own)};`), 'ok|IDEMPOTENCY_ACTOR_MISMATCH | 1,2500');
 
   console.log('\n[kept] limits that were already there');
   for (const [name, call, message] of [
@@ -253,6 +253,18 @@ async function proveRaces() {
     held: lockRow(INV.raceBatch), caller: OFFICE_2, call: batch([[INV.raceBatch, 100]], `po-batch-${tag}`), between: becomes(OFFICE_2, `role = 'sales_rep'`, 'sales_rep,true'),
   });
   check('P6 the same during a batch on an invoice under their own name', `${batched.second} | ${scalar(`SELECT ${ledger(INV.raceBatch)};`)}`, 'INSUFFICIENT_ROLE | 0,0');
+  setProfile(OFFICE_2, `role = 'office'`);
+  // The first line of a batch is done and the second waits: a role change now has to wait for the batch.
+  const [own0, other0] = [INV.raceMove, INV.raceBatch].map((inv) => Number(scalar(`SELECT ${ledger(inv)};`).split(',')[0]));
+  const second = await race('po-line2', {
+    held: lockRow(INV.raceBatch), caller: OFFICE_2, call: batch([[INV.raceMove, 100], [INV.raceBatch, 100]], `po-line2-${tag}`),
+    between: () => {
+      const r = psql(`BEGIN; ${claims(ADMIN)} SET LOCAL lock_timeout = '1s'; UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${OFFICE_2}'; COMMIT;`, { allowFailure: true });
+      assert.match(r.stderr, /lock timeout/, 'the role change must wait for the batch');
+    },
+  });
+  check('P6 a role change during the second line of a batch waits, and both lines are saved', `${JSON.parse(second.second).applied_count} | ${
+    Number(scalar(`SELECT ${ledger(INV.raceMove)};`).split(',')[0]) - own0},${Number(scalar(`SELECT ${ledger(INV.raceBatch)};`).split(',')[0]) - other0}`, '2 | 1,1');
   const off = await race('po-off', {
     held: lockRow(INV.raceOff), caller: REP_B, call: apply(INV.raceOff, 100, `po-off-${tag}`), between: becomes(REP_B, 'is_active = false', 'sales_rep,false'),
   });

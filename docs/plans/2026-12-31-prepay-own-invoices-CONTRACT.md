@@ -20,7 +20,7 @@ Read at `origin/Dev` f1bbe173a2 (2026-12-31); production read-only the same day.
   role read again, so an owner or role change saved during the wait counts. Lock order: retry key, credit, invoice, profile.
 - **Batch:** a caller who became a sales rep while a batch waited is refused, and the whole batch rolls back.
 - **Retry:** the same key and request returns the first result only after the role and owner checks pass on the current rows. A result
-  found before the wait still counts if its key was purged during it. A key used with another request is refused, as today.
+  the inner function found before the wait still counts if its key was purged during it. A key used with another request is refused, as today.
 - **Refusal:** the call rolls back: no application, balance, audit or retry row.
 - **Existing rows:** production has 0 prepay applications. Nothing is rewritten.
 - **Not changed:** amounts, status, customer and period checks, audit, signature, owner, `search_path`, grants, and who may undo.

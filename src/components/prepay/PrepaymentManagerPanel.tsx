@@ -20,7 +20,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLatestRef } from '../../hooks/useLatestRef';
-import { creditEditForm, planCreditEdit, readStoredCredit, type UnansweredEdit } from './prepayCreditEdit';
+import { EDIT_RETRY_MS, creditEditForm, nothingSent, planCreditEdit, readStoredCredit, type UnansweredEdit } from './prepayCreditEdit';
 import { useCustomerParam } from '../../hooks/useCustomerParam';
 import { exportToCSV, fmtCSV } from '../../lib/csvExport';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
@@ -105,6 +105,8 @@ export default function PrepaymentManagerPanel() {
   // to this page since other useIdempotencyKey callsites already have
   // single-entity intents per click.
   const editKeysRef = useRef<Map<string, string>>(new Map());
+  // Credits with an edit that got no answer, and when it was first sent.
+  const unsettledEditsRef = useRef<Map<string, number>>(new Map());
   const deleteKeysRef = useRef<Map<string, string>>(new Map());
   const getScopedKey = useCallback((map: Map<string, string>, operation: string, creditId: string): string => {
     let key = map.get(creditId);
@@ -344,24 +346,41 @@ export default function PrepaymentManagerPanel() {
       toast('warning', `This save was not sent: the balance is now ${fmt(nowCents)}, not ${fmt(editCredit.balance_cents)}.${unansweredEdit ? ' The earlier try may have been saved.' : ''} Enter the new balance again, or save to keep it and change only the rest.`);
       return new CriticalActionHandledError('prepay credit balance moved');
     };
-    // An earlier save already used the retry key, so this one was not stored; the next try gets a new key.
-    const earlierLanded = () => {
+    const settled = () => {
       resetScopedKey(editKeysRef.current, creditId);
+      unsettledEditsRef.current.delete(creditId);
       setUnansweredEdit(null);
+    };
+    // An earlier save already used the retry key; the next try gets a new one.
+    const earlierLanded = (effect: string) => {
+      settled();
       refresh();
-      toast('warning', 'This save was not stored, because an earlier save of this credit had already gone through. Check what you entered, then save again.');
+      toast('warning', `An earlier save of this credit had already gone through, so this one ${effect} stored. Check the credit, then save again if needed.`);
       return new CriticalActionHandledError('prepay credit earlier edit stored');
     };
-    const customerShown = openCustomerRef.current;
+    // After a day the retry key no longer tells an earlier save apart, and none is still on its way: a new edit starts fresh.
+    const earlierSince = () => {
+      const since = unsettledEditsRef.current.get(creditId);
+      if (unansweredEdit || since === undefined || Date.now() - since <= EDIT_RETRY_MS) return since;
+      settled();
+      return undefined;
+    };
+    // The page was left, or another customer opened, during the read: a save must not start after that.
+    const assertStillOpen = () => {
+      if (!panelOpen.current) throw new Error('The prepay credit edit was not sent, because the page was left.');
+      if (openCustomerRef.current !== editCredit.customer_id) throw new Error('This save was not sent, because another customer was opened. Cancel, then open the credit again.');
+    };
+    const holdOn = (held: UnansweredEdit) => {
+      unsettledEditsRef.current.set(creditId, held.since);
+      setUnansweredEdit(held);
+    };
     let keptNote = '';
     editRunning.current = true;
     await runCriticalAction({
       action: async () => {
         const stored = await readStoredCredit(creditId);
-        // The page was left during the read: a save must not start after that.
-        if (!panelOpen.current) throw new Error('The prepay credit edit was not sent, because the page was left.');
-        if (openCustomerRef.current !== customerShown) throw new Error('This save was not sent, because another customer was opened. Check the credit, then save again.');
-        const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, stored, unansweredEdit);
+        assertStillOpen();
+        const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, stored, { unanswered: unansweredEdit, since: earlierSince() });
         const { request } = plan;
         keptNote = plan.keptNote;
         if (plan.form) {
@@ -371,34 +390,34 @@ export default function PrepaymentManagerPanel() {
         if (plan.balanceMoved) throw balanceMoved(stored.balance_cents);
         if (plan.empty) {
           refresh();
-          toast('info', keptNote || 'Nothing was changed.');
+          toast('info', nothingSent(plan));
           throw new CriticalActionHandledError('prepay credit unchanged');
         }
-        const held = { request, keptNote, since: plan.since };
+        const held = { request, keptNote, since: plan.since, shared: plan.shared };
         // One key until it is settled: a repeat is answered once, and of two different saves only the first to arrive counts.
         const { data, error } = await supabase.rpc('edit_prepay_credit', {
           ...request,
           p_performed_by: profile?.id,
           p_idempotency_key: getScopedKey(editKeysRef.current, 'edit_prepay_credit', creditId),
-        });
+        }).abortSignal(AbortSignal.timeout(30_000));
         if (error) {
           const bindingRejection = getIdempotencyBindingRejection(error);
-          if (bindingRejection === 'intent' || bindingRejection === 'actor') throw earlierLanded();
+          if (bindingRejection === 'intent' || bindingRejection === 'actor') resetScopedKey(editKeysRef.current, creditId);
+          if (bindingRejection && bindingRejection !== 'receipt') throw earlierLanded('was not');
           // A first send refused for certain can be corrected. Otherwise the form stays on this very save: a refused repeat
           // does not say what became of the first send.
           if (!unansweredEdit && !bindingRejection && isDefinitiveRpcRejection(error)) refresh();
-          else setUnansweredEdit(held);
+          else holdOn(held);
           throw error;
         }
         // An answer that cannot be read says nothing about the save either.
-        setUnansweredEdit(held);
+        holdOn(held);
         const result = assertRpcResult<{ success: boolean; idempotent?: boolean }>(data, 'edit_prepay_credit');
         if (result?.success !== true) throw new Error('Edit failed');
-        // The answer to an earlier save, given to a new edit that asks for the same: the credit may have changed since.
-        if (result.idempotent && !unansweredEdit) throw earlierLanded();
-        setUnansweredEdit(null);
+        // This may be the answer to an earlier save that asked for the same: the credit may have changed since.
+        if (result.idempotent && plan.shared) throw earlierLanded('may not be');
+        settled();
         if (result.idempotent) keptNote = `This was saved by the earlier try; the credit may have changed since. ${keptNote}`.trim();
-        resetScopedKey(editKeysRef.current, creditId);
       },
       toast,
       setLoading: setSavingEdit,

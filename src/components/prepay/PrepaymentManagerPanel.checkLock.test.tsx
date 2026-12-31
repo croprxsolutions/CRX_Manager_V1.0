@@ -26,7 +26,10 @@ vi.mock('../../lib/db', async () => {
         if (table === 'prepay_credits' && H.listPage) { const page = H.listPage; H.listPage = null; return buildInMemoryQuery(page); }
         return buildInMemoryQuery(H.tables[table] ?? []);
       },
-      rpc: H.rpc,
+      rpc: (...args: unknown[]) => {
+        const answer = Promise.resolve(H.rpc(...args));
+        return Object.assign(answer, { abortSignal: () => answer });
+      },
     },
   };
 });

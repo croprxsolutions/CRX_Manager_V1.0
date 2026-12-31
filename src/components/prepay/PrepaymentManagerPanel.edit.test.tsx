@@ -12,8 +12,12 @@ import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 type Row = Record<string, unknown>;
 type Reply = { data: unknown; error: unknown };
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, readFails: false, readWaits: null as Promise<void> | null, toast: vi.fn(), rpc: vi.fn() }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, readFails: false, readWaits: null as Promise<void> | null, hangs: '', toast: vi.fn(), rpc: vi.fn() }));
 
+/** A request that never answers, until its time limit ends it as the real client does. */
+const whenEnded = vi.hoisted(() => (signal: AbortSignal) => new Promise<{ data: null; error: { message: string; code: string } }>((resolve) => {
+  signal.addEventListener('abort', () => resolve({ data: null, error: { message: 'TimeoutError: signal timed out', code: '' } }));
+}));
 vi.mock('../../lib/db', async () => ({
   ...await vi.importActual<typeof import('../../lib/db')>('../../lib/db'),
   supabase: {
@@ -23,9 +27,15 @@ vi.mock('../../lib/db', async () => ({
       if (H.readFails && table === 'prepay_credits') query.maybeSingle = vi.fn(async () => ({ data: null, error: { message: 'connection reset' } }));
       const read = query.maybeSingle as () => Promise<unknown>;
       if (H.readWaits && table === 'prepay_credits') query.maybeSingle = vi.fn(async () => { await H.readWaits; return read(); });
+      if (H.hangs === 'read' && table === 'prepay_credits') {
+        query.abortSignal = vi.fn((signal: AbortSignal) => { query.maybeSingle = vi.fn(() => whenEnded(signal)); return query; });
+      }
       return query;
     },
-    rpc: H.rpc,
+    rpc: (...args: unknown[]) => {
+      const answer = H.rpc(...args) as Promise<unknown>;
+      return Object.assign(answer, { abortSignal: (signal: AbortSignal) => (H.hangs === 'write' ? whenEnded(signal) : answer) });
+    },
   },
 }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', profile: { id: 'user-1', role: 'admin' } }) }));
@@ -87,6 +97,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   H.readFails = false;
   H.readWaits = null;
+  H.hangs = '';
   receipts.clear();
   next = [];
   H.tables = {
@@ -185,7 +196,7 @@ describe('Edit Prepay Credit', () => {
     if (first === savedButLost) {
       // The earlier try took the retry key, so this one is not stored and the screen says so.
       save();
-      await waitFor(() => expect(said()).toContain('This save was not stored'));
+      await waitFor(() => expect(said()).toContain('had already gone through, so this one may not be stored'));
       expect(stored().balance_cents).toBe(20000);
       expect(said()).not.toContain('Updated prepay credit');
       await ready();
@@ -258,7 +269,7 @@ describe('Edit Prepay Credit', () => {
     type('Balance ($)', '450');
     await loseReply();
     await loseReply(2);
-    expect(said()).toContain('This save was not stored');
+    expect(said()).toContain('so this one was not stored');
     expect(screen.getByLabelText('Balance ($)')).toBeEnabled();
     save();
     await waitFor(() => expect(said()).toContain('the balance is now $450.00, not $500.00'));
@@ -296,7 +307,7 @@ describe('Edit Prepay Credit', () => {
     fireEvent.click(await screen.findByTitle('Edit credit'));
     type('Notes', 'B');
     save();
-    await waitFor(() => expect(said()).toContain('This save was not stored'));
+    await waitFor(() => expect(said()).toContain('had already gone through, so this one was not stored'));
     expect(stored().notes).toBe('A');
     await ready();
     expect(screen.getByLabelText('Notes')).toHaveValue('B');
@@ -329,6 +340,79 @@ describe('Edit Prepay Credit', () => {
     expect(stored().balance_cents).toBe(46000);
   });
 
+  it('does not call a new edit saved when the answer may be to an earlier one, even after a second lost reply', async () => {
+    next = [savedButLost, savedButLost];
+    await openEdit();
+    type('Balance ($)', '450');
+    await loseReply();
+    stored().balance_cents = 35000; // prepay was applied
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await closed();
+    fireEvent.click(await screen.findByTitle('Edit credit'));
+    await waitFor(() => expect(screen.getByLabelText('Balance ($)')).toHaveValue('350.00'));
+    type('Balance ($)', '450');
+    await loseReply(2);
+    save();
+    await waitFor(() => expect(said()).toContain('so this one may not be stored'));
+    expect(said()).not.toContain('Updated prepay credit');
+    expect(stored().balance_cents).toBe(35000);
+    await ready();
+    save();
+    await closed();
+    expect(stored().balance_cents).toBe(45000);
+  });
+
+  it('says an unanswered save may still go through when nothing was changed, and counts its day from the first send', async () => {
+    next = [() => LOST, () => LOST];
+    await openEdit();
+    type('Notes', 'A');
+    await loseReply();
+    const reopen = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await closed();
+      fireEvent.click(await screen.findByTitle('Edit credit'));
+    };
+    await reopen();
+    save();
+    await waitFor(() => expect(said()).toContain('Nothing was changed. An earlier save of this credit got no answer and may still go through.'));
+    await ready();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 22 * 60 * 60 * 1000);
+    type('Notes', 'A');
+    await loseReply(2);
+    clock.mockReturnValue(start + 25 * 60 * 60 * 1000);
+    save();
+    await waitFor(() => expect(said()).toContain('too old to send again'));
+    expect(edits()).toHaveLength(2);
+    // A new edit after that day has a new key.
+    await ready();
+    await reopen();
+    type('Notes', 'B');
+    save();
+    await closed();
+    clock.mockRestore();
+    expect(edits()[2].p_idempotency_key).not.toBe(edits()[0].p_idempotency_key);
+    expect(stored().notes).toBe('B');
+  });
+
+  it.each([['read', 'could not be read'], ['write', '']])('a stuck %s ends at its time limit and frees the window', async (which, message) => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    await openEdit();
+    type('Balance ($)', '450');
+    H.hangs = which;
+    save();
+    if (which === 'write') await waitFor(() => expect(edits()).toHaveLength(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await act(async () => { limit.abort(); });
+    await ready();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    expect(said()).toContain(message);
+    if (which === 'write') expect(screen.getByRole('status')).toHaveTextContent('it may or may not be saved');
+    timeout.mockRestore();
+  });
+
   it('starts no save when another customer is opened while the balance is read', async () => {
     let answer!: () => void;
     H.readWaits = new Promise<void>((resolve) => { answer = resolve; });
@@ -338,6 +422,9 @@ describe('Edit Prepay Credit', () => {
     await act(async () => { await go('/?customer=c2'); });
     await act(async () => { answer(); await new Promise((r) => setTimeout(r, 50)); });
     expect(said()).toContain('another customer was opened');
+    await ready();
+    save(); // still the first customer's credit
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(edits()).toHaveLength(0);
   });
 

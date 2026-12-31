@@ -24,14 +24,17 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
   nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit.
 - **One retry key per credit until a save under it is settled,** also after Cancel or a moved balance. The database takes only one of two different saves under one key, so a lost save that arrives
   late cannot replace a newer edit. When the lost save got there first, the new edit is not stored: the screen says so, keeps what was typed, and the next Save has a new key.
-- **Another customer opened while the balance is read:** nothing is sent. The read stops after 15 seconds. A balance too large to show exactly is not edited here.
+  An answer that may belong to an earlier save asking for the same is never shown as "Updated". The 23 hours count from the first send; a new edit after that has a new key. When nothing was changed while an earlier save
+  has no answer, the screen says that one may still go through.
+- **Another customer opened while the balance is read:** nothing is sent, now or on a second press. The read stops after 15 seconds; a save without an answer after 30 counts as a lost reply. A balance too large to show exactly is not edited here.
 - **During a save,** the check included: one save at a time, and the fields and the window are locked.
 - **Late reply:** the credits list is reloaded only while it still shows that customer.
 - **Emptying a field** is not sent by this screen, today either, and today it still says "Updated". The screen now says it was not cleared. The database would store an empty text; letting the
   screen send it is a separate change, since an emptied check number also weakens the duplicate-check warning.
 - **What is left:** a change that lands in the instant between the check and the save is not caught, including two admins saving together. Closing that needs the database to compare the
-  balance under its row lock: a separate database change, kept on Mason's findings list. The same goes for a lost save still on its way after the page was left or reloaded.
-  A save that never gets any answer keeps the window locked until the page is reloaded. Tabs still on the old screen behave as before until they reload.
+  balance under its row lock: a separate database change, kept on Mason's findings list. The same goes for a lost save still on its way after the Prepay Credits tab was left or reloaded, and for one that arrives after
+  prepay was applied, voided, refunded or deleted rather than edited (as today).
+  Tabs still on the old screen behave as before until they reload.
 - **Undo and history:** unchanged. The audit row of a note-only edit shows the same balance before and after.
 
 ## 3. Delivery
@@ -58,7 +61,7 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 55 findings.
 - **Changed the design:** 3, 18 to 23, 28 (every send is checked, the key belongs to the request); 8, 9 (only changed fields are sent); 11 to 15, 53 (the stored balance becomes the form's
   start); 24, 26, 32 to 34, 54 (one save at a time, locked from the check on, list guarded by the customer shown now); 10 (said plainly); 31 (a note on such a credit no longer carries a balance).
 - **Named as left over:** 1, 2, 4, 5, 41, 48, 49, 51, 55 (the instant between check and save; the database comparison is its own change, database first).
-- **Not caused or changed here:** 6 (equal dollars are enough: the edit sets an amount); 7, 30, 36 to 40 (database rules and parsing as today); 16 (the last note wins, as today); 17; 25 (reload; nothing is lost); 35 (the
+- **Not caused or changed here:** 6 (equal dollars are enough: the edit sets an amount); 7, 30, 36 to 40 (database rules and parsing as today); 16 (the last note wins, as today); 17; 25 (now ended by a time limit); 35 (the
   totals already keep only the newest load); 27, 29 (a per-key lock, proven with the batch-1 receipts migration).
 - **Proof:** 42 to 47 are covered by cases 1 to 8 where the screen decides; the database's own refusals are unchanged and proven elsewhere.
 
@@ -85,3 +88,8 @@ than the old screen, so the key now stays); a balance too large to show; a read 
 under it is stored, so the late one is refused too. Accepted: a reference typed to what someone else stored, then changed again by a third edit, follows the stored one; a device clock set back after a
 day; one-cent display above $70 trillion; the balance shown on a held note-only save; reading the bucket names again during a save; a customer whose last credit was used leaving the list while open; the
 old reference in the success message; the walkthrough applying prepay through the database function; its invented rows on the local copy.
+
+**On 86677fe878:** security review 0 BLOCKER, 0 HIGH, 2 MED, 4 LOW; Sol advisory 0 BLOCKER, 0 HIGH, 6 MED, 4 LOW. Fixed: an answer to an earlier save shown as "Updated" (both found it), the day counted from the
+reopened form, "Nothing was changed" while an earlier save may still arrive, a second press after another customer was opened, a stuck save locking the window, and tests for both time limits. Named above: a lost save
+arriving after prepay was applied or deleted. Accepted as before: a reference typed to what someone else stored, the balance shown on a held note-only save, one-cent display above $70 trillion, the old reference in
+the success message. Accepted: an unusable receipt keeps the credit's edit refused until a reload (no database path makes one).

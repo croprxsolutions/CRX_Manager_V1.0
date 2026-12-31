@@ -34,9 +34,18 @@ export interface CreditEditRequest {
 export interface UnansweredEdit {
   request: CreditEditRequest;
   keptNote: string;
-  /** When it was first sent. */
+  /** When the first unanswered save under this retry key was sent. */
   since: number;
+  /** Another unanswered save already used this retry key: "saved" may then be the answer to that one. */
+  shared: boolean;
 }
+
+/** What to say when there was nothing to send. */
+export const nothingSent = (plan: { keptNote: string; shared: boolean }) =>
+  `${plan.keptNote || 'Nothing was changed.'}${plan.shared ? ' An earlier save of this credit got no answer and may still go through.' : ''}`;
+
+/** The database remembers a save for a day. */
+export const EDIT_RETRY_MS = 23 * 60 * 60 * 1000;
 
 const FIELDS = [
   ['reference_number', 'p_reference_number', 'reference'],
@@ -90,19 +99,21 @@ function planNewEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: 
     request,
     balanceMoved,
     empty: Object.keys(request).length === 1,
+    // Shown when nothing is sent, or after the save.
     keptNote: notCleared.length ? `The ${notCleared.join(' and ')} was not cleared: it can be replaced, but not emptied.` : '',
   };
 }
 
 /**
  * What this press of Save does. A held form repeats its unanswered save, a changed balance only while the stored one is still
- * the form's, or already the one sent. `form` is null when the form stays as it is.
+ * the form's, or already the one sent. `form` is null when the form stays as it is. `earlier.since`: when a save of this
+ * credit that is still unanswered was first sent, the form's own (`earlier.unanswered`) or one before it.
  */
-export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit, unanswered: UnansweredEdit | null) {
+export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit, earlier: { unanswered: UnansweredEdit | null; since: number | undefined }) {
+  const { unanswered, since } = earlier;
   const plan = planNewEdit(shown, form, balanceCents, stored);
-  if (!unanswered) return { ...plan, since: Date.now() };
-  // The database remembers a save for a day.
-  if (Date.now() - unanswered.since > 23 * 60 * 60 * 1000) throw new Error('This save is too old to send again. Cancel, check the credit, and enter it again if needed.');
+  if (!unanswered) return { ...plan, since: since ?? Date.now(), shared: since !== undefined };
+  if (Date.now() - unanswered.since > EDIT_RETRY_MS) throw new Error('This save is too old to send again. Cancel, check the credit, and enter it again if needed.');
   const sent = unanswered.request.p_new_balance_cents;
   const balanceMoved = sent !== undefined && stored.balance_cents !== shown.balance_cents && stored.balance_cents !== sent;
   return { ...unanswered, balanceMoved, empty: false, form: balanceMoved ? plan.form : null };

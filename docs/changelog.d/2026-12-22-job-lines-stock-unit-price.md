@@ -6,7 +6,8 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - A unit change that keeps the same measure keeps the numbers. Any other change to the rate unit clears the rate and asks for it again. Changing the line unit converts the total and leaves the price blank.
 - A recipe stores its rate without a unit, so a loaded recipe line asks for the Rate Unit before the job can save. Save as Recipe refuses a line the job itself could not save, or a total that the recipe's 2 decimals would change.
 - Admins see a notice when a price is below cost, on discontinued products too, until the job is finished. Sales reps and crews see no cost, as before.
-- When a total does not match its rate on the job's acres, the warning says that. It only claims a wrong unit when the numbers show one.
+- When a total does not match its rate on the job's acres, the warning says that and what the rate calls for. It says to retype the rate, and to retype the total only if that amount will really be applied. It only claims a wrong unit when the numbers show one.
+- A rate typed with no unit before the product is picked stays without one, and the job cannot be saved until the Rate Unit is picked. Before, the product's usual unit was assumed.
 - Changing the job's customer moves a price only when the screen filled it from the catalog. A typed, recipe, quoted or saved price stays, and a message names it to be checked.
 - Price and cost cannot be typed until the line has a product.
 - Replacing a product with one that has no usual rate says so and asks for the rate or the total.

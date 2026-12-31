@@ -992,6 +992,8 @@ export interface ChemBillingHazard {
    * for example after the acres changed; 'fluid_on_dry' = a dry product measured in fluid ounces.
    */
   reason: 'rate_unit' | 'no_acres' | 'mismatch' | 'fluid_on_dry' | null;
+  /** What the rate calls for on these acres, in the row's `unit`; '' when it cannot be worked out. */
+  rateTotal?: string;
 }
 
 const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, reason: null };
@@ -1136,10 +1138,9 @@ export function chemLineBillingHazard(
   // no part, so a stale row reports the same honest ratio as a fresh one.
   const correctlyPriced = includeBilledRatio ? fieldAppPricedQuantity(qty, quantityUnit, priceUnit, productForm ?? null) : null;
   return {
-    hazard: true,
-    quantityUnit,
-    priceUnit,
+    hazard: true, quantityUnit, priceUnit,
     billedRatio: correctlyPriced != null && correctlyPriced !== 0 ? qty / correctlyPriced : null,
     reason: hazardReason(qty, rate, Number(acres)),
+    rateTotal: quantityFromRate({ ...row, rate_unit: row.rate_unit ?? '', unit: row.unit ?? '' }, usableAcres(acres), productForm),
   };
 }

@@ -2646,7 +2646,7 @@ export default function JobDetail() {
       if (expectedQty != null) {
         byIndex.set(i, isCrew
           ? `its rate (${c.rate_per_acre} ${c.rate_unit}) over ${fmt4(acres)} acres gives ${fmt4(expectedQty)} ${c.unit}, but Total Applied is ${c.quantity} ${c.unit}`
-          : `its rate (${c.rate_per_acre}/ac over ${fmt4(acres)} acres = ${fmt4(expectedQty)}) and its quantity (${c.quantity}) no longer agree — usually because the acres changed after the line was saved. Re-type the rate per acre to refill the quantity, or re-type the quantity to refill the rate`);
+          : `its rate (${c.rate_per_acre}/ac over ${fmt4(acres)} acres = ${fmt4(expectedQty)}) and its quantity (${c.quantity}) no longer agree — usually because the acres changed after the line was saved. Re-type the rate per acre to refill the quantity. Re-type the quantity only if ${c.quantity} is what will really be applied, because that changes the rate`);
         return;
       }
       if (isCrew) return;
@@ -5053,7 +5053,9 @@ export default function JobDetail() {
         }
         // Seed and each products are only ever rated in their stock unit; a rate typed in another unit clears.
         if (p.product_form === 'seed' || p.product_form === 'each') updated[i] = applyChemUnitEdit(updated[i], 'rate_unit', p.inventory_unit || '', acres, p.product_form);
-        else if (p.rate_unit && !updated[i].rate_unit) updated[i].rate_unit = p.rate_unit;
+        // A rate typed with no unit stays without one, and the line is refused until it is picked: 2 meant
+        // as pt/ac but read as fl oz/ac would bill and spray a sixteenth of the dose.
+        else if (p.rate_unit && !updated[i].rate_unit && (updated[i].driver !== 'rate' || isBlankOrZeroAmount(updated[i].rate_per_acre.trim()))) updated[i].rate_unit = p.rate_unit;
         // The line is counted, costed and priced in the product's STOCK unit at its exact catalog
         // price (Mason, 2026-12-22), and the rate is converted into it. A total typed before the
         // product was picked is converted, never re-labelled.

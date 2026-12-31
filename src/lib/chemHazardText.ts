@@ -10,8 +10,11 @@ export function chemHazardText(hazard: ChemBillingHazard, total: string | number
   }
   const overBill = hazard.billedRatio && hazard.billedRatio > 1
     ? ` — invoicing it would charge about ${fmt4(hazard.billedRatio)}× too much` : '';
-  const problem = hazard.reason === 'rate_unit'
-    ? `Its quantity (${total}) looks counted in ${hazard.quantityUnit}, but its cost and price are quoted per ${hazard.priceUnit}${overBill}.`
-    : `Its total (${total} ${unit}) does not match its rate on these acres.`;
-  return `${problem} Re-type the rate per acre to work the total out again in ${hazard.priceUnit}, or re-type the total to work out the rate.`;
+  const retypeRate = `Re-type the rate per acre to work the total out again in ${hazard.priceUnit}.`;
+  if (hazard.reason === 'rate_unit') {
+    return `Its quantity (${total}) looks counted in ${hazard.quantityUnit}, but its cost and price are quoted per ${hazard.priceUnit}${overBill}. ${retypeRate}`;
+  }
+  // Typing the old total again makes the line agree by changing the dose, so it is never offered as a plain fix.
+  const callsFor = hazard.rateTotal ? `, which calls for ${hazard.rateTotal} ${unit}` : '';
+  return `Its total (${total} ${unit}) does not match its rate on these acres${callsFor}. ${retypeRate} Re-type the total only if ${total} ${unit} is what will really be applied, because that changes the rate per acre.`;
 }

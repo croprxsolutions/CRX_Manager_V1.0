@@ -543,6 +543,35 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Rate/ac').value).toBe('');
   });
 
+  it('MONEY: a rate typed with no unit before the product is picked never takes the product\'s usual unit', async () => {
+    // 2 pt/ac read as 2 fl oz/ac would spray and bill 1.25 Gal, not 20.
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(box('Rate/ac').value).toBe('2');
+    expect(rateUnit().value).toBe('');
+    expect(box('Total Applied').value).not.toBe('1.25');
+    expect(screen.getByText(/rate of 2 has no unit\. Pick the Rate Unit .*usually uses fl oz/)).toBeInTheDocument();
+    const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: pint } });
+    expect(box('Rate/ac').value).toBe('2');
+    expect(box('Total Applied').value).toBe('20');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+  });
+
+  it('a rate typed with its unit before the product is picked is kept, and the total is worked out', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: pint } });
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    expect(rateUnit().value).toBe(pint);
+  });
+
   it('STOCK: a total typed first is not replaced by the catalog rate', async () => {
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();

@@ -1117,6 +1117,24 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     expect(chemHazardText(hazard, '20', 'Gal')).toMatch(/no acres\. Add the fields treated/);
     expect(chemHazardText(hazard, '20', 'Gal')).not.toMatch(/does not match|too much/);
   });
+  it('STOCK: fewer acres name the amount the rate calls for, and never offer the old total as a plain fix', () => {
+    // A quote-made 10 Gal at 1 pt/ac on 80 acres, cut to 20 acres: the rate now calls for 2.5 Gal.
+    const hazard = chemLineBillingHazard({ quantity: '10', rate_per_acre: '1', rate_unit: 'pt/ac', unit: 'Gal' }, '20', 'liquid');
+    expect(hazard).toMatchObject({ hazard: true, reason: 'mismatch', rateTotal: '2.5' });
+    const text = chemHazardText(hazard, '10', 'Gal');
+    expect(text).toMatch(/does not match its rate on these acres, which calls for 2\.5 Gal\./);
+    expect(text).toMatch(/Re-type the rate per acre/);
+    expect(text).toMatch(/Re-type the total only if 10 Gal is what will really be applied, because that changes the rate per acre\./);
+  });
+  it.each([
+    ['ounces billed as gallons', '2560', '32', 'fl oz/ac', '80'],
+    ['a quote-made 10 Gal cut to 10 acres, where 1 pt/ac also reads 10', '10', '1', 'pt/ac', '10'],
+  ])('MONEY: a total that reads as the rate\'s own unit is never told to re-type the total: %s', (_case, quantity, rate_per_acre, rate_unit, acres) => {
+    const hazard = chemLineBillingHazard({ quantity, rate_per_acre, rate_unit, unit: 'Gal' }, acres, 'liquid');
+    expect(hazard).toMatchObject({ hazard: true, reason: 'rate_unit' });
+    expect(chemHazardText(hazard, quantity, 'Gal')).toMatch(/Re-type the rate per acre/);
+    expect(chemHazardText(hazard, quantity, 'Gal')).not.toMatch(/re-type the total/i);
+  });
   it('a dry product in fluid ounces is told to use weights, not to re-type the same units', () => {
     const hazard = chemLineBillingHazard({ quantity: '20', rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Lb' }, 0, 'dry');
     expect(hazard).toMatchObject({ hazard: true, billedRatio: null, reason: 'fluid_on_dry' });

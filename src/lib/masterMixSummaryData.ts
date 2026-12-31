@@ -44,6 +44,7 @@
  * React- and jsPDF-free so the aggregation + grouping are unit-tested in isolation; the
  * PDF layout lives in masterMixSummaryPdf.ts.
  */
+import { chemUnitSizes, gridDecimal } from './chemCalculator';
 import type { ProductForm, ProductWeight, WeightUnitFactors } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
 import { fmtNum } from './applicatorSheetData';
@@ -250,6 +251,40 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
   return 'lb' in sum ? formatLb(sum.lb) : `Not shown: ${[...new Set(sum.reasons)].join('; ')}`;
 }
 
+/** `amount` / `per` as a reduced exact fraction. 9 decimals drop binary noise and keep every stored digit. */
+function perAcreFraction(amount: number, per: number): string {
+  const [top, bottom] = [gridDecimal(amount.toFixed(9)), gridDecimal(per.toFixed(9))];
+  if (!top || !bottom || bottom.coefficient === 0n) return (amount / per).toPrecision(13);
+  const n = top.coefficient * 10n ** BigInt(bottom.scale);
+  const d = bottom.coefficient * 10n ** BigInt(top.scale);
+  let [a, b] = [n < 0n ? -n : n, d < 0n ? -d : d];
+  while (b !== 0n) [a, b] = [b, a % b];
+  return `${n / a}/${d / a}`;
+}
+
+/**
+ * Amount per acre in the total's own unit, precise enough that two different rates never look alike: 0.52 and
+ * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is rounded to 4 decimals when it is stored, and
+ * again when only part of the job was sprayed, so the same rate on different acres would come out slightly
+ * different; when the line's rate accounts for the total, the rate is used. Never when the office typed the
+ * total: that rate was worked out from it, and two different totals can round to one rate. Compared as an exact
+ * fraction, so no division can round two different amounts to the same text.
+ */
+function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number): string {
+  const total = p.total_applied as number;
+  const sizes = p.rate_per_acre == null || p.driver === 'qty' ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
+  const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
+  const fromTotal = perAcreFraction(total, acres);
+  if (sizes == null || p.rate_per_acre == null || fromRate == null) return fromTotal;
+  const off = Math.abs(fromRate * acres - total);
+  // The job's acres are rounded to 4 decimals too. A line with no known side may come from a quote, whose total
+  // keeps 2 decimals. Any total must also be within half of the 1% a load may be off, so that no two jobs sharing
+  // a tank are over 1% apart: at 1 fl oz/ac, 0.1 ac saves 0.0008 gal, 2.4% more than its rate gives.
+  const fromQuote = p.driver == null && Math.abs(total * 100 - Math.round(total * 100)) < 1e-6;
+  const explained = off <= (fromQuote ? 0.0050001 : 0.0001001) + fromRate * 0.00005 && off <= total * 0.0049;
+  return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to) : fromTotal;
+}
+
 /**
  * An order-independent signature of a job's TANK RECIPE — the set of (product, unit,
  * EFFECTIVE per-acre concentration) it mixes. Two jobs with the SAME signature have an
@@ -277,7 +312,7 @@ function recipeSignature(products: ApplicatorSheetData['products'], totalAcres: 
       const unit = (p.total_unit ?? '').trim();
       // Effective per-acre concentration drives the load split — derive it from the total
       // and the acre basis, falling back to the raw total when there is no acre basis.
-      const effRate = acres > 0 ? round4((p.total_applied as number) / acres) : `q${round4(p.total_applied as number)}`;
+      const effRate = acres > 0 ? concentrationKey(p, acres) : `q${round4(p.total_applied as number)}`;
       // NUL-delimited (not "|"): a product name could in principle contain a pipe, which
       // would let two distinct recipes collide into one signature (Codex P2 sibling case).
       // The same product identity the load groups combine by, so two products sharing a name never share loads.

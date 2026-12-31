@@ -191,11 +191,15 @@ interface PaymentEntry {
 }
 
 /** A validated payment waiting on one warning that names every question it raises (an old date,
- * invoices dated after the payment, all prepay). */
+ * invoices dated after the payment, an opening balance only the office can settle, all prepay). */
 interface PaymentToConfirm {
   payment: PaymentEntry;
   oldDays: number | null;
   laterInvoices: string[];
+  /** The opening balance the customer owes that this user cannot record a payment on; 0 when none. */
+  officeOnlyCents: number;
+  /** An earlier send got no reply, so a check may already be saved: the office must look before recording it. */
+  mayBeSaved: boolean;
 }
 
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
@@ -225,6 +229,11 @@ const laterInvoiceMessage = (numbers: string[], day: string): string =>
   `${numbers.join(', ')} ${numbers.length === 1 ? 'is' : 'are'} dated after this payment `
   + `(${parseLocalDate(day).toLocaleDateString('en-US')}). Check the payment date before saving.`;
 
+const officeOnlyMessage = (cents: number, mayBeSaved: boolean): string =>
+  `This customer also owes an opening balance of ${formatPaymentCents(cents)}. If any of this payment is for it, cancel and ${mayBeSaved
+    ? 'tell the office. Say it may already be saved, so they check before recording it.'
+    : 'send the whole payment to the office.'}`;
+
 /** The database refused a check it already holds a receipt for. Record Anyway resends this exact attempt. */
 interface DuplicateToConfirm {
   payment: PaymentEntry;
@@ -233,21 +242,25 @@ interface DuplicateToConfirm {
   paymentDate: string;
 }
 
-function confirmTitle({ oldDays, laterInvoices }: PaymentToConfirm): string {
+function confirmTitle({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
   if (oldDays !== null) return `Record a payment dated ${oldDays} days ago?`;
-  return laterInvoices.length > 0 ? 'Pay an invoice dated after this payment?' : 'Full Prepay Credit';
+  if (laterInvoices.length > 0) return 'Pay an invoice dated after this payment?';
+  return officeOnlyCents > 0 ? 'Is any of this for the opening balance?' : 'Full Prepay Credit';
 }
 
-function confirmMessage({ payment, oldDays, laterInvoices }: PaymentToConfirm): string {
+function confirmMessage({ payment, oldDays, laterInvoices, officeOnlyCents, mayBeSaved }: PaymentToConfirm): string {
+  const leftOver = payment.cents - payment.allocations.reduce((sum, line) => sum + line.amount_cents, 0);
   return [
+    ...(officeOnlyCents > 0 ? [officeOnlyMessage(officeOnlyCents, mayBeSaved)] : []),
+    ...(officeOnlyCents > 0 && payment.allocations.length > 0 && leftOver > 0 ? [`Recording it adds ${formatPaymentCents(leftOver)} as prepay credit.`] : []),
     ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
     ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
     ...(payment.allocations.length === 0 ? [prepayMessage(payment.cents)] : []),
   ].join(' ');
 }
 
-function confirmLabel({ oldDays, laterInvoices }: PaymentToConfirm): string {
-  return oldDays !== null || laterInvoices.length > 0 ? 'Record payment' : 'Continue';
+function confirmLabel({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
+  return oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 ? 'Record payment' : 'Continue';
 }
 
 /** The short line under the payment date: how far back it is, so a carried-over date is noticed. */
@@ -294,6 +307,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // Pay full balance totals the invoices on screen. Only an admin sees all of a customer's
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
   const canPayFullBalance = role === 'admin';
+  // Mason, 2026-12-08: only an admin or Office takes a payment on an opening balance (the database refuses anyone else).
+  const canPayOpeningBalance = role === 'admin' || role === 'office';
   const { toast } = useToast();
   const allocatePaymentIdem = useIdempotencyKey('allocate_payment', profile?.id || '');
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
@@ -601,6 +616,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
   };
 
+  const payableHere = useMemo(() => invoices.filter((inv) => canPayOpeningBalance || inv.invoice_type !== 'opening_balance'),
+    [invoices, canPayOpeningBalance]);
+
   const handleAutoAllocate = useCallback(() => {
     if (amountsBlocked) return;
     if (checkAmountProblem) {
@@ -613,7 +631,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
     const allocMap = autoAllocate(
       checkCents,
-      invoices.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
+      payableHere.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
     );
     earlyPayPrior.current.clear();
     setInvoices((prev) =>
@@ -622,7 +640,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountProblem, checkCents, invoices, amountsBlocked, toast]);
+  }, [checkAmountProblem, checkCents, payableHere, amountsBlocked, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
@@ -672,6 +690,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
 
   /* ── Computed values ──────────────────────────────────────────────── */
 
+  // A rep's check meant for an opening balance must not end up as prepay unnoticed.
+  const officeOnlyCents = canPayOpeningBalance ? 0
+    : invoices.reduce((s, inv) => s + (inv.invoice_type === 'opening_balance' ? inv.balance_cents : 0), 0);
   const remaining = checkCents - totalAllocated;
   const exactBalance = Number.isSafeInteger(checkCents) && Number.isSafeInteger(totalAllocated);
   const hasAllocations = totalAllocated > 0 || heldText !== undefined;
@@ -798,18 +819,29 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       refuseDate(closedPeriodMessage(payment.paymentDate, closedPeriod));
       return;
     }
-    // Ask first for an old date, an invoice dated after the payment, or a check going
-    // 100% to prepay (no invoice allocations).
+    // Ask first for an old date, an invoice dated after the payment, an opening balance the check may be
+    // meant for, or a check going 100% to prepay (no invoice allocations).
     const oldDays = oldPaymentDateDays(payment.paymentDate);
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    if (oldDays !== null || laterInvoices.length > 0 || payment.allocations.length === 0) {
-      setPaymentToConfirm({ payment, oldDays, laterInvoices });
+    if (oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents, mayBeSaved: saveUnresolvedRef.current });
       return;
     }
 
     void executeSubmit(payment, attempt);
+  };
+
+  const handleConfirmed = ({ payment, officeOnlyCents: asked, mayBeSaved }: PaymentToConfirm) => {
+    // The opening-balance question left open past midnight: the checks above ran for the day before.
+    // A payment that may already be saved goes on: its retry returns the saved receipt.
+    if (asked > 0 && !mayBeSaved && !payment.dateChosen && payment.paymentDate !== todayInBusinessTz()) {
+      setPaymentToConfirm(null);
+      toast('warning', 'The day changed while this was open. Nothing was saved. Check the amounts and apply the payment again.');
+      return;
+    }
+    void executeSubmit(payment, submitAttemptRef.current);
   };
 
   // Under the date field and as a toast: the field can be scrolled away above a long invoice list.
@@ -843,8 +875,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
     setDuplicateToConfirm(null);
     const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
-    // An expected refusal, not a failure: kept out of Sentry.
-    if (!staleList && !duplicate) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
+    // Expected refusals, not failures: kept out of Sentry.
+    if (!staleList && !duplicate && !hasRpcCode(err, RpcErrorCodes.OPENING_BALANCE_OFFICE_ONLY)) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
     const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
     // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
     // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
@@ -1264,7 +1296,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                       icon={<Zap className="w-4 h-4" />}
                       onClick={handleAutoAllocate}
                       // Locked while the invoices (re)load: a re-pick keeps the old list on screen until the fresh one lands.
-                      disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
+                      disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || checkCents <= 0 || payableHere.length === 0}
                     >
                       Auto-Allocate
                     </Button>
@@ -1296,6 +1328,15 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
 
                 {exceedsLimit(totalAllocated) && (
                   <p role="alert" className="mb-3 text-sm text-red-600">Combined allocations cannot exceed $9,999,999,999.99.</p>
+                )}
+                {officeOnlyCents > 0 && !invoicesNotReady && (
+                  <p role="note" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. If one check covers both, send the whole check. Auto-Allocate skips it, and any amount left over here becomes prepay credit.
+                  </p>
+                )}
+                {/* An opening balance kept by an earlier rep is not in this list, so a rep always sees the rule. */}
+                {!canPayOpeningBalance && officeOnlyCents === 0 && !invoicesNotReady && (
+                  <p role="note" className="mb-3 text-sm text-secondary">Only an admin or Office can record a payment on an opening balance. If this payment is for one, send it to the office.</p>
                 )}
                 {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
@@ -1370,6 +1411,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                               <td className="py-2.5 px-3 text-right text-secondary">{formatPaymentCents(inv.total_amount_cents)}</td>
                               <td className="py-2.5 px-3 text-right font-medium text-red-600">{formatPaymentCents(inv.balance_cents)}</td>
                               <td className="py-2.5 px-3 text-right">
+                                {inv.invoice_type === 'opening_balance' && !canPayOpeningBalance ? (
+                                  <span className="text-xs text-secondary">Send this payment to the office</span>
+                                ) : (
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
                                   <input
@@ -1388,6 +1432,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${allocationColors(inv)}`}
                                   />
                                 </div>
+                                )}
                                 {amountError && (
                                   <p id={errorId} role={amountError === PAYMENT_LIMIT_MESSAGE ? 'alert' : undefined} className="text-xs text-red-500 mt-0.5">{amountError}</p>
                                 )}
@@ -1514,7 +1559,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       <ConfirmModal
         open={paymentToConfirm !== null}
         onClose={() => { submitAttemptRef.current += 1; setPaymentToConfirm(null); }}
-        onConfirm={() => { if (paymentToConfirm) void executeSubmit(paymentToConfirm.payment, submitAttemptRef.current); }}
+        onConfirm={() => { if (paymentToConfirm) handleConfirmed(paymentToConfirm); }}
         title={paymentToConfirm ? confirmTitle(paymentToConfirm) : ''}
         message={paymentToConfirm ? confirmMessage(paymentToConfirm) : ''}
         confirmLabel={paymentToConfirm ? confirmLabel(paymentToConfirm) : 'Continue'}

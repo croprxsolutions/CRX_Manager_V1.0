@@ -169,6 +169,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    "Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work"],
   [/^INVOICE_SCOPE_DENIED\b/i,
    'You can only change or post invoices under your own name'],
+  [/^OPENING_BALANCE_OFFICE_ONLY\b/i,
+   'Nothing was saved. Only an admin or Office can record or undo a payment, prepay or credit on an opening balance'],
   [/^CREDIT_MEMO_SCOPE_DENIED\b/i,
    'You can only apply credit memos under your own name. Ask an admin to apply this one'],
   [/^CUSTOMER_HAS_OPEN_INVOICES\b/i,

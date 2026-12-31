@@ -2,29 +2,30 @@
 /**
  * Real-schema proof for the crew product change (contract: docs/plans/2026-12-30-crew-product-columns-CONTRACT.md).
  *   step 1  20270504190000_crew_product_view.sql     adds products_crew; the loader worksheet payload reads it
- *   step 2  20270504110000_products_office_read.sql  products is read by admin, Office and sales reps only
+ *   step 2  *_products_office_read.sql               products is read by admin, Office and sales reps only
  * (step 2 lands in its own PR; while its file is absent this proves step 1 and says so).
  *
  * undo-paths/harness.mjs replays every earlier migration into a disposable database (network none). Every user signs in
  * as `authenticated` and reads every product as the full row it receives, before, after each step and after each undo.
  *
  * Run: node scripts/smoke/prove-crew-product-columns-real-schema.mjs   (needs Docker; never touches live)
- * Reuse a container built up to step 1: UNDO_PATHS_CONTAINER=<name> CPC_REUSE=1 (the container is kept)
+ * It always builds its own database and removes it, so it can never write to another one.
  * Prints CREW_PRODUCT_COLUMNS_PROOF_PASS (step 1 only: CREW_PRODUCT_VIEW_PROOF_PASS).
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { A, D, K, J, seed } from './prove-applicator-crew-read-path-real-schema.mjs';
 import { attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, USERS } from './undo-paths/harness.mjs';
 
 const VIEW = '20270504190000_crew_product_view';
-const RULE = '20270504110000_products_office_read';
-const REUSE = process.env.CPC_REUSE === '1';
 const migration = (stem) => path.join(ROOT, 'supabase', 'migrations', `${stem}.sql`);
 const read = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const viewSql = read(migration(VIEW));
-const hasRule = existsSync(migration(RULE));
+// Found by name: step 2 is renumbered before it lands, and must sort after step 1.
+const RULE = readdirSync(path.join(ROOT, 'supabase', 'migrations')).find((f) => f.endsWith('_products_office_read.sql'))?.slice(0, -4);
+const hasRule = RULE !== undefined;
+if (hasRule) assert.ok(RULE > VIEW, `${RULE} must come after ${VIEW}`);
 const ruleSql = hasRule ? read(migration(RULE)) : null;
 const smoke = (name) => read(path.join(ROOT, 'scripts', 'smoke', name));
 const run = (sql, flags = ['-1']) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags],
@@ -109,9 +110,7 @@ function checkView(now, before) {
 
 let code = 0;
 try {
-  // A kept container must be one the harness built: those have no network.
-  if (REUSE) assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
-  if (!REUSE) buildContainer({ stopBefore: `${VIEW}.sql` });
+  buildContainer({ stopBefore: `${VIEW}.sql` });
   seedFixtures();
   const rules0 = policies(), body0 = loaderBody(), before = snapshot();
   for (const who of [...Object.keys(STAFF), ...Object.keys(FIELD)]) assert.match(before[who].products, /"tier1_price": ?12\.34/, `${who} reads the price today`);
@@ -153,5 +152,5 @@ try {
   for (const who of Object.keys(ACTORS)) for (const key of ['products', 'every', 'crew', 'loader']) assert.equal(undone[who][key], before[who][key], `${who}: ${key} back to before`);
   console.log('STEP 1 UNDONE: back to before exactly');
   console.log(hasRule ? 'CREW_PRODUCT_COLUMNS_PROOF_PASS' : 'CREW_PRODUCT_VIEW_PROOF_PASS (step 2 file not present)');
-} catch (e) { console.error(e.message); code = 1; } finally { if (!REUSE) removeContainer(); }
+} catch (e) { console.error(e.message); code = 1; } finally { removeContainer(); }
 process.exit(code);

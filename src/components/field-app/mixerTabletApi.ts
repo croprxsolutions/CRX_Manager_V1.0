@@ -4,7 +4,7 @@
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { loadFieldVendorNames } from '../../lib/jobSourcedFrom';
-import { fetchAllRows } from '../../lib/pagedRead';
+import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 
 export type LeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
 
@@ -185,9 +185,9 @@ interface ClosedRecipeRow {
  * tank, and its login reads job lines directly. No price or cost is asked for.
  */
 export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
-  const { data, error } = await fetchAllRows((from, to) => supabaseUntyped.from('job_chemicals')
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabaseUntyped.from('job_chemicals')
     .select('id, job_id, product_id, rate_per_acre, rate_unit, unit, warehouse, customer_supplied, saved_at, source_vendor_id, product:products(product_name), source:vendors(name, is_customer_source)', { count: 'exact' })
-    .eq('job_id', jobId).order('sort_order').order('id').range(from, to));
+    .eq('job_id', jobId).order('sort_order').order('id').range(from, to)));
   if (error) throw error;
   const rows = (data ?? []) as unknown as ClosedRecipeRow[];
   // A login that may not read these lines gets none, not a refusal, and it does not get the job either (one rule for both,

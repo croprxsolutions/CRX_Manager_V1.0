@@ -243,14 +243,28 @@ describe('MixerTablet tank log', () => {
     expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
   });
 
-  it('still refuses a leftover when the mix itself changed', async () => {
-    api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3' });
+  it('a leftover refused because the mix itself changed shows the tank as it is now', async () => {
+    api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3', leftover_disposition: 'to_tote', leftover_gallons: 33 });
     rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'This load has changed since you opened it' } });
     open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This load has changed since you opened it'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This tank has changed since you opened it, so this leftover was not saved. Check the tank, then record its leftover again.'));
+    expect(screen.getByText(/^Leftover:/)).toHaveTextContent(/33 gal/);
+  });
+
+  it('other gallons after a lost answer, on a tank corrected since: shows that tank and sends the mixer to the office (Sol MED 5)', async () => {
+    api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3', leftover_disposition: 'to_tote', leftover_gallons: 33 });
+    rpc.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' } });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been saved/)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/^This tank has changed.*ask the office to check it\.$/)));
+    expect(screen.getByText(/^Leftover:/)).toHaveTextContent(/33 gal/);
   });
 
   it('returns to the job when its linked tank cannot be opened, and ignores a link that names no real job', async () => {

@@ -157,6 +157,18 @@ describe('MixerTablet start of a tank', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Pick an active rig. It is not known whether an earlier try was saved. Check the saved loads before trying again.'));
   });
 
+  it('a confirmation refused after a lost reply says it is not known, also when the tank is not there yet (Sol MED 4)', async () => {
+    toast.mockClear();
+    const button = await openTank();
+    api.confirmLoad.mockReset();
+    api.confirmLoad.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(refused('FIELD_LOAD_RIG_INVALID: select an active rig'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been confirmed/)));
+    api.loadFieldLoad.mockRejectedValue(refused('FIELD_LOAD_NOT_FOUND'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Pick an active rig. It is not known whether an earlier try was saved. Check the saved loads before trying again.'));
+  });
+
   it('a correction without an answer may have been saved; tapping again sends the same request with the same key', async () => {
     const load = {
       load_id: first, vehicle_id: 'r1', vehicle_name: 'Rig 1', mixed_by_name: 'Sam', confirmed_at: '2026-12-01T12:00:00Z', finished_gallons: 100, water_gallons: 80,
@@ -663,6 +675,20 @@ describe('MixerTablet correction save', () => {
     expect(await screen.findByText(/^9 gal · Main Warehouse/)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
     expect(toast).toHaveBeenCalledWith('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.');
+  });
+
+  it('shows the tank first when only the gallons left turn out to have changed (Sol MED 11)', async () => {
+    api.loadFieldLoad.mockReset();
+    toast.mockClear();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    const left = (gallons: number, tank: object) => ({ ...tank, leftover_disposition: 'dumped', leftover_gallons: gallons });
+    api.loadFieldLoad.mockResolvedValueOnce(left(10, saved('r-1', [{ ...input, input_id: undefined }]))).mockResolvedValue(left(5, saved('r-1', [input])));
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.'));
+    expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
+    expect(screen.getByText(/^Leftover:/)).toHaveTextContent(/5 gal/);
   });
 
   it('a repeated save never shows its old answer as the tank now when the tank cannot be read', async () => {

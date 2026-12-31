@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ rows: [] as object[], job: null as object | null, jobError: null as object | null, rpc: vi.fn() }));
+const db = vi.hoisted(() => ({ rows: [] as object[], noList: false, job: null as object | null, jobError: null as object | null, rpc: vi.fn() }));
 vi.mock('../../lib/db', () => {
   // Like the server: at most two rows an answer, with the count of them all.
   let first = 0;
   const query = {
     select: () => query, eq: () => query, order: () => query, range: (from: number) => { first = from; return query; },
-    then: (done: (v: object) => void) => done({ data: db.rows.slice(first, first + 2), error: null, count: db.rows.length }),
+    then: (done: (v: object) => void) => done(db.noList ? { data: null, error: null, count: null } : { data: db.rows.slice(first, first + 2), error: null, count: db.rows.length }),
   };
   const job = { select: () => job, eq: () => job, maybeSingle: async () => ({ data: db.job, error: db.jobError }) };
   return { supabase: { from: () => job }, supabaseUntyped: { from: () => query, rpc: db.rpc }, assertRpcResult: <T,>(data: T) => data };
@@ -20,7 +20,7 @@ const row = (patch: object) => ({
 });
 
 describe('loadClosedRecipe', () => {
-  beforeEach(() => { db.rpc.mockReset(); });
+  beforeEach(() => { db.rpc.mockReset(); db.noList = false; });
 
   it('names an archived supplier this login cannot read in the vendor list (Sol r1 MED 11)', async () => {
     db.rows = [row({}), row({ id: 'l2', source_vendor_id: 'v1' }), row({ id: 'l3', source_vendor_id: 'v2', source: { name: 'Seen', is_customer_source: false } })];
@@ -37,6 +37,11 @@ describe('loadClosedRecipe', () => {
   it('a job this login may read that has no lines is a plan with nothing on it (Sol r5 MED 6)', async () => {
     db.rows = []; db.job = { id: 'j1' }; db.jobError = null;
     await expect(loadClosedRecipe('j1')).resolves.toEqual([]);
+  });
+
+  it('an answer with no list at all is a failed read, never a plan with nothing on it (Sol MED 10)', async () => {
+    db.noList = true; db.job = { id: 'j1' }; db.jobError = null;
+    await expect(loadClosedRecipe('j1')).rejects.toMatchObject({ message: 'The read returned no list. Reload to try again.' });
   });
 
   it('no lines, and the job could not be read either: not an empty plan', async () => {

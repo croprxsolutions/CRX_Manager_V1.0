@@ -108,3 +108,19 @@ them up, so two rows that read the same count once each.
   keeps the name it was filed under, so stock does not move.
 - **On a new tank, a row the mixer added and removed is not kept** (LOW, twice). Nothing is saved yet there, and its button adds it again. The changelog
   said more than that; corrected.
+
+### Sol, advisory, on `ad4d0baf17`: 0 BLOCKER, 1 HIGH, 10 MED, 1 LOW
+
+- **Any sales rep may correct another rep's tank** (HIGH, also named as older): decided by Mason on 2026-12-25, "Any rep, but warn them". The rule is
+  the database's and this change does not touch it. The warning comes with the next part of this work. Field loading is still switched off.
+- **Fixed, each with a test:** a confirmation refused after a lost reply says the earlier try is not known, also when the tank is not there yet (4);
+  a leftover refused because the tank was corrected shows that tank (5); a closed job's lines answered with no list count as unreadable (10); a
+  correction does not open by itself when only the gallons left changed (11).
+- **"Go to that row" on a new tank drops a row that has an amount and no product** (8): the question says so before the tap; the changelog now does too.
+- **Undoing the database part while a tablet has a correction open** (2): the undo's header says to close or reload every mixer page first.
+- **A tablet opened before the update can swap a product for one at zero** (3): as before this change; zero takes no stock. Gone after a reload.
+- **The undo's list names three equal rows as one pair** (12): the list is read again until it is empty before the undo is run.
+- **Accepted, rare:** controls unlock early when two reads overlap (6): what an older read brings is still not shown and saves keep their key. What was
+  typed is lost when a link to another tank is followed (7): already on Mason's private findings list. Two rows of one product at two rates
+  read alike beside what was typed (9): the correction form itself shows each rate.
+- **Older, on Mason's private findings list:** stock worked out again for every row, and notes on a tank that never clear.

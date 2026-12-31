@@ -312,7 +312,7 @@ function useTankChanges(profileId: string | undefined, { start, setSaving, refre
       ticket.show(now);
       const same = scopeOf(now) === scopeOf(load);
       if (same && doubt === 'old') toast('error', 'This tank has changed, but the change could not be read yet. Try again.');
-      else if (same && now.leftover_disposition === load.leftover_disposition) open();
+      else if (same && now.leftover_disposition === load.leftover_disposition && now.leftover_gallons === load.leftover_gallons) open();
       else toast('info', 'This tank has changed since you opened it. Check it, then tap Correct load again.');
     } catch (error) {
       if (!ticket.owns()) return;
@@ -407,6 +407,10 @@ function useTankChanges(profileId: string | undefined, { start, setSaving, refre
         setLeftoverSavedFor(now.current_revision_id);
         ticket.show(now);
         toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
+      } else if (now && now.current_revision_id !== load.current_revision_id) {
+        // Corrected meanwhile: the tank just read is the one to look at, never the old one with a refusal over it.
+        ticket.show(now);
+        toast('error', `This tank has changed since you opened it, so this leftover was not saved. Check the tank${earlierTry ? '. It is not known whether your earlier try was saved, so ask the office to check it.' : ', then record its leftover again.'}`);
       } else if (!answered) toast('error', 'The leftover may not have been saved. Tap Save leftover again; it will not be counted twice.');
       else if (earlierTry && !mismatch) toast('error', `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether your earlier try was saved, so ask the office to check this tank.`);
       else toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
@@ -570,7 +574,8 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       // An earlier try, here or in another tab, may have been saved with its reply lost. The tank itself says so.
       const saved = await showIfSaved(ticket, tank, id).catch(() => null);
       if (saved) return;
-      toast('error', saved === false ? mixerErrorMessage(error, NOT_KNOWN, !unanswered.current.has(id))
+      // An earlier try with no answer may still be on its way, so a tank not found yet does not settle it.
+      toast('error', saved === false && !unanswered.current.has(id) ? mixerErrorMessage(error, NOT_KNOWN)
         : `${mixerErrorMessage(error, 'This try was refused.', false)} It is not known whether an earlier try was saved. Check the saved loads before trying again.`);
       return;
     }

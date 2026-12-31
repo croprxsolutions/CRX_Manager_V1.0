@@ -16,13 +16,14 @@ const h = vi.hoisted(() => ({
   apply: vi.fn(),
   invoiceReads: 0,
   invoiceBalance: 20000,
+  invoiceStatus: 'posted',
   applied: [] as Array<Record<string, unknown>>,
   appliedError: null as unknown,
 }));
 
 function invoice(id: string) {
   return {
-    id, invoice_number: id.toUpperCase(), status: 'posted', invoice_type: 'chemical_sale', customer_id: `cust-${id}`,
+    id, invoice_number: id.toUpperCase(), status: h.invoiceStatus, invoice_type: 'chemical_sale', customer_id: `cust-${id}`,
     salesman_id: 'user-1', created_by: 'user-1', total_amount_cents: 20000, paid_amount_cents: 0, prepay_applied_cents: 0,
     credit_applied_cents: 0, balance_cents: h.invoiceBalance, invoice_date: '2026-03-15', due_date: '2026-03-01', created_at: '2026-03-15T00:00:00Z',
   };
@@ -132,6 +133,12 @@ async function loseReply() {
   await waitFor(() => expect(h.toast).toHaveBeenCalledWith('error', 'network response lost after commit'));
 }
 
+/** A minute later: an earlier send has ended by now. */
+const waitAMinute = () => {
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + 60_000);
+};
+
 describe('InvoiceDetail: Apply Credit', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -142,6 +149,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     h.holdCredits = null;
     h.applied = [];
     h.invoiceBalance = 20000;
+    h.invoiceStatus = 'posted';
     h.appliedError = null;
     sessionStorage.clear();
   });
@@ -306,7 +314,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(before));
   });
 
-  it.each([['applied', null, 'success', 'Applied $50.00'], ['undone', '2026-12-31T00:00:00Z', 'info', 'then undone']])('finds the credit the database already holds instead of sending again (%s)', async (_l, reversedAt, tone, text) => {
+  it.each([['applied', null, 'success', 'already applied to this invoice on 12/30/2026, 6:00:00 PM Central, so nothing was sent again'], ['undone', '2026-12-31T00:00:00Z', 'info', 'then undone']])('finds the credit the database already holds instead of sending again (%s)', async (_l, reversedAt, tone, text) => {
     await loseReply();
     h.applied = [savedCredit(reversedAt)];
     await reload('inv-a');
@@ -341,6 +349,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     await reload('inv-a');
     await clickApplyCredit();
     await screen.findByText(/\$50\.00 from CM-0001, applied/);
+    waitAMinute();
     h.applied = [savedCredit('2026-12-31T01:00:00Z')];
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
     expect(await screen.findByText(/then undone/)).toBeInTheDocument();
@@ -359,6 +368,10 @@ describe('InvoiceDetail: Apply Credit', () => {
     await clickApplyCredit();
     expect(await screen.findByText(/\$50\.00 from CM-0001, applied/)).toBeInTheDocument();
     expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+    expect(h.toast).toHaveBeenCalledWith('info', expect.stringContaining('could still be on its way'));
+    expect(sessionStorage).toHaveLength(1);
+    waitAMinute();
     h.applied = [savedCredit(null), { ...savedCredit(null), id: 'app-2' }];
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
     await waitFor(() => expect(screen.getAllByText(/\$50\.00 from CM-0001, applied/)).toHaveLength(2));
@@ -368,6 +381,51 @@ describe('InvoiceDetail: Apply Credit', () => {
     await clickApplyCredit();
     await dialog();
     expect(amount()).toBeEnabled();
+  });
+
+  it('sends nothing when the list of credits may be cut off', async () => {
+    await loseReply();
+    h.applied = Array.from({ length: 1000 }, (_row, n) => ({ ...savedCredit(null), id: `app-${n}`, amount_cents: 100 }));
+    await send();
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('error', expect.stringContaining('too many credits')));
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(sessionStorage).toHaveLength(1);
+  });
+
+  it('shows a kept request that is not the one in the window, and sends nothing', async () => {
+    await loseReply();
+    const name = sessionStorage.key(0)!;
+    const kept = JSON.parse(sessionStorage.getItem(name)!);
+    sessionStorage.setItem(name, JSON.stringify({ ...kept, key: `${kept.key}-later`, request: { ...kept.request, amountCents: 6000 } }));
+    await send();
+    await waitFor(() => expect(amount()).toHaveValue('60.00'));
+    expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the invoice when a retry is refused after the page was left and reopened', async () => {
+    await loseReply();
+    let release!: (r: Reply) => void;
+    h.apply.mockImplementationOnce(() => new Promise((done) => { release = done; }));
+    await send();
+    await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(2));
+    await reload('inv-a');
+    const before = h.invoiceReads;
+    await act(async () => release({ data: null, error: { code: 'P0001', message: 'AMOUNT_EXCEEDS_BALANCE: $50.00 requested' } }));
+    await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(before));
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  it('keeps unsaved edits when a late reply arrives', async () => {
+    h.invoiceStatus = 'draft';
+    openPage('inv-a');
+    await shown('inv-a');
+    const field = document.querySelector<HTMLTextAreaElement>('textarea:not([disabled])')!;
+    fireEvent.change(field, { target: { value: 'typed, not saved' } });
+    const before = h.invoiceReads;
+    await act(async () => { window.dispatchEvent(new Event('apply-credit:user-1:inv-a')); });
+    expect(h.toast).toHaveBeenCalledWith('info', expect.stringContaining('Save or undo your changes'), { sticky: true });
+    expect(h.invoiceReads).toBe(before);
+    expect(field).toHaveValue('typed, not saved');
   });
 
   it('sends nothing when the browser cannot keep the request', async () => {

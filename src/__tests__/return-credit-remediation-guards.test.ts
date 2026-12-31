@@ -14,6 +14,7 @@ const predicate = readFileSync(path.join(root, 'scripts/db-invariant-sweeps/pred
 const lifecyclePredicate = readFileSync(path.join(root, 'scripts/db-invariant-sweeps/predicates/returns-lifecycle-rpc-owned.sql'), 'utf8');
 const returnsSource = readFileSync(path.join(root, 'src/pages/Returns.tsx'), 'utf8').replace(/\r\n/g, '\n');
 const invoiceSource = readFileSync(path.join(root, 'src/pages/InvoiceDetail.tsx'), 'utf8').replace(/\r\n/g, '\n');
+const creditRetrySource = readFileSync(path.join(root, 'src/lib/creditApplyRetry.ts'), 'utf8').replace(/\r\n/g, '\n');
 const schemaDoc = readFileSync(path.join(root, 'docs/reference/database-schema.md'), 'utf8');
 const rpcDoc = readFileSync(path.join(root, 'docs/reference/rpc-functions.md'), 'utf8');
 const docDriftCheck = readFileSync(path.join(root, 'scripts/check-doc-drift.mjs'), 'utf8');
@@ -45,7 +46,7 @@ function expectedHash(signature: string): string {
   return match[1];
 }
 
-function assertFrontendGuards(returnsText: string, invoiceText: string) {
+function assertFrontendGuards(returnsText: string, invoiceText: string, retryText = creditRetrySource) {
   returnsText = returnsText.replace(/\r\n/g, '\n');
   invoiceText = invoiceText.replace(/\r\n/g, '\n');
   expect(returnsText).toContain("const returnIntentScope = activeReturn?.id || ''");
@@ -78,17 +79,22 @@ function assertFrontendGuards(returnsText: string, invoiceText: string) {
   expect(returnsText).toContain('p_reason: cancelReason,');
   expect(returnsText).toContain('onClose={closeCreate}');
   expect(returnsText).toContain('onClick={closeCreate} disabled={creating}>Cancel</Button>');
-  expect(invoiceText).toContain('Number.isInteger(applyCreditAmountCents) ? applyCreditAmountCents : null');
   expect(invoiceText).toContain('closeDisabled={applyingCredit}');
   expect(invoiceText).toContain('disabled={applyingCredit}>Cancel</Button>');
-  expect(invoiceText).toContain('disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}');
-  expect(invoiceText).toContain('setUnresolvedApplyCreditIntent({');
-  expect(invoiceText).toContain('setApplyCreditAmount((unresolved.amountCents / 100).toFixed(2))');
-  expect(invoiceText).toContain('setUnresolvedApplyCreditIntent(null)');
-  expect(invoiceText).toContain('if (isDefinitiveRpcRejection(err))');
-  expect(invoiceText).toContain('applyCreditIdem.resetKey();\n        setUnresolvedApplyCreditIntent(null);');
-  expect(invoiceText).toContain('applyCreditIdem.resetKey();\n      setUnresolvedApplyCreditIntent(null);');
-  expect(invoiceText).not.toContain('applyCreditIdem.resetKey();\n    setShowApplyCreditModal(true)');
+  // Apply Credit (#4342): the unconfirmed request is kept in the tab, locked, and dropped only once its outcome is known.
+  expect(retryText).toContain('Number.isSafeInteger(request.amountCents) && (request.amountCents as number) > 0');
+  expect(invoiceText).toContain("const creditLocked = applyingCredit || keptCredit.kind !== 'absent';");
+  expect(invoiceText.split('disabled={creditLocked}')).toHaveLength(3);
+  expect(invoiceText).toContain("setApplyCreditAmount(request ? (request.amountCents / 100).toFixed(2) : '')");
+  expect(invoiceText).toContain('settleCreditRetry(actorId, invoiceId, key);\n          return saved;');
+  // Opening the window never drops it: only "I checked, start over" clears it unsettled.
+  expect(invoiceText.split('clearPendingRetry(')).toHaveLength(2);
+  expect(invoiceText.indexOf('clearPendingRetry(')).toBeGreaterThan(invoiceText.indexOf('const startCreditOver = async'));
+  expect(retryText).toContain('if (isDefinitiveRpcRejection(err)) settleCreditRetry(');
+  expect(retryText).toContain('if (isDefinitiveRpcRejection(err) && refusedAfterReceiptCheck(err)) settleCreditRetry(');
+  expect(retryText).toContain('!request.knownIds.includes(row.id)');
+  expect(retryText.indexOf('if (!createPendingRetryIfAbsent(')).toBeGreaterThan(0);
+  expect(retryText.indexOf('if (!createPendingRetryIfAbsent(')).toBeLessThan(retryText.indexOf('await callApplyCredit(key, pending.request)'));
 }
 
 function assertExecutableProofGuards(smokeText: string, proverText: string) {
@@ -209,7 +215,7 @@ describe('return/credit remediation durable guards', () => {
 
   it('mutation-kills every frontend intent and submit-lock guard', () => {
     assertFrontendGuards(returnsSource, invoiceSource);
-    const mutations: Array<[string, string, string]> = [
+    const mutations: Array<[string, string, string, string?]> = [
       ['return scope', returnsSource.replace("const returnIntentScope = activeReturn?.id || ''", "const returnIntentScope = ''"), invoiceSource],
       ['create payload scope', returnsSource.replace('JSON.stringify([returnPayload, itemsPayload])', 'JSON.stringify([returnPayload])'), invoiceSource],
       ['effective create scope', returnsSource.replace('unresolvedCreateIntent?.intent.intentScope ?? createIntent.intentScope', 'createIntent.intentScope'), invoiceSource],
@@ -220,16 +226,18 @@ describe('return/credit remediation durable guards', () => {
       ['cancel exact scope', returnsSource.replace('cancelIdem.getKeyFor(cancelScope)', 'cancelIdem.getKey()'), invoiceSource],
       ['shared create close', returnsSource.replace('onClick={closeCreate} disabled={creating}>Cancel</Button>', 'onClick={() => setShowCreate(false)} disabled={creating}>Cancel</Button>'), invoiceSource],
       ['apply close lock', returnsSource, invoiceSource.replace('closeDisabled={applyingCredit}', 'closeDisabled={false}')],
-      ['integer cents scope', returnsSource, invoiceSource.replace('Number.isInteger(applyCreditAmountCents) ? applyCreditAmountCents : null', 'null')],
-      ['no reset on reopen', returnsSource, invoiceSource.replace('setShowApplyCreditModal(true);', 'applyCreditIdem.resetKey();\n    setShowApplyCreditModal(true);')],
-      ['apply input lock', returnsSource, invoiceSource.split('disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}').join('disabled={applyingCredit}')],
-      ['restore exact amount', returnsSource, invoiceSource.replace('setApplyCreditAmount((unresolved.amountCents / 100).toFixed(2))', "setApplyCreditAmount('0.01')")],
-      ['clear apply success', returnsSource, invoiceSource.replace('applyCreditIdem.resetKey();\n      setUnresolvedApplyCreditIntent(null);', 'applyCreditIdem.resetKey();\n      // keep stale intent')],
-      ['apply definitive unlock', returnsSource, invoiceSource.replace('if (isDefinitiveRpcRejection(err))', 'if (false)')],
+      ['integer cents', returnsSource, invoiceSource, creditRetrySource.replace('Number.isSafeInteger(request.amountCents)', 'true')],
+      ['no drop on reopen', returnsSource, invoiceSource.replace('setShowApplyCreditModal(true);', "clearPendingRetry('');\n    setShowApplyCreditModal(true);")],
+      ['apply input lock', returnsSource, invoiceSource.split('disabled={creditLocked}').join('disabled={applyingCredit}')],
+      ['restore exact amount', returnsSource, invoiceSource.replace('(request.amountCents / 100).toFixed(2)', "'0.01'")],
+      ['settle apply success', returnsSource, invoiceSource.replace('settleCreditRetry(actorId, invoiceId, key);\n          return saved;', 'return saved;')],
+      ['apply definitive unlock', returnsSource, invoiceSource, creditRetrySource.replace('if (isDefinitiveRpcRejection(err)) settle', 'if (false) settle')],
+      ['refused retry keeps the request', returnsSource, invoiceSource, creditRetrySource.replace(' && refusedAfterReceiptCheck(err)', '')],
+      ['earlier credits are not this one', returnsSource, invoiceSource, creditRetrySource.replace('!request.knownIds.includes(row.id)', 'true')],
     ];
-    for (const [label, mutatedReturns, mutatedInvoice] of mutations) {
+    for (const [label, mutatedReturns, mutatedInvoice, mutatedRetry] of mutations) {
       let killed = false;
-      try { assertFrontendGuards(mutatedReturns, mutatedInvoice); } catch { killed = true; }
+      try { assertFrontendGuards(mutatedReturns, mutatedInvoice, mutatedRetry); } catch { killed = true; }
       expect(killed, `mutation survived: ${label}`).toBe(true);
     }
   });

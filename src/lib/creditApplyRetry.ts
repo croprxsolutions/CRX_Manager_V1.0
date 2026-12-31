@@ -63,12 +63,16 @@ export interface AppliedCredit {
   memo: { invoice_number: string } | null;
 }
 
-/** Every credit the database holds for this invoice, newest first. Throws when it cannot be read. */
+/** One database read returns at most this many rows, so a full answer may be missing some. */
+const MAX_ROWS = 1000;
+
+/** Every credit the database holds for this invoice, newest first. Throws when it cannot be read whole. */
 export async function readAppliedCredits(invoiceId: string): Promise<AppliedCredit[]> {
   const { data, error } = await supabase.from('credit_memo_applications')
     .select('id, credit_memo_id, amount_cents, applied_by, applied_at, reversed_at, memo:invoices!credit_memo_applications_credit_memo_id_fkey(invoice_number)')
-    .eq('target_invoice_id', invoiceId).order('applied_at', { ascending: false });
+    .eq('target_invoice_id', invoiceId).order('applied_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw error;
+  if ((data ?? []).length >= MAX_ROWS) throw new Error('This invoice has too many credits to check here. Ask an admin to look at it.');
   return data ?? [];
 }
 

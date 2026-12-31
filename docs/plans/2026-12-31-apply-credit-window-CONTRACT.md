@@ -28,6 +28,10 @@ Read at `origin/Dev` 27b129c6d3 (2026-12-31). Issues #4342 and the first item of
 - **No clock is used.** A request can be finished at any age, and a wrong computer clock changes nothing.
 - **An unreadable kept request** is never sent. The window lists the credits the database holds for the invoice, with memo, amount and time,
   and only then offers "I checked, start over". That button appears only here.
+  It works one minute after the list was read, far longer than the database lets one request run, so an earlier send has ended.
+- **Already applied:** the message gives the time of the credit it found, so a clerk who meant to apply the same credit twice can see one is missing.
+- **Too many credits:** an answer of 1,000 rows may be cut off, so the page sends nothing and says so.
+- **Late replies and unsaved edits:** a late reply refreshes the invoice, except when it has unsaved edits; then it says to reload after saving.
 - **Moving to another invoice, or another person signing in,** closes the window and clears its list, choice, amount, warning and busy state.
 - **Late memo list or list error:** ignored unless it belongs to the latest opening on this visit.
 - **Late reply:** a reply for invoice A while B is on screen never closes, unlocks, reloads or changes B. It settles A's kept request by

@@ -83,7 +83,7 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await expect(amount).toHaveValue('40.00');
     await page.screenshot({ path: test.info().outputPath(`${role}-after-reload.png`) });
     await dialog.getByRole('button', { name: 'Apply Credit' }).click();
-    await expect(page.getByText('Applied $40.00 credit to this invoice').first()).toBeVisible();
+    await expect(page.getByText('A $40.00 credit was already applied to this invoice', { exact: false }).first()).toBeVisible();
     expect(keys).toHaveLength(1); // the database already held it, so nothing was sent again
     expect(applied(first)).toBe('1 for 4000');
 

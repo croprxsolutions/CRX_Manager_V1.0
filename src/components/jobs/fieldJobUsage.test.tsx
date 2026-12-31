@@ -76,6 +76,12 @@ describe('fieldJobUsageModel', () => {
     expect(readyReasonText({ code: 'NOTHING_TO_BILL' })).toBe('Nothing to bill: everything on this job is $0.');
   });
 
+  it('says a question once when a product has it for the customer\'s supply and for ours', () => {
+    const twice = { code: 'AMOUNT_NOT_SETTLED', product_id: 'P1', product_name: 'Weedout' };
+    panel(usage({ ready_reasons: [twice, twice] }));
+    expect(screen.getAllByText(/^Weedout: its amount is unknown/)).toHaveLength(1);
+  });
+
   it('takes the amounts the database takes', () => {
     for (const good of ['0', '12', '12.5', '.25', '0.1234', ' 7 ']) expect(typedQuantityProblem(good)).toBeNull();
     for (const bad of ['', '-1', '1.23456', '1,000', '1e3', 'abc', '.', '5.']) expect(typedQuantityProblem(bad)).not.toBeNull();
@@ -88,11 +94,13 @@ describe('fieldJobUsageModel', () => {
   });
 
   it('lists only the products a correction moved', () => {
-    const line = (id: string, billable: number | null) => ({ product_id: id, product_name: id, unit: 'gal', billable, field_acres: [] });
+    const line = (id: string, billable: number | null) => ({ product_id: id, product_name: id, unit: 'gal', billable });
     expect(billableChanges(correction({ billable_before: [line('A', 1), line('B', 2), line('D', null)], billable_after: [line('A', 1), line('B', 3), line('C', 4), line('D', 5)] })))
       .toEqual(['B 2 gal → 3 gal', 'D not decided → 5 gal', 'C none → 4 gal']);
     expect(billableChanges(correction({ billable_before: [line('A', 10.00001)], billable_after: [line('A', 10.00004)] })))
       .toEqual(['A 10 gal, changed by under 0.0001']);
+    // Taken to an amount of 0: nothing bills, so its $0 is not named.
+    expect(billableChanges(correction({ billable_before: [{ ...line('A', 10), zero_price_confirmed: true }], billable_after: [{ ...line('A', 0), zero_price_confirmed: false }] }))).toEqual(['A 10 gal → 0 gal']);
     const free = (value?: boolean) => [{ ...line('A', 10), zero_price_confirmed: value }];
     expect(billableChanges(correction({ billable_before: free(false), billable_after: free(true) }))).toEqual(['A 10 gal, now no charge']);
     expect(billableChanges(correction({ billable_before: free(true), billable_after: free(false) }))).toEqual(['A 10 gal, its $0 price no longer applies']);
@@ -307,7 +315,7 @@ describe('tanks, label rates and corrections', () => {
   });
 
   it('shows changed usage after an invoice and the records whose lots were cleared', () => {
-    const line = (billable: number) => [{ product_id: 'P1', product_name: 'Weedout', unit: 'gal', billable, field_acres: [] }];
+    const line = (billable: number) => [{ product_id: 'P1', product_name: 'Weedout', unit: 'gal', billable }];
     const value = usage({ corrections: [correction({ had_invoice: true, usage_changed: true, billable_before: line(10), billable_after: line(8) })] });
     const { rerender } = render(<MemoryRouter><CorrectionHistory usage={value} lots={[{ id: 'A1', record_number: 'APP-7', missing: ['Weedout', 'Wetter'] }]} /></MemoryRouter>);
     expect(screen.getByText('Usage changed')).toBeInTheDocument();

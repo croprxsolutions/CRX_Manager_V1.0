@@ -304,7 +304,10 @@ async function newCases(x) {
     'body: public._field_job_ready_reasons(uuid) | writer: proof_writer() | policies differ',
     `${/not the reviewed body: public\._field_job_ready_reasons\(uuid\)$/.test(refusals[0]) ? 'body: public._field_job_ready_reasons(uuid)' : refusals[0]} | ${/job_field_shares: proof_writer\(\)$/.test(refusals[1]) ? 'writer: proof_writer()' : refusals[1]} | ${/write policies are not the recorded ones/.test(refusals[2]) ? 'policies differ' : refusals[2]}`);
 
+  // As if new functions went to a reporting login by default, and that login had been given a write of the split (B13).
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro; GRANT INSERT, DELETE ON public.job_field_shares TO metabase_ro;');
   const applied = applyMine();
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM metabase_ro;');
   assert.equal(applied.status, 0, `apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
   same('B2', 'A second apply is refused', 'FIELD_BILLING_2_PREFLIGHT: this migration was already applied', errorOf(applyMine()));
@@ -351,12 +354,12 @@ async function newCases(x) {
     `${finishFix(openFix.J, openFixId)} ${finishFix(openFix.J, startFix(openFix.J))}`);
   const oneAnswer = 'usage alike, ready list alike, correction read by the table alike/alike, on the job screen alike/alike, finish alike/alike, $0 button alike ok, reasons name none, mark not named';
   same('B18', 'As a sales rep: job usage, the ready list, a correction read from its table and on the job screen, its finish result and the $0 button say the same about a marked and an unmarked $0 product, with or without a pick of its own',
-    `${oneAnswer.replace('usage alike', 'usage DIFFERENT').replace('button alike ok', 'button DIFFERENT ok/FIELD_USAGE_PRICE_NOT_ZERO/FIELD_USAGE_PRICE_NOT_ZERO')} => ${oneAnswer}`, `${before.alike} => ${after.alike}`);
-  same('B18b', 'At a billed quantity of 0 those answers are the same too, for a marked product and an unmarked one with or without a saved $0 price', 'usage DIFFERENT, ready list alike, correction alike/alike => usage alike, ready list alike, correction alike/alike',
+    `${oneAnswer.replaceAll('alike/alike', 'DIFFERENT/DIFFERENT').replace('usage alike', 'usage DIFFERENT').replace('list alike', 'list DIFFERENT').replace('button alike ok', 'button DIFFERENT ok/FIELD_USAGE_PRICE_NOT_ZERO/FIELD_USAGE_PRICE_NOT_ZERO')} => ${oneAnswer}`, `${before.alike} => ${after.alike}`);
+  same('B18b', 'At a billed quantity of 0 those answers are the same too, for a marked product and an unmarked one with or without a saved $0 price', 'usage DIFFERENT, ready list DIFFERENT, correction alike/DIFFERENT => usage alike, ready list alike, correction alike/alike',
     `${before.none.alike} => ${after.none.alike}`);
   same('B18c', 'A correction that only saves a $0 price for a billed quantity of 0 changed nothing, and no longer says so', 'true => false', `${before.none.changed} => ${after.none.changed}`);
   same('B19', 'The comparison alone, on invented data the app refuses to make: an always-$0 mark that moved during a correction counts exactly when the bill changed',
-    'added to a $0 product false, removed (0 to 10000 cents) false => added to a $0 product false, removed (0 to 10000 cents) true', `${before.mark} => ${after.mark}`);
+    'added to a $0 product true, removed (0 to 10000 cents) false => added to a $0 product false, removed (0 to 10000 cents) true', `${before.mark} => ${after.mark}`);
   same('B20', 'The preview offers the job\'s split only where the save takes it',
     'differs: offered true; matches: field_setup lapsed, offered true, save ok => differs: offered true; matches: field_setup lapsed, offered false, save FIELD_BILLING_SPLIT_SAME', `${before.stale.text} => ${after.stale.text}`);
   same('B20b', 'On a job still in progress the job\'s split is not offered, as the save refuses it',
@@ -370,8 +373,8 @@ async function newCases(x) {
   same('B21', 'A quantity too large to print is named together with the product\'s price question; an undecided one is still asked once',
     'DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices] => DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices],AMOUNT_NOT_SETTLED', `${before.huge.text} => ${after.huge.text}`);
   const helpers = ['_field_job_payer_options(uuid)', '_field_job_bill_basis(uuid)', '_field_job_split_bill(jsonb,uuid)', '_field_job_open_questions(uuid)', '_field_job_total_reasons(jsonb,jsonb)'];
-  same('B13', 'No API role may run the new private functions', '0', val(`SELECT count(*) FROM unnest(ARRAY[${helpers.map((h) => `'public.${h}'`).join(',')}]) f(sig), unnest(ARRAY['anon','authenticated','service_role']) r(role)
-    WHERE has_function_privilege(r.role, f.sig, 'EXECUTE');`));
+  same('B13', 'No API role or reporting login may run the new private functions, and the reporting login\'s direct write of the split is gone', '0, f', `${val(`SELECT count(*) FROM unnest(ARRAY[${helpers.map((h) => `'public.${h}'`).join(',')}]) f(sig), unnest(ARRAY['anon','authenticated','service_role','metabase_ro']) r(role)
+    WHERE has_function_privilege(r.role, f.sig, 'EXECUTE');`)}, ${val("SELECT has_table_privilege('metabase_ro','public.job_field_shares','INSERT') OR has_table_privilege('metabase_ro','public.job_field_shares','DELETE');")}`);
 
   // ---- The smoke chain (container only): not applied yet, then passing ----
   const smokeAfter = smoke();

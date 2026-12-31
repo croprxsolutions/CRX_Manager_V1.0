@@ -157,7 +157,8 @@ function ReadyToBill({ usage }: { usage: FieldJobUsage }) {
     <div className="rounded-lg border border-gray-200 p-3 text-sm">
       <p className="font-medium text-nav-dark">Not ready to bill</p>
       <ul className="mt-1 list-disc space-y-1 pl-5 text-nav-dark">
-        {usage.ready_reasons.map((reason) => <li key={`${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`}>{readyReasonText(reason)}</li>)}
+        {/* A product can have one question twice, for the customer's own supply and for ours: said once. */}
+        {[...new Set(usage.ready_reasons.map(readyReasonText))].map((text) => <li key={text}>{text}</li>)}
       </ul>
     </div>
   );

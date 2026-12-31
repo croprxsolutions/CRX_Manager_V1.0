@@ -4774,7 +4774,7 @@ export interface FieldJobBillableLine {
 
 /** Sprayed acres on one field, with the payer of a field that is not on the job (null: the job's own customer). */
 export interface FieldJobFieldAcres {
-  field_id: string;
+  field_id: string | null;
   extra_payer_id: string | null;
   acres: number;
 }

@@ -84,13 +84,19 @@ $preflight$;
 -- ---------------------------------------------------------------------------------------------------------------
 -- 1. save_job (owner rights) is the only writer of a job's payer split, as 20270303110000 did for jobs and job_fields; here the
 --    service role's writes go too (nothing uses them). The split decides who pays, so it changes only through the save that
---    checks the job, its version and its totals. Reading is unchanged, and so is the trigger that refuses a change once the
+--    checks the job and its totals, and for a tank-stock job its version. Reading is unchanged, and so is the trigger that refuses a change once the
 --    job is invoiced.
 -- ---------------------------------------------------------------------------------------------------------------
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.job_field_shares FROM PUBLIC, anon, authenticated, service_role;
 DO $column_revoke$
-DECLARE v_cols text;
+DECLARE v_cols text; v_login regrole;
 BEGIN
+  -- Any other login that was given a write (a reporting login) loses it too.
+  FOR v_login IN SELECT DISTINCT a.grantee::regrole FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+     WHERE c.oid = 'public.job_field_shares'::regclass AND a.grantee NOT IN (0, c.relowner)
+       AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE') LOOP
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.job_field_shares FROM %s', v_login);
+  END LOOP;
   SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO v_cols
     FROM pg_attribute WHERE attrelid = 'public.job_field_shares'::regclass AND attnum > 0 AND NOT attisdropped;
   EXECUTE format('REVOKE INSERT (%1$s), UPDATE (%1$s) ON public.job_field_shares FROM PUBLIC, anon, authenticated, service_role', v_cols);
@@ -688,8 +694,12 @@ DECLARE
   v_office CONSTANT text[] := ARRAY['choose_field_job_billing'];
   v_grant record; r record;
 BEGIN
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.prosecdef AND p.proname = ANY (v_private||v_office)) <> 11 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office)) <> 11 THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: a function is missing or overloaded';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office)
+       AND (NOT p.prosecdef OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'])) THEN
+    RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: a function does not run with owner rights and its fixed search path';
   END IF;
   -- Default privileges can give a new function to a login the lines above do not name (a reporting login): it loses it here.
   FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS login
@@ -712,6 +722,10 @@ BEGIN
       RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: % can still % job_field_shares directly', r.role, r.priv;
     END IF;
   END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = 'public.job_field_shares'::regclass
+       AND a.grantee <> c.relowner AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')) THEN
+    RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: another login can still write job_field_shares directly';
+  END IF;
   IF NOT has_table_privilege('authenticated', 'public.job_field_shares', 'SELECT')
      OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='job_field_shares' AND cmd='SELECT') <> 1
      OR (SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename='job_field_shares') <> 1 THEN

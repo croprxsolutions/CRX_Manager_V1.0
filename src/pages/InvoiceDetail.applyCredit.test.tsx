@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   holdCredits: null as null | ((customerId: string) => Promise<Reply> | null),
   apply: vi.fn(),
   invoiceReads: 0,
+  applied: [] as Array<Record<string, unknown>>,
 }));
 
 function invoice(id: string) {
@@ -44,13 +45,13 @@ function invoicesQuery() {
   });
   return chain;
 }
-function emptyQuery() {
+function rowsQuery(rows: unknown[]) {
   const chain: Record<string, unknown> = new Proxy({}, {
-    get: (_t, name) => (name === 'then' ? (ok: never, no: never) => Promise.resolve({ data: [], error: null }).then(ok, no) : () => chain),
+    get: (_t, name) => (name === 'then' ? (ok: never, no: never) => Promise.resolve({ data: rows, error: null }).then(ok, no) : () => chain),
   });
   return chain;
 }
-const from = (table: string) => (table === 'invoices' || table === 'invoices_postable' ? invoicesQuery() : emptyQuery());
+const from = (table: string) => (table === 'invoices' || table === 'invoices_postable' ? invoicesQuery() : rowsQuery(table === 'credit_memo_applications' ? h.applied : []));
 
 vi.mock('../lib/db', async () => {
   const { sanitizeError } = await import('../lib/errorSanitizer');
@@ -132,6 +133,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     h.user = { id: 'user-1', role: 'admin' };
     h.creditBalance = -8000;
     h.holdCredits = null;
+    h.applied = [];
     sessionStorage.clear();
   });
 
@@ -207,13 +209,15 @@ describe('InvoiceDetail: Apply Credit', () => {
   it('never re-sends a credit older than the saved result, even in a window left open', async () => {
     await loseReply();
     const sentAt = Date.now();
+    h.applied = [{ id: 'app-1', credit_memo_id: 'memo-cust-inv-a', amount_cents: 5000, applied_by: 'user-1', applied_at: '2026-12-31T00:00:00Z', reversed_at: null }];
     vi.spyOn(Date, 'now').mockReturnValue(sentAt + 13 * 60 * 60 * 1000);
     const reads = h.invoiceReads;
     await send();
-    expect(await screen.findByText(/too old to send again safely/i)).toBeInTheDocument();
+    expect(await screen.findByText(/too old or damaged to send again safely/i)).toBeInTheDocument();
     expect(h.invoiceReads).toBeGreaterThan(reads); // the balance to check is fresh
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
+    expect(screen.getByText(/\$50\.00 applied/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull());
     await clickApplyCredit();
@@ -279,6 +283,17 @@ describe('InvoiceDetail: Apply Credit', () => {
     const before = h.invoiceReads;
     await act(async () => release(APPLIED));
     await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(before));
+  });
+
+  it.each([['applied', null, 'success', 'Applied $50.00'], ['undone', '2026-12-31T00:00:00Z', 'info', 'then undone']])('finds the credit the database already holds instead of sending again (%s)', async (_l, reversedAt, tone, text) => {
+    await loseReply();
+    h.applied = [{ id: 'app-1', credit_memo_id: 'memo-cust-inv-a', amount_cents: 5000, applied_by: 'user-1', applied_at: new Date().toISOString(), reversed_at: reversedAt }];
+    await reload('inv-a');
+    await clickApplyCredit();
+    await send();
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith(tone, expect.stringContaining(text)));
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(sessionStorage).toHaveLength(0);
   });
 
   it('asks for a check when the kept request cannot be read', async () => {

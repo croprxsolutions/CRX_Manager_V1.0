@@ -38,7 +38,7 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${farm}', 'Invented Credit Farm ${tag}', true);
       INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, salesman_id, posted_by, posted_at)
-        VALUES ${row(first, 'FIRST', 'misc_charge', 30000)}, ${row(second, 'SECOND', 'misc_charge', 30000)}, ${row(memo, 'CREDIT', 'credit_memo', -10000)};
+        VALUES ${row(first, 'FIRST', 'misc_charge', 30000)}, ${row(second, 'SECOND', 'misc_charge', 5000)}, ${row(memo, 'CREDIT', 'credit_memo', -10000)};
       COMMIT;`);
     return { first, second, memo, tag };
   };
@@ -61,10 +61,8 @@ test('a credit whose reply was lost is applied once, and its window stays with i
 
     // The database saves the credit, but its reply never reaches the browser.
     const keys: string[] = [];
-    let lose = true;
     await page.route('**/rest/v1/rpc/apply_credit_memo_to_invoice', async (route) => {
       keys.push(route.request().postDataJSON().p_idempotency_key);
-      if (!lose) return route.continue();
       await route.fetch();
       return route.abort('connectionreset');
     });
@@ -76,7 +74,6 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await expect(dialog.getByText(/previous response was not confirmed/)).toBeVisible();
     expect(applied(first)).toBe('1 for 4000');
 
-    lose = false;
     await page.reload();
     await heading(page, `FIRST-${tag}`);
     await openCredit(page);
@@ -85,8 +82,7 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await page.screenshot({ path: test.info().outputPath(`${role}-after-reload.png`) });
     await dialog.getByRole('button', { name: 'Apply Credit' }).click();
     await expect(page.getByText('Applied $40.00 credit to this invoice').first()).toBeVisible();
-    expect(keys).toHaveLength(2);
-    expect(keys[1]).toBe(keys[0]);
+    expect(keys).toHaveLength(1); // the database already held it, so nothing was sent again
     expect(applied(first)).toBe('1 for 4000');
 
     // The credit list is slow, and the person moves to another invoice before it arrives.
@@ -104,7 +100,7 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await page.waitForTimeout(500);
     await expect(dialog).toHaveCount(0);
     await openCredit(page);
-    await expect(amount).toHaveValue('60.00'); // what is left of the credit
+    await expect(amount).toHaveValue('50.00'); // this invoice's balance; the late list belonged to one that would show 60.00
     expect(applied(second)).toBe('0 for 0');
     await page.context().close();
   }

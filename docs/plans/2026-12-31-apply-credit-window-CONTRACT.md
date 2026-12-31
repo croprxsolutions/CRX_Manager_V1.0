@@ -20,9 +20,12 @@ Read at `origin/Dev` 27b129c6d3 (2026-12-31). Issues #4342 and the first item of
 - **Any other refused retry keeps it.** Sign-in, role and owner are checked before the saved result, so they say nothing about the first
   send. The person signs in again, or whoever may act on the invoice sees its real balance.
 - **After a reload, or on coming back to the invoice:** opening Apply Credit shows the kept memo and amount, locked, without reading the
-  memo list first. Apply Credit sends the kept request with the kept key: the server returns the first result, or applies it once if it never arrived.
+  memo list first. Apply Credit first reads the credits the database holds for the invoice
+  (`credit_memo_applications`, readable by admin, rep and Office). If this credit is there, it is confirmed and nothing is sent. If not, the
+  kept request goes out with the kept key, so it is applied once. If the list cannot be read, nothing is sent and the request stays.
 - **Older than 12 hours, or unreadable:** the server keeps a saved result for 24 hours; half of that leaves room for a computer clock
-  that was set back. The request is never sent again. The window reloads the invoice, asks the person to check the invoice's balance, then offers "I checked, start over". That button appears only here. Age is checked again at the click.
+  that was set back. The request is never sent again. The window reloads the invoice, lists the credits the database holds
+  for it, and only then offers "I checked, start over". That button appears only here. Age is checked again at the click.
 - **Moving to another invoice, or another person signing in,** closes the window and clears its list, choice, amount, warning and busy state.
 - **Late memo list or list error:** ignored unless it belongs to the latest opening on this visit.
 - **Late reply:** a reply for invoice A while B is on screen never closes, unlocks, reloads or changes B. It settles A's kept request by
@@ -31,7 +34,7 @@ Read at `origin/Dev` 27b129c6d3 (2026-12-31). Issues #4342 and the first item of
 - **A credit that paid the invoice off:** Apply Credit is no longer offered, and the invoice shows it as paid. The kept entry is unused.
 - **Limits:** the kept request lives in one browser tab, as for the dispatch board, quotes and other kept requests. A second tab, another
   computer or a closed tab does not know about it; the invoice there shows the server's current balance.
-- **Undo:** unchanged (`reverse_credit_memo_application`). A retry after an undo returns the first result, and the refreshed invoice shows the true balance.
+- **Undo:** unchanged (`reverse_credit_memo_application`). A retry that finds the credit applied and then undone says so and sends nothing.
 
 ## 3. Delivery
 
@@ -43,7 +46,7 @@ apply a credit again after a lost reply and a reload, as it can today.
 Screen tests in `InvoiceDetail.applyCredit.test.tsx`, first seen failing on the earlier code:
 
 1. When the memo list (or its error) for A arrives after moving to B, then no window opens on B and nothing is said.
-2. When a reply is lost, the page is reloaded and the credit is applied again, then the whole request is identical, and the inputs were locked.
+2. When a reply is lost, the page is reloaded and the credit is applied again, then the whole request is identical, and the inputs were locked. When the database already holds the credit, then nothing is sent.
 3. When A's reply arrives while B's window is open, then B's window and amount stay, and the message names A.
 4. When a kept request is too old, even in a window left open, then it is not sent; starting over opens a normal form with a new key.
 5. When a retry is refused before the saved result is looked up, then the request stays; when refused after it, or on a first send, then the next send has a new key.
@@ -70,3 +73,4 @@ Astra `gpt-6.3-astra` high, 2026-12-31: 49 findings on the first draft.
   refresh shows the page's load error, not the old invoice); 21, 44, 45 (the server refuses and is unchanged); 36 to 38 (unchanged rules, run as each role in the app); 46 (above).
 - **Kept as is:** 20 (the refresh after a credit is today's), 24 (a hung send ends with a
   reload, now safe), 29 and 30 (an extra kept entry only repeats the same request), 33 (a copied tab holds the same key), 34, 35, 41, 47 (same-tab limit above), 48 (cases added above), 49 (partly taken).
+- **Added after review:** a retry reads the credits the database holds before it sends, and the manual check lists them (findings 2, 5, 7, 46).

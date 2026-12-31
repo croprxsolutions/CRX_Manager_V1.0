@@ -29,7 +29,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '../lib/invoiceBulkEmail';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
-import { creditRetryName, creditSends, isCreditApplyRequest, readCreditRetry, refusedAfterReceiptCheck, type CreditApplyRequest } from '../lib/creditApplyRetry';
+import { creditRetryName, creditSends, isCreditApplyRequest, readAppliedCredits, readCreditRetry, refusedAfterReceiptCheck, sendCreditApply, type AppliedCredit, type CreditApplyRequest } from '../lib/creditApplyRetry';
 import { clearPendingRetry, clearPendingRetryIfMatching, createPendingRetryIfAbsent, type RetryInspection } from '../lib/pendingRetry';
 import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
 import { requireConfirmedReceipt, type PaymentReceipt } from '../lib/paymentReceipt';
@@ -140,6 +140,10 @@ interface LineItem {
 }
 
 const CREDIT_STORAGE_TOAST = 'The credit was not sent, because this browser could not keep a record of it. Check that site storage is allowed, then reload.';
+/** What to say when a credit fails after its invoice was left. reason: why nothing was applied; null when that is unknown. */
+const lateCreditProblem = (cents: number, invoiceName: string, reason: string | null) => (reason !== null
+  ? `The ${fmt(cents)} credit was not applied to invoice ${invoiceName}. ${reason}`
+  : `The ${fmt(cents)} credit on invoice ${invoiceName} was not confirmed. Open that invoice in this tab and choose Apply credit to finish it.`);
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
 /** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
@@ -459,6 +463,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [applyingCredit, setApplyingCredit] = useState(false);
   // A credit whose reply never arrived, kept in this tab so a reload retries the same request (#4342).
   const [keptCredit, setKeptCredit] = useState<RetryInspection<CreditApplyRequest>>({ kind: 'absent' });
+  // What the database holds for this invoice, listed when an old request must be checked by hand. null: not read.
+  const [appliedCredits, setAppliedCredits] = useState<AppliedCredit[] | null>(null);
   const creditLocked = applyingCredit || keptCredit.kind !== 'absent';
   const creditTooOld = keptCredit.kind === 'damaged' || (keptCredit.kind === 'valid' && !!keptCredit.pending.expired);
   // Whose window is on screen (person and invoice), and which opening of it: a late list or reply checks these.
@@ -1162,7 +1168,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (!id || !profileId) return;
     const name = creditRetryName(profileId, id);
     creditWindowRef.current = name;
-    // A credit sent before this page was left and reopened has just been saved: show the invoice as it is now.
+    // A credit sent before this page was left and reopened just got its reply: show the invoice as it is now.
     const saved = () => { void fetchInvoice(id); };
     window.addEventListener(name, saved);
     return () => {
@@ -1175,6 +1181,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       setApplyCreditAmount('');
       setApplyingCredit(false);
       setKeptCredit({ kind: 'absent' });
+      setAppliedCredits(null);
     };
   }, [id, profileId, fetchInvoice]);
 
@@ -2122,6 +2129,19 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (confirmed) afterPaymentConfirmed(payment, confirmed, !onScreen());
   };
 
+  /** An old request is checked by hand: show the invoice, and the credits the database holds for it, as they are now. */
+  const showCreditCheck = async (invoiceId: string) => {
+    const opening = creditOpeningRef.current;
+    setAppliedCredits(null);
+    fetchInvoice(invoiceId);
+    try {
+      const applied = await readAppliedCredits(invoiceId);
+      if (creditOpeningRef.current === opening) setAppliedCredits(applied);
+    } catch (err: unknown) {
+      if (creditOpeningRef.current === opening) toast('error', sanitizeError(err));
+    }
+  };
+
   /** Finish the unconfirmed request first, exactly as it was sent. */
   const showKeptCredit = (kept: RetryInspection<CreditApplyRequest>, invoiceId: string) => {
     const pending = kept.kind === 'valid' ? kept.pending : null;
@@ -2130,8 +2150,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setSelectedCreditId(request?.creditMemoId ?? '');
     setApplyCreditAmount(request ? (request.amountCents / 100).toFixed(2) : '');
     setShowApplyCreditModal(true);
-    // Too old to send again: the person is about to check the balance, so show it as it is now.
-    if (!pending || pending.expired) fetchInvoice(invoiceId);
+    if (!pending || pending.expired) void showCreditCheck(invoiceId);
   };
 
   // Apply a credit memo to THIS open invoice. Loads the customer's available (posted, negative-
@@ -2180,10 +2199,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   /** The request this click sends: the kept one unchanged, or a new one stored before it is sent. */
   const prepareCredit = (actorId: string, invoiceId: string) => {
     const kept = readCreditRetry(actorId, invoiceId);
-    if (kept.kind === 'valid' && !kept.pending.expired) return { ...kept.pending, first: false };
+    if (kept.kind === 'valid' && !kept.pending.expired) {
+      if (keptCredit.kind !== 'absent') return { ...kept.pending, first: false };
+      // The form was open for a new credit: show the kept one before anything is sent.
+      setKeptCredit(kept);
+      showKeptCredit(kept, invoiceId);
+      return null;
+    }
     // Too old, unreadable, or gone while the window still shows it: never send a second request in its place.
     if (kept.kind !== 'absent' || keptCredit.kind !== 'absent') {
-      if (kept.kind === 'valid' || kept.kind === 'damaged') { setKeptCredit(kept); fetchInvoice(invoiceId); }
+      if (kept.kind === 'valid' || kept.kind === 'damaged') { setKeptCredit(kept); void showCreditCheck(invoiceId); }
       else toast('error', CREDIT_STORAGE_TOAST);
       return null;
     }
@@ -2203,6 +2228,39 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     return { ...pending, first: true };
   };
 
+  interface CreditSend { request: CreditApplyRequest; first: boolean; invoiceName: string; opening: number; onScreen: () => boolean; settle: () => void }
+
+  const creditConfirmed = async ({ request, invoiceName, onScreen, settle }: CreditSend, saved: AppliedCredit | null) => {
+    settle();
+    const amount = fmt(request.amountCents);
+    if (!onScreen()) {
+      if (await stillThisClerk()) toast('success', `Applied ${amount} credit to invoice ${invoiceName}`, { sticky: true });
+      return;
+    }
+    if (saved?.reversed_at) toast('info', `The ${amount} credit was applied to this invoice, then undone`);
+    else toast('success', `Applied ${amount} credit to this invoice`);
+    setShowApplyCreditModal(false);
+    setSelectedCreditId('');
+    setApplyCreditAmount('');
+    fetchInvoice(request.targetInvoiceId);
+  };
+
+  const creditFailed = ({ request, first, invoiceName, opening, onScreen, settle }: CreditSend, err: unknown) => {
+    // A refused retry settles the first send only when the server had already looked for its saved result.
+    const nothingSaved = isDefinitiveRpcRejection(err) && (first || refusedAfterReceiptCheck(err));
+    if (nothingSaved) settle();
+    Sentry.captureException(toSentryError(err), { extra: { context: 'apply_credit_memo_to_invoice' } });
+    if (!onScreen()) {
+      void tellAfterLeaving(lateCreditProblem(request.amountCents, invoiceName, nothingSaved ? sanitizeError(err) : null));
+      return;
+    }
+    toast('error', sanitizeError(err));
+    // A settled retry leaves only its own memo in the list: opening again reads the real choices.
+    if (nothingSaved && !first) setShowApplyCreditModal(false);
+    // Left and reopened during the send: what is on screen may have been read before it was saved.
+    if (creditOpeningRef.current !== opening) fetchInvoice(request.targetInvoiceId);
+  };
+
   const handleApplyCredit = async () => {
     if (!profile || !id) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
     const name = creditRetryName(profile.id, id);
@@ -2210,59 +2268,32 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (creditWindowRef.current !== name || creditSends.has(name)) return;
     const pending = prepareCredit(profile.id, id);
     if (!pending) return;
-    const { key, request, first } = pending;
-    const invoiceName = invoice?.invoice_number || 'the earlier invoice';
-    const onScreen = () => creditWindowRef.current === name;
-    const settle = () => clearPendingRetryIfMatching({ name, isValidRequest: isCreditApplyRequest, key, actorId: request.actorId, request });
+    const { key, request, first, sentAt } = pending;
+    const send: CreditSend = {
+      request, first, invoiceName: invoice?.invoice_number || 'the earlier invoice', opening: creditOpeningRef.current,
+      onScreen: () => creditWindowRef.current === name,
+      settle: () => { clearPendingRetryIfMatching({ name, isValidRequest: isCreditApplyRequest, key, actorId: request.actorId, request }); },
+    };
     creditSends.add(name);
     setApplyingCredit(true);
     try {
-      const { data, error } = await supabase.rpc('apply_credit_memo_to_invoice', {
-        p_credit_memo_id: request.creditMemoId,
-        p_target_invoice_id: request.targetInvoiceId,
-        p_amount_cents: request.amountCents,
-        p_performed_by: request.actorId,
-        p_idempotency_key: key,
-      });
-      if (error) throw error;
-      assertRpcResult(data, 'apply_credit_memo_to_invoice');
-      settle();
-      if (onScreen()) {
-        toast('success', `Applied ${fmt(request.amountCents)} credit to this invoice`);
-        setShowApplyCreditModal(false);
-        setSelectedCreditId('');
-        setApplyCreditAmount('');
-        fetchInvoice(request.targetInvoiceId);
-      } else {
-        window.dispatchEvent(new Event(name));
-        if (await stillThisClerk()) toast('success', `Applied ${fmt(request.amountCents)} credit to invoice ${invoiceName}`, { sticky: true });
-      }
+      await creditConfirmed(send, await sendCreditApply(key, request, first ? null : sentAt));
     } catch (err: unknown) {
-      // A refused retry settles the first send only when the server had already looked for its saved result.
-      const nothingSaved = isDefinitiveRpcRejection(err) && (first || refusedAfterReceiptCheck(err));
-      if (nothingSaved) settle();
-      Sentry.captureException(toSentryError(err), { extra: { context: 'apply_credit_memo_to_invoice' } });
-      if (onScreen()) {
-        toast('error', sanitizeError(err));
-        // A settled retry leaves only its own memo in the list: opening again reads the real choices.
-        if (nothingSaved && !first) setShowApplyCreditModal(false);
-      } else {
-        void tellAfterLeaving(nothingSaved
-          ? `The ${fmt(request.amountCents)} credit was not applied to invoice ${invoiceName}. ${sanitizeError(err)}`
-          : `The ${fmt(request.amountCents)} credit on invoice ${invoiceName} was not confirmed. Open that invoice in this tab and choose Apply credit to finish it.`);
-      }
+      creditFailed(send, err);
     } finally {
       creditSends.delete(name);
-      if (onScreen()) {
+      if (send.onScreen()) {
         setKeptCredit(readCreditRetry(request.actorId, request.targetInvoiceId));
         setApplyingCredit(false);
-      }
+      } else window.dispatchEvent(new Event(name));
     }
   };
 
   // Only for a request too old to send again: the person has checked the invoice, so a new credit may be entered.
   const startCreditOver = () => {
     if (!profile || !id) return;
+    const kept = readCreditRetry(profile.id, id);
+    if (kept.kind === 'valid' && !kept.pending.expired) { setKeptCredit(kept); return; }
     clearPendingRetry(creditRetryName(profile.id, id));
     if (readCreditRetry(profile.id, id).kind !== 'absent') { toast('error', CREDIT_STORAGE_TOAST); return; }
     setShowApplyCreditModal(false);
@@ -3629,7 +3660,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
       {/* Apply Credit Memo Modal (credit-memo apply, 2026-07-10) */}
       <Modal
-        open={showApplyCreditModal}
+        open={showApplyCreditModal && (invoice?.balance_cents || 0) > 0}
         onClose={() => { if (!applyingCredit) setShowApplyCreditModal(false); }}
         title="Apply a credit memo?"
         closeDisabled={applyingCredit}
@@ -3663,8 +3694,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           />
           {keptCredit.kind !== 'absent' && !applyingCredit && (creditTooOld ? (
             <div role="alert" className="space-y-2 text-sm text-amber-700">
-              <p>An earlier credit on this invoice was never confirmed, and it is too old to send again safely. It may already be applied. Check this invoice&apos;s balance first.</p>
-              <Button variant="secondary" size="sm" onClick={startCreditOver}>I checked, start over</Button>
+              <p>An earlier credit on this invoice was never confirmed, and its record is too old or damaged to send again safely. It may already be applied. Check the credits on this invoice first:</p>
+              {appliedCredits === null ? <p>The list of applied credits is not loaded.</p> : appliedCredits.length === 0 ? <p>No credits are applied to this invoice.</p> : (
+                <ul className="list-disc pl-5">
+                  {appliedCredits.map((row) => (
+                    <li key={row.id}>{fmt(row.amount_cents)} applied {new Date(row.applied_at).toLocaleString('en-US', { timeZone: 'America/Chicago' })} Central{row.reversed_at && ', then undone'}</li>
+                  ))}
+                </ul>
+              )}
+              <Button variant="secondary" size="sm" disabled={appliedCredits === null} onClick={startCreditOver}>I checked, start over</Button>
             </div>
           ) : (
             <p className="text-xs text-amber-700">

@@ -159,6 +159,7 @@ export function buildInMemoryQuery(rows: Row[], log?: InMemoryQueryLog) {
     return chain;
   });
   chain.order = vi.fn(self);
+  chain.abortSignal = vi.fn(self);
   chain.limit = vi.fn((n: number) => { limit = n; return chain; });
   chain.range = vi.fn((from: number, to: number) => { offset = from; rangeEnd = to; return chain; });
 

@@ -52,9 +52,12 @@ export const creditEditForm = (credit: EditableCredit): CreditEditForm => ({
 });
 
 export async function readStoredCredit(id: string): Promise<EditableCredit> {
-  const { data, error } = await supabase.from('prepay_credits').select('id, balance_cents, reference_number, bucket_label, notes').eq('id', id).maybeSingle();
+  const { data, error } = await supabase.from('prepay_credits').select('id, balance_cents, reference_number, bucket_label, notes').eq('id', id)
+    .abortSignal(AbortSignal.timeout(15_000)).maybeSingle();
   if (error) throw new Error('This save was not sent, because the current balance could not be read. Try again.');
   if (!data) throw new Error('This save was not sent: the prepay credit could not be found, or you no longer have access to it.');
+  // The form cannot show such an amount, and must not send 0 for it.
+  if (!Number.isSafeInteger(data.balance_cents)) throw new Error('This save was not sent: the balance is too large to edit here.');
   return data;
 }
 

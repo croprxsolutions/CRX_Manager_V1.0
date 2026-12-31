@@ -4,7 +4,7 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
 // #4309: an admin's edit of a prepay credit never puts back prepay applied while the form was open. Office is refused by the
-// database. Prepay is really applied from the Office user's own page. Invented data; the rows stay.
+// database. Prepay is really applied with the Office user's sign-in, through the database function. Invented data; the rows stay.
 async function signIn(browser: Browser, baseURL: string, role: 'TEST' | 'OFFICE') {
   const page = await (await browser.newContext({ baseURL })).newPage();
   let seen = { origin: '', headers: {} as Record<string, string> };

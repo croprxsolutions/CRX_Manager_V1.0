@@ -21,13 +21,16 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
 - **Credit cannot be read, or is not found:** nothing is sent and the screen says so.
 - **Lost reply:** the form is held on that very save, says it may or may not be saved, and Save sends the same request under the same key: it counts once. A changed balance is repeated only
   while the stored one is still the form's or already the one sent; otherwise nothing is sent, as above. A refused repeat keeps it held, since that says
-  nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit with a new key.
+  nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit.
+- **One retry key per credit until a save under it is settled,** also after Cancel or a moved balance. The database takes only one of two different saves under one key, so a lost save that arrives
+  late cannot replace a newer edit. When the lost save got there first, the new edit is not stored: the screen says so, keeps what was typed, and the next Save has a new key.
+- **Another customer opened while the balance is read:** nothing is sent. The read stops after 15 seconds. A balance too large to show exactly is not edited here.
 - **During a save,** the check included: one save at a time, and the fields and the window are locked.
 - **Late reply:** the credits list is reloaded only while it still shows that customer.
 - **Emptying a field** is not sent by this screen, today either, and today it still says "Updated". The screen now says it was not cleared. The database would store an empty text; letting the
   screen send it is a separate change, since an emptied check number also weakens the duplicate-check warning.
 - **What is left:** a change that lands in the instant between the check and the save is not caught, including two admins saving together. Closing that needs the database to compare the
-  balance under its row lock: a separate database change, kept on Mason's findings list. The same goes for a send still on its way after its form was closed, or after the balance moved.
+  balance under its row lock: a separate database change, kept on Mason's findings list. The same goes for a lost save still on its way after the page was left or reloaded.
   A save that never gets any answer keeps the window locked until the page is reloaded. Tabs still on the old screen behave as before until they reload.
 - **Undo and history:** unchanged. The audit row of a note-only edit shows the same balance before and after.
 
@@ -42,7 +45,8 @@ One screen PR into `Dev`. Rolling it back restores today's behavior.
 3. When the balance is changed and nothing else happened, then the new balance is stored.
 4. When the balance is changed but the stored one moved, then nothing is sent, the current balance is shown and the note typed is kept; when it cannot be read, then nothing is sent and the screen says so.
 5. When a save's reply is lost, then the fields stay locked and saving again settles that same save once, whether it was saved or never arrived; when prepay was applied since, then nothing is
-   sent, and the same balance typed again is really stored; when the repeat is refused, then the form stays held; when the form is opened again, then it is a new edit.
+   sent, and the same balance typed again is really stored; when the repeat is refused, then the form stays held; when the form is opened again, then it is a new edit, and
+   the lost save, arriving late, cannot replace it.
 6. When a save is running, then the fields, Cancel and the window's close are locked.
 7. When another customer's list was opened meanwhile, then it is not replaced. When Save is pressed twice at once, then one request is sent.
 8. Local copy, as an admin: cases 1, 3 and 4 with prepay really applied from a second page, reading the credit, customer and audit rows. Office is refused by the database.
@@ -75,3 +79,9 @@ the stored one; the balance shown on a held note-only save can be older (nothing
 **Sol advisory** (be9be93e3d): 0 BLOCKER, 0 HIGH, 8 MED, 6 LOW. Fixed: only a clear "saved" answer counts, the list is read again when nothing was changed, and two wordings here. Accepted: a save
 still on its way after its form was closed (named above); balances past $90 trillion; a device clock set back after a day; a refused retry key, which frees the form to plan again from what is
 stored; a field typed to what someone else had stored; a balance read that never ends (named above); test data left on the local copy.
+
+**Sol advisory** (f8554d1f58): 0 BLOCKER, 0 HIGH, 8 MED, 7 LOW. Fixed: a lost save arriving late could replace a newer edit, because reopening the form started a new key (accepted before; it was worse
+than the old screen, so the key now stays); a balance too large to show; a read that never ends; a save starting after another customer was opened; the changelog's wording. Refuted: a refused retry key means a save
+under it is stored, so the late one is refused too. Accepted: a reference typed to what someone else stored, then changed again by a third edit, follows the stored one; a device clock set back after a
+day; one-cent display above $70 trillion; the balance shown on a held note-only save; reading the bucket names again during a save; a customer whose last credit was used leaving the list while open; the
+old reference in the success message; the walkthrough applying prepay through the database function; its invented rows on the local copy.

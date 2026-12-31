@@ -12,7 +12,7 @@ import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 type Row = Record<string, unknown>;
 type Reply = { data: unknown; error: unknown };
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, readFails: false, toast: vi.fn(), rpc: vi.fn() }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, readFails: false, readWaits: null as Promise<void> | null, toast: vi.fn(), rpc: vi.fn() }));
 
 vi.mock('../../lib/db', async () => ({
   ...await vi.importActual<typeof import('../../lib/db')>('../../lib/db'),
@@ -21,6 +21,8 @@ vi.mock('../../lib/db', async () => ({
       // Copies, as a real read gives: a later change in the database is not on the screen.
       const query = buildInMemoryQuery(structuredClone(H.tables[table] ?? []));
       if (H.readFails && table === 'prepay_credits') query.maybeSingle = vi.fn(async () => ({ data: null, error: { message: 'connection reset' } }));
+      const read = query.maybeSingle as () => Promise<unknown>;
+      if (H.readWaits && table === 'prepay_credits') query.maybeSingle = vi.fn(async () => { await H.readWaits; return read(); });
       return query;
     },
     rpc: H.rpc,
@@ -84,6 +86,7 @@ const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).not.toBe
 beforeEach(() => {
   vi.clearAllMocks();
   H.readFails = false;
+  H.readWaits = null;
   receipts.clear();
   next = [];
   H.tables = {
@@ -179,6 +182,14 @@ describe('Edit Prepay Credit', () => {
     // Fields left alone follow what is stored now.
     expect(screen.getByLabelText('Reference #')).toHaveValue('NEW-REF');
     type('Balance ($)', '450');
+    if (first === savedButLost) {
+      // The earlier try took the retry key, so this one is not stored and the screen says so.
+      save();
+      await waitFor(() => expect(said()).toContain('This save was not stored'));
+      expect(stored().balance_cents).toBe(20000);
+      expect(said()).not.toContain('Updated prepay credit');
+      await ready();
+    }
     save();
     await closed();
     expect(stored()).toMatchObject({ balance_cents: 45000, reference_number: 'NEW-REF', notes: 'theirs' });
@@ -247,6 +258,7 @@ describe('Edit Prepay Credit', () => {
     type('Balance ($)', '450');
     await loseReply();
     await loseReply(2);
+    expect(said()).toContain('This save was not stored');
     expect(screen.getByLabelText('Balance ($)')).toBeEnabled();
     save();
     await waitFor(() => expect(said()).toContain('the balance is now $450.00, not $500.00'));
@@ -274,21 +286,68 @@ describe('Edit Prepay Credit', () => {
     expect(edits()).toHaveLength(0);
   });
 
-  it('starts a new edit when the form is opened again after a lost reply', async () => {
+  it('says a new edit was not stored when a lost save had gone through, and stores it on the next try', async () => {
     next = [savedButLost];
     await openEdit();
     type('Notes', 'A');
     await loseReply();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await closed();
-    expect(await screen.findByText('REF-k1')).toBeInTheDocument();
-    for (const note of ['B', 'A']) {
-      fireEvent.click(await screen.findByTitle('Edit credit'));
-      type('Notes', note);
-      save();
+    fireEvent.click(await screen.findByTitle('Edit credit'));
+    type('Notes', 'B');
+    save();
+    await waitFor(() => expect(said()).toContain('This save was not stored'));
+    expect(stored().notes).toBe('A');
+    await ready();
+    expect(screen.getByLabelText('Notes')).toHaveValue('B');
+    save();
+    await closed();
+    expect(stored().notes).toBe('B');
+  });
+
+  it.each(['opened again', 'kept open after the balance moved'])('a lost save that arrives late cannot replace a newer edit (form %s)', async (how) => {
+    let late!: Row;
+    next = [(args) => { late = args; return LOST; }];
+    await openEdit();
+    type('Balance ($)', '450');
+    await loseReply();
+    if (how === 'opened again') {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       await closed();
-      expect(stored().notes).toBe(note);
+      fireEvent.click(await screen.findByTitle('Edit credit'));
+    } else {
+      stored().balance_cents = 48000;
+      save();
+      await waitFor(() => expect(said()).toContain('the balance is now $480.00'));
+      await ready();
     }
+    type('Balance ($)', '460');
+    save();
+    await closed();
+    expect(stored().balance_cents).toBe(46000);
+    expect(saveNow(late).error).toMatchObject({ message: 'IDEMPOTENCY_INTENT_MISMATCH' });
+    expect(stored().balance_cents).toBe(46000);
+  });
+
+  it('starts no save when another customer is opened while the balance is read', async () => {
+    let answer!: () => void;
+    H.readWaits = new Promise<void>((resolve) => { answer = resolve; });
+    await openEdit();
+    type('Balance ($)', '450');
+    save();
+    await act(async () => { await go('/?customer=c2'); });
+    await act(async () => { answer(); await new Promise((r) => setTimeout(r, 50)); });
+    expect(said()).toContain('another customer was opened');
+    expect(edits()).toHaveLength(0);
+  });
+
+  it('sends nothing for a balance too large to show', async () => {
+    stored().balance_cents = Number.MAX_SAFE_INTEGER + 1;
+    await openEdit();
+    type('Notes', 'call Friday');
+    save();
+    await waitFor(() => expect(said()).toContain('too large to edit here'));
+    expect(edits()).toHaveLength(0);
   });
 
   it('says so when a field cannot be cleared, and when nothing was changed', async () => {

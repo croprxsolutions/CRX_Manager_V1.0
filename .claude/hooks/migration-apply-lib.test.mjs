@@ -26,6 +26,7 @@ import { cancelCodeRabbitSkip, recordCodeRabbitSkip } from "./coderabbit-skip-li
 import { recordTahaLaneOverride } from "./taha-lane-lib.mjs";
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "./git-test-env.mjs";
 import {
   OWNER_APPROVAL_MAX_AGE_MS,
   OWNER_APPROVAL_VIA,
@@ -2545,6 +2546,32 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
       ok(!r.stdout.includes("Transmitting"), "and nothing is transmitted");
     }
   }
+}
+
+// ── Both libraries give their own Git reads the same setting ──
+{
+  const shellGit = Object.fromEntries(GIT_ENV_KEYS.map((key) => [key, process.env[key]]));
+  for (const key of GIT_ENV_KEYS) delete process.env[key]; // the libraries' own Git calls inherit this process
+  const root = fixture();
+  makeOriginMain(root);
+  const seen = (name, run) => gitCommandsSeen(run, { logFile: path.join(root, ".git", `${name}.log`), settings: ["GIT_NO_REPLACE_OBJECTS"] });
+  const allSet = (commands, reads, label) => {
+    ok(commands.filter(({ args }) => args[0] === reads).length > 0, `${label}: the log holds its ${reads}`);
+    for (const { args, received } of commands) ok(received.GIT_NO_REPLACE_OBJECTS === "1", `${label}: setting of git ${args.join(" ")}`);
+  };
+  const queue = seen("queue", () => evaluate(root, { gitTrackedMigrations: undefined }));
+  allows(queue.result, "the logged apply passes as before");
+  allSet(queue.commands, "ls-tree", "the pending queue");
+
+  spawnSync("git", ["-C", root, "switch", "-q", "-c", "feature"], { env: cleanEnv() });
+  const landing = seen("landing", () => evaluateLandingGate({
+    checkoutDir: root, migName: MIG, queryHash: HASH,
+    listWorktrees: () => "", runGh: () => { throw new Error("no pull request in this fixture"); },
+  }));
+  ok(landing.result.reason.includes("could not find or read the open pull request"), `the landing gate got past its local reads: ${landing.result.reason}`);
+  allSet(landing.commands, "show", "the landing gate");
+  rmSync(root, { recursive: true, force: true });
+  Object.assign(process.env, shellGit);
 }
 
 console.log(`migration-apply-lib: ${pass} assertions passed`);

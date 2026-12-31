@@ -170,6 +170,7 @@ export function evaluateLandingGate({
   const OUT_OF_TIME = "ran out of time before every PR check finished; a hook cut off mid-check would ALLOW, so this refuses (fail closed). Retry, or apply through scripts/apply-migration-file.mjs, which has no hook time limit.";
   // Raw output: `git show` content must not be trimmed before it is hashed.
   const rawGit = runGit || ((args) => execFileSync("git", args, {
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }, // read Git objects as they are stored
     cwd: dir, encoding: "utf8", timeout: Math.min(10_000, left()), stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
   }));
   const rawGh = runGh || ((args) => execFileSync("gh", args, {

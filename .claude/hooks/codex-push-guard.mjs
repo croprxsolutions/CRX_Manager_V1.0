@@ -113,8 +113,10 @@ if (pushContextIsAmbiguous(cmd)) {
 const projectDir = path.resolve(
   payload?.cwd || payload?.tool_input?.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd(),
 );
-function git(args, cwd) {
-  const env = { ...process.env };
+// Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
+// settings: only for naming the commit a push will send, so the guard judges that same commit.
+function git(args, cwd, { asPushed = false } = {}) {
+  const env = { ...process.env, ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
   return execFileSync("git", args, {
     cwd,
@@ -242,7 +244,7 @@ for (const pushCmd of pushCommands) {
 
   let srcSha = "";
   try {
-    srcSha = git(["rev-parse", "--verify", srcRef === "HEAD" ? "HEAD" : srcRef], pushRepoDir);
+    srcSha = git(["rev-parse", "--verify", srcRef === "HEAD" ? "HEAD" : srcRef], pushRepoDir, { asPushed: true });
   } catch (error) {
     deny(`CODEX GATE: could not resolve the exact ref being pushed to main, so the push is denied. ${error?.message || error}`);
   }

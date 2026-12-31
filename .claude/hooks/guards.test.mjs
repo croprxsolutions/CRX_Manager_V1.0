@@ -13,6 +13,7 @@ import { classifySql, liveTableName } from "./live-testdata-lib.mjs";
 import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
 import { DENY_TOOLNAME_RE } from "./autopilot-lib.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "./git-test-env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1269,6 +1270,22 @@ for (const command of [
   ok(/push to main/.test(variableMain), "folder-variable risky push to main is refused the same way");
   ok(/force-pushing/.test(run(`W="${dir}"; git -C "$W" ${pushVerb} --force origin feature`).stdout),
     "folder-variable force push is still refused");
+
+  // (d) every Git command the guard judges with gets its settings, whatever the shell had. Only the
+  // lookup of the pushed commit keeps the shell's own, so it names the commit the push will send.
+  const seen = gitCommandsSeen(() => run(`git -C "${dir}" ${pushVerb} origin HEAD:main`), {
+    logFile: path.join(repo, ".git", "commands.log"),
+    settings: ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE"],
+    inherited: { GIT_GRAFT_FILE: "from-the-shell" },
+  });
+  ok(/push to main/.test(seen.result.stdout), "the logged push is refused as before");
+  ok(seen.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
+  const lookup = "rev-parse --verify HEAD";
+  eq(seen.commands.filter(({ args }) => args.join(" ") === lookup).length, 1, "the log holds the lookup of the pushed commit");
+  for (const { args, received } of seen.commands) {
+    eq(JSON.stringify(received), args.join(" ") === lookup ? '{"GIT_GRAFT_FILE":"from-the-shell"}' : '{"GIT_NO_REPLACE_OBJECTS":"1","GIT_GRAFT_FILE":"/dev/null"}',
+      `settings of git ${args.join(" ")}`);
+  }
 
   fs.rmSync(repo, { recursive: true, force: true });
 }

@@ -271,7 +271,9 @@ describe('InvoiceDetail: Apply Credit', () => {
   it('closes for a fresh start when the retry is refused after the saved result was looked up', async () => {
     await loseReply();
     h.apply.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'AMOUNT_EXCEEDS_CREDIT: $50.00 requested' } });
+    const before = h.invoiceReads;
     await send();
+    await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull());
     await clickApplyCredit();
     await dialog();
@@ -381,6 +383,18 @@ describe('InvoiceDetail: Apply Credit', () => {
     await clickApplyCredit();
     await dialog();
     expect(amount()).toBeEnabled();
+  });
+
+  it('finds the kept request when a link spells the invoice in capitals', async () => {
+    await loseReply();
+    await reload('INV-A');
+    await clickApplyCredit();
+    await dialog();
+    expect(amount()).toBeDisabled();
+    expect(amount()).toHaveValue('50.00');
+    await send();
+    await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(2));
+    expect(sent(1)).toEqual(sent(0));
   });
 
   it('sends nothing when the list of credits may be cut off', async () => {

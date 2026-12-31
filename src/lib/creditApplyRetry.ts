@@ -19,7 +19,8 @@ export const CREDIT_STORAGE_TOAST = 'The credit was not sent, because this brows
 /** Requests waiting for a reply. Module-level: a send outlives the page that made it. */
 export const creditSends = new Set<string>();
 
-export const creditRetryName = (actorId: string, invoiceId: string) => `apply-credit:${actorId}:${invoiceId}`;
+/** A link may spell the invoice's id in capitals: it is still the same invoice. */
+export const creditRetryName = (actorId: string, invoiceId: string) => `apply-credit:${actorId}:${invoiceId.toLowerCase()}`;
 
 const isText = (value: unknown) => typeof value === 'string' && value.length > 0;
 
@@ -34,7 +35,7 @@ function isCreditApplyRequest(value: unknown): value is CreditApplyRequest {
 /** The unconfirmed request for this person and invoice. Its age does not matter: a retry checks the database first. */
 export function readCreditRetry(actorId: string, invoiceId: string): RetryInspection<CreditApplyRequest> {
   const kept = inspectPendingRetry(creditRetryName(actorId, invoiceId), isCreditApplyRequest, actorId);
-  return kept.kind === 'valid' && kept.pending.request.targetInvoiceId !== invoiceId ? { kind: 'damaged' } : kept;
+  return kept.kind === 'valid' && kept.pending.request.targetInvoiceId.toLowerCase() !== invoiceId.toLowerCase() ? { kind: 'damaged' } : kept;
 }
 
 /** Drops the kept request once its outcome is known, unless another one has taken its place. */

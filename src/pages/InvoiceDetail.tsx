@@ -2278,7 +2278,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (onScreen) {
       toast('error', reason);
       // A settled retry leaves only its own memo in the list: opening again reads the real choices.
-      if (!unknown && keptCredit.kind !== 'absent') setShowApplyCreditModal(false);
+      if (!unknown && keptCredit.kind !== 'absent') { setShowApplyCreditModal(false); fetchInvoice(invoiceId); }
       return;
     }
     window.dispatchEvent(new Event(creditRetryName(profile?.id ?? '', invoiceId)));

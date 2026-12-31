@@ -197,3 +197,14 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public._record_job_post_notifications_replay_impl_20261015(uuid, text, text, uuid, text)
   FROM PUBLIC, anon, authenticated, service_role;
+
+DO $reverse_check$
+BEGIN
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+       WHERE p.oid = to_regprocedure('public._record_job_post_notifications_replay_impl_20261015(uuid,text,text,uuid,text)'))
+       IS DISTINCT FROM '7249113fd8b48cab67f5c42a4e0486dd' THEN
+    RAISE EXCEPTION 'POST_NOTICE_SPRAYED_REVERSE_CHECK: the earlier body did not come back';
+  END IF;
+  RAISE NOTICE 'REVERSE_OK';
+END
+$reverse_check$;

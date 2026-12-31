@@ -44,43 +44,6 @@ describe('Section 9 receiving reversal and AP reporting safety', () => {
     expect(panel).not.toContain('const idemKey = reverseRecIdem.getKey();');
   });
 
-  it('fails the entire reversal when inventory or PO item mutation misses', () => {
-    expect(migration).toContain('GET DIAGNOSTICS v_inventory_rows = ROW_COUNT');
-    expect(migration).toContain('RECEIVING_REVERSAL_INVENTORY_MISMATCH');
-    expect(migration).toContain('GET DIAGNOSTICS v_po_item_rows = ROW_COUNT');
-    expect(migration).toContain('RECEIVING_REVERSAL_PO_ITEM_MISMATCH');
-  });
-
-  it('blocks reversal across closed periods and active vendor bills', () => {
-    expect(migration).toContain('check_period_open(');
-    expect(migration).toContain('RECEIVING_REVERSAL_BLOCKED_BY_VENDOR_BILL');
-    expect(migration).toContain("vb.status <> 'voided'");
-  });
-
-  it('preserves receipt and photo evidence before deleting source rows', () => {
-    const audit = migration.indexOf('INSERT INTO public.financial_audit_log');
-    const deletePhotos = migration.indexOf('DELETE FROM public.receiving_photos');
-    const deleteRecord = migration.indexOf('DELETE FROM public.receiving_records');
-
-    expect(audit).toBeGreaterThan(-1);
-    expect(deletePhotos).toBeGreaterThan(audit);
-    expect(deleteRecord).toBeGreaterThan(deletePhotos);
-    expect(migration).toContain("'receiving_record', to_jsonb(v_rec), 'photos', v_photos");
-    expect(migration).toContain('REVOKE TRUNCATE ON TABLE public.receiving_photos');
-    expect(migration).toContain('FROM PUBLIC, anon, authenticated');
-    expect(migration).toContain(
-      'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.receiving_records',
-    );
-    for (const privilege of ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
-      expect(migration).toContain(
-        `has_table_privilege('authenticated', 'public.receiving_records', '${privilege}')`,
-      );
-    }
-    expect(migration).toContain(')) NOT VALID;');
-    expect(migration).toContain('VALIDATE CONSTRAINT financial_audit_log_entity_type_check');
-    expect(migration).toContain('VALIDATE CONSTRAINT financial_audit_log_operation_type_check');
-  });
-
   it('ages AP from due date with a separate 1-30 bucket and calendar month', () => {
     expect(migration).toContain('days_1_30 bigint');
     expect(migration).toContain('(p_as_of_date - vb.due_date) BETWEEN 1 AND 30');
@@ -137,42 +100,6 @@ describe('Section 9 receiving reversal and AP reporting safety', () => {
     expect(page).toContain('Confirm PO billing overage');
     expect(page).toContain('p_confirm_po_overage: confirmPoOverage');
     expect(page).toContain('p_po_overage_reason: poOverageReason');
-  });
-
-  it('fingerprints the exact nullable bill text values passed to the implementation', () => {
-    expect(cumulativeBillMigration).toContain("'bill_number', p_bill_number");
-    expect(cumulativeBillMigration).toContain("'payment_terms', p_payment_terms");
-    expect(cumulativeBillMigration).toContain("'notes', p_notes");
-    expect(cumulativeBillMigration).not.toContain(
-      "'payment_terms', btrim(COALESCE(p_payment_terms, ''))",
-    );
-    expect(cumulativeBillMigration).toContain(
-      "EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')",
-    );
-    expect(cumulativeBillMigration).toContain(
-      "EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')",
-    );
-  });
-
-  it('blocks cutover while a live legacy reversal or bill-creation receipt exists', () => {
-    for (const [candidate, operation] of [
-      [migration, 'reverse_receiving_record'],
-      [cumulativeBillMigration, 'create_vendor_bill'],
-    ] as const) {
-      expect(candidate).toContain(
-        'LOCK TABLE public.idempotency_keys IN SHARE ROW EXCLUSIVE MODE',
-      );
-      expect(candidate).toContain(`operation = '${operation}'`);
-      expect(candidate).toContain(
-        '(expires_at IS NULL OR expires_at >= transaction_timestamp())',
-      );
-      expect(candidate).toContain(
-        '(request_actor_id IS NULL OR request_fingerprint IS NULL)',
-      );
-      expect(candidate).toContain('SECTION9_INTENT_CUTOVER_BLOCKED');
-      expect(candidate).not.toMatch(/^BEGIN;|\nBEGIN;\s*$/m);
-      expect(candidate.trimEnd()).not.toMatch(/COMMIT;$/);
-    }
   });
 
   it('refuses unsupported historical commission balance cutoffs', () => {

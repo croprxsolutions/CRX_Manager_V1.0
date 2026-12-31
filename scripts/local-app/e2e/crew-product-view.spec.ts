@@ -6,8 +6,8 @@ import { localSql } from './local-db';
 // 20270504100000: a driver's and an applicator's screens name every product through products_crew, never ask for the
 // products table, and no reply carries a selling price. With 20270504110000 applied, the table itself answers only
 // admin, Office and sales reps. Invented data, removed afterwards.
-const PRICES = ['4321.17', '3987.13', '3765.19', '87.61', '459123'];
-const PRICE_KEYS = ['tier1_price', 'tier2_price', 'tier3_price', 'msrp_cents'];
+const PRICES = ['4321.17', '3987.13', '3765.19', '87.61', '76.53', '65.47', '459123'];
+const PRICE_KEYS = ['tier1_price', 'tier2_price', 'tier3_price', 'tier1_price_per_acre', 'tier2_price_per_acre', 'tier3_price_per_acre', 'msrp_cents'];
 type Role = 'TEST' | 'REP' | 'OFFICE' | 'DRIVER' | 'APPLICATOR';
 type Reply = { path: string; select: string; status: number; text: string };
 
@@ -60,8 +60,8 @@ test('crew screens name products and read no price; office screens still price',
   const [admin, driver, applicator] = [who('TEST'), who('DRIVER'), who('APPLICATOR')];
   const today = "(now() AT TIME ZONE 'America/Chicago')::date";
   const product = (key: string, label: string, active: boolean) => `INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit, rate_per_acre,
-      tier1_price, tier2_price, tier3_price, tier1_price_per_acre, msrp_cents, pricing_version, is_active, is_rup, epa_registration, signal_word, rei_hours, phi_days, product_family_id)
-    VALUES ('${id[key]}', '${label}', 'CPV-${key}-${tag}', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 1, 4321.17, 3987.13, 3765.19, 87.61, 459123, 1, ${active}, true, '100-1', 'Caution', 12, 7, '${id.family}');`;
+      tier1_price, tier2_price, tier3_price, tier1_price_per_acre, tier2_price_per_acre, tier3_price_per_acre, msrp_cents, pricing_version, is_active, is_rup, epa_registration, signal_word, rei_hours, phi_days, product_family_id)
+    VALUES ('${id[key]}', '${label}', 'CPV-${key}-${tag}', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 1, 4321.17, 3987.13, 3765.19, 87.61, 76.53, 65.47, 459123, 1, ${active}, true, '100-1', 'Caution', 12, 7, '${id.family}');`;
   const delivery = (key: string, status: string) => `INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, assigned_driver, status, scheduled_date)
     VALUES ('${id[key]}', 'CPV-${key}-${tag}', '${id.order}', '${id.customer}', '${admin}', '${driver}', '${status}', ${today});`;
   const item = (key: string, on: string) => `INSERT INTO public.delivery_items (id, delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
@@ -119,6 +119,17 @@ test('crew screens name products and read no price; office screens still price',
     for (const route of ['/field', '/mixer', '/dispatch', '/application-records', '/applicator-phone']) { await a.page.goto(route); await a.settle(); }
     const weights = await a.page.request.post(`${a.auth().origin}/rest/v1/rpc/get_loader_worksheet_weights`, { headers: a.auth().headers, data: { p_job_ids: [id.job] } });
     const worksheet = await weights.text();
+    // The reads behind the applicator's prints (chemical report, safety sheet, loader worksheet), as those files send them.
+    for (const [path, wanted] of [
+      [`job_chemicals_crew?select=id,product_id,quantity,unit,rate_per_acre,rate_unit,rei_hours,phi_days,sort_order,product:products_crew(product_name)&job_id=eq.${id.job}`, retired],
+      [`products_crew?select=id,rei_hours,phi_days,epa_registration,product_form,signal_word&id=in.(${id.product},${id.retired})`, 'Caution'],
+      [`job_chemicals_crew?select=id,job_id,product_id,quantity,unit,product:products_crew(product_name)&job_id=in.(${id.job})&order=id`, name],
+    ]) {
+      const reply = await a.page.request.get(`${a.auth().origin}/rest/v1/${path}`, { headers: a.auth().headers });
+      const text = await reply.text();
+      expect(`${reply.status()} ${text}`).toContain(wanted);
+      a.replies.push({ path, select: '', status: reply.status(), text });
+    }
     expect(worksheet).toContain(name); expect(worksheet).toContain(retired);
     scanCrew('applicator', [...a.replies, { path: 'get_loader_worksheet_weights', select: '', status: weights.status(), text: worksheet }]);
 
@@ -146,9 +157,21 @@ test('crew screens name products and read no price; office screens still price',
         await expect(s.page.locator('#delivery-remaining').getByText(name).first()).toBeVisible();
         // So does Mark Delivered (office roles only).
         await s.page.goto('/deliveries');
-        await s.page.getByRole('button', { name: `Mark delivery CPV-todo-${tag} delivered` }).first().click();
+        await s.page.getByRole('button', { name: `Mark delivery CPV-todo-${tag} delivered`, exact: true }).first().click();
         await expect(s.page.getByRole('dialog').getByText(name).first()).toBeVisible();
         await shot(s.page, `${role}-mark-delivered`);
+        // When the products cannot be read, an admin cannot record it without proof either.
+        if (role === 'TEST') {
+          await s.page.route(/\/rest\/v1\/delivery_items/, (route) => route.abort());
+          await s.page.goto('/deliveries');
+          await s.page.getByRole('button', { name: `Mark delivery CPV-todo-${tag} delivered`, exact: true }).first().click();
+          const dialog = s.page.getByRole('dialog');
+          await dialog.getByLabel(/Record without proof/).check();
+          await dialog.getByLabel(/Why is there no proof/).fill('Invented reason for the local proof');
+          await dialog.getByRole('button', { name: 'Mark Delivered' }).click();
+          await expect(s.page.getByText('The products on this delivery are still loading').first()).toBeVisible();
+          expect(localSql(`SELECT status FROM public.deliveries WHERE id = '${id.todo}';`)).toBe('scheduled');
+        }
       }
       await s.page.context().close();
     }

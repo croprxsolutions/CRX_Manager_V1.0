@@ -603,6 +603,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
   };
 
+  const payableHere = useMemo(() => invoices.filter((inv) => canPayOpeningBalance || inv.invoice_type !== 'opening_balance'),
+    [invoices, canPayOpeningBalance]);
+
   const handleAutoAllocate = useCallback(() => {
     if (amountsBlocked) return;
     if (checkAmountProblem) {
@@ -615,8 +618,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
     const allocMap = autoAllocate(
       checkCents,
-      invoices.filter((inv) => canPayOpeningBalance || inv.invoice_type !== 'opening_balance')
-        .map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
+      payableHere.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
     );
     earlyPayPrior.current.clear();
     setInvoices((prev) =>
@@ -625,7 +627,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountProblem, checkCents, invoices, amountsBlocked, canPayOpeningBalance, toast]);
+  }, [checkAmountProblem, checkCents, payableHere, amountsBlocked, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
@@ -1270,7 +1272,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                       icon={<Zap className="w-4 h-4" />}
                       onClick={handleAutoAllocate}
                       // Locked while the invoices (re)load: a re-pick keeps the old list on screen until the fresh one lands.
-                      disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
+                      disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || checkCents <= 0 || payableHere.length === 0}
                     >
                       Auto-Allocate
                     </Button>
@@ -1305,7 +1307,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                 )}
                 {officeOnlyCents > 0 && !invoicesNotReady && (
                   <p role="note" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                    This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. Any amount left over here becomes prepay credit.
+                    This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. If one check covers both, send the whole check. Auto-Allocate skips it, and any amount left over here becomes prepay credit.
                   </p>
                 )}
                 {earlyPayCheckMatch && !invoicesNotReady && (

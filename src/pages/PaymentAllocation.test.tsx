@@ -430,14 +430,14 @@ describe('Record Payments: faster entry', () => {
   });
 
   // Chooses Big Farm from the keyboard only: type, arrow down, Enter.
-  async function chooseByKeyboard() {
+  async function chooseByKeyboard(invoice = 'INV-OLD') {
     const box = screen.getByRole('combobox', { name: 'Customer' });
     box.focus();
     fireEvent.change(box, { target: { value: 'Big' } });
     await screen.findByRole('option', { name: /Big Farm/ });
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'Enter' });
-    await screen.findByText('INV-OLD');
+    await screen.findByText(invoice);
   }
 
   it('a customer chosen with the keyboard moves the cursor to the check amount', async () => {
@@ -1134,6 +1134,19 @@ describe('Record Payments: faster entry', () => {
       const args = mockRpc.mock.calls.find(([name]) => name === 'allocate_payment')![1];
       expect(args.p_allocations.map((a: { invoice_id: string }) => a.invoice_id)).toEqual(['i1', 'i2']);
       expect(args.p_expected_open_invoices.map((a: { invoice_id: string }) => a.invoice_id)).toContain('ob');
+    });
+
+    it('Auto-Allocate is off for a sales rep when the opening balance is the only open invoice', async () => {
+      mockAuth.role = 'sales_rep';
+      const only = withOpening.filter((row) => row.invoice_type === 'opening_balance');
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: only, error: null, count: only.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+      renderPayments();
+      await chooseByKeyboard('INV-OPEN');
+      expect(screen.getByRole('note')).toHaveTextContent('If one check covers both, send the whole check.');
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
     });
 
     it.each(['admin', 'office'])('%s allocates to it as before', async (role) => {

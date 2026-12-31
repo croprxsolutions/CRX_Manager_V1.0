@@ -20,8 +20,10 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 DO $preflight$
 BEGIN
   -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
-  IF to_regclass('pg_temp.opening_balance_office_only_tx') IS NULL
-     OR (SELECT transaction_id FROM pg_temp.opening_balance_office_only_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  IF to_regclass('pg_temp.opening_balance_office_only_tx') IS NULL THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_PREFLIGHT: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.opening_balance_office_only_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_PREFLIGHT: apply this file as one transaction';
   END IF;
   IF to_regprocedure('public._guard_opening_balance_settlement_20270504()') IS NOT NULL THEN
@@ -51,7 +53,7 @@ ALTER FUNCTION public._guard_opening_balance_settlement_20270504() OWNER TO post
 REVOKE ALL ON FUNCTION public._guard_opening_balance_settlement_20270504() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE TRIGGER guard_opening_balance_settlement
-  BEFORE UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents, write_off_cents ON public.invoices
+  BEFORE UPDATE ON public.invoices
   FOR EACH ROW
   WHEN (OLD.invoice_type = 'opening_balance'
         AND (OLD.paid_amount_cents IS DISTINCT FROM NEW.paid_amount_cents
@@ -65,10 +67,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger
                   WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'guard_opening_balance_settlement'
                     AND tgenabled = 'O' AND NOT tgisinternal
-                    AND tgtype = 19 AND tgqual IS NOT NULL  -- BEFORE UPDATE, each row, only when one of the four changes
-                    AND (SELECT string_agg(a.attname, ',' ORDER BY a.attname) FROM pg_attribute a
-                          WHERE a.attrelid = tgrelid AND a.attnum = ANY (tgattr::int2[]))
-                        = 'credit_applied_cents,paid_amount_cents,prepay_applied_cents,write_off_cents'
+                    AND tgtype = 19 AND tgattr::text = '' AND tgqual IS NOT NULL  -- BEFORE any UPDATE, each row, with the WHEN
                     AND tgfoid = 'public._guard_opening_balance_settlement_20270504()'::regprocedure) THEN
     RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_POSTFLIGHT: the trigger is missing, off or not the expected one';
   END IF;

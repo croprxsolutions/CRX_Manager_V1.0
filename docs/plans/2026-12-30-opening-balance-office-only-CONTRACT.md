@@ -80,3 +80,10 @@ Astra `gpt-6.3-astra` high, 2026-12-30: 24 findings.
 
 1. **May the customer's own rep still open (view only) the opening-balance invoice?** Built as: yes, unchanged. If no, the invoice stops
    carrying the rep's name in a follow-up change.
+
+## Settled for Luna
+
+- A user whose role changes from Office to sales rep while a payment or credit form is open can still press the button; the database refuses
+  the whole request with nothing changed. Accepted: no screen in the app follows a role change mid-form.
+- A client that keeps running after the preflight's error can still create the objects. Same as every migration here; the apply script wraps
+  the file and its ledger row in one transaction.

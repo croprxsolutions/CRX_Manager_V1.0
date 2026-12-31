@@ -12,11 +12,13 @@
  * Prints OPENING_BALANCE_OFFICE_ONLY_PROOF_PASS, or each failing case and exits 1.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { applyAsOneMessage, asUser, attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
 const STEM = '20270504090000_opening_balance_office_only';
 const FILE = path.join(ROOT, 'supabase/migrations', `${STEM}.sql`);
+// Reads the normal invoice's paid amount too: 'saved <opening balance> / <normal invoice paid>'.
 const REVERSE = path.join(ROOT, 'scripts/smoke/opening-balance-office-only-reverse.sql');
 const REUSE = process.env.OBO_REUSE === '1';
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
@@ -30,15 +32,16 @@ const alloc = (...pairs) => `jsonb_build_array(${pairs.map(([inv, c]) => `jsonb_
 const pay = (uid, total, allocations, key) => `r := public.allocate_payment('${CUST}', ${total}, 'check', '${key}', '${key}', ${TODAY}, NULL, ${allocations}, '${uid}', '${key}', ${OPEN});`;
 const prepay = (uid) => `PERFORM public.apply_prepay_to_invoice('${PREPAY}', ${OB}, 1000, '${uid}', 'obo-prepay');`;
 const credit = (uid) => `PERFORM public.apply_credit_memo_to_invoice('${MEMO}', ${OB}, 1000, '${uid}', 'obo-credit');`;
-const everything = `(SELECT md5(string_agg(i::text, '' ORDER BY i.id)) FROM public.invoices i)
-  || (SELECT count(*) FROM public.allocation_sets) || '/' || (SELECT count(*) FROM public.prepay_applications)
-  || '/' || (SELECT count(*) FROM public.credit_memo_applications) || '/' || (SELECT count(*) FROM public.financial_audit_log)
-  || '/' || (SELECT count(*) FROM public.idempotency_keys) || '/' || (SELECT sum(balance_cents) FROM public.prepay_credits)`;
+// Every row of every table a payment, prepay or credit writes, by content.
+const everything = ['invoices', 'allocation_sets', 'invoice_line_allocations', 'payments', 'prepay_applications', 'prepay_credits',
+  'credit_memo_applications', 'financial_audit_log', 'idempotency_keys', 'customers']
+  .map((t) => `coalesce((SELECT md5(string_agg(x::text, '' ORDER BY x::text)) FROM public.${t} x), '-')`).join(' || ');
 const settled = `(SELECT concat_ws(',', paid_amount_cents, prepay_applied_cents, credit_applied_cents, write_off_cents, balance_cents) FROM public.invoices WHERE id = ${OB})`;
+const normalPaid = `(SELECT paid_amount_cents FROM public.invoices WHERE id = '${INV}')`;
 
-/** The four settled amounts and the balance after the call; or the refusal code and whether anything changed. */
+/** The four settled amounts and the balance, then the normal invoice's paid amount, after the call; or the refusal code and whether anything changed. */
 const run = (uid, stmt) => attempt(uid, `f0 := ${everything};
-  BEGIN ${asUser(stmt)} v := 'saved ' || ${settled};
+  BEGIN ${asUser(stmt)} v := 'saved ' || ${settled} || ' / ' || ${normalPaid};
   EXCEPTION WHEN OTHERS THEN v := split_part(SQLERRM, ':', 1) || CASE WHEN f0 = ${everything} THEN ', nothing changed' ELSE ', CHANGED' END; END;`).replace(/^ok\|/, '');
 
 const NO = 'OPENING_BALANCE_OFFICE_ONLY, nothing changed';
@@ -46,19 +49,25 @@ const NO = 'OPENING_BALANCE_OFFICE_ONLY, nothing changed';
 function cases() {
   const x = [];
   const add = (label, uid, stmt, before, after = before) => x.push([label, run(uid, stmt), before, after]);
-  add('1 own rep pays the opening balance', REP, pay(REP, 5000, alloc([OB, 5000]), 'obo-1'), 'saved 5000,0,0,0,25000', NO);
-  add('2 own rep splits one check with a normal invoice', REP, pay(REP, 9000, alloc([`'${INV}'`, 4000], [OB, 5000]), 'obo-2'), 'saved 5000,0,0,0,25000', NO);
-  add('2 own rep pays the normal invoice alone, full open list sent', REP, pay(REP, 4000, alloc([`'${INV}'`, 4000]), 'obo-2b'), 'saved 0,0,0,0,30000');
-  add('3 own rep applies prepay', REP, prepay(REP), 'saved 0,1000,0,0,29000', NO);
-  add('3 own rep applies a credit memo', REP, credit(REP), 'saved 0,0,1000,0,29000', NO);
-  add('4 Office pays', OFFICE, pay(OFFICE, 5000, alloc([OB, 5000]), 'obo-4a'), 'saved 5000,0,0,0,25000');
-  add('4 admin pays in full', ADMIN, pay(ADMIN, 30000, alloc([OB, 30000]), 'obo-4b'), 'saved 30000,0,0,0,0');
-  add('4 admin applies prepay', ADMIN, prepay(ADMIN), 'saved 0,1000,0,0,29000');
-  add('4 Office applies prepay', OFFICE, prepay(OFFICE), 'saved 0,1000,0,0,29000');
-  add('4 admin applies a credit memo', ADMIN, credit(ADMIN), 'saved 0,0,1000,0,29000');
-  add('4 admin writes off', ADMIN, `PERFORM public.apply_write_off(${OB}, 1000, 'obo proof', '${ADMIN}', 'obo-wo');`, 'saved 0,0,0,1000,29000');
+  add('1 own rep pays the opening balance', REP, pay(REP, 5000, alloc([OB, 5000]), 'obo-1'), 'saved 5000,0,0,0,25000 / 0', NO);
+  add('2 own rep splits one check with a normal invoice', REP, pay(REP, 9000, alloc([`'${INV}'`, 4000], [OB, 5000]), 'obo-2'), 'saved 5000,0,0,0,25000 / 4000', NO);
+  add('2 own rep pays the normal invoice alone, full open list sent', REP, pay(REP, 4000, alloc([`'${INV}'`, 4000]), 'obo-2b'), 'saved 0,0,0,0,30000 / 4000');
+  // The same check and retry key: refused with the opening balance on it, then saved without it.
+  x.push(['2 own rep retries the refused check without the opening balance', attempt(REP, `
+    BEGIN ${asUser(pay(REP, 9000, alloc([`'${INV}'`, 4000], [OB, 5000]), 'obo-2c'))} v := 'first saved'; RAISE EXCEPTION 'undo first';
+    EXCEPTION WHEN OTHERS THEN v := split_part(SQLERRM, ':', 1); END;
+    ${asUser(pay(REP, 9000, alloc([`'${INV}'`, 9000]), 'obo-2c'))} v := v || ', then ' || ${settled} || ' / ' || ${normalPaid};`).replace(/^ok\|/, ''),
+  'undo first, then 0,0,0,0,30000 / 9000', 'OPENING_BALANCE_OFFICE_ONLY, then 0,0,0,0,30000 / 9000']);
+  add('3 own rep applies prepay', REP, prepay(REP), 'saved 0,1000,0,0,29000 / 0', NO);
+  add('3 own rep applies a credit memo', REP, credit(REP), 'saved 0,0,1000,0,29000 / 0', NO);
+  add('4 Office pays', OFFICE, pay(OFFICE, 5000, alloc([OB, 5000]), 'obo-4a'), 'saved 5000,0,0,0,25000 / 0');
+  add('4 admin pays in full', ADMIN, pay(ADMIN, 30000, alloc([OB, 30000]), 'obo-4b'), 'saved 30000,0,0,0,0 / 0');
+  add('4 admin applies prepay', ADMIN, prepay(ADMIN), 'saved 0,1000,0,0,29000 / 0');
+  add('4 Office applies prepay', OFFICE, prepay(OFFICE), 'saved 0,1000,0,0,29000 / 0');
+  add('4 admin applies a credit memo', ADMIN, credit(ADMIN), 'saved 0,0,1000,0,29000 / 0');
+  add('4 admin writes off', ADMIN, `PERFORM public.apply_write_off(${OB}, 1000, 'obo proof', '${ADMIN}', 'obo-wo');`, 'saved 0,0,0,1000,29000 / 0');
   add('4 admin pays, then voids the payment', ADMIN, `${pay(ADMIN, 5000, alloc([OB, 5000]), 'obo-4c')}
-    PERFORM public.void_payment((r ->> 'allocation_set_id')::uuid, 'obo proof', '${ADMIN}', 'obo-4d');`, 'saved 0,0,0,0,30000');
+    PERFORM public.void_payment((r ->> 'allocation_set_id')::uuid, 'obo proof', '${ADMIN}', 'obo-4d');`, 'saved 0,0,0,0,30000 / 0');
   for (const [who, uid] of [['driver', DRIVER], ['applicator', APPLICATOR]]) {
     add(`5 ${who} pays`, uid, `r := public.allocate_payment('${CUST}', 5000, 'check', 'x', 'x', ${TODAY}, NULL, '[]'::jsonb, '${uid}', 'obo-5');`, 'Not authorized to allocate payments, nothing changed');
   }
@@ -110,21 +119,33 @@ function seedFixtures() {
   assert.equal(made, `ok|${REP}`, 'the opening balance carries the own rep');
 }
 
+let installed = false;
+function undoChange() {
+  docker(['cp', REVERSE, `${NAME}:/tmp/obo-reverse.sql`]);
+  docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/obo-reverse.sql']);
+  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}';`);
+  installed = false;
+}
+
 let code = 0;
 try {
   if (!REUSE) { buildContainer({ stopBefore: `${STEM}.sql` }); seedUsers(); }
   seedFixtures();
   check('before');
+  const loose = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: readFileSync(FILE, 'utf8'), allowFailure: true });
+  assert.match(loose.stderr, /apply this file as one transaction/);
   const first = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(first.status, 0, `apply failed:\n${first.stderr}`);
+  installed = true;
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   assert.notEqual(again.status, 0); assert.match(again.stderr, /already applied/);
   console.log('PASS a second apply is refused');
   check('after');
-  docker(['cp', REVERSE, `${NAME}:/tmp/obo-reverse.sql`]);
-  docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/obo-reverse.sql']);
-  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}';`);
+  undoChange();
   check('undone');
   console.log('OPENING_BALANCE_OFFICE_ONLY_PROOF_PASS');
-} catch (e) { console.error(e.message); code = 1; } finally { if (!REUSE) removeContainer(); }
+} catch (e) { console.error(e.message); code = 1; } finally {
+  // A kept container goes back to the state before this file, so a rerun starts clean.
+  if (!REUSE) removeContainer(); else if (installed) undoChange();
+}
 process.exit(code);

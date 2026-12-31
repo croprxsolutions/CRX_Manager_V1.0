@@ -169,11 +169,11 @@ const JOB = {
   applied_info: null,
 };
 
-async function mountJob(job: unknown = JOB, fields: unknown[] = [], product: unknown = PRODUCT) {
+async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
-    if (table === 'products') return chain({ data: [product], error: null });
+    if (table === 'products') return chain({ data: [PRODUCT], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
     if (table === 'blend_recipes') return chain({ data: [{ id: 'recipe-1', name: 'Spring Mix', is_active: true }], error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
@@ -326,54 +326,6 @@ describe('JobDetail office job sourcing', () => {
     sourceReadiness.vendorNamesAvailable = false;
     await mountJob();
     await expectSaveBlocked();
-  });
-});
-
-describe('JobDetail Use catalog cost, as saved (#4717)', () => {
-  it('MONEY: in the unit it was saved in, sends the catalog cost as typed, so the save does not restore the agreed one', async () => {
-    vi.clearAllMocks();
-    sourceReadiness.stockPath = { available: true, path: 'at_completion' };
-    sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
-    mockRpc.mockImplementation(async (name: string) => ({
-      data: name === 'save_job' ? { success: true, job_id: 'job-1', is_new: false } : null, error: null }));
-    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, customer_supplied: false, cost_per_unit_cents: 1900, price_per_unit_cents: 2000 }] }, [], { ...PRODUCT, current_cost: 15 });
-    const costBox = screen.getByText('Cost ¢/unit').nextElementSibling as HTMLInputElement;
-    await waitFor(() => expect(costBox).toBeEnabled());
-    fireEvent.change(costBox, { target: { value: '' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Use catalog cost' }));
-    const line = (await saveJob()).p_chemicals[0];
-    // cost_from_catalog here would make the save keep the 1900 already on this line.
-    expect(line).toMatchObject({ id: 'jc-1', unit: 'Gal', cost_per_unit_cents: 1500, cost_manually_entered: true });
-    expect(line).not.toHaveProperty('cost_from_catalog');
-  });
-});
-
-describe('JobDetail Use catalog cost on a batch job (#4717)', () => {
-  const clearCostAndUseCatalog = async (source: string | null, moveToStock: boolean) => {
-    cleanup();
-    vi.clearAllMocks();
-    sourceReadiness.stockPath = { available: true, path: 'batch' };
-    sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': source } };
-    sourceReadiness.vendorNamesAvailable = true;
-    mockRpc.mockImplementation(async (name: string) => ({
-      data: name === 'save_job' ? { success: true, job_id: 'job-1', is_new: false } : null, error: null }));
-    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, quantity: 400, unit: 'qt', customer_supplied: false, cost_per_unit_cents: 300, price_per_unit_cents: 500 }] },
-      [], { ...PRODUCT, current_cost: 15 });
-    if (moveToStock) fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
-    const costBox = screen.getByText('Cost ¢/unit').nextElementSibling as HTMLInputElement;
-    await waitFor(() => expect(costBox).toBeEnabled());
-    // From another source the cost is already automatic; typing and clearing one asks again.
-    fireEvent.change(costBox, { target: { value: '1' } });
-    fireEvent.change(costBox, { target: { value: '' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Use catalog cost' }));
-  };
-
-  it('MONEY: takes the catalog cost on a line moved off its supplier, and refuses where its own saved cost would be kept', async () => {
-    await clearCostAndUseCatalog('vendor-1', true);
-    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/saving would keep that one/));
-    expect((await saveJob()).p_chemicals[0]).toMatchObject({ unit: 'qt', source_vendor_id: null, cost_from_catalog: true });
-    await clearCostAndUseCatalog(null, false);
-    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/saving would keep that one/));
   });
 });
 

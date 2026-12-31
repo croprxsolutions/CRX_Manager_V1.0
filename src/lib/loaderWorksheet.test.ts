@@ -438,11 +438,9 @@ describe('small amounts totalled in gallons', () => {
     const splits = (total: number, exact: number[]) => {
       const parts = Math.round(total * 10000);
       const fits = (count: number, load: number) => !isOverOnePercent(count / 10000, exact[load]);
-      const nearby = (load: number) => {
-        const middle = Math.round(exact[load] * 10000);
-        return [-3, -2, -1, 0, 1, 2, 3].map((step) => middle + step).filter((count) => count >= 0 && fits(count, load));
-      };
-      return nearby(0).some((first) => nearby(1).some((second) => fits(parts - first - second, 2)));
+      const allowed = (load: number) => Array.from({ length: parts + 1 }, (_, count) => count).filter((count) => fits(count, load));
+      const [first, second] = [allowed(0), allowed(1)];
+      return first.some((a) => second.some((b) => a + b <= parts && fits(parts - a - b, 2)));
     };
     for (const total of [0.0725, 0.0157, 0.0303]) {
       let printed = 0;

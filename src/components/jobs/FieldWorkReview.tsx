@@ -416,14 +416,15 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
 /** Close and End unsprayed act on the saved job, so an edit, or products on their way into the form, hold both. */
 function useCloseHold(hasUnsavedEdits: boolean, chemicalsLoading: boolean, setPending: Dispatch<SetStateAction<Pending | null>>) {
   const closeHeld = hasUnsavedEdits || chemicalsLoading;
-  // Read after a wait: the page can change while the work is being re-read.
-  const closeHeldRef = useRef(closeHeld);
+  // Counted, not just read, after a wait: a hold that came and went meanwhile also ends the old request.
+  const holds = useRef(0);
   // Either one withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
   useEffect(() => {
-    closeHeldRef.current = closeHeld;
-    if (closeHeld) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
+    if (!closeHeld) return;
+    holds.current += 1;
+    setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
   }, [closeHeld, setPending]);
-  return { closeHeld, closeHeldRef };
+  return { closeHeld, holds };
 }
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, chemicalsLoading, shownCustomerId, onJobClosed, onPassesRead }: FieldWorkReviewProps) {
@@ -432,7 +433,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   useEffect(() => { if (work) onPassesRead?.(); }, [work, onPassesRead]);
-  const { closeHeld, closeHeldRef } = useCloseHold(hasUnsavedEdits, chemicalsLoading, setPending);
+  const { closeHeld, holds } = useCloseHold(hasUnsavedEdits, chemicalsLoading, setPending);
   // A pass that changed (or vanished) since its Remove or Link dialog opened withdraws it: resending the old version only fails.
   useEffect(() => {
     if (!work) return;
@@ -445,14 +446,16 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {
+    const holdsBefore = holds.current;
     setBusy(true);
     const fresh = await load();
     setBusy(false);
-    if (fresh && !closeHeldRef.current && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
+    if (fresh && holds.current === holdsBefore && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
   };
   /** close_field_job takes no version, so re-read and refuse if the passes moved since the confirmation was shown. */
   // Busy stays on through the re-checks so Cancel cannot be pressed while the close still goes ahead.
   const confirmClose = async (seen: string) => {
+    const holdsBefore = holds.current;
     setBusy(true);
     const fresh = await load();
     if (!fresh || workSeen(fresh) !== seen || fresh.close_blockers.length > 0) {
@@ -473,10 +476,10 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       if (!saved.error) onJobClosed();
       return;
     }
-    if (closeHeldRef.current) {
+    if (holds.current !== holdsBefore) {
       setBusy(false);
       done();
-      toast('error', 'The job was not closed: products are loading into it, or it has changes that are not saved. Let them load and save, then press Close job again.');
+      toast('error', 'The job was not closed: it changed, or products started loading into it. Let them load and save, then press Close job again.');
       return;
     }
     await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');

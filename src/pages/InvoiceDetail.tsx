@@ -1183,6 +1183,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     };
   }, [id, profileId, fetchInvoice]);
 
+  // Closed for good once the invoice is paid, so a later undo on this page cannot bring the window back.
+  const paidOff = !!invoice && (invoice.balance_cents || 0) <= 0;
+  useEffect(() => { if (paidOff) setShowApplyCreditModal(false); }, [paidOff, showApplyCreditModal]);
+
   // Product search
   const searchProducts = useCallback(async (q: string) => {
     const requestId = ++productSearchRequestRef.current;
@@ -2295,6 +2299,12 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
   };
 
+  const closeCreditWindow = () => {
+    if (applyingCredit) return;
+    creditOpeningRef.current += 1; // a check still running for this window changes nothing now
+    setShowApplyCreditModal(false);
+  };
+
   // Only for a request that cannot be read: the person has checked the invoice, so a new credit may be entered.
   const startCreditOver = async () => {
     if (!profile || !id || !appliedCredits) return;
@@ -2308,7 +2318,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
     if (creditOpeningRef.current !== opening) return;
     // A send still on its way may have been saved since the list was read: show it before anything is given up.
-    if (applied.map((row) => row.id).join() !== appliedCredits.map((row) => row.id).join()) {
+    const listed = (rows: AppliedCredit[]) => JSON.stringify(rows.map((row) => [row.id, row.reversed_at]));
+    if (listed(applied) !== listed(appliedCredits)) {
       setAppliedCredits(applied);
       toast('info', 'The credits on this invoice just changed. Check the list again.');
       return;
@@ -3681,8 +3692,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
       {/* Apply Credit Memo Modal (credit-memo apply, 2026-07-10) */}
       <Modal
-        open={showApplyCreditModal && (invoice?.balance_cents || 0) > 0}
-        onClose={() => { if (!applyingCredit) setShowApplyCreditModal(false); }}
+        open={showApplyCreditModal}
+        onClose={closeCreditWindow}
         title="Apply a credit memo?"
         closeDisabled={applyingCredit}
       >
@@ -3734,7 +3745,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             This invoice owes {fmt(invoice?.balance_cents || 0)}. Applying a credit lowers the balance — it doesn&apos;t move money.
           </p>
           <div className="flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setShowApplyCreditModal(false)} disabled={applyingCredit}>Cancel</Button>
+            <Button variant="ghost" onClick={closeCreditWindow} disabled={applyingCredit}>Cancel</Button>
             <Button onClick={handleApplyCredit} loading={applyingCredit} disabled={!selectedCreditId || creditDamaged}>Apply Credit</Button>
           </div>
         </div>

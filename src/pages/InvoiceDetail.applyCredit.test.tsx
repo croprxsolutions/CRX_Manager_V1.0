@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   holdCredits: null as null | ((customerId: string) => Promise<Reply> | null),
   apply: vi.fn(),
   invoiceReads: 0,
+  invoiceBalance: 20000,
   applied: [] as Array<Record<string, unknown>>,
   appliedError: null as unknown,
 }));
@@ -23,7 +24,7 @@ function invoice(id: string) {
   return {
     id, invoice_number: id.toUpperCase(), status: 'posted', invoice_type: 'chemical_sale', customer_id: `cust-${id}`,
     salesman_id: 'user-1', created_by: 'user-1', total_amount_cents: 20000, paid_amount_cents: 0, prepay_applied_cents: 0,
-    credit_applied_cents: 0, balance_cents: 20000, invoice_date: '2026-03-15', due_date: '2026-03-01', created_at: '2026-03-15T00:00:00Z',
+    credit_applied_cents: 0, balance_cents: h.invoiceBalance, invoice_date: '2026-03-15', due_date: '2026-03-01', created_at: '2026-03-15T00:00:00Z',
   };
 }
 function invoicesQuery() {
@@ -140,6 +141,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     h.creditBalance = -8000;
     h.holdCredits = null;
     h.applied = [];
+    h.invoiceBalance = 20000;
     h.appliedError = null;
     sessionStorage.clear();
   });
@@ -313,6 +315,40 @@ describe('InvoiceDetail: Apply Credit', () => {
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith(tone, expect.stringContaining(text)));
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(sessionStorage).toHaveLength(0);
+  });
+
+  it('does not bring the window back when a paid invoice is owed again', async () => {
+    await loseReply();
+    sessionStorage.setItem(sessionStorage.key(0)!, '{broken');
+    await reload('inv-a');
+    const saved = () => act(async () => { window.dispatchEvent(new Event('apply-credit:user-1:inv-a')); });
+    h.invoiceBalance = 0; // paid elsewhere since this page was read
+    await clickApplyCredit();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'More actions' })).toBeInTheDocument());
+    const reads = h.invoiceReads;
+    h.invoiceBalance = 20000;
+    await saved();
+    await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(reads));
+    await shown('inv-a');
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull();
+  });
+
+  it('a cancelled check gives nothing up, and an undone credit must be looked at again', async () => {
+    await loseReply();
+    sessionStorage.setItem(sessionStorage.key(0)!, '{broken');
+    h.applied = [savedCredit(null)];
+    await reload('inv-a');
+    await clickApplyCredit();
+    await screen.findByText(/\$50\.00 from CM-0001, applied/);
+    h.applied = [savedCredit('2026-12-31T01:00:00Z')];
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+    expect(await screen.findByText(/then undone/)).toBeInTheDocument();
+    expect(sessionStorage).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(sessionStorage).toHaveLength(1);
   });
 
   it('asks for a check when the kept request cannot be read', async () => {

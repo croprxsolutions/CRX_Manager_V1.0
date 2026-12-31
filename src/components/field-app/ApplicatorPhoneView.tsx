@@ -3,6 +3,7 @@ import Button from '../ui/Button';
 import PhoneHeader from '../ui/PhoneHeader';
 import ApplicatorWorkEntryForm from './ApplicatorWorkEntryForm';
 import type { ApplicatorPhoneField, ApplicatorPhoneJob } from './applicatorPhoneApi';
+import type { ResourceState } from './applicatorPhoneFormUtils';
 
 interface ApplicatorPhoneViewProps {
   jobs: ApplicatorPhoneJob[];
@@ -178,10 +179,11 @@ function FieldList({ fields, onOpenField }: {
   );
 }
 
-function SelectedJobContent({ job, jobs, field, markingDoneJobId, onMarkJobDone, onOpenField, onSaved, onSavingChange }: {
+function SelectedJobContent({ job, jobs, field, listState, markingDoneJobId, onMarkJobDone, onOpenField, onSaved, onSavingChange }: {
   job: ApplicatorPhoneJob;
   jobs: ApplicatorPhoneJob[];
   field: ApplicatorPhoneField | null;
+  listState: ResourceState;
   markingDoneJobId: string | null;
   onMarkJobDone: (job: ApplicatorPhoneJob) => void;
   onOpenField: (field: ApplicatorPhoneField) => void;
@@ -193,7 +195,7 @@ function SelectedJobContent({ job, jobs, field, markingDoneJobId, onMarkJobDone,
       {/* Job done only from the field list, never beside an open (possibly saving) work entry. */}
       <JobSummary job={job} showJobDone={!field} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} />
       {field ? (
-        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} otherJobs={jobs.filter((other) => other.id !== job.id)} field={field} onSaved={onSaved} onSavingChange={onSavingChange} />
+        <ApplicatorWorkEntryForm key={`${job.id}:${field.fieldId}`} job={job} otherJobs={jobs.filter((other) => other.id !== job.id)} field={field} listState={listState} onSaved={onSaved} onSavingChange={onSavingChange} />
       ) : (
         <FieldList fields={job.fields} onOpenField={onOpenField} />
       )}
@@ -223,7 +225,7 @@ function ApplicatorPhoneBody({
     return (
       <>
         {loadError && <StaleFieldWorkNotice onRetry={onRetry} />}
-        <SelectedJobContent job={selectedJob} jobs={jobs} field={selectedField} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />
+        <SelectedJobContent job={selectedJob} jobs={jobs} field={selectedField} listState={loading ? 'loading' : loadError ? 'failed' : 'ready'} markingDoneJobId={markingDoneJobId} onMarkJobDone={onMarkJobDone} onOpenField={onOpenField} onSaved={onSaved} onSavingChange={onSavingChange} />
       </>
     );
   }

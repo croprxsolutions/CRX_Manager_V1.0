@@ -16,7 +16,7 @@ vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   confirmLoad: api.confirmLoad,
   correctLoad: api.correctLoad,
   loadJobLoads: api.loadJobLoads,
-  loadRigs: async () => [{ id: 'r1', name: 'Rig 1' }],
+  loadRigs: async () => [{ id: 'r1', name: 'Rig 1' }, { id: 'r2', name: 'Rig 2' }],
   loadWarehouses: async () => [{ id: 'w-main', name: 'Main Warehouse' }],
   loadProducts: async () => [],
   loadMixerNames: async () => ['Sam'],
@@ -48,6 +48,47 @@ describe('MixerTablet start of a tank', () => {
     api.loadRecipe.mockImplementation(([id]: string[]) => (id === 'j-1' ? new Promise(() => {}) : Promise.reject(new Error('JOB_NOT_MIXABLE: closed'))));
     await pickAndMix(['j-1', 'j-2']);
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
+  });
+
+  describe('what a rig carries in', () => {
+    const onRig = (id: string, rig: string, carried: number | null) => ({ ...job(id, 40), rig_id: rig, carried_leftover_gallons: carried });
+    const carriedIn = /^This rig has 60 gal carried in from its last load/;
+
+    it('is as it was when the mix began, not when the list was read, also for a rig with no ticked job', async () => {
+      api.loadMixableJobs.mockResolvedValueOnce([onRig('j-1', 'r1', null), onRig('j-2', 'r2', null)]);
+      // The applicator records 60 gallons left in Rig 2 while the list is on screen.
+      api.loadMixableJobs.mockResolvedValue([onRig('j-1', 'r1', null), onRig('j-2', 'r2', 60)]);
+      api.loadRecipe.mockResolvedValue([line('j-1')]);
+      await pickAndMix(['j-1']);
+      await screen.findByLabelText(/Gallons mixed now/);
+      expect(screen.queryByText(carriedIn)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Rig 1 Rig' }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Rig 2' }));
+      expect(screen.getByText(carriedIn)).toBeVisible();
+    });
+
+    it('is brought up to date on an open form when the jobs are read again', async () => {
+      const button = await openTank();
+      expect(screen.queryByText(carriedIn)).toBeNull();
+      api.loadMixableJobs.mockResolvedValue([onRig('j-1', 'r1', 60)]);
+      api.loadRecipe.mockRejectedValueOnce(new Error('network'));
+      api.loadFieldLoad.mockRejectedValue(new Error('FIELD_LOAD_NOT_FOUND'));
+      const id = localStorage.getItem('crx-mixer-unsettled-load:u1');
+      fireEvent.click(button);
+      expect(await screen.findByText(carriedIn)).toBeVisible();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.confirmLoad).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+      expect(localStorage.getItem('crx-mixer-unsettled-load:u1')).toBe(id);
+    });
+
+    it('unticks a job that closed, even when the rest of the refresh fails', async () => {
+      api.loadMixableJobs.mockResolvedValueOnce([job('j-1', 40), job('j-2', 40)]);
+      api.loadMixableJobs.mockResolvedValueOnce([job('j-1', 40)]);
+      api.loadMixableJobs.mockRejectedValue(new Error('network'));
+      await pickAndMix(['j-1', 'j-2']);
+      expect(await screen.findByRole('button', { name: 'Mix a load for 1 job' })).toBeVisible();
+    });
   });
 
   const storageKey = 'crx-mixer-unsettled-load:u1';

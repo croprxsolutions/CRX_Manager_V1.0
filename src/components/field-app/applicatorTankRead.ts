@@ -7,11 +7,14 @@ export interface TankSize {
   /** Null on a readable tank means no finish has been recorded. */
   savedLeftoverGallons: number | null;
   tankSizeProblem?: string;
+  /** Whether the saved finish was recorded for the mix the tank holds now, and what it was. Missing when the database does not say. */
+  savedFinish?: { current: boolean; words: string };
 }
 
 const TANK_SIZE_READ_PROBLEM = "Couldn't read this tank's size. Tap Reload loads above, or tell the office if it keeps failing.";
 const TANK_FINISH_READ_PROBLEM = "Couldn't read this tank's saved finish. Tap Reload loads above, or tell the office if it keeps failing.";
-export const SAVED_TANK_FINISH_MESSAGE = "This tank's finish is already recorded. Answer Load not finished yet. If the office corrected this tank, ask them to record its finish.";
+const SAVED_TANK_FINISH_MESSAGE = "This tank's finish is already recorded. Answer Load not finished yet. If the office corrected this tank, ask them to record its finish.";
+const CURRENT_TANK_FINISH_MESSAGE = "This tank's finish is already recorded. Answer Load not finished yet.";
 export const UNREADABLE_TANK = { tankGallons: null, savedLeftoverGallons: null };
 
 export function getTankSizeProblem(tank: TankSize | undefined): string | null {
@@ -22,10 +25,33 @@ function isGallons(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+/** The tank was corrected after its finish was recorded, so the finish can be recorded again. */
+export function isFinishOutOfDate(tank: TankSize | undefined): boolean {
+  return typeof tank?.savedLeftoverGallons === 'number' && tank.savedFinish?.current === false;
+}
+
+/** A saved finish that stands: only "Load not finished yet" can be answered. */
+export function isFinishRecorded(tank: TankSize | undefined): boolean {
+  return typeof tank?.savedLeftoverGallons === 'number' && !isFinishOutOfDate(tank);
+}
+
+/** What to say about the tank's saved finish; null when it has none. */
+export function savedFinishMessage(tank: TankSize | undefined): string | null {
+  if (typeof tank?.savedLeftoverGallons !== 'number') return null;
+  if (!tank.savedFinish) return SAVED_TANK_FINISH_MESSAGE;
+  if (tank.savedFinish.current) return CURRENT_TANK_FINISH_MESSAGE;
+  return `This tank's mix was corrected after its finish was recorded (${tank.savedFinish.words}). Record its finish again, or answer Load not finished yet.`;
+}
+
+function finishWords({ leftover_disposition: disposition, leftover_gallons: gallons }: FieldLoad): string {
+  if (disposition === 'carried') return `${gallons} gallons left, staying in the tank`;
+  if (disposition === 'to_tote') return `${gallons} gallons left, moved to a tote`;
+  return disposition === 'none' ? 'nothing left, dry load' : 'ran dry';
+}
+
 // The paired fields mark the gauge reading even while the load's status is still confirmed.
-// shortcut: get_field_load omits leftover_recorded_revision_id, so the phone cannot tell which mix the finish belongs to.
-// After an office correction, the old reading still counts toward the tank limit and the phone offers only
-// "Load not finished yet" until the office or mixer records the current finish. Expose the revision ID to tell the readings apart.
+// A correction changes a tank's products, not its gallons, so an out-of-date reading still counts toward the tank limit
+// until a new finish takes its place.
 function savedFinishGallons({ leftover_disposition: disposition, leftover_gallons: gallons }: FieldLoad) {
   if (disposition === null && gallons === null) return null;
   if (!isGallons(gallons)) return undefined;
@@ -45,7 +71,9 @@ async function readTank(loadId: string): Promise<TankSize> {
     }
     const savedLeftoverGallons = savedFinishGallons(load);
     if (savedLeftoverGallons === undefined) throw new UnreadableTankFinishError('Invalid saved field load finish');
-    return { tankGallons: mixed + carriedIn, savedLeftoverGallons };
+    const current: unknown = load.leftover_is_current;
+    const savedFinish = savedLeftoverGallons !== null && typeof current === 'boolean' ? { current, words: finishWords(load) } : undefined;
+    return { tankGallons: mixed + carriedIn, savedLeftoverGallons, savedFinish };
   } catch (error) {
     const refusal = fieldLoadSizeRefusalMessage(error);
     if (refusal === null) {

@@ -28,7 +28,9 @@ DECLARE
 BEGIN
   IF (SELECT count(*) FROM pg_proc p JOIN (VALUES
         ('public._field_load_store_inputs(uuid,uuid,jsonb)', '58bc451313caa78c565003e83d277b90'),
-        ('public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5')) AS pin(sig, body_md5)
+        ('public._field_load_public_json(uuid)', '7b8f0879cec594bf3e43684156bd47e5'),
+        -- or as 20270504230000 leaves it: the same with one key added, leftover_is_current
+        ('public._field_load_public_json(uuid)', 'c60e1de24a5fc0e3b9edfb8fe9978fe5')) AS pin(sig, body_md5)
       ON p.oid = to_regprocedure(pin.sig) AND md5(replace(p.prosrc, chr(13), '')) = pin.body_md5) <> 2 THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270504210000_tank_correction_keeps_saved_rows is not applied, or one of its functions changed since';
   END IF;

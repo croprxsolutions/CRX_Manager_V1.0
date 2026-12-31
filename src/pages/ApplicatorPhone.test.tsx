@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   saveApplicatorWorkEntry: vi.fn(),
   markApplicatorJobDone: vi.fn(),
   untypedRpc: vi.fn(),
+  signedIn: { id: 'applicator-1' },
 }));
 
 vi.mock('../lib/db', async (importOriginal) => ({
@@ -18,7 +19,7 @@ vi.mock('../lib/db', async (importOriginal) => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'applicator-1' }, role: 'applicator' }),
+  useAuth: () => ({ profile: { id: mocks.signedIn.id }, role: 'applicator' }),
 }));
 
 vi.mock('../components/field-app/applicatorPhoneApi', async (importOriginal) => ({
@@ -119,6 +120,8 @@ describe('ApplicatorPhone', () => {
     // Unsaved entries are kept in browser storage; each test starts with none.
     localStorage.clear();
     mocks.untypedRpc.mockReset();
+    // An answer a test queued and never used must not reach the next one.
+    mocks.saveApplicatorWorkEntry.mockReset();
     vi.clearAllMocks();
   });
 
@@ -161,7 +164,7 @@ describe('ApplicatorPhone', () => {
       // The job's planned rate is the default actual rate.
       carrierRateGpa: '10',
       crewMemberIds: ['member-1'],
-    }), expect.any(String));
+    }), expect.any(String), expect.any(Date));
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
 
@@ -194,7 +197,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String)));
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ carrierRateGpa: '12' }), expect.any(String), expect.any(Date)));
   });
 
   it('keeps an unsaved entry when the applicator leaves the field, until it is saved or discarded (#3294)', async () => {
@@ -336,7 +339,7 @@ describe('ApplicatorPhone', () => {
     // The correction makes a new current revision; the sprayed one is still offered as observed under it.
     mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, observedRevisionId: 'rev-2' }]);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
-    expect(await screen.findByText(/The mixer corrected this tank since the entry was kept/)).toBeInTheDocument();
+    expect(await screen.findByText(/The mixer corrected this tank since you picked it/)).toBeInTheDocument();
     expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
   });
@@ -374,7 +377,8 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).toBeEnabled());
     await act(async () => { fireEvent.click(save); });
     const key = Object.keys(localStorage).find((name) => name.includes('applicator-phone'))!;
-    localStorage.removeItem(key);
+    // The other tab shows it as unanswered; its Discard clears the draft and the kept request.
+    localStorage.clear();
     await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })); });
     // Still the same form, locked while its save is out.
     expect(screen.queryByText(/saved or discarded in another tab/)).not.toBeInTheDocument();
@@ -424,7 +428,7 @@ describe('ApplicatorPhone', () => {
     expect(noCrew).not.toBeChecked();
     expect(save).toBeEnabled();
     fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: ['member-1'] }), expect.any(String)));
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: ['member-1'] }), expect.any(String), expect.any(Date)));
   });
 
   it('requires an explicit no-crew answer with an empty roster before sending an empty crew array', async () => {
@@ -456,8 +460,9 @@ describe('ApplicatorPhone', () => {
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     expect(await screen.findByText('The list could not be refreshed. What you entered is kept.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
-    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    const sent = within(screen.getByRole('region', { name: 'Entry as sent' }));
+    expect(sent.getByText('Certification number').nextSibling).toHaveTextContent('IA-123');
+    expect(sent.getByText('Acres').nextSibling).toHaveTextContent('18');
   });
 
   it('keeps the open draft when only the job field work fails to refresh', async () => {
@@ -472,8 +477,9 @@ describe('ApplicatorPhone', () => {
     const readsBefore = mocks.loadApplicatorPhoneJobs.mock.calls.length;
     fireEvent.click(save);
     await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(readsBefore + 1));
-    expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
-    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    const sent = within(screen.getByRole('region', { name: 'Entry as sent' }));
+    expect(sent.getByText('Certification number').nextSibling).toHaveTextContent('IA-123');
+    expect(sent.getByText('Acres').nextSibling).toHaveTextContent('18');
     // The kept old copy is flagged with Try again, so its saved entries are not taken as current.
     expect(await screen.findByText('The list could not be refreshed. What you entered is kept.')).toBeInTheDocument();
   });
@@ -491,33 +497,61 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: /Sam Helper/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
     await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Sam Helper/ })).not.toBeInTheDocument());
-    // The reload cleared the load lines too. Re-picking the load still leaves the crew answer blank.
-    await chooseLoad(/Load 1/, false);
+    // The reload left the load as picked. The crew answer is blank again.
     const save = screen.getByRole('button', { name: 'Save work entry' });
     expect(save).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: 'No ground crew on this pass' }));
     expect(save).toBeEnabled();
     fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: [] }), expect.any(String)));
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ crewMemberIds: [] }), expect.any(String), expect.any(Date)));
   });
 
-  it('reloads the load list on request and asks for the load again', async () => {
+  it('keeps the tank, acres and finish when Reload loads still offers the same choice', async () => {
     // Each read returns a fresh list, as the database call does.
-    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([loadChoice]));
+    mocks.loadApplicatorLoadChoices.mockImplementation(() => Promise.resolve([{ ...loadChoice }]));
     renderPhone();
     await openField();
     await chooseLoad();
-    fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
+    const gauge = screen.getByLabelText('When this load finished');
+    fireEvent.click(gauge);
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, moved to a tote' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '220' } });
     const save = screen.getByRole('button', { name: 'Save work entry' });
-    await waitFor(() => expect(save).not.toBeDisabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
-    await waitFor(() => expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2));
-    // The old pick may point at a changed tank, so it must be chosen again before saving.
-    await waitFor(() => expect(save).toBeDisabled());
-    // Its acres go with it, so re-picking tanks in another order cannot carry acres onto the wrong tank.
-    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(null);
+    expect(save).toBeEnabled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload loads' })); });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(mocks.loadApplicatorLoadChoices).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup');
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
+    expect(screen.getByLabelText('Gallons left')).toHaveValue(220);
+  });
+
+  it('asks again for a tick whose numbers changed when Reload loads keeps the tank', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValueOnce([loadChoice]).mockResolvedValue([{ ...loadChoice, tankGallons: 410 }]);
+    renderPhone();
+    await openField();
     await chooseLoad();
-    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Ran dry' }));
+    const confirm = () => screen.getByRole('checkbox', { name: 'The gallons left are right; this tank also sprayed work not saved here.' });
+    fireEvent.click(confirm());
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeEnabled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload loads' })); });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('230 gallons'));
+    expect(confirm()).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
+  });
+
+  it('starts the tank over when Reload loads no longer offers the tank', async () => {
+    mocks.loadApplicatorLoadChoices.mockResolvedValueOnce([loadChoice])
+      .mockResolvedValue([{ ...loadChoice, loadId: 'load-2', label: 'Load 2 · Roundup' }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload loads' })); });
+    await waitFor(() => expect(screen.getByLabelText('Acres for load 1')).toHaveValue(null));
+    expect(screen.getByLabelText('When this load finished')).toHaveTextContent('Choose…');
+    expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
   });
 
   it('holds one tank per entry, with no way to add a second', async () => {
@@ -605,6 +639,93 @@ describe('ApplicatorPhone', () => {
     })));
   });
 
+  it('lets the applicator record the finish again when the tank was corrected after it', async () => {
+    await useRealTankRead({ leftover_disposition: 'carried', leftover_gallons: 400, leftover_is_current: false });
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, entries: [
+      { id: 'earlier', fieldId: 'field-9', sprayDateCentral: '2026-11-24', startAt: null, acresSprayed: 60, resumeNote: null, tankUse: [{ loadId: 'load-1', gallons: 600 }] },
+    ] }]);
+    renderPhone();
+    await openField();
+    await chooseLoad(/Tank LOAD1/);
+    expect(screen.getByText("This tank's mix was corrected after its finish was recorded (400 gallons left, staying in the tank). Record its finish again, or answer Load not finished yet.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '5' } }); // 600 sprayed + 50 now + 400 left.
+    const save = screen.getByRole('button', { name: 'Save work entry' });
+    expect(screen.getByRole('alert')).toHaveTextContent("This tank's finish was recorded with 400 gallons left.");
+    expect(save).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText('When this load finished'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, moved to a tote' }));
+    expect(screen.getByLabelText('Gallons left')).toHaveValue(null);
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '350' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.untypedRpc).toHaveBeenCalledWith('save_field_work_pass', expect.objectContaining({
+      p_load_finished: { load_id: 'load-1', observed_revision_id: 'rev-1', leftover_gallons: '350', disposition: 'to_tote' },
+    })));
+  });
+
+  it.each([
+    ['keeps', 'is still out of date', false, 25],
+    ['clears', 'was recorded by someone else', true, null],
+  ])('%s a kept entry\'s new finish when the saved one %s', async (_does, _why, current, gallons) => {
+    const words = '400 gallons left, staying in the tank';
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, tankGallons: 1000, savedLeftoverGallons: 400, savedFinish: { current: false, words } }]);
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const gauge = () => screen.getByLabelText('When this load finished');
+    fireEvent.click(gauge());
+    fireEvent.click(await screen.findByRole('option', { name: 'Gallons left, moved to a tote' }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '25' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, tankGallons: 1000, savedLeftoverGallons: 400, savedFinish: { current, words } }]);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    expect(await screen.findByLabelText('Acres for load 1')).toHaveValue(18);
+    if (gallons === null) {
+      expect(gauge()).toHaveTextContent('Choose…');
+      expect(screen.queryByLabelText('Gallons left')).not.toBeInTheDocument();
+    } else {
+      expect(gauge()).toHaveTextContent('Gallons left, moved to a tote');
+      expect(screen.getByLabelText('Gallons left')).toHaveValue(gallons);
+    }
+  });
+
+  it('keeps a refused finish explained on the form until the answer changes', async () => {
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: 'P0001', message: "FIELD_LOAD_CARRY_REQUIRES_LAST: Only the rig's latest load can be marked carried." });
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    const pick = async (name: string) => {
+      fireEvent.click(screen.getByLabelText('When this load finished'));
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    const explained = () => screen.queryAllByText(/^This rig has mixed another tank since/).filter((each) => each.classList.contains('bg-amber-50'));
+    await pick('Gallons left, staying in the tank');
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '220' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save work entry' })); });
+    expect(explained()).toHaveLength(1);
+    await pick('Load not finished yet');
+    expect(explained()).toHaveLength(0);
+  });
+
+  it('retries a lost answer as the same request after someone else recorded the finish', async () => {
+    const saved = { ...loadChoice, tankGallons: 1000, savedLeftoverGallons: 400 };
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...saved, savedFinish: { current: false, words: '400 gallons left, moved to a tote' } }]);
+    mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
+    renderPhone();
+    await openField();
+    await chooseLoad();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save work entry' })); });
+
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...saved, savedLeftoverGallons: 380, savedFinish: { current: true, words: '380 gallons left, moved to a tote' } }]);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fields' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /North 40/ })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send again' })); });
+    expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2);
+    expect(mocks.saveApplicatorWorkEntry.mock.calls[1]).toEqual(mocks.saveApplicatorWorkEntry.mock.calls[0]);
+  });
+
   it('blocks saving when the tank size is readable but its saved finish is missing', async () => {
     await useRealTankRead({ leftover_disposition: 'carried' });
     renderPhone();
@@ -653,7 +774,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(save);
     await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({
       gauge: { disposition: 'carried', gallonsLeft: '200' },
-    }), expect.any(String)));
+    }), expect.any(String), expect.any(Date)));
   });
 
   it('clears the draft finish when reloading an unreadable tank reveals a saved finish', async () => {
@@ -724,8 +845,8 @@ describe('ApplicatorPhone', () => {
     fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '20' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Reload loads' }));
-    await screen.findByRole('button', { name: 'Reload loads' });
-    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(null);
+    expect(await screen.findByText(/The mixer corrected this tank since you picked it/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(20);
     expect(screen.queryByLabelText('Gallons left')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Certification number')).toHaveValue('IA-123');
     expect(screen.getByRole('button', { name: 'Save work entry' })).toBeDisabled();
@@ -782,7 +903,7 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
     expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({
       segments: [expect.objectContaining({ acres: '9' })],
-    }), expect.any(String));
+    }), expect.any(String), expect.any(Date));
   });
 
   it.each([
@@ -863,7 +984,7 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(confirmation);
     fireEvent.click(save);
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
-    expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ pause: null }), expect.any(String));
+    expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ pause: null }), expect.any(String), expect.any(Date));
   });
 
   it('warns about the earlier Pause report even when the pass finishes the mapped acres', async () => {
@@ -1059,7 +1180,7 @@ describe('ApplicatorPhone', () => {
     const save = screen.getByRole('button', { name: 'Save work entry' });
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ gauge: null }), expect.any(String)));
+    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledWith(expect.objectContaining({ gauge: null }), expect.any(String), expect.any(Date)));
   });
 
   it('locks the form and hides Job done while a save is in flight', async () => {
@@ -1078,76 +1199,15 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
   });
 
-  it('retries the same entry with the same key and an edited entry with a new key', async () => {
-    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [field] }]);
-    mocks.saveApplicatorWorkEntry.mockRejectedValue(new Error('network dropped'));
-    mocks.saveApplicatorWorkEntry.mockImplementationOnce(async () => {
-      mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [{ ...field, sprayedAcres: 18, plannedAcresLeft: 22 }] }]);
-      throw new Error('Lost the response after the pass was saved');
-    });
-    renderPhone();
-    await openField();
-    await chooseLoad();
-    const save = screen.getByRole('button', { name: 'Save work entry' });
-    const readsBefore = mocks.loadApplicatorPhoneJobs.mock.calls.length;
-    fireEvent.click(screen.getByRole('checkbox', { name: fieldFinishedLabel }));
-    fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(save).not.toBeDisabled());
-    // The unclear failure re-read the list, keeping the form and its draft open.
-    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(readsBefore + 1);
-    expect(screen.getByLabelText('Acres for load 1')).toHaveValue(18);
-    expect(screen.queryByRole('checkbox', { name: fieldFinishedLabel })).not.toBeInTheDocument();
-    fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(save).not.toBeDisabled());
-    fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value: '19' } });
-    expect(screen.getByText(/This field still has about 3 acres left/)).toBeInTheDocument();
-    expect(save).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: fieldFinishedLabel }));
-    fireEvent.click(save);
-    await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(3));
-    const keys = mocks.saveApplicatorWorkEntry.mock.calls.map((call) => call[1]);
-    expect(keys[1]).toBe(keys[0]);
-    expect(keys[2]).not.toBe(keys[0]);
-  });
-
-  it('retries a typed time as the same moment after the phone changes time zone (Codex App on #3340)', async () => {
-    const zone = process.env.TZ;
-    process.env.TZ = 'America/Chicago';
-    try {
-      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(new Error('Lost the response after the pass was saved'));
-      renderPhone();
-      await openField();
-      await chooseLoad();
-      fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T10:00' } });
-      const save = screen.getByRole('button', { name: 'Save work entry' });
-      await waitFor(() => expect(save).toBeEnabled());
-      await act(async () => { fireEvent.click(save); });
-      await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(save).toBeEnabled());
-      process.env.TZ = 'America/Denver';
-      await act(async () => { fireEvent.click(save); });
-      await waitFor(() => expect(mocks.saveApplicatorWorkEntry).toHaveBeenCalledTimes(2));
-      const [[firstDraft, firstKey], [retried, retryKey]] = mocks.saveApplicatorWorkEntry.mock.calls;
-      // 10:00 in Chicago, still 16:00 UTC after the move to Denver, under the same key.
-      expect(firstDraft.startedNow).toEqual({ local: '2026-11-25T10:00', iso: '2026-11-25T16:00:00.000Z' });
-      expect(retried).toEqual(firstDraft);
-      expect(retryKey).toBe(firstKey);
-    } finally {
-      if (zone === undefined) delete process.env.TZ;
-      else process.env.TZ = zone;
-    }
-  });
-
   it.each([
     { tank: 'an unfinished tank', acres: 40, savedLeftoverGallons: null, ranDry: false, warning: /but this tank held 400 gallons/ },
     { tank: 'a tank finished on this pass', acres: 40, savedLeftoverGallons: null, ranDry: true, warning: /but this tank held 400 gallons/ },
+    { tank: 'a corrected tank finished again on this pass', acres: 40, savedLeftoverGallons: 200, savedFinish: { current: false, words: '200 gallons left, moved to a tote' }, ranDry: true, warning: /but this tank held 400 gallons/ },
     { tank: 'a tank with a saved finish', acres: 20, savedLeftoverGallons: 200, ranDry: false, warning: /This tank was already finished with 200 gallons left/ },
-  ])('replays a pass on $tank after it appears in the refresh', async ({ acres, savedLeftoverGallons, ranDry, warning }) => {
+  ])('replays a pass on $tank after it appears in the refresh', async ({ acres, savedLeftoverGallons, savedFinish, ranDry, warning }) => {
     const api = await vi.importActual<typeof import('../components/field-app/applicatorPhoneApi')>('../components/field-app/applicatorPhoneApi');
     mocks.saveApplicatorWorkEntry.mockImplementation(api.saveApplicatorWorkEntry);
-    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, savedLeftoverGallons }]);
+    mocks.loadApplicatorLoadChoices.mockResolvedValue([{ ...loadChoice, savedLeftoverGallons, savedFinish }]);
     const passField = { ...field, plannedAcres: acres, plannedAcresLeft: acres };
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, fields: [passField] }]);
     mocks.untypedRpc.mockImplementationOnce(async () => {
@@ -1179,30 +1239,13 @@ describe('ApplicatorPhone', () => {
     expect(within(savedEntries).getByRole('listitem')).toHaveTextContent(`· ${acres} acres`);
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
     expect(screen.queryByText(/more than this field has left/)).not.toBeInTheDocument();
-    expect(save).toBeEnabled();
     expect(mocks.untypedRpc).toHaveBeenCalledWith('save_field_work_pass', expect.objectContaining({
       p_load_finished: ranDry ? expect.objectContaining({ disposition: 'ran_dry' }) : null,
     }));
 
-    // Rate confirmation is still required even though toggling it does not change the payload.
-    const confirmRate = screen.getByRole('checkbox', { name: 'I sprayed at this rate.' });
-    fireEvent.click(confirmRate);
-    expect(save).toBeDisabled();
-    fireEvent.click(confirmRate);
-    const notes = screen.getByLabelText('Work entry notes');
-    fireEvent.change(notes, { target: { value: 'An edited entry' } });
-    expect(screen.getByText(warning)).toBeInTheDocument();
-    expect(screen.getByText(/more than this field has left on the plan \(0 left,/)).toBeInTheDocument();
-    expect(save).toBeDisabled();
-    fireEvent.click(save);
-    expect(mocks.untypedRpc).toHaveBeenCalledTimes(1);
-
-    fireEvent.change(notes, { target: { value: '' } });
-    expect(save).toBeEnabled();
-    await act(async () => { fireEvent.click(save); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send again' })); });
     // An auth refusal did not settle whether the earlier attempt committed.
-    expect(save).toBeEnabled();
-    await act(async () => { fireEvent.click(save); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send again' })); });
     expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
     expect(mocks.untypedRpc).toHaveBeenCalledTimes(3);
     expect(mocks.untypedRpc.mock.calls[1]).toEqual(mocks.untypedRpc.mock.calls[0]);
@@ -1341,5 +1384,532 @@ describe('ApplicatorPhone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Job done' }));
     expect(await screen.findByText(/Could not confirm the job was marked ready/)).toBeInTheDocument();
     await waitFor(() => expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledTimes(3));
+  });
+
+  describe('a save that got no answer (kept on the phone)', () => {
+    const NOTICE = 'This entry may already be saved.';
+    const RESTORED = /Your unsaved entry for this field was kept/;
+    const draftKey = 'crx_form_draft_applicator-phone:applicator-1:job-1:field-1';
+    const slotKey = 'crx_field_unanswered:applicator-1:job-1:field-1';
+    const LOST = new Error('Lost the response after the pass was saved');
+    const LOAD_CHANGED = { code: 'P0001', message: 'FIELD_LOAD_CHANGED: This load changed.' };
+    const SAVED = { recordId: 'pass-1', duplicate: false };
+    const DAY_AND_AN_HOUR = 25 * 60 * 60 * 1000;
+    type Tank = Record<string, unknown>;
+    type Stored = { key: string; sentAt: number; sent: Record<string, unknown> & { segments: Tank[] } };
+    type Draft = { savedAt: number; data: Record<string, unknown> & { segments: Tank[] } };
+    const slot = () => JSON.parse(localStorage.getItem(slotKey) ?? 'null') as Stored | null;
+    const typed = () => JSON.parse(localStorage.getItem(draftKey) ?? 'null') as Draft | null;
+    const sends = () => mocks.saveApplicatorWorkEntry.mock.calls;
+    const acresBox = () => screen.queryByLabelText('Acres for load 1');
+    const typeAcres = (value: string) => fireEvent.change(screen.getByLabelText('Acres for load 1'), { target: { value } });
+    const button = (name: string) => screen.getByRole('button', { name });
+    const tap = (name: string) => act(async () => { fireEvent.click(button(name)); });
+    const sentEntry = () => within(screen.getByRole('region', { name: 'Entry as sent' }));
+
+    const page = (visit: string) => <ToastProvider><ApplicatorPhone key={visit} /></ToastProvider>;
+    async function openPage() {
+      const view = render(page('first'));
+      await openField();
+      return view;
+    }
+    /** Out through the bottom navigation and back in: the same page, a new form. */
+    async function comeBack(view: ReturnType<typeof render>, visit = 'second') {
+      view.rerender(page(visit));
+      await openField();
+    }
+    /** The app closed or the page reloaded: only the phone's storage is left. */
+    async function reopen(view: ReturnType<typeof render>) {
+      view.unmount();
+      return openPage();
+    }
+
+    async function fillAndSave(before: () => void | Promise<void> = () => {}) {
+      const view = await openPage();
+      await chooseLoad();
+      await before();
+      await waitFor(() => expect(button('Save work entry')).toBeEnabled());
+      await tap('Save work entry');
+      return view;
+    }
+    function sendWithNoAnswer(before?: () => void | Promise<void>) {
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOST);
+      return fillAndSave(before);
+    }
+    /** Sends an entry whose answer is still out. */
+    async function sendAndWait() {
+      const answer: { resolve: (value: unknown) => void; reject: (error: unknown) => void } = { resolve: () => {}, reject: () => {} };
+      mocks.saveApplicatorWorkEntry.mockImplementationOnce(() => new Promise((resolve, reject) => { Object.assign(answer, { resolve, reject }); }));
+      const view = await fillAndSave();
+      return { view, answer };
+    }
+    async function pickFinish(name: string, gallonsLeft: string) {
+      fireEvent.click(screen.getByLabelText('When this load finished'));
+      fireEvent.click(await screen.findByRole('option', { name }));
+      fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: gallonsLeft } });
+    }
+
+    /** What another tab writes: this page hears of it only through the storage event. */
+    async function otherTabWrites(key: string, value: string | null) {
+      const oldValue = localStorage.getItem(key);
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue: value })); });
+    }
+    const draftWithAcres = (acres: string) => {
+      const draft = typed()!;
+      return JSON.stringify({ ...draft, data: { ...draft.data, segments: [{ ...draft.data.segments[0], acres }] } });
+    };
+    async function withFullStorage(refuses: (key: string) => boolean, run: () => Promise<void>) {
+      const real = Storage.prototype.setItem;
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        if (refuses(key)) throw new DOMException('full', 'QuotaExceededError');
+        real.call(this, key, value);
+      });
+      try {
+        await run();
+      } finally {
+        full.mockRestore();
+      }
+    }
+
+    it('locks the entry as sent, so no second one can pile up behind it, and sends the same request again', async () => {
+      const view = await sendWithNoAnswer();
+      expect(acresBox()).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Save work entry' })).not.toBeInTheDocument();
+      await reopen(view);
+      expect(screen.getByText(NOTICE)).toHaveFocus();
+      expect(sentEntry().getByText('Load 1 · Roundup')).toBeInTheDocument();
+      expect(sentEntry().getByText('18')).toBeInTheDocument();
+      expect(sentEntry().getByText('Sam Helper · North Crew')).toBeInTheDocument();
+      expect(sentEntry().getByText('Load not finished yet')).toBeInTheDocument();
+      await tap('Send again');
+      expect(sends()).toHaveLength(2);
+      expect(sends()[1]).toEqual(sends()[0]);
+      expect(await screen.findByText('Work entry saved.')).toBeInTheDocument();
+      expect(slot()).toBeNull();
+      expect(typed()).toBeNull();
+    });
+
+    // Astra r2 finding 1: discarding one entry took another unanswered one with it.
+    it('discards only the entry it shows, never one another tab has sent since', async () => {
+      await sendWithNoAnswer();
+      const mine = slot()!;
+      const other = { ...mine, key: 'field_app_work_entry:applicator-1:other', sent: { ...mine.sent, segments: [{ ...mine.sent.segments[0], acres: '19' }] } };
+      // The other tab settled the first and sent its own; this page has not heard yet.
+      localStorage.setItem(slotKey, JSON.stringify(other));
+      await tap('Discard');
+      expect(slot()?.key).toBe(other.key);
+      expect(sentEntry().getByText('19')).toBeInTheDocument();
+      await tap('Discard');
+      expect(slot()).toBeNull();
+    });
+
+    it('says to check Saved work entries before discarding, then starts a blank form', async () => {
+      const view = await sendWithNoAnswer();
+      await reopen(view);
+      expect(screen.getByText(/check Saved work entries below/)).toBeInTheDocument();
+      await tap('Discard');
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(acresBox()).toHaveValue(null);
+      expect(typed()).toBeNull();
+    });
+
+    it('keeps the request before the answer comes, for a phone closed while saving', async () => {
+      const { view } = await sendAndWait();
+      expect(slot()).toMatchObject({ key: sends()[0][1], sent: JSON.parse(JSON.stringify(sends()[0][0])) });
+      // Still on its way: not yet called unanswered.
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      await reopen(view);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      await tap('Send again');
+      expect(sends()[1]).toEqual(sends()[0]);
+    });
+
+    it('shows the tank, finish and crew as sent, and sends the same, when no list offers them any more', async () => {
+      const view = await sendWithNoAnswer(() => pickFinish('Gallons left, moved to a tote', '220'));
+      mocks.loadApplicatorLoadChoices.mockResolvedValue([]);
+      mocks.loadCrewMemberChoices.mockResolvedValue([]);
+      await reopen(view);
+      expect(sentEntry().getByText('Load 1 · Roundup')).toBeInTheDocument();
+      expect(sentEntry().getByText('Sam Helper · North Crew')).toBeInTheDocument();
+      expect(sentEntry().getByText('220 gallons left, moved to a tote')).toBeInTheDocument();
+      await tap('Send again');
+      expect(sends()[1]).toEqual(sends()[0]);
+    });
+
+    it('keeps nothing for a first try the database refused', async () => {
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOAD_CHANGED);
+      await fillAndSave();
+      expect(slot()).toBeNull();
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(acresBox()).toHaveValue(18);
+    });
+
+    it('unlocks the same answers, as a new entry, after a refusal that shows the first try was not saved', async () => {
+      const view = await sendWithNoAnswer();
+      await reopen(view);
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOAD_CHANGED);
+      await tap('Send again');
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(slot()).toBeNull();
+      expect(screen.getByText('This load changed.')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByLabelText('Load and revision 1')).toHaveTextContent('Load 1 · Roundup'));
+      expect(acresBox()).toHaveValue(18);
+      typeAcres('19');
+      fireEvent.click(screen.getByRole('checkbox', { name: 'I sprayed at this rate.' }));
+      await tap('Save work entry');
+      expect(sends()[2][0].segments[0].acres).toBe('19');
+      expect(sends()[2][1]).not.toBe(sends()[0][1]);
+    });
+
+    it('keeps a refused finish explained after a resend unlocks the form', async () => {
+      await sendWithNoAnswer(() => pickFinish('Gallons left, staying in the tank', '220'));
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: 'P0001', message: 'FIELD_LOAD_CARRY_REQUIRES_LAST: x' });
+      await tap('Send again');
+      expect(screen.getByLabelText('Gallons left')).toHaveValue(220);
+      const explained = screen.getAllByText(/^This rig has mixed another tank since/).filter((each) => each.classList.contains('bg-amber-50'));
+      expect(explained).toHaveLength(1);
+    });
+
+    it.each([
+      ['a sign-in refusal', { code: 'PGRST301', message: 'JWT expired' }, null],
+      ['an access refusal', { code: 'P0001', message: 'FIELD_WORK_SCOPE: You do not have access to this job.' }, 'You do not have access to this job.'],
+      ['no answer again', new Error('network dropped'), null],
+    ])('stays locked after %s on the resend', async (_why, error, reason) => {
+      const view = await sendWithNoAnswer();
+      await reopen(view);
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(error);
+      await tap('Send again');
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      expect(slot()?.key).toBe(sends()[0][1]);
+      if (reason) expect(screen.getByRole('alert')).toHaveTextContent(reason);
+      await tap('Send again');
+      expect(sends()[2]).toEqual(sends()[0]);
+    });
+
+    // Astra r2 finding 3: no storage event reaches the page that wrote the change.
+    it('settles a form reopened in the same page when a late success arrives', async () => {
+      const { view, answer } = await sendAndWait();
+      await comeBack(view);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      await act(async () => { answer.resolve(SAVED); });
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(acresBox()).toHaveValue(null);
+      expect(screen.getByText('Work entry saved.')).toBeInTheDocument();
+      await comeBack(view, 'third');
+      expect(acresBox()).toHaveValue(null);
+      expect(typed()).toBeNull();
+    });
+
+    it('unlocks a form reopened in the same page when a late refusal arrives', async () => {
+      const { view, answer } = await sendAndWait();
+      await comeBack(view);
+      await act(async () => { answer.reject(LOAD_CHANGED); });
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(acresBox()).toHaveValue(18);
+      expect(slot()).toBeNull();
+    });
+
+    it('does not take the refusal of a first try as the answer to a resend', async () => {
+      const { view, answer } = await sendAndWait();
+      await comeBack(view);
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOST);
+      await tap('Send again');
+      await act(async () => { answer.reject({ code: 'PGRST301', message: 'JWT expired' }); });
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      expect(slot()?.key).toBe(sends()[0][1]);
+    });
+
+    it('does not bring a saved entry back when the app went to the background while it was sending', async () => {
+      const { view, answer } = await sendAndWait();
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      hidden.mockRestore();
+      await act(async () => { answer.resolve(SAVED); });
+      await comeBack(view);
+      expect(typed()).toBeNull();
+      expect(acresBox()).toHaveValue(null);
+    });
+
+    it('settles a late answer after the form was left', async () => {
+      const { view, answer } = await sendAndWait();
+      view.rerender(<ToastProvider><p>Another page</p></ToastProvider>);
+      await act(async () => { answer.resolve(SAVED); });
+      expect(slot()).toBeNull();
+      expect(typed()).toBeNull();
+    });
+
+    // Astra r2 finding 8.
+    it('never sends an entry again more than a day after it was sent, on a form left open', async () => {
+      await sendWithNoAnswer();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DAY_AND_AN_HOUR);
+      try {
+        await tap('Send again');
+        expect(sends()).toHaveLength(1);
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(screen.getByText(/sent more than a day ago/)).toBeInTheDocument();
+        expect(acresBox()).toHaveValue(18);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    // A real day later both copies are too old: the kept request and the typed draft were written together.
+    it('neither shows nor sends an entry when the field is opened again more than a day later', async () => {
+      const view = await sendWithNoAnswer();
+      view.unmount();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DAY_AND_AN_HOUR);
+      try {
+        await openPage();
+        expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(typed()).toBeNull();
+        expect(acresBox()).toHaveValue(null);
+        expect(sends()).toHaveLength(1);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it('puts the answers back when another tab was first to drop the expired entry', async () => {
+      await sendWithNoAnswer();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DAY_AND_AN_HOUR);
+      try {
+        await otherTabWrites(slotKey, null);
+        expect(acresBox()).toHaveValue(18);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    // Astra r3 finding 7.
+    it('sends again after the phone clock was set back', async () => {
+      const api = await vi.importActual<typeof import('../components/field-app/applicatorPhoneApi')>('../components/field-app/applicatorPhoneApi');
+      mocks.saveApplicatorWorkEntry.mockImplementation(api.saveApplicatorWorkEntry);
+      mocks.untypedRpc.mockRejectedValueOnce(LOST).mockResolvedValueOnce({ data: { record_id: 'pass-1', duplicate: false }, error: null });
+      await fillAndSave();
+      vi.useFakeTimers({ now: Date.now() - 60 * 60 * 1000, toFake: ['Date'] });
+      try {
+        await tap('Send again');
+        expect(mocks.untypedRpc).toHaveBeenCalledTimes(2);
+        expect(mocks.untypedRpc.mock.calls[1]).toEqual(mocks.untypedRpc.mock.calls[0]);
+        expect(slot()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // Astra r3 finding 8.
+    it.each<[string, unknown]>([['empty', {}], ['missing', undefined], ['misshapen', { startedAt: 5, segments: 'x' }]])(
+      'still sends a kept request whose form is %s, and does not crash when it is refused', async (_what, form) => {
+        const view = await sendWithNoAnswer();
+        view.unmount();
+        localStorage.setItem(slotKey, JSON.stringify({ ...slot()!, form }));
+        await openPage();
+        expect(button('Discard')).toBeEnabled();
+        mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOAD_CHANGED);
+        await tap('Send again');
+        expect(sends()[1]).toEqual(sends()[0]);
+        // The typed draft still has the answers.
+        expect(acresBox()).toHaveValue(18);
+      },
+    );
+
+    // Astra r3 finding 10.
+    it('offers Discard only once the saved entries were read again after the lost answer', async () => {
+      const list: { resolve: (jobs: unknown) => void } = { resolve: () => {} };
+      await sendWithNoAnswer(() => {
+        mocks.loadApplicatorPhoneJobs.mockImplementation(() => new Promise((resolve) => { list.resolve = resolve; }));
+      });
+      expect(button('Discard')).toBeDisabled();
+      expect(screen.getByText(/Reading Saved work entries again/)).toBeInTheDocument();
+      expect(button('Send again')).toBeEnabled();
+      await act(async () => { list.resolve([job]); });
+      expect(button('Discard')).toBeEnabled();
+      expect(screen.queryByText(/out of date/)).not.toBeInTheDocument();
+    });
+
+    it('offers Discard with a warning when the saved entries cannot be read', async () => {
+      await sendWithNoAnswer(() => { mocks.loadApplicatorPhoneJobs.mockRejectedValue(new Error('offline')); });
+      expect(screen.getByText(/may be out of date/)).toBeInTheDocument();
+      await tap('Discard');
+      expect(slot()).toBeNull();
+    });
+
+    // Astra r3 finding 12.
+    it('says to sign in again after an expired sign-in, and the same person finds the entry then', async () => {
+      const view = await sendWithNoAnswer();
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce({ code: 'PGRST301', message: 'JWT expired' });
+      await tap('Send again');
+      expect(screen.getByRole('alert')).toHaveTextContent('Your sign-in has ended. Sign out, then sign in again. The entry is kept on this phone.');
+      view.rerender(<ToastProvider><p>Sign in</p></ToastProvider>);
+      try {
+        mocks.signedIn.id = 'applicator-2';
+        await comeBack(view, 'someone else');
+        expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+        expect(acresBox()).toHaveValue(null);
+      } finally {
+        mocks.signedIn.id = 'applicator-1';
+      }
+      await comeBack(view, 'same person');
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      await tap('Send again');
+      expect(sends()[2]).toEqual(sends()[0]);
+    });
+
+    // Astra r3 finding 1.
+    it('does not take a late refusal as the answer once another tab sent it again', async () => {
+      const { answer } = await sendAndWait();
+      await otherTabWrites(slotKey, JSON.stringify({ ...slot()!, resent: true }));
+      await act(async () => { answer.reject({ code: 'PGRST301', message: 'JWT expired' }); });
+      expect(slot()?.key).toBe(sends()[0][1]);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    });
+
+    it('notes in storage that an entry was sent again, for other tabs', async () => {
+      await sendWithNoAnswer();
+      mocks.saveApplicatorWorkEntry.mockRejectedValueOnce(LOST);
+      await tap('Send again');
+      expect(slot()).toMatchObject({ key: sends()[0][1], resent: true });
+    });
+
+    // Astra r3 finding 4.
+    it('says not to close the app while the first try is still out, when the phone could not store it', async () => {
+      await withFullStorage((key) => key === slotKey, async () => {
+        const { answer } = await sendAndWait();
+        try {
+          expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+          expect(screen.getByRole('alert')).toHaveTextContent('Do not close the app');
+        } finally {
+          await act(async () => { answer.resolve(SAVED); });
+        }
+      });
+    });
+
+    it.each<[string, (save: Stored) => unknown]>([
+      ['that is not an entry', () => 'yes'],
+      ['with a blank key', (save) => ({ ...save, key: ' ' })],
+      ['with no exact start time', (save) => ({ ...save, sent: { ...save.sent, startedNow: null } })],
+      ['with no tank size', (save) => ({ ...save, sent: { ...save.sent, segments: [{ ...save.sent.segments[0], tankGallons: null }] } })],
+      ['for another field', (save) => ({ ...save, sent: { ...save.sent, fieldId: 'field-9' } })],
+    ])('drops a stored request %s and still restores the answers', async (_what, spoil) => {
+      const view = await sendWithNoAnswer();
+      view.unmount();
+      localStorage.setItem(slotKey, JSON.stringify(spoil(slot()!)));
+      await openPage();
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(screen.getByText(RESTORED)).toBeInTheDocument();
+      expect(acresBox()).toHaveValue(18);
+      expect(localStorage.getItem(slotKey)).toBeNull();
+    });
+
+    it('saves on a phone that cannot store the request, and holds it while the app stays open', async () => {
+      await withFullStorage((key) => key === slotKey, async () => {
+        const view = await sendWithNoAnswer();
+        expect(sends()).toHaveLength(1);
+        await comeBack(view);
+        expect(screen.getByText(NOTICE)).toBeInTheDocument();
+        expect(screen.getByText(/Do not close the app/)).toBeInTheDocument();
+        await tap('Send again');
+        expect(sends()[1]).toEqual(sends()[0]);
+        await comeBack(view, 'third');
+        expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      });
+    });
+
+    it('leaves no older copy of a saved entry behind when the phone refuses every write', async () => {
+      const view = await openPage();
+      await chooseLoad();
+      await waitFor(() => expect(typed()?.data.segments[0].acres).toBe('18'));
+      typeAcres('17');
+      await withFullStorage(() => true, async () => {
+        await tap('Save work entry');
+        await comeBack(view);
+        expect(screen.queryByText(RESTORED)).not.toBeInTheDocument();
+        expect(acresBox()).toHaveValue(null);
+      });
+    });
+
+    it('locks when another tab sends, and starts over when that tab settles it', async () => {
+      const view = await sendWithNoAnswer();
+      const stored = localStorage.getItem(slotKey)!;
+      view.unmount();
+      localStorage.clear();
+      await openPage();
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      await otherTabWrites(slotKey, stored);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      await otherTabWrites(slotKey, null);
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(acresBox()).toHaveValue(null);
+      expect(screen.getByText(/no longer waiting/)).toBeInTheDocument();
+    });
+
+    it('does not send when another tab got there first', async () => {
+      const view = await sendWithNoAnswer();
+      const stored = localStorage.getItem(slotKey)!;
+      view.unmount();
+      localStorage.clear();
+      await openPage();
+      await chooseLoad();
+      typeAcres('19');
+      // The other tab's write, before this page has heard of it.
+      localStorage.setItem(slotKey, stored);
+      await tap('Save work entry');
+      expect(sends()).toHaveLength(1);
+      expect(sentEntry().getByText('18')).toBeInTheDocument();
+      // What was typed here is not lost.
+      await tap('Discard');
+      expect(acresBox()).toHaveValue(19);
+    });
+
+    // Astra r2 finding 5.
+    it('clears the typed draft on success only while it is the one sent', async () => {
+      const { answer } = await sendAndWait();
+      localStorage.setItem(draftKey, draftWithAcres('19'));
+      await act(async () => { answer.resolve(SAVED); });
+      expect(slot()).toBeNull();
+      expect(typed()?.data.segments[0].acres).toBe('19');
+    });
+
+    it('keeps newer answers typed here when another tab clears the draft it sent', async () => {
+      await openPage();
+      await chooseLoad();
+      await waitFor(() => expect(typed()?.data.segments[0].acres).toBe('18'));
+      typeAcres('19');
+      await otherTabWrites(draftKey, null);
+      expect(acresBox()).toHaveValue(19);
+      await tap('Fields');
+      expect(typed()?.data.segments[0].acres).toBe('19');
+    });
+
+    it('does not write an untouched older copy over the answers another tab typed', async () => {
+      const first = await openPage();
+      await chooseLoad();
+      await tap('Fields');
+      await reopen(first);
+      localStorage.setItem(draftKey, draftWithAcres('19'));
+      await tap('Fields');
+      expect(typed()?.data.segments[0].acres).toBe('19');
+    });
+
+    it('sends the same moment after a reload in another time zone', async () => {
+      const zone = process.env.TZ;
+      process.env.TZ = 'America/Chicago';
+      try {
+        const view = await sendWithNoAnswer(() => {
+          fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2026-11-25T10:00' } });
+        });
+        process.env.TZ = 'America/Denver';
+        await reopen(view);
+        await tap('Send again');
+        expect(sends()[0][0].startedNow).toEqual({ local: '2026-11-25T10:00', iso: '2026-11-25T16:00:00.000Z' });
+        expect(sends()[1]).toEqual(sends()[0]);
+      } finally {
+        if (zone === undefined) delete process.env.TZ;
+        else process.env.TZ = zone;
+      }
+    });
   });
 });

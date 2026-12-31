@@ -13,8 +13,8 @@
  *
  * Run manually : node scripts/generate-workflow-map.mjs
  * Check only   : node scripts/generate-workflow-map.mjs --check (CI and pre-push) — never
- *                writes; exits 1 when the committed map is stale, ignoring the date stamp
- * Date stamp   : changes only when the rest of the map changes; an unchanged map is not rewritten
+ *                writes; exits 1 when the committed map is stale
+ * Totals, date : printed when you run it, never stored in the map (they made PRs collide)
  * Pre-commit   : never auto-runs or stages this file; callers stage it explicitly
  */
 
@@ -841,19 +841,9 @@ function main() {
   try { html = readFileSync(HTML_OUT, 'utf8'); }
   catch { console.error(`❌ Cannot read ${HTML_OUT} — run initial generation first`); process.exit(1); }
 
-  // Keep the existing date while the map's content is unchanged: a date-only
-  // rewrite on every run made the file collide between PRs (2026-10-29).
+  // The map stores no totals and no date. Two branches that each added a database call collided on that one line, or
+  // merged cleanly to a wrong total, which failed CI and cost PR #4479 two Sol rounds (2026-12-22). The totals are printed above.
   const before = html;
-  const today = new Date().toLocaleDateString('en-US', { year:'numeric', month:'short', day:'numeric' });
-  const oldDate = (before.match(/ · Updated ([^<]+)<\/span>/) || [])[1];
-  const now = oldDate || today;
-
-  // Patch stats line
-  html = patch(html,
-    '<!-- __STATS_START__ -->',
-    '<!-- __STATS_END__ -->',
-    `\n  <span id="stat-line" style="color:var(--muted);font-size:.8rem">${routes.length} routes · ${[...rpcCalled].length} RPC calls · ${problems.length} issues · Updated ${now}</span>\n  `
-  );
 
   // Patch nodes array
   const nodesJson = JSON.stringify(nodes, null, 2)
@@ -876,12 +866,6 @@ function main() {
     `\nconst EDGES = ${allEdgesJson};\n`
   );
 
-  // Patch problem count badge
-  const totalProblems = problems.length;
-  html = html.replace(/<span id="prob-count"[^>]*>[^<]*<\/span>/,
-    `<span id="prob-count" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;margin-left:4px">${totalProblems}</span>`
-  );
-
   // Patch auto-detected problems section
   html = patch(html,
     '<!-- __AUTO_PROBLEMS_START__ -->',
@@ -893,14 +877,13 @@ function main() {
 
   // A Windows checkout holds CRLF; the patched sections are LF, so compare without line endings.
   if (html.replace(/\r\n/g, '\n') === before.replace(/\r\n/g, '\n')) {
-    console.log('✅ docs/app-workflow-map.html unchanged (date kept)');
+    console.log('✅ docs/app-workflow-map.html unchanged');
     return;
   }
   if (CHECK_ONLY) {
     console.error('❌ docs/app-workflow-map.html is out of date. Run `npm run generate-map` and commit the result.');
     process.exit(1);
   }
-  if (oldDate) html = html.replace(` · Updated ${oldDate}</span>`, ` · Updated ${today}</span>`);
   writeFileSync(HTML_OUT, html, 'utf8');
   console.log(`✅ docs/app-workflow-map.html updated (${(html.length / 1024).toFixed(0)} KB)`);
 }

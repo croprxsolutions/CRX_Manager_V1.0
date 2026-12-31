@@ -1,14 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { appEnv, envTitlePrefix, isStagingDatabase } from './appEnv';
+import { appEnv, envTitlePrefix, isDevDatabase, isStagingDatabase } from './appEnv';
 
 const LIVE = 'https://rhyzpcqhnizqbxphqdkr.supabase.co';
 const STAGING = 'https://fsnjredpmakbmhwowjjt.supabase.co';
+const DEV = 'https://duqbejgonfvkqdkyzupk.supabase.co';
 
 describe('appEnv', () => {
   it('reads staging and local from VITE_APP_ENV', () => {
     expect(appEnv('staging', false, LIVE)).toBe('staging');
     expect(appEnv('local', false, LIVE)).toBe('local');
     expect(appEnv('Staging ', false, LIVE)).toBe('staging');
+  });
+
+  it('reads dev from VITE_APP_ENV, and from the CRX Dev database when the variable is missing', () => {
+    expect(appEnv('dev', false, DEV)).toBe('dev');
+    expect(appEnv('Dev ', false, LIVE)).toBe('dev');
+    expect(appEnv('', false, DEV)).toBe('dev');
+    expect(appEnv('production', false, DEV)).toBe('dev');
   });
 
   it('treats the Vite dev server as local unless told otherwise', () => {
@@ -45,9 +53,17 @@ describe('isStagingDatabase', () => {
   });
 });
 
+describe('isDevDatabase', () => {
+  it('is true only for the CRX Dev project, by exact host', () => {
+    expect(isDevDatabase(DEV)).toBe(true);
+    for (const url of [LIVE, STAGING, `${DEV}.evil.example`, undefined]) expect(isDevDatabase(url)).toBe(false);
+  });
+});
+
 describe('envTitlePrefix', () => {
-  it('prefixes staging and local tabs only', () => {
+  it('prefixes every tab but production', () => {
     expect(envTitlePrefix('staging')).toBe('STAGING · ');
+    expect(envTitlePrefix('dev')).toBe('DEV · ');
     expect(envTitlePrefix('local')).toBe('LOCAL · ');
     expect(envTitlePrefix('production')).toBe('');
   });

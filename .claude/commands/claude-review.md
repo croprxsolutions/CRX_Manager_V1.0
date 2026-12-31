@@ -40,7 +40,7 @@ Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`. Choose 
 
 - `uncommitted` for staged, unstaged, and untracked work in this checkout.
 - `base-main` for a clean release or hotfix targeting `main`.
-- `base-staging` for the full committed feature branch diff since its merge base with `origin/staging`. Fetch staging first and start from a clean checkout.
+- `base-staging` for the full committed feature branch diff since its merge base with `origin/staging`. Fetch staging first and start from a clean checkout. Not for a branch cut from `Dev`: it would also review everything waiting in Dev. Use `commit` for each of its commits and say the whole branch was not reviewed.
 - `commit` for one commit SHA.
 
 If the scope is unclear, ask Mason one short question.

@@ -211,6 +211,7 @@ record(unitWith(hardRules, ["Money", "exact whole cents"]), "AGENTS.md retains e
 record(unitWith(hardRules, ["`src/lib/db.ts`", "only Supabase client", "assertRpcResult()", "checkMutationResult()"]), "AGENTS.md retains Supabase client and result-check requirements");
 record(unitWith(protectedDelivery, ["never use `--no-verify`", "never push directly to `main`"]), "AGENTS.md retains protected-delivery bans");
 const autonomousLandingChecks = [
+  ["no agent merge into staging or main (Mason, 2026-12-30)", ["No agent merges into `staging` or `main`, or arms auto-merge there", "its guard refuses every merge"]],
   ["a clean Sol proof covering the PR", ["clean Sol proof covers the PR"]],
   ["no review asking for changes", ["no review asks for changes"]],
   ["every required check green", ["every required check is green"]],
@@ -226,7 +227,7 @@ for (const [name, terms] of autonomousLandingChecks) {
   record(hasAll(autonomousLandingBullet, terms), `ship.md autonomous-landing rule requires ${name}`);
 }
 record(
-  hasAll(unitWith(protectedDelivery, ["Autonomous landing"]), ["Codex never touches production", "live apply", "to Claude", "into `staging`", "merge gate", "owner hold", "NON-destructive migration", "apply gate", "ship.md` Step 8"]),
+  hasAll(unitWith(protectedDelivery, ["Autonomous landing"]), ["No agent merges, or arms auto-merge, into `staging` or `main`", "not Sol-list or `.github/` PRs", "Codex merges nothing", "Codex never touches production", "live apply", "to Claude", "merge gate", "owner hold", "NON-destructive migration", "apply gate", "ship.md` Step 8"]),
   "AGENTS.md keeps the autonomous-landing summary: roles, both gates, the owner hold, and the ship.md Step 8 pointer",
 );
 record(unitWith(protectedDelivery, [".claude/commands/ship.md"]), "AGENTS.md routes volatile delivery mechanics to the ship workflow");

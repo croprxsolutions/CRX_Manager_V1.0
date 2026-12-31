@@ -371,6 +371,11 @@ equal(applyDraftWindowsHold({ fullCi: false }, false).windowsCi, false, 'documen
 equal(applyDraftWindowsHold({ fullCi: true }, true).fullCi, true, 'a draft still gets the Linux full lane');
 
 const workflow = readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+// Dev only: the check that staging and main require goes red on a PR that carries Dev's history there.
+const requiredJob = workflow.slice(workflow.indexOf('\n  lint-typecheck-test:'));
+const devLock = requiredJob.slice(requiredJob.indexOf('- name: Dev work stays in Dev'), requiredJob.indexOf('- name: Bind all prerequisite results'));
+equal(devLock.includes("if: ${{ github.event_name == 'pull_request' && github.base_ref != 'Dev' }}"), true, 'the Dev lock runs on every PR whose base is not Dev');
+equal(devLock.includes('exit 1'), true, 'the Dev lock fails the required check');
 for (const requiredFragment of [
   'types: [opened, reopened, synchronize, ready_for_review, edited]',
   'name: Classify CI scope',

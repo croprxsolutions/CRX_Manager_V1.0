@@ -44,6 +44,7 @@ const SHARED_FILES = [
   'lib/lotRpc.ts',
   'lib/m9Reversals.ts',
   'lib/marginFloors.ts',
+  'lib/orderPrintOptions.ts',
   'lib/ordersPage.ts',
   'lib/paymentsReceived.ts',
   'lib/productParentProposals.ts',

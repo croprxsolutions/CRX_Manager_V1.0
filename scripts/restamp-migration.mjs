@@ -8,14 +8,15 @@
 // commits, then runs `write-codex-push-proof.mjs --carry-restamp` so a clean Sol proof carries with no
 // model run. The SQL body is never touched. Pushing stays with the caller. Hotfix/release branches
 // are refused: their stamps follow next-migration-stamp --hotfix and the live high-water.
+// A branch cut from Dev is compared with Dev (Mason, 2026-12-30). A migration already in Dev is refused: CRX Dev has run it.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { codexPushProofPath, ONE_SHOT_LIST, restampHeaderLine } from "./write-codex-push-proof.mjs";
 
-const BASE = "origin/staging";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fail = (message) => { console.error(`Restamp refused: ${message}. Nothing was changed.`); process.exit(1); };
 const tryGit = (...args) => spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -43,17 +44,21 @@ if (!/^\d{14}$/.test(oldStamp ?? "") || Object.keys(flags).some((k) => k !== "--
 
 process.chdir(git("rev-parse", "--show-toplevel"));
 const branch = tryGit("symbolic-ref", "--quiet", "--short", "HEAD").stdout.trim();
-if (!branch || /^(main|staging)$|^(release|hotfix)\//.test(branch)) fail(`"${branch || "detached HEAD"}" is not a feature branch into staging`);
+if (!branch || /^(main|staging|Dev)$|^(release|hotfix)\//.test(branch)) fail(`"${branch || "detached HEAD"}" is not a feature branch into Dev or staging`);
 if (git("status", "--porcelain")) fail("the worktree is not clean; commit or set aside your changes first");
 // Stale bases could miss a landed copy or a newer stamp, so no fetch, no restamp.
 const fetched = spawnSync("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/staging:refs/remotes/origin/staging"], { stdio: "ignore" });
 if (fetched.status !== 0) fail("could not fetch origin main and staging");
+// Dev is optional, as in next-migration-stamp: no Dev on origin is fine, a Dev that cannot be read is not.
+if (git("ls-remote", "--heads", "origin", "refs/heads/Dev")) git("fetch", "--quiet", "origin", "+refs/heads/Dev:refs/remotes/origin/Dev");
+const BASE = carriesDev((a) => { const r = tryGit(...a); return r.status === 0 ? r.stdout.trim() : ""; }) ? DEV_BASE : "origin/staging";
+const LANDED = [...new Set([BASE, "origin/staging", "origin/main"])];
 
 const sqls = git("ls-files", "supabase/migrations").split("\n").filter((f) => f.startsWith(`supabase/migrations/${oldStamp}_`) && /^supabase\/migrations\/[^/]+\.sql$/.test(f));
 if (sqls.length !== 1) fail(`expected one supabase/migrations/${oldStamp}_*.sql, found ${sqls.length}`);
 const [oldSql] = sqls;
 const nameAfterStamp = oldSql.slice(`supabase/migrations/${oldStamp}`.length);
-for (const ref of [BASE, "origin/main"]) {
+for (const ref of LANDED) {
   // The same name under any stamp: already landed (an applied migration keeps its bytes), or a copy that would run twice.
   const same = git("ls-tree", "-r", "--name-only", ref, "supabase/migrations/").split("\n").find((p) => /^supabase\/migrations\/\d{14}_/.test(p) && p.endsWith(nameAfterStamp) && p.length === oldSql.length);
   if (same) fail(`${ref} already has ${same}; check whether this migration already landed under that name`);
@@ -68,8 +73,8 @@ if (!newStamp) {
   if (r.status !== 0 || !/^\d{14}$/.test(newStamp)) fail("next-migration-stamp gave no stamp");
 }
 if (!realStamp(newStamp)) fail(`${newStamp} is not a real date and time`);
-const top = [...stampsOn(BASE), ...stampsOn("origin/main")].sort().at(-1) ?? "";
-if (newStamp <= top) fail(`${newStamp} is not newer than ${top}, the newest migration on ${BASE} or main`);
+const top = LANDED.flatMap(stampsOn).sort().at(-1) ?? "";
+if (newStamp <= top) fail(`${newStamp} is not newer than ${top}, the newest migration on ${LANDED.join(" or ")}`);
 const branchStamps = owned.map((p) => /^supabase\/migrations\/(\d{14})_[^/]+\.sql$/.exec(p)?.[1]).filter((s) => s && s !== oldStamp);
 if (branchStamps.includes(newStamp)) fail(`${newStamp} is already used on this branch`);
 const [low, high] = [oldStamp, newStamp].sort();
@@ -136,6 +141,10 @@ console.log(`Restamped ${oldStamp} -> ${newStamp} in commit ${head}: ${edits.joi
 const leftover = tryGit("grep", "-l", oldStem, "HEAD", "--").stdout.trim();
 if (leftover) console.error(`note: these files still name ${oldStem}; check them:\n${leftover}`);
 
+if (BASE === DEV_BASE) {
+  console.log("A branch into Dev has no Sol proof to carry (#4756). Run node scripts/luna-review.mjs on this new commit, then push the branch.");
+  process.exit(0);
+}
 const carry = spawnSync(process.execPath, [path.join(here, "write-codex-push-proof.mjs"), "--carry-restamp"], { stdio: "inherit" });
 if (carry.status !== 0) {
   console.error(`The restamp is committed (${head}), but its Sol proof did not carry (reason above). Either fix and amend, or run the full review: node scripts/write-codex-push-proof.mjs`);

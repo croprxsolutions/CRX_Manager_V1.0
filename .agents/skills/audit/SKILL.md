@@ -31,13 +31,15 @@ If this fails, report each violation with the file and line number.
 
 ## Step 2: Frontend Validation
 
-Run the frontend validation script:
+Run the frontend validation script over the whole app. It takes about 7 minutes, so run it in the
+background and read its result before the report:
 
 ```bash
-bash scripts/validate-frontend.sh
+bash scripts/validate-frontend.sh --all
 ```
 
-If this fails, report each violation.
+Keep `--all`: without it the script checks only staged files, so on a clean copy it checks nothing
+and exits 0. If this fails, report each violation. If it passes, report the warning count.
 
 ## Step 3: ESLint
 

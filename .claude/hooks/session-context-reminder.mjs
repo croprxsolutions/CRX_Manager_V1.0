@@ -79,7 +79,7 @@ const SESSION_ONBOARDING =
   "without waiting for approval or repeated pauses (Mason, 2026-10-03). Every hard-gated live action listed in AGENTS.md—including each destructive migration, " +
   "Edge Function deployment, and data deletion—requires Mason's current approval immediately beforehand. " +
   "Landing follows AGENTS.md and .claude/commands/ship.md: Codex follows the pre-push reviews; " +
-  "Claude and Codex both land guarded staging merges, and Codex never touches production. Mason's explicit holds apply to both roles. " +
+  "New work starts from origin/Dev and its PR targets Dev. No agent merges into staging or main, and Codex never touches production. Mason's explicit holds apply to both roles. " +
   "A change touching no file on docs/reference/sol-required-paths.md needs no Sol proof; the merge gates check its file list.";
 
 // A side session's hooks and skills can load from the folder its parent started in, not its own

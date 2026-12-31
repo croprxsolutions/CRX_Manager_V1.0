@@ -19189,6 +19189,13 @@ export type Database = {
         Returns: Json
       }
       _wake_delivery_receipt_worker: { Args: never; Returns: undefined }
+      _watchdog_rate_unit: {
+        Args: { p_form: string; p_unit: string }
+        Returns: {
+          factor: number
+          kind: string
+        }[]
+      }
       _weight_unit_factors: { Args: never; Returns: Json }
       _workbook_apply_items: {
         Args: {
@@ -21377,6 +21384,15 @@ export type Database = {
           quote_item_id: string
         }[]
       }
+      get_quote_price_for_line: {
+        Args: {
+          p_customer_id: string
+          p_product_id: string
+          p_quote_item_id?: string
+          p_unit_size: string | null
+        }
+        Returns: Json
+      }
       get_quote_versions: {
         Args: { p_quote_id: string }
         Returns: {
@@ -22447,6 +22463,7 @@ export type Database = {
       refresh_watchdog_flags: {
         Args: {
           p_acre_divergence_threshold?: number
+          p_idempotency_key?: string
           p_job_id?: string
           p_rate_fallback_multiple?: number
         }

@@ -7,43 +7,30 @@
 //
 //   node scripts/check-code-health.mjs           check (CI)
 //   node scripts/check-code-health.mjs --update  shrink the baseline after a cleanup
+//   node scripts/check-code-health.mjs --no-cache  measure every file again (CI always does)
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ESLint } from 'eslint';
 import tseslint from 'typescript-eslint';
 import {
-  SOURCE_GLOB,
   findImprovements,
   findRegressions,
-  sizeLintOptions,
-  summarizeSizeResults,
   summarizeNativeControls,
   summarizeUnusedResults,
   LOOKS_GENERATED_KINDS,
   LOOKS_GENERATED_GREP,
 } from './check-code-health-lib.mjs';
+import { measureSource } from './check-code-health-measure.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
 const BASELINE = path.join(ROOT, 'scripts', 'code-health-baseline.json');
 const update = process.argv.includes('--update');
 const init = process.argv.includes('--init');
-
-function parseSource(file) {
-  const source = readFileSync(file, 'utf8');
-  return tseslint.parser.parseForESLint(source, { jsx: /\.[jt]sx$/.test(file), loc: true, range: true }).ast;
-}
-
-async function measureSize() {
-  const eslint = new ESLint(sizeLintOptions(ROOT));
-  const results = await eslint.lintFiles([SOURCE_GLOB]);
-  return {
-    size: summarizeSizeResults(ROOT, results, parseSource),
-    nativeControls: summarizeNativeControls(ROOT, results.map((result) => result.filePath), parseSource),
-  };
-}
+// CI, and any run that writes the baseline, measures every file from scratch.
+const useCache = !process.env.CI && !update && !init && !process.argv.includes('--no-cache');
+const CACHE = path.join(ROOT, 'node_modules', '.cache', 'code-health');
 
 // A change could raise its own baseline to admit new debt, so the baseline here must allow
 // nothing the base branch's copy does not. CI sets CODE_HEALTH_BASE to the PR's base branch.
@@ -98,13 +85,25 @@ function baselineGrowth(baseline) {
 // Unused exported TYPES are deliberately not checked: exporting the parameter or result type of a
 // shared function is normal practice even when no other file names it, and the queued-PR pre-check
 // on 2026-10-26 showed that category failing most ordinary changes for no cleanliness gain.
-function measureUnused() {
-  const knip = spawnSync(
-    process.execPath,
-    [path.join(ROOT, 'node_modules', 'knip', 'bin', 'knip.js'), '--no-progress', '--no-config-hints',
-      '--include', 'files,exports,duplicates', '--reporter', 'json'],
-    { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-  );
+function runKnip() {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [path.join(ROOT, 'node_modules', 'knip', 'bin', 'knip.js'), '--no-progress', '--no-config-hints',
+        '--include', 'files,exports,duplicates', '--reporter', 'json'],
+      { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (error) => resolve({ error, stdout, stderr }));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+async function measureUnused() {
+  const knip = await runKnip();
   // Knip exits 1 when it finds issues; anything else, or unreadable output, fails closed.
   if (knip.error || (knip.status !== 0 && knip.status !== 1)) {
     throw new Error(`Knip failed to run (exit ${knip.status}): ${knip.error?.message || knip.stderr}`);
@@ -120,7 +119,14 @@ function write(current) {
   writeFileSync(BASELINE, `${JSON.stringify(current, null, 2)}\n`);
 }
 
-const current = { ...await measureSize(), unused: measureUnused() };
+// Knip is a separate process, so it runs beside the lint pass instead of after it.
+const [unused, measured] = await Promise.allSettled([
+  measureUnused(),
+  measureSource(ROOT, { cacheDirectory: useCache ? CACHE : null }),
+]);
+if (measured.status === 'rejected') throw measured.reason;
+if (unused.status === 'rejected') throw unused.reason;
+const current = { ...measured.value, unused: unused.value };
 
 if (!existsSync(BASELINE)) {
   if (!init) {

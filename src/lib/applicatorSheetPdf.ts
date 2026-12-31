@@ -26,7 +26,7 @@
  *
  * Follows the dynamic-import + pdfTheme pattern of wpsNoticePdf.ts / reportPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable, ensureRoom } from './pdfTheme';
 import { companyFooterInternal, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import {
@@ -66,14 +66,6 @@ function drawFooter(doc: JsPDFWithAutoTable, margin: number, customFooter: strin
   }
 }
 
-/** Page-break guard: add a page when the next block won't fit. Returns new y. */
-function ensureRoom(doc: JsPDFWithAutoTable, y: number, needed: number, margin: number): number {
-  if (y + needed > doc.internal.pageSize.getHeight() - 60) {
-    doc.addPage();
-    return margin;
-  }
-  return y;
-}
 
 interface SheetTheme {
   /** Header band title line. */

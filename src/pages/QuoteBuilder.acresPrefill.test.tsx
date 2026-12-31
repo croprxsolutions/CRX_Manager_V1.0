@@ -641,8 +641,6 @@ describe('QuoteBuilder — rate after a product switch', () => {
     expect(screen.getAllByText('Enter a rate for this product').length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByText('Save draft'));
-    const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
-    if (confirm) fireEvent.click(confirm);
     await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
 
@@ -690,8 +688,6 @@ describe('QuoteBuilder — rate after a product switch', () => {
     expect(screen.getAllByText('Typed quantity cleared. Enter a rate for this product').length).toBeGreaterThan(0);
     expect(screen.queryByText('Entered by hand')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Save draft'));
-    const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
-    if (confirm) fireEvent.click(confirm);
     await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
   });

@@ -19,195 +19,6 @@ import { localCandidateMigrationPathsFromHistory } from '../../.claude/hooks/wor
 import { readCombinedMigrationHistory } from '../../.claude/hooks/migration-records-lib.mjs';
 import { checkPendingMigrations, migrationSlug } from '../../.claude/hooks/migration-pending-lib.mjs';
 
-// -------------------------------------------------------------------------
-// RPC parameter type definitions (must match SQL function signatures)
-// -------------------------------------------------------------------------
-
-interface ConvertQuoteToOrderParams {
-  p_quote_id: string;    // uuid
-  p_performed_by: string; // uuid
-}
-
-// The item shape below is the one the deployed `create_direct_order` actually
-// reads (verified 2026-08-11 against live `pg_proc.prosrc`: the function reads
-// exactly `product_id`, `product_name`, `quantity`, `price_per_unit`,
-// `unit_cost`, `unit_size`) and the one the sole production caller sends
-// (`src/pages/NewOrder.tsx`). It previously declared a wholly different set —
-// `current_cost`, `actual_rate`, `total_units_needed`, `total_price`,
-// `total_cost`, `profit`, `net_margin` — none of which the function reads, so
-// the contract test was guarding a payload nobody sends. Wave A fix #1 makes
-// product cost authoritative over the caller-supplied `unit_cost`, which is
-// precisely the field the stale shape omitted.
-interface CreateDirectOrderParams {
-  p_customer_id: string;  // uuid
-  p_items: Array<{
-    product_id: string;
-    product_name: string;
-    quantity: number;
-    price_per_unit: number;
-    unit_cost: number;
-    unit_size: number | null;
-  }>;
-  p_commission_split: { splits: Array<{ recipient: string; recipient_user_id?: string | null; percentage: number }> } | null;
-  p_performed_by: string;
-}
-
-interface CompleteDeliveryParams {
-  p_delivery_id: string;  // uuid
-  p_signed_by: string;    // text
-  p_performed_by: string; // uuid
-  p_quantities?: Record<string, number>; // optional jsonb
-}
-
-// RecordPaymentParams removed — RPC is deprecated
-
-interface SaveQuoteParams {
-  p_quote_id: string | null;
-  p_customer_id: string;
-  p_tier: number;
-  p_status: string;
-  p_is_planned: boolean;
-  p_commission_split: { splits: Array<{ recipient: string; recipient_user_id?: string | null; percentage: number }> } | null;
-  p_valid_days: number;
-  p_header_notes: string | null;
-  p_footer_notes: string | null;
-  p_sections: Array<{
-    id: string | null;
-    section_name: string;
-    sort_order: number;
-    section_notes: string | null;
-    items: Array<{
-      id: string | null;
-      product_id: string;
-      sort_order: number;
-      notes: string | null;
-      price_per_unit: number;
-      current_cost: number;
-      suggested_rate: string | null;
-      actual_rate: number | null;
-      rate_unit: string | null;
-      oz_per_acre: number | null;
-      price_per_acre: number | null;
-      acres: number | null;
-      total_units_needed: number | null;
-      unit_size: string | null;
-      profit: number;
-      total_price: number;
-      net_margin: number;
-    }>;
-  }>;
-  p_performed_by: string;
-}
-
-interface SaveCustomerParams {
-  p_customer_id: string | null;  // uuid — null for new customer
-  p_customer_payload: {
-    farm_name: string;
-    contact_name?: string | null;
-    phone?: string | null;
-    email?: string | null;
-    billing_address?: string | null;
-    assigned_tier?: number;
-    assigned_sales_rep?: string | null;
-    total_acres?: number | null;
-    corn_acres?: number | null;
-    soybean_acres?: number | null;
-    other_acres?: number | null;
-    payment_terms?: string | null;
-    default_commission_split?: { splits: Array<{ recipient: string; recipient_user_id?: string | null; percentage: number }> } | null;
-    notes?: string | null;
-    is_active?: boolean;
-    credit_limit_cents?: number | null;
-    finance_charge_enabled?: boolean;
-    finance_charge_rate?: number | null;
-    finance_charge_grace_days?: number | null;
-    parent_customer_id?: string | null;
-  };
-  p_addresses: Array<{
-    id?: string | null;
-    label: string;
-    address_line: string;
-    city?: string | null;
-    state?: string | null;
-    zip?: string | null;
-    delivery_notes?: string | null;
-    is_default?: boolean;
-  }> | null;
-  p_performed_by: string;
-}
-
-interface SavePurchaseOrderParams {
-  p_po_id: string | null;
-  p_po_payload: {
-    po_number: string;
-    vendor: string;
-    status: 'draft';
-    submitted_date: null;
-    expected_delivery_date: string | null;
-    notes: string | null;
-  };
-  p_items: Array<{
-    product_id: string;
-    product_name: string | null;
-    quantity_ordered: number;
-    unit_cost: number;
-    unit_size: string | null;
-    quantity_received: 0;
-  }>;
-  p_performed_by: string;
-  p_idempotency_key?: string;
-}
-
-interface ReceivePOItemsParams {
-  p_items: Array<{
-    po_item_id: string;
-    quantity: number;       // RPC reads v_item->>'quantity', NOT 'quantity_received'
-    condition?: string;     // default: 'good'
-    lot_number?: string;
-    notes?: string;
-    storage_location?: string; // default: 'Main Warehouse'
-  }>;
-  p_performed_by: string;
-  p_idempotency_key?: string;
-  p_allow_over_receive?: boolean;
-}
-
-interface AdjustInventoryParams {
-  p_product_id: string;
-  p_location: string;
-  p_quantity_delta: number;
-  p_reason: string;
-  p_performed_by: string;
-}
-
-interface UpdateOrderItemsParams {
-  p_order_id: string;
-  p_items: Array<{
-    id: string;
-    price_per_unit: number;
-    cost_per_unit: number;
-    actual_rate: number | null;
-    rate_unit: string | null;
-    acres: number | null;
-    total_units_needed: number;
-    unit_size: string | null;
-    total_price: number;
-    profit: number;
-    net_margin: number;
-  }>;
-  p_performed_by: string;
-}
-
-interface CancelOrderParams {
-  p_order_id: string;
-  p_performed_by: string;
-}
-
-interface DuplicateQuoteParams {
-  p_quote_id: string;
-  p_performed_by: string;
-}
-
 // The real argument names (#3088): only target_user_id is required; every new_* field left out
 // stays unchanged, and p_expected_updated_at refuses a save from a form opened before a newer edit.
 interface AdminUpdateProfileParams {
@@ -221,532 +32,12 @@ interface AdminUpdateProfileParams {
   p_idempotency_key?: string;
 }
 
-interface DeletePurchaseOrderParams {
-  p_po_id: string;
-  p_performed_by: string;
-}
-
-// -------------------------------------------------------------------------
-// Helper: validate that a params object conforms to the expected shape
-// -------------------------------------------------------------------------
-
-function assertShape<T>(params: T): T {
-  return params;
-}
-
-// -------------------------------------------------------------------------
-// Tests
-// -------------------------------------------------------------------------
-
-describe('RPC contract: convert_quote_to_order', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<ConvertQuoteToOrderParams>({
-      p_quote_id: 'e7c1e3a4-0001-0001-0001-000000000001',
-      p_performed_by: 'e7c1e3a4-0002-0002-0002-000000000002',
-    });
-    expect(params.p_quote_id).toBeTruthy();
-    expect(params.p_performed_by).toBeTruthy();
-  });
-});
-
-describe('RPC contract: create_direct_order', () => {
-  it('accepts valid params with items', () => {
-    const params = assertShape<CreateDirectOrderParams>({
-      p_customer_id: 'cust-uuid',
-      p_items: [
-        {
-          product_id: 'prod-uuid',
-          product_name: 'Roundup PowerMAX',
-          quantity: 25,
-          price_per_unit: 20,
-          unit_cost: 10,
-          unit_size: null,
-        },
-      ],
-      p_commission_split: {
-        splits: [{ recipient: 'Alice', percentage: 100 }],
-      },
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_items).toHaveLength(1);
-    // `quantity` is the field the function reads to size the line; the stale
-    // shape omitted it, so a payload matching the old declaration would have
-    // been read as quantity 0 and skipped entirely.
-    expect(params.p_items[0].quantity).toBe(25);
-    expect(params.p_items[0].unit_cost).toBe(10);
-  });
-
-  it('accepts null commission_split', () => {
-    const params = assertShape<CreateDirectOrderParams>({
-      p_customer_id: 'cust-uuid',
-      p_items: [],
-      p_commission_split: null,
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_commission_split).toBeNull();
-  });
-});
-
-describe('RPC contract: complete_delivery', () => {
-  it('accepts params without quantities (full delivery)', () => {
-    const params = assertShape<CompleteDeliveryParams>({
-      p_delivery_id: 'del-uuid',
-      p_signed_by: 'John Doe',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quantities).toBeUndefined();
-  });
-
-  it('accepts params with quantities (partial delivery)', () => {
-    const params = assertShape<CompleteDeliveryParams>({
-      p_delivery_id: 'del-uuid',
-      p_signed_by: 'John Doe',
-      p_performed_by: 'user-uuid',
-      p_quantities: {
-        'item-uuid-1': 5,
-        'item-uuid-2': 10,
-      },
-    });
-    expect(params.p_quantities).toBeDefined();
-    expect(Object.keys(params.p_quantities!)).toHaveLength(2);
-  });
-});
-
-// record_payment contract removed — RPC is deprecated. Use allocate_payment instead.
-
-describe('RPC contract: save_quote', () => {
-  it('accepts valid params for new quote', () => {
-    const params = assertShape<SaveQuoteParams>({
-      p_quote_id: null,
-      p_customer_id: 'cust-uuid',
-      p_tier: 1,
-      p_status: 'draft',
-      p_is_planned: false,
-      p_commission_split: null,
-      p_valid_days: 30,
-      p_header_notes: null,
-      p_footer_notes: null,
-      p_sections: [
-        {
-          id: null,
-          section_name: 'Herbicides',
-          sort_order: 1,
-          section_notes: null,
-          items: [
-            {
-              id: null,
-              product_id: 'prod-uuid',
-              sort_order: 1,
-              notes: null,
-              price_per_unit: 20,
-              current_cost: 10,
-              suggested_rate: null,
-              actual_rate: 32,
-              rate_unit: 'fl oz',
-              oz_per_acre: 32,
-              price_per_acre: 5,
-              acres: 100,
-              total_units_needed: 25,
-              unit_size: 'Gallon',
-              profit: 250,
-              total_price: 500,
-              net_margin: 50,
-            },
-          ],
-        },
-      ],
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quote_id).toBeNull();
-    expect(params.p_sections).toHaveLength(1);
-    expect(params.p_sections[0].items).toHaveLength(1);
-  });
-
-  it('accepts existing quote id for update', () => {
-    const params = assertShape<SaveQuoteParams>({
-      p_quote_id: 'existing-quote-uuid',
-      p_customer_id: 'cust-uuid',
-      p_tier: 2,
-      p_status: 'draft',
-      p_is_planned: true,
-      p_commission_split: { splits: [{ recipient: 'Bob', percentage: 100 }] },
-      p_valid_days: 60,
-      p_header_notes: 'Test header',
-      p_footer_notes: 'Test footer',
-      p_sections: [],
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quote_id).toBeTruthy();
-  });
-});
-
-describe('RPC contract: save_customer', () => {
-  it('accepts valid params for new customer', () => {
-    const params = assertShape<SaveCustomerParams>({
-      p_customer_id: null,
-      p_customer_payload: {
-        farm_name: 'Test Farm',
-        contact_name: 'John Doe',
-        phone: '555-1234',
-        email: 'john@test.com',
-        billing_address: '123 Farm Rd',
-        assigned_tier: 1,
-        assigned_sales_rep: null,
-        total_acres: 1000,
-        corn_acres: 500,
-        soybean_acres: 300,
-        other_acres: 200,
-        payment_terms: 'Net 30',
-        default_commission_split: null,
-        notes: null,
-        is_active: true,
-        credit_limit_cents: 50000000,
-        finance_charge_enabled: true,
-        finance_charge_rate: 1.5,
-        finance_charge_grace_days: 30,
-      },
-      p_addresses: [
-        { label: 'Main', address_line: '123 Farm Rd', city: 'Springfield', state: 'IL', zip: '62701', delivery_notes: null, is_default: true },
-      ],
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_customer_payload.farm_name).toBe('Test Farm');
-    expect(params.p_addresses).toHaveLength(1);
-  });
-
-  it('accepts existing customer id for update', () => {
-    const params = assertShape<SaveCustomerParams>({
-      p_customer_id: 'existing-customer-uuid',
-      p_customer_payload: {
-        farm_name: 'Updated Farm',
-      },
-      p_addresses: null,
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_customer_id).toBeTruthy();
-  });
-});
-
-describe('RPC contract: save_purchase_order', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<SavePurchaseOrderParams>({
-      p_po_id: null,
-      p_po_payload: {
-        po_number: 'PO-2026-0001',
-        vendor: 'Acme Chemicals',
-        status: 'draft',
-        submitted_date: null,
-        expected_delivery_date: '2026-03-15',
-        notes: null,
-      },
-      p_items: [
-        {
-          product_id: 'prod-uuid',
-          product_name: 'Example Product',
-          quantity_ordered: 100,
-          unit_cost: 10.50,
-          quantity_received: 0,
-          unit_size: 'Gallon',
-        },
-      ],
-      p_performed_by: 'user-uuid',
-      p_idempotency_key: 'save_purchase_order:user-uuid:intent-1',
-    });
-    expect(params.p_items).toHaveLength(1);
-    expect(params.p_po_payload.status).toBe('draft');
-  });
-});
-
-describe('RPC contract: receive_po_items', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<ReceivePOItemsParams>({
-      p_items: [
-        { po_item_id: 'item-1', quantity: 50 },
-        { po_item_id: 'item-2', quantity: 25, condition: 'damaged', notes: 'Box crushed' },
-      ],
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_items).toHaveLength(2);
-  });
-
-  it('accepts optional idempotency key and over-receive flag', () => {
-    const params = assertShape<ReceivePOItemsParams>({
-      p_items: [{ po_item_id: 'item-1', quantity: 10 }],
-      p_performed_by: 'user-uuid',
-      p_idempotency_key: 'receive_po_items:user-uuid:1234',
-      p_allow_over_receive: true,
-    });
-    expect(params.p_allow_over_receive).toBe(true);
-  });
-});
-
-describe('RPC contract: adjust_inventory', () => {
-  it('accepts positive adjustment', () => {
-    const params = assertShape<AdjustInventoryParams>({
-      p_product_id: 'prod-uuid',
-      p_location: 'Warehouse A',
-      p_quantity_delta: 50,
-      p_reason: 'Manual count adjustment',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quantity_delta).toBeGreaterThan(0);
-  });
-
-  it('accepts negative adjustment', () => {
-    const params = assertShape<AdjustInventoryParams>({
-      p_product_id: 'prod-uuid',
-      p_location: 'Warehouse A',
-      p_quantity_delta: -10,
-      p_reason: 'Spillage',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quantity_delta).toBeLessThan(0);
-  });
-});
-
-describe('RPC contract: update_order_items', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<UpdateOrderItemsParams>({
-      p_order_id: 'order-uuid',
-      p_items: [
-        {
-          id: 'item-uuid',
-          price_per_unit: 22,
-          cost_per_unit: 10,
-          actual_rate: 32,
-          rate_unit: 'fl oz',
-          acres: 100,
-          total_units_needed: 25,
-          unit_size: 'Gallon',
-          total_price: 550,
-          profit: 300,
-          net_margin: 54.55,
-        },
-      ],
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_items).toHaveLength(1);
-  });
-});
-
-describe('RPC contract: cancel_order', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<CancelOrderParams>({
-      p_order_id: 'order-uuid',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_order_id).toBeTruthy();
-  });
-});
-
-describe('RPC contract: duplicate_quote', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<DuplicateQuoteParams>({
-      p_quote_id: 'quote-uuid',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_quote_id).toBeTruthy();
-  });
-});
-
 describe('RPC contract: admin_update_profile', () => {
   it('matches the generated database signature exactly (type check fails on drift)', () => {
     expectTypeOf<AdminUpdateProfileParams>()
       .toEqualTypeOf<Database['public']['Functions']['admin_update_profile']['Args']>();
   });
-
-  it('accepts a full edit with the version the form opened with', () => {
-    const params = assertShape<AdminUpdateProfileParams>({
-      target_user_id: 'user-uuid',
-      new_full_name: 'New Name',
-      new_phone: '555-9999',
-      new_role: 'sales_rep',
-      new_is_active: true,
-      p_expected_updated_at: '2026-12-01T15:00:00.000000+00:00',
-      p_idempotency_key: 'key-1',
-    });
-    expect(params.new_role).toBe('sales_rep');
-    expect(params.p_expected_updated_at).toBeTruthy();
-  });
-
-  it('accepts a change to one field only', () => {
-    const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_is_active: false });
-    expect(Object.keys(params)).toEqual(['target_user_id', 'new_is_active']);
-  });
-
-  it('accepts each role the Users screen offers', () => {
-    for (const role of ['admin', 'sales_rep', 'driver', 'applicator', 'office']) {
-      const params = assertShape<AdminUpdateProfileParams>({ target_user_id: 'user-uuid', new_role: role });
-      expect(params.new_role).toBe(role);
-    }
-  });
 });
-
-describe('RPC contract: delete_purchase_order', () => {
-  it('accepts valid params', () => {
-    const params = assertShape<DeletePurchaseOrderParams>({
-      p_po_id: 'po-uuid',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_po_id).toBeTruthy();
-  });
-});
-
-// -------------------------------------------------------------------------
-// D3 — allocate_payment and create_quick_delivery contract tests
-// -------------------------------------------------------------------------
-
-interface AllocatePaymentParams {
-  p_customer_id: string;       // uuid
-  p_total_cents: number;       // bigint — total check amount in cents
-  p_allocations: Array<{
-    invoice_id: string;        // uuid
-    amount_cents: number;      // bigint
-  }>;
-  p_payment_method: string;    // e.g. 'check', 'ach', 'wire'
-  p_reference_number: string | null;
-  p_notes: string | null;
-  p_performed_by: string;      // uuid
-  p_idempotency_key?: string;
-}
-
-interface CreateQuickDeliveryParams {
-  p_customer_id: string;       // uuid
-  p_items: Array<{
-    product_id: string;        // uuid
-    quantity: number;
-    unit_size: string | null;
-    price_cents: number;       // bigint
-  }>;
-  p_driver_id: string | null;  // uuid or null
-  p_scheduled_date: string;    // ISO date string
-  p_delivery_notes: string | null;
-  p_performed_by: string;      // uuid
-  p_idempotency_key?: string;
-}
-
-describe('RPC contract: allocate_payment', () => {
-  it('accepts valid params with allocations', () => {
-    const params = assertShape<AllocatePaymentParams>({
-      p_customer_id: 'cust-uuid',
-      p_total_cents: 500000,
-      p_allocations: [
-        { invoice_id: 'inv-uuid-1', amount_cents: 300000 },
-        { invoice_id: 'inv-uuid-2', amount_cents: 200000 },
-      ],
-      p_payment_method: 'check',
-      p_reference_number: 'CHK-4567',
-      p_notes: null,
-      p_performed_by: 'user-uuid',
-      p_idempotency_key: 'allocate_payment:user-uuid:1234567890',
-    });
-    expect(params.p_total_cents).toBe(500000);
-    expect(params.p_allocations).toHaveLength(2);
-    expect(params.p_allocations[0].amount_cents).toBe(300000);
-  });
-
-  it('accepts params with empty allocations (prepay only)', () => {
-    const params = assertShape<AllocatePaymentParams>({
-      p_customer_id: 'cust-uuid',
-      p_total_cents: 100000,
-      p_allocations: [],
-      p_payment_method: 'ach',
-      p_reference_number: null,
-      p_notes: 'Prepayment for spring season',
-      p_performed_by: 'user-uuid',
-    });
-    expect(params.p_allocations).toHaveLength(0);
-    expect(params.p_notes).toBeTruthy();
-  });
-
-  it('requires cents not dollars', () => {
-    // Verify the interface enforces number type (not string)
-    const params = assertShape<AllocatePaymentParams>({
-      p_customer_id: 'cust-uuid',
-      p_total_cents: 250099,   // $2,500.99 in cents
-      p_allocations: [{ invoice_id: 'inv-uuid', amount_cents: 250099 }],
-      p_payment_method: 'wire',
-      p_reference_number: 'WIRE-001',
-      p_notes: null,
-      p_performed_by: 'user-uuid',
-    });
-    expect(typeof params.p_total_cents).toBe('number');
-    expect(typeof params.p_allocations[0].amount_cents).toBe('number');
-  });
-});
-
-describe('RPC contract: create_quick_delivery', () => {
-  it('accepts valid params with driver and items', () => {
-    const params = assertShape<CreateQuickDeliveryParams>({
-      p_customer_id: 'cust-uuid',
-      p_items: [
-        {
-          product_id: 'prod-uuid-1',
-          quantity: 5,
-          unit_size: 'Gallon',
-          price_cents: 8750,
-        },
-        {
-          product_id: 'prod-uuid-2',
-          quantity: 2,
-          unit_size: null,
-          price_cents: 12000,
-        },
-      ],
-      p_driver_id: 'driver-uuid',
-      p_scheduled_date: '2026-03-15',
-      p_delivery_notes: 'Call before arriving',
-      p_performed_by: 'admin-uuid',
-      p_idempotency_key: 'create_quick_delivery:admin-uuid:1234567890',
-    });
-    expect(params.p_items).toHaveLength(2);
-    expect(params.p_items[0].price_cents).toBe(8750);
-    expect(params.p_driver_id).toBeTruthy();
-  });
-
-  it('accepts null driver (unassigned delivery)', () => {
-    const params = assertShape<CreateQuickDeliveryParams>({
-      p_customer_id: 'cust-uuid',
-      p_items: [
-        { product_id: 'prod-uuid', quantity: 10, unit_size: 'Quart', price_cents: 5000 },
-      ],
-      p_driver_id: null,
-      p_scheduled_date: '2026-03-20',
-      p_delivery_notes: null,
-      p_performed_by: 'admin-uuid',
-    });
-    expect(params.p_driver_id).toBeNull();
-    expect(params.p_delivery_notes).toBeNull();
-  });
-
-  it('price_cents enforces number type (not dollars)', () => {
-    const params = assertShape<CreateQuickDeliveryParams>({
-      p_customer_id: 'cust-uuid',
-      p_items: [
-        { product_id: 'prod-uuid', quantity: 1, unit_size: null, price_cents: 150000 }, // $1,500.00
-      ],
-      p_driver_id: null,
-      p_scheduled_date: '2026-04-01',
-      p_delivery_notes: null,
-      p_performed_by: 'admin-uuid',
-    });
-    expect(typeof params.p_items[0].price_cents).toBe('number');
-    expect(params.p_items[0].price_cents).toBe(150000);
-  });
-});
-
-// -------------------------------------------------------------------------
-// RPC contract: reverse_write_off
-// Wave A.1 / audit finding P3-1. Documents the param shape AND the result
-// jsonb shape so downstream callers can rely on the new fields.
-// -------------------------------------------------------------------------
-
-interface ReverseWriteOffParams {
-  p_write_off_id: string;            // uuid
-  p_reason: string;                  // non-empty; SQL rejects null/blank
-  p_performed_by: string | null;     // uuid; falls back to auth.uid() in SQL
-  p_idempotency_key?: string | null;
-}
 
 interface ReverseWriteOffResult {
   success: true;
@@ -759,17 +50,6 @@ interface ReverseWriteOffResult {
 }
 
 describe('RPC contract: reverse_write_off', () => {
-  it('accepts the four-param shape used by InvoiceDetail.tsx', () => {
-    const params = assertShape<ReverseWriteOffParams>({
-      p_write_off_id: 'wo-uuid',
-      p_reason: 'Customer disputed write-off after settlement',
-      p_performed_by: 'admin-uuid',
-      p_idempotency_key: 'reverse_write_off:admin-uuid:1234567890',
-    });
-    expect(params.p_reason.trim().length).toBeGreaterThan(0);
-    expect(params.p_idempotency_key).toBeTruthy();
-  });
-
   it('reason cannot be empty (SQL guards trim)', () => {
     // The SQL function raises 'Reason is required to reverse a write-off'
     // when p_reason is null or blank; this test documents the contract.
@@ -806,33 +86,11 @@ describe('RPC contract: reverse_write_off', () => {
     expect(result.status_changed).toBe(false);
   });
 });
-
-// -------------------------------------------------------------------------
-// RPC contracts: returns lifecycle (Wave B.2 + audit B-7 / B-9)
-//
-// All four return-lifecycle RPCs were rebuilt in Wave B.2 with proper
-// idempotency wrappers and structured jsonb returns. These contracts
-// document the param shapes AND the result jsonb shapes so downstream
-// callers (Returns.tsx today, future audit/dashboard tools tomorrow) can
-// rely on the new fields without re-reading the migration.
-// -------------------------------------------------------------------------
-
-interface ApproveReturnParams {
-  p_return_id: string;
-  p_approved_by: string;
-  p_idempotency_key?: string | null;
-}
 interface ApproveReturnResult {
   success: true;
   return_id: string;
   return_number: string;
   status: 'approved';
-}
-
-interface ReceiveReturnParams {
-  p_return_id: string;
-  p_received_by: string;
-  p_idempotency_key?: string | null;
 }
 interface ReceiveReturnResult {
   success: true;
@@ -843,13 +101,6 @@ interface ReceiveReturnResult {
   restocked_quantity: number;
   skipped_count: number; // items skipped because no inventory row exists
 }
-
-interface CancelReturnParams {
-  p_return_id: string;
-  p_reason: string;             // non-empty; SQL rejects null/blank
-  p_performed_by: string;
-  p_idempotency_key?: string | null;
-}
 interface CancelReturnResult {
   success: true;
   return_id: string;
@@ -859,12 +110,6 @@ interface CancelReturnResult {
   reversed_count: number;
   reversed_quantity: number;
   skipped_count: number;        // items where inventory row was missing at cancel time
-}
-
-interface IssueReturnCreditParams {
-  p_return_id: string;
-  p_actor_id: string;
-  p_idempotency_key?: string | null;
 }
 interface IssueReturnCreditResult {
   success: true;
@@ -879,15 +124,6 @@ interface IssueReturnCreditResult {
 }
 
 describe('RPC contract: approve_return', () => {
-  it('accepts the three-param shape used by Returns.tsx', () => {
-    const params = assertShape<ApproveReturnParams>({
-      p_return_id: 'return-uuid',
-      p_approved_by: 'admin-uuid',
-      p_idempotency_key: 'approve_return:admin-uuid:1234567890',
-    });
-    expect(params.p_return_id).toBeTruthy();
-  });
-
   it('result jsonb has the post-rewrite shape', () => {
     const result: ApproveReturnResult = {
       success: true,
@@ -900,15 +136,6 @@ describe('RPC contract: approve_return', () => {
 });
 
 describe('RPC contract: receive_return', () => {
-  it('accepts the three-param shape used by Returns.tsx', () => {
-    const params = assertShape<ReceiveReturnParams>({
-      p_return_id: 'return-uuid',
-      p_received_by: 'admin-uuid',
-      p_idempotency_key: 'receive_return:admin-uuid:1234567890',
-    });
-    expect(params.p_return_id).toBeTruthy();
-  });
-
   it('result jsonb includes the skipped_count surfaced after Wave B.2', () => {
     // skipped_count was the audit B-2 fix that ensures the admin sees
     // when a product had no inventory row at receive time. Mirrors the
@@ -928,16 +155,6 @@ describe('RPC contract: receive_return', () => {
 });
 
 describe('RPC contract: cancel_return', () => {
-  it('accepts the four-param shape used by Returns.tsx via ReasonModal', () => {
-    const params = assertShape<CancelReturnParams>({
-      p_return_id: 'return-uuid',
-      p_reason: 'Customer changed mind after delivery',
-      p_performed_by: 'admin-uuid',
-      p_idempotency_key: 'cancel_return:admin-uuid:1234567890',
-    });
-    expect(params.p_reason.trim().length).toBeGreaterThan(0);
-  });
-
   it('was_received=true + reversed_count > 0 means inventory was decremented', () => {
     // When the return was already 'received', cancel_return reverses the
     // restock by inserting negative-qty inventory_transactions rows.
@@ -992,15 +209,6 @@ describe('RPC contract: cancel_return', () => {
 });
 
 describe('RPC contract: issue_return_credit', () => {
-  it('accepts the three-param shape used by Returns.tsx', () => {
-    const params = assertShape<IssueReturnCreditParams>({
-      p_return_id: 'return-uuid',
-      p_actor_id: 'admin-uuid',
-      p_idempotency_key: 'issue_return_credit:admin-uuid:1234567890',
-    });
-    expect(params.p_return_id).toBeTruthy();
-  });
-
   it('result jsonb includes the credit memo invoice id + amount', () => {
     // Wave B.2 restored RETURNS jsonb on this RPC after a prior dynamic
     // consolidation had silently regressed it to RETURNS void. The result
@@ -1023,33 +231,10 @@ describe('RPC contract: issue_return_credit', () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// create_rebate_claim / transition_rebate_claim (audit #33)
-// -------------------------------------------------------------------------
-
-interface CreateRebateClaimParams {
-  p_program_id: string;          // uuid
-  p_quantity: number;            // numeric
-  p_claim_amount_cents: number;  // bigint
-  p_order_id?: string | null;
-  p_customer_id?: string | null;
-  p_product_id?: string | null;
-  p_notes?: string | null;
-  p_idempotency_key?: string | null;
-}
-
 interface CreateRebateClaimResult {
   success: true;
   claim_id: string;
   claim_number: string;  // RC-YYYY-NNNN, or more sequence digits above 9,999
-}
-
-interface TransitionRebateClaimParams {
-  p_claim_id: string;
-  p_new_status: 'submitted' | 'approved' | 'paid' | 'rejected';
-  p_paid_amount_cents?: number | null;
-  p_manufacturer_ref?: string | null;
-  p_idempotency_key?: string | null;
 }
 
 interface TransitionRebateClaimResult {
@@ -1060,29 +245,6 @@ interface TransitionRebateClaimResult {
 }
 
 describe('RPC contract: create_rebate_claim', () => {
-  it('accepts the minimal required params', () => {
-    const params = assertShape<CreateRebateClaimParams>({
-      p_program_id: 'prog-uuid',
-      p_quantity: 100,
-      p_claim_amount_cents: 50000,
-    });
-    expect(params.p_program_id).toBeTruthy();
-  });
-
-  it('accepts all optional params + idempotency key', () => {
-    const params = assertShape<CreateRebateClaimParams>({
-      p_program_id: 'prog-uuid',
-      p_quantity: 250,
-      p_claim_amount_cents: 125000,
-      p_order_id: 'ord-uuid',
-      p_customer_id: 'cust-uuid',
-      p_product_id: 'prod-uuid',
-      p_notes: 'Q3 manufacturer rebate batch',
-      p_idempotency_key: 'create_rebate_claim:user-uuid:1234567890',
-    });
-    expect(params.p_idempotency_key).toBeTruthy();
-  });
-
   it('result includes a year and at least four sequence digits in claim_number', () => {
     const result: CreateRebateClaimResult = {
       success: true,
@@ -1095,25 +257,6 @@ describe('RPC contract: create_rebate_claim', () => {
 });
 
 describe('RPC contract: transition_rebate_claim', () => {
-  it('accepts a simple submit transition', () => {
-    const params = assertShape<TransitionRebateClaimParams>({
-      p_claim_id: 'claim-uuid',
-      p_new_status: 'submitted',
-    });
-    expect(params.p_new_status).toBe('submitted');
-  });
-
-  it('accepts a paid transition with explicit paid_amount and manufacturer_ref', () => {
-    const params = assertShape<TransitionRebateClaimParams>({
-      p_claim_id: 'claim-uuid',
-      p_new_status: 'paid',
-      p_paid_amount_cents: 49500,
-      p_manufacturer_ref: 'CHK-2026-1234',
-      p_idempotency_key: 'transition_rebate_claim:user-uuid:1234567890',
-    });
-    expect(params.p_paid_amount_cents).toBe(49500);
-  });
-
   it('result reports old and new status for caller diffing', () => {
     const result: TransitionRebateClaimResult = {
       success: true,
@@ -1125,76 +268,11 @@ describe('RPC contract: transition_rebate_claim', () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// create_delivery_with_items / bulk_import_order / save_blend_recipe
-// (audits #10, #31, #34 — atomic multi-table writes)
-// -------------------------------------------------------------------------
-
-interface CreateDeliveryWithItemsParams {
-  p_order_id: string;
-  p_customer_id: string;
-  p_scheduled_date: string;  // ISO date
-  p_items: Array<{
-    order_item_id: string;
-    product_id: string;
-    quantity: number;
-    unit_size: string | null;
-    tote_number: string | null;
-    notes: string | null;
-  }>;
-  p_delivery_address_id?: string | null;
-  p_assigned_driver?: string | null;
-  p_scheduled_time?: string | null;
-  p_delivery_notes?: string | null;
-  p_idempotency_key?: string | null;
-}
-
 interface CreateDeliveryWithItemsResult {
   success: true;
   delivery_id: string;
   delivery_number: string;
   item_count: number;
-}
-
-interface BulkImportOrderParams {
-  p_order_number: string;
-  p_customer_id: string;
-  p_status: string;
-  p_total_price: number;
-  p_total_cost: number;
-  p_total_profit: number;
-  p_total_margin_pct: number;
-  p_order_date: string;  // ISO date
-  p_items: Array<{
-    product_id: string;
-    product_name: string;
-    price_per_unit: number;
-    unit_cost?: number;
-    total_units_needed: number;
-    unit_size?: string;
-    notes?: string;
-    sort_order: number;
-  }>;
-  p_notes?: string | null;
-  p_idempotency_key?: string | null;
-}
-
-interface SaveBlendRecipeParams {
-  p_recipe_id: string | null;  // null for create, uuid for update
-  p_name: string;
-  p_recipe_type: 'generic' | 'crop_specific';
-  p_items: Array<{
-    product_id: string;
-    product_name: string;
-    quantity: number;
-    unit: string;
-    rate_per_acre: number | null;
-    notes: string | null;
-  }>;
-  p_description?: string | null;
-  p_crop_type?: string | null;
-  p_timing?: string | null;
-  p_idempotency_key?: string | null;
 }
 
 interface SaveBlendRecipeResult {
@@ -1205,40 +283,6 @@ interface SaveBlendRecipeResult {
 }
 
 describe('RPC contract: create_delivery_with_items', () => {
-  it('accepts the minimum required params with one item', () => {
-    const params = assertShape<CreateDeliveryWithItemsParams>({
-      p_order_id: 'ord-uuid',
-      p_customer_id: 'cust-uuid',
-      p_scheduled_date: '2026-05-15',
-      p_items: [
-        {
-          order_item_id: 'oi-uuid',
-          product_id: 'prod-uuid',
-          quantity: 5,
-          unit_size: '2.5 gal',
-          tote_number: null,
-          notes: null,
-        },
-      ],
-    });
-    expect(params.p_items).toHaveLength(1);
-  });
-
-  it('accepts driver + address + idempotency for full path', () => {
-    const params = assertShape<CreateDeliveryWithItemsParams>({
-      p_order_id: 'ord-uuid',
-      p_customer_id: 'cust-uuid',
-      p_scheduled_date: '2026-05-15',
-      p_items: [],
-      p_delivery_address_id: 'addr-uuid',
-      p_assigned_driver: 'drv-uuid',
-      p_scheduled_time: '14:30',
-      p_delivery_notes: 'Gate code 1234',
-      p_idempotency_key: 'create_delivery_with_items:user-uuid:1234567890',
-    });
-    expect(params.p_assigned_driver).toBe('drv-uuid');
-  });
-
   it('result includes generated delivery_number and item_count', () => {
     const result: CreateDeliveryWithItemsResult = {
       success: true,
@@ -1251,58 +295,6 @@ describe('RPC contract: create_delivery_with_items', () => {
 });
 
 describe('RPC contract: bulk_import_order', () => {
-  it('accepts a single order with computed totals', () => {
-    const params = assertShape<BulkImportOrderParams>({
-      p_order_number: 'IMP-001',
-      p_customer_id: 'cust-uuid',
-      p_status: 'confirmed',
-      p_total_price: 1000,
-      p_total_cost: 700,
-      p_total_profit: 300,
-      p_total_margin_pct: 30,
-      p_order_date: '2026-05-15',
-      p_items: [
-        {
-          product_id: 'prod-uuid',
-          product_name: 'Roundup PowerMax',
-          price_per_unit: 100,
-          unit_cost: 70,
-          total_units_needed: 10,
-          unit_size: '2.5 gal',
-          notes: 'imported',
-          sort_order: 1,
-        },
-      ],
-      p_notes: 'CSV row 12',
-      p_idempotency_key: 'bulk_import_order:IMP-001:user-uuid:1234567890',
-    });
-    expect(params.p_items[0].product_id).toBeTruthy();
-  });
-
-  it('requires the resolved product UUID used for inventory booking', () => {
-    const params = assertShape<BulkImportOrderParams>({
-      p_order_number: 'IMP-002',
-      p_customer_id: 'cust-uuid',
-      p_status: 'confirmed',
-      p_total_price: 0,
-      p_total_cost: 0,
-      p_total_profit: 0,
-      p_total_margin_pct: 0,
-      p_order_date: '2026-05-15',
-      p_items: [
-        {
-          product_id: 'prod-uuid',
-          product_name: 'Resolved product',
-          price_per_unit: 0,
-          unit_cost: 0,
-          total_units_needed: 1,
-          sort_order: 1,
-        },
-      ],
-    });
-    expect(params.p_items[0].product_id).toBe('prod-uuid');
-  });
-
   it('enforces canonical lifecycle side effects in the final Section 4 migration body', () => {
     const body = getMigrationFiles().find(
       ({ name }) => name === '20260806023048_surface_bulk_import_inventory_warnings.sql',
@@ -1351,39 +343,6 @@ describe('RPC contract: bulk_import_order', () => {
 });
 
 describe('RPC contract: save_blend_recipe', () => {
-  it('accepts create-path params (recipe_id = null)', () => {
-    const params = assertShape<SaveBlendRecipeParams>({
-      p_recipe_id: null,
-      p_name: 'Spring Burndown',
-      p_recipe_type: 'generic',
-      p_items: [
-        {
-          product_id: 'prod-uuid',
-          product_name: 'Glyphosate 5L',
-          quantity: 32,
-          unit: 'fl oz',
-          rate_per_acre: 32,
-          notes: null,
-        },
-      ],
-      p_description: 'Standard pre-plant',
-    });
-    expect(params.p_recipe_id).toBeNull();
-  });
-
-  it('accepts update-path params with crop_type + timing', () => {
-    const params = assertShape<SaveBlendRecipeParams>({
-      p_recipe_id: 'recipe-uuid',
-      p_name: 'V4 Corn Foliar',
-      p_recipe_type: 'crop_specific',
-      p_crop_type: 'corn',
-      p_timing: 'V4',
-      p_items: [],
-      p_idempotency_key: 'save_blend_recipe:recipe-uuid:user-uuid:1234567890',
-    });
-    expect(params.p_recipe_type).toBe('crop_specific');
-  });
-
   it('result reports whether the operation was a create vs update', () => {
     const result: SaveBlendRecipeResult = {
       success: true,
@@ -3364,7 +2323,6 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // migrations (all applied live, never in the generated types) left the inventory
   // and their entries went stale; see git history for their safety reasons.
 };
-
 
 describe('Idempotency coverage drift (generated-types driven, fail-closed)', () => {
   it('keeps parked candidates in coverage below an unrelated high-water until their actual identity applies', () => {

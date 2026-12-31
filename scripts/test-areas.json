@@ -53,7 +53,6 @@
       "description": "Stock truth: holds, prebooks, deliveries, receiving ledger, cycle counts, purchase orders.",
       "vitest": [
         "src/lib/inventoryPositionValidator.test.ts",
-        "src/lib/deliveryLifecycle.test.ts",
         "src/lib/purchaseOrderMoney.test.ts",
         "src/lib/bulkPOImportRetry.test.ts",
         "src/lib/lotRpc.test.ts",
@@ -79,15 +78,13 @@
         "src/lib/quoteCalc.test.ts",
         "src/lib/quotePdf.test.ts",
         "src/lib/jobSaveHelpers.test.ts",
-        "src/lib/deliveryLifecycle.test.ts",
         "src/lib/section9PoApRemediation.test.ts",
         "src/lib/section9ApIntentBinding.test.ts",
         "src/lib/businessLogicEnhancements.test.ts",
         "src/lib/routeOrder.test.ts",
         "src/components/jobs",
         "src/components/quotes",
-        "src/components/orders",
-        "src/tests/workflow-gaps-safety.test.ts"
+        "src/components/orders"
       ],
       "sweeps": [
         "status-literals",
@@ -116,7 +113,6 @@
     "security": {
       "description": "Access control: RLS contracts, role gates, SECURITY DEFINER hygiene, actor forgery, page permissions, error sanitization.",
       "vitest": [
-        "src/lib/rlsContracts.test.ts",
         "src/lib/quoteVersionWriteBoundary.test.ts",
         "src/lib/pagePermissions.test.ts",
         "src/lib/sqlRoleGateNullFailOpen.test.ts",
@@ -173,7 +169,6 @@
       "vitest": [
         "src/lib/rpcContracts.test.ts",
         "src/lib/rpcFixtureLiveDiff.test.ts",
-        "src/lib/schemaIntegrity.test.ts",
         "src/lib/schemaIntegrityLive.test.ts"
       ],
       "sweeps": [

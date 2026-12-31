@@ -20,7 +20,7 @@
 //      later PR may go unchecked; silent when unreadable or truncated.
 // @proven-by .claude/hooks/pr-claim-lib.test.mjs
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { claimsFileFor, readyClaimWarning, READY_MESSAGE_RE, PR_NUMBER_RE } from "./pr-claim-lib.mjs";
@@ -120,8 +120,9 @@ function ghRunner(cwd, budgetMs = GH_BUDGET_MS) {
   };
 }
 
-const self = (file) => path.resolve(file).toLowerCase();
-if (process.argv[1] && self(process.argv[1]) === self(fileURLToPath(import.meta.url))) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   try {
     const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
     const cwd = payload.cwd || process.cwd();

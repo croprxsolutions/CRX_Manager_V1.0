@@ -10,7 +10,7 @@
 // Best-effort: a GitHub or file error stays silent rather than blocking anything.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isBackMerge, prState } from "../../.github/scripts/release-flow.mjs";
@@ -62,9 +62,11 @@ function pendingFile(cwd, sessionId) {
 const readPending = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return []; } };
 const writePending = (file, list) => { try { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(list)); } catch { /* best-effort */ } };
 
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
 function payload() {
   if (globalThis.__CRX_ROUTED_HOOK_PAYLOAD) return globalThis.__CRX_ROUTED_HOOK_PAYLOAD;
-  if (!process.argv[1] || path.resolve(process.argv[1]) !== fileURLToPath(import.meta.url)) return null;
+  if (!isCommand) return null;
   try { return JSON.parse(readFileSync(0, "utf8")); } catch { return null; }
 }
 

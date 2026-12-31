@@ -3,7 +3,7 @@
 
 import { runHookRouter } from "./hook-router-runtime.mjs";
 import { PUSH_POLICY } from "./prompt-source-lib.mjs";
-import path from "node:path";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // If a second module ever embeds PUSH_POLICY again, state it once per turn.
@@ -49,6 +49,8 @@ export async function main() {
   if (output) process.stdout.write(JSON.stringify(output));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   await main();
 }

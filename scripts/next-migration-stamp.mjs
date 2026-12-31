@@ -11,7 +11,7 @@
 // Two sessions picking in the same minute get the same stamp; the pre-commit check
 // (check-migration-stamp-collision.mjs) refuses the second once the first file exists, before any Sol.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseWorktreePorcelain } from "../.claude/hooks/worktree-awareness-lib.mjs";
@@ -144,7 +144,9 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   return { seen, prCount: prs.length, mainTop, waiting };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   // Every argument must be a known flag followed by its value, so a typo like --lve is refused, not ignored.
   const args = process.argv.slice(2);
   if (args[0] === "--later-than") {

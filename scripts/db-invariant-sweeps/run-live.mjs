@@ -16,9 +16,9 @@
  * 2 invalid), or 3 when a query is refused or the live run fails before adjudication.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isKnownSweepQuery } from '../../.claude/hooks/live-testdata-lib.mjs';
 import { readCredentialToken } from '../lib/supabase-credential.mjs';
 
@@ -103,7 +103,9 @@ async function main() {
   process.exitCode = verdict.status ?? 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main().catch((error) => {
     console.error(`run-live: ${error.message}`);
     process.exitCode = 3;

@@ -116,15 +116,13 @@ if (isCommand && process.argv.includes('--all-deletes')) {
   console.log(verdict);
 } else if (isCommand && process.argv.includes('--edge-tests')) {
   // One test file per line; empty means nothing to run. Unknown changed files run every source-reading
-  // test; only an unlistable test tree prints nothing (CI still runs everything).
-  try {
-    const refs = readFileSync(0, 'utf8');
-    if (refs.trim()) {
-      let paths = null;
-      try { paths = changedPaths(refs); } catch { /* unknown: run them all */ }
-      console.log(edgeSourceTests(paths, vitestFiles()).join('\n'));
-    }
-  } catch { /* nothing to run */ }
+  // test; an unlistable test tree fails, and the hook stops the push.
+  const refs = readFileSync(0, 'utf8');
+  if (refs.trim()) {
+    let paths = null;
+    try { paths = changedPaths(refs); } catch { /* unknown: run them all */ }
+    console.log(edgeSourceTests(paths, vitestFiles()).join('\n'));
+  }
 } else if (isCommand && process.argv.includes('--freshness-files')) {
   // The pushed migration files, one per line, for check-doc-drift --freshness-only. Prints nothing
   // when unknown, which that check treats as "enforce" (fail closed).

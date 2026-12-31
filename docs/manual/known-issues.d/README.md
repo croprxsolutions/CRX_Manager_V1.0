@@ -1,15 +1,13 @@
 # `docs/manual/known-issues.d/` is closed to new entries
 
-Since 2026-12-23 a new known issue is a **GitHub issue**, not a file here (Mason, 2026-12-22;
+Do not add files here, and do not open a GitHub issue instead (Max, 2026-12-31;
 [decision](../decision-log.d/2026-12-23-open-work-lives-in-github-issues.md)).
 
-- **Search first:** `gh issue list --state open --search "<words>"`.
-- **Create:** `gh issue create`, in plain English, with one `topic:` label. Add `fix soon` for wrong
-  money, stock, customer data, permissions or legal spray records. Add `not now` only for something
-  cosmetic, rare or nice to have, never for those.
-- **This repo is public.** No customer names, dollar amounts or private notes. Never describe how to
-  use an unfixed security or permission hole: tell Mason privately instead.
-- **Close it** once the fix is live. The fixing PR says `Part of #<issue>`.
+- **Agents** add each new finding once to Mason's private findings list, `C:\Claude\crx-findings\findings.md`,
+  outside this repository. Without access to Mason's PC, give the finding to Mason in your report.
+- **Mason** sends the list to Max weekly. Max's team moves real bugs to the
+  [project board](https://github.com/orgs/croprxsolutions/projects/1), the only place for active bugs and tasks.
+- **Urgent breakage on the live app:** tell Mason at once so he can write Max.
+- **This repo is public.** Never describe how to use an unfixed security or permission hole.
 
-The entries still in this folder are being moved to issues and then removed. `README.md` is never
-read as an entry.
+The entries still in this folder are older records. `README.md` is never read as an entry.

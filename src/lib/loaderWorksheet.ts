@@ -97,8 +97,8 @@ export interface LoaderWorksheet {
   /** Volume of the partial last load (0 when the volume divides evenly). */
   partial_load_volume: number;
   loads: LoaderLoad[];
-  /** Each product's job total as given, unrounded, in the order of every load's `products`. */
-  product_totals: number[];
+  /** Each product's job total as given, unrounded, in the order of every load's `products`. Null when none was given. */
+  product_totals: (number | null)[];
 }
 
 /** Round to 4 dp (matches the chem calculator + applicator-sheet rounding). */
@@ -350,7 +350,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
     loads_count: loadsCount,
     partial_load_volume: lastIsPartial ? remainder : 0,
     loads,
-    product_totals: input.products.map(jobTotal),
+    product_totals: input.products.map((p) => (p.total_quantity == null ? null : jobTotal(p))),
   };
 }
 

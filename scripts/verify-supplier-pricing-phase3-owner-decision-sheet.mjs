@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSnapshot, makeManifest } from './generate-supplier-pricing-phase3-classification-manifest.mjs';
@@ -18,4 +19,6 @@ function main() {
   const result = verifyOwnerDecisionSheet(makeManifest(loadSnapshot(snapshotPath, parseExpectedV2Binding())), readValidatedPrivateArtifact(sheetPath, OWNER_DECISION_SHEET_NAME, REPO_ROOT).text);
   console.log(`PHASE3_OWNER_DECISION_SHEET_VERIFY_PASS count=${result.count} sha256=${result.hash}`);
 }
-if (process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main();
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) main();

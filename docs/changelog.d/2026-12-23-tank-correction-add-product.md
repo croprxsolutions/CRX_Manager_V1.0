@@ -10,7 +10,7 @@ New migration `20270504210000_tank_correction_keeps_saved_rows.sql` (not applied
 - An added product needs an amount above 0, a unit and a warehouse, and can be removed. A saved row removed by mistake can be put back with one tap.
 - If a job's plan cannot be read, no product can be added or changed, but amounts can still be corrected. Before, a failed read could block the whole correction. The office can add on a closed job that has a correction open.
 - A tank corrected to water only is fixed the same way.
-- On a new tank, a product that was removed can be put back with one tap as it was, with the last tank's warehouse if it came from there.
+- On a new tank, a product it started with can be put back with one tap as it was proposed, with the last tank's warehouse if it came from there. A row the mixer added there and removed is added again from its button.
 - When a save gets no reply, or a gateway error, the message says it may have gone through and is safe to repeat. Before, it said the correction was not saved. The typed rows stay, and the retry uses the same key.
 - When a correction may or may not be on the tank (it was refused because the tank had changed, or refused or cancelled after no reply), the tablet reads the tank again and shows it as it is now, with "What you typed" beside it until a correction is saved or the mixer dismisses it. It does not say what became of an earlier try: the mixer compares the two. After a plain refusal of a first try the form stays open, and Cancel closes it at once.
 - A repeated save whose tank cannot be read afterwards returns to the job list. Before, it could show an older version of the tank.

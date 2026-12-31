@@ -99,3 +99,12 @@ them up, so two rows that read the same count once each.
 - **Accepted** (LOW): a correction may draw more from a closed warehouse the row is already in; CRX stock added beside the grower's own shows on the
   job page as "Not on the plan", not on the tank; a warehouse closed in the same moment is still accepted; an unrelated later migration stops
   the undo until it is undone too. If adding to a mixed tank is ever allowed again, `add_to_field_load` must raise one row, not both of two that read the same.
+
+### Luna, on `5216fa5757`: 0 BLOCKER, 0 HIGH, 1 MED, 3 LOW
+
+- **An older tablet cannot save a row whose warehouse has closed since** (MED). On purpose, case B7o: without the row's id the database cannot be sure
+  which row it is, so nothing is saved half-matched. After a reload the row is named and may stay. It can only happen to a page opened before the update.
+- **A renamed warehouse shows its new name in the box while the row keeps the old one** (LOW). On purpose: it is one warehouse, and the saved row
+  keeps the name it was filed under, so stock does not move.
+- **On a new tank, a row the mixer added and removed is not kept** (LOW, twice). Nothing is saved yet there, and its button adds it again. The changelog
+  said more than that; corrected.

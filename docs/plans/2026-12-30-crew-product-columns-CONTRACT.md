@@ -14,23 +14,26 @@ part of that step still open: field crews receive only the product fields field 
 - Selling-price columns: `tier1_price`, `tier2_price`, `tier3_price`, `tier1_price_per_acre`, `tier2_price_per_acre`,
   `tier3_price_per_acre`, `msrp_cents`.
 - No field screen shows or uses a selling price. One (Job Detail) loads the full product row for crew without using the prices.
+- `product_rate_events` and `product_parent_events` (any active profile reads both; no screen does) keep per-size values, the per-acre
+  prices included. Found by the security review, 2026-12-30.
 - `product_change_history` holds no tier price rows; its MSRP rows are already staff-only.
 
 **Design (the `customers_crew` pattern), in two PRs so no phone is ever caught between them:**
 - **PR 1 (adds only):** the view, the loader function, every crew screen, and the checks that must notice a missing product. Nobody loses
-  a read, so it can go live in any order with the app.
-- **PR 2 (the restriction):** the `products` read rule. Applied only after an app release with PR 1 is live and crews have reloaded.
+  a read. Its migration is applied before its app release, because the new screens read the view.
+- **PR 2 (the restriction):** the `products` read rule, and the same rule on `product_rate_events` and `product_parent_events`, whose
+  stored before and after values are product-record values. PR 2 stays out of `Dev` until that release is live. Applied only after an app release with PR 1 is live and crews have reloaded.
 
 1. New view `public.products_crew`: owned by `postgres`, `security_barrier`, read-only, explicit columns, no price, no free-text notes:
    `id, product_name, sku, category, manufacturer, container_size, unit_size, container_unit, container_type, inventory_unit,
    product_form, packaging_variant, return_policy, is_full_tote_only, is_active, product_family_id, epa_registration, is_rup,
    signal_word, rei_hours, phi_days, rei_not_applicable, phi_not_applicable, max_label_rate, max_label_rate_unit, rate_per_acre,
    rate_unit, suggested_rate`. Rows: every product, to any active profile (today's rule verbatim) or a role that bypasses RLS.
-2. (PR 2) `products_select` becomes `is_admin() OR is_office() OR is_sales_rep()`; each already requires an active profile (read live 2026-12-30).
+2. (PR 2) `products_select`, `product_rate_events_select` and `product_parent_events_select` become `is_admin() OR is_office() OR is_sales_rep()`; each already requires an active profile (read live 2026-12-30).
 3. `get_loader_worksheet_weights` runs as its caller and joins `products` for the name and form; it joins `products_crew` instead.
 4. **A product that cannot be read is never treated as fine:** the restricted-use check reads every requested product and reports
    "could not be run" if one is missing; Mark Delivered, a route stop and bulk receipts stop when a line's product cannot be named;
-   Job Detail's label-rate check stays "not loaded" when a label is missing.
+   Job Detail's label-rate check is unchanged: only admin and sales reps save a job there, and both keep their reads (follow-up).
 5. Every crew-reachable screen read moves to the view. Reads that take only view columns move for all roles (same rows, same values).
 
 **Crew-reachable reads** (import graph of the 14 pages a driver or applicator can open in `src/appPages.tsx`):
@@ -66,7 +69,7 @@ returns no price. Caller-rights code that names `products`: `get_loader_workshee
 
 - **Office:** admin, Office and sales reps read `products` exactly as today.
 - **Other accounts:** a commission recipient login (`entity_recipient`) has no page; it reads the view like any active profile.
-- **Rollout:** PR 1's migration can be applied before or with its app release: the old app keeps working. PR 2's migration waits for that
+- **Rollout:** PR 1's migration is applied before its app release: the old app keeps working. PR 2's migration waits for that
   release. If it were applied early, an old app would show crews blank product names; the new app's checks stop instead of passing.
 - **Already downloaded data** cannot be taken back.
 - **Undo:** correct the view or the screen and keep the restriction. Putting the old rule back is a last resort that needs Mason's yes.
@@ -94,7 +97,7 @@ separate change (follow-up).
 
 Astra (gpt-6.3-astra, high), 2026-12-30, 35 findings on the one-PR draft.
 
-- **Adopted:** 1, 5 (two steps, never a window), 2, 3, 17 (stop on an unnamed product), 4 (label check fails closed), 13 and 29 (embeds and
+- **Adopted:** 1, 5 (two steps, never a window), 2, 3, 17 (stop on an unnamed product), 13 and 29 (embeds and
   real completions exercised on the local app), 14 (both joins), 18 (remainders), 25 (undo keeps the restriction), 26 (transaction, policy,
   grant, column and function-body checks), 33 (office-only reads stay on `products`).
 - **Checked, no change:** 6 (the three role checks require `is_active`; inactive accounts are in the proof), 7, 10, 15 (function and guard
@@ -103,7 +106,7 @@ Astra (gpt-6.3-astra, high), 2026-12-30, 35 findings on the one-PR draft.
   24 (sign-out clears cached reads; what a device already showed is out of scope), 28 (paged reads keep their counts; by-id reads now
   check coverage), 31 (each column maps to a listed read or to the shared product label and picker).
 - **Unchanged behavior, not this change:** 11, 12 (discontinued products on an old job), 16 (bulk receipts read `customers`), 27, 30, 32.
-- **Follow-up:** 8 (application service rates, blend recipe line prices).
+- **Follow-up:** 4 (Job Detail treats a failed label lookup as loaded, as it did before), 8 (application service rates, blend recipe line prices).
 - **Not adopted:** 34, 35 (wider refactor).
 
 ## Settled for Luna

@@ -93,3 +93,8 @@ old reference in the success message; the walkthrough applying prepay through th
 reopened form, "Nothing was changed" while an earlier save may still arrive, a second press after another customer was opened, a stuck save locking the window, and tests for both time limits. Named above: a lost save
 arriving after prepay was applied or deleted. Accepted as before: a reference typed to what someone else stored, the balance shown on a held note-only save, one-cent display above $70 trillion, the old reference in
 the success message. Accepted: an unusable receipt keeps the credit's edit refused until a reload (no database path makes one).
+
+**On d278c45846:** security review 0 BLOCKER, 0 HIGH, 0 MED, 4 LOW; Sol advisory (fifth and last round) 0 BLOCKER, 0 HIGH, 5 MED, 5 LOW. The screen was not changed after it. Fixed, tests only: a test that passed without a real save, and
+the two time limits are now asserted. Accepted: a save still on its way when the device clock jumps a day ahead, or at the 23-hour mark itself (closed by the database comparison named above); a sign-in renewal that
+stalls keeps the window locked until it ends or the page is reloaded, and nothing is lost; the bucket names can be read again during a save; a refused save can reload the list after the page was left; a balance too
+large to show opens as 0.00 but is never sent; two warnings that do not say the moved balance may be the person's own earlier save. The rest as accepted before.

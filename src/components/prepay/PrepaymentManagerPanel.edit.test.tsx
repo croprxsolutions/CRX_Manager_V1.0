@@ -395,7 +395,7 @@ describe('Edit Prepay Credit', () => {
     expect(stored().notes).toBe('B');
   });
 
-  it.each([['read', 'could not be read'], ['write', '']])('a stuck %s ends at its time limit and frees the window', async (which, message) => {
+  it.each([['read', 'could not be read', 15_000], ['write', '', 30_000]])('a stuck %s ends at its time limit and frees the window', async (which, message, limitMs) => {
     const limit = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
     await openEdit();
@@ -405,6 +405,7 @@ describe('Edit Prepay Credit', () => {
     if (which === 'write') await waitFor(() => expect(edits()).toHaveLength(1));
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(timeout).toHaveBeenLastCalledWith(limitMs);
     await act(async () => { limit.abort(); });
     await ready();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();

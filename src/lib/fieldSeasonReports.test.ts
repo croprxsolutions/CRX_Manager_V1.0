@@ -129,7 +129,7 @@ describe('acres that are not in the totals', () => {
         ['JOB-5 · Grower Two · South · 10/05/2026 · Ground · may repeat another pass · 60.00 ac from Complete Job in the totals beside it', 12.345678],
         ['JOB-6 · Grower Two · No field recorded · 10/05/2026 · Ground · 40.00 ac from Complete Job in the totals beside it', 40]]],
       ['Blend tickets that may match their job', 'maybe', [['AR-11 · Grower Three · No field recorded · 10/07/2026 · Ground', 80]]],
-      ['Office filed fewer acres', 'replaced', [
+      ['Finished with fewer acres', 'replaced', [
         ['JOB-8 · Grower Two · South · 10/05/2026 · Ground · finished with 30.00 ac', 40],
         ['JOB-9 · Grower Two · South · 10/05/2026 · Ground · finished with 0.00 ac', 41]]],
     ]);
@@ -181,7 +181,7 @@ describe('season acres text and totals', () => {
 
   it('says so when a tank, an amount or a field is missing, and when acres came from Complete Job', () => {
     expect(tankProductsText(acresRow({ products: [] }))).toBe('No tank record');
-    expect(tankProductsText(acresRow({ source: 'complete_job', products: [] }))).toBe('From Complete Job, no crew entry');
+    expect(tankProductsText(acresRow({ source: 'complete_job', products: [] }))).toBe('From Complete Job');
     expect(tankProductsText(acresRow({ products: [
       { product_name: 'A', quantity: null, unit: null, customer_supplied: null }, { product_name: 'B', quantity: 1234.5, unit: 'gal', customer_supplied: true },
     ] }))).toBe('A amount not known, B 1,234.5 gal (customer supplied)');

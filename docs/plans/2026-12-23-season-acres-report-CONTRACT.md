@@ -57,7 +57,11 @@ the job's service, beside the acres it may repeat; the Record Book files it unde
 - **The office's acres win (Mason, 2026-12-31).** When the record kept the sprayed acres (`sprayed_revision`) and a field on it
   has fewer acres than its counted crew entries, also 0, the filed acres count and those entries are held as
   `office_filed_less`. Crew logs 40, the office files 30: 30 count, like the spray record, stock and bill. A field that is not on
-  the record keeps its crew acres. A record from before sprayed acres were kept holds the plan, so there the crew's acres count.
+  the record keeps its crew acres. A record from before sprayed acres were kept is billed from the plan, so there the crew's
+  acres count. The page says "finished with", not "the office": an applicator can finish a job too, and a field nobody typed
+  acres for is filed with its planned acres.
+- **What that means for a second real pass.** Complete Job refuses more acres than the field's size, so a job finished that way
+  counts one coverage of a field, like its bill, and lists the crew's entries. A second full spraying needs a job of its own.
 - A job has one Complete Job record: its status only moves forward (`20260620150000:37`), Complete Job needs `in_progress`
   (`20270429140000:963`), and only the database functions write these records (`20260714230100:90`). Create Invoice's
   refusal of two of them guards hand edits.
@@ -79,7 +83,8 @@ the job's service, beside the acres it may repeat; the Record Book files it unde
 **When the record does not prove the field, service or coverage, the report does not guess.** The acres are listed as not
 counted, with the plain reason, and never dropped. So a held pass says a fact, not a verdict: `completed_acres_in_totals` is
 the Complete Job acres in `rows` for its field (for the whole job when either names no field). When there are some, the page
-lists the pass under "Beside Complete Job acres" and says the acres may already be in the totals; otherwise it is waiting.
+lists the pass under "Beside Complete Job acres" and says the acres may already be in the totals; otherwise it is waiting. An
+`office_filed_less` pass has its own list, "Finished with fewer acres": it is neither waiting nor counted.
 Each held pass is a line of its own with its Record Book number when it is filed, its field and its acres, and says when it may repeat another one, on screen, in print
 and in the CSV.
 
@@ -116,7 +121,7 @@ acres for that same field. **Open for Mason**, below. `reason` says what is know
 - `may_be_job_acres`: its job has acres in the totals, and they or the ticket name no field, so they may be the same acres.
 - `ticket_only`: everything else. They are in no total in any form.
 
-"Shows" means a live crew entry, waiting or counted, or a Complete Job line. A pass the office removed in a correction shows
+"Shows" means a live crew entry, waiting, counted or listed as `office_filed_less`, or a Complete Job line. A pass the office removed in a correction shows
 nothing, although its filed record stays until the correction is finished.
 
 A ticket whose fields are all at 0 shows its own total with no field, because nothing says which field it is for. A ticket
@@ -162,6 +167,8 @@ does not come back.
 4. When a job is still open, or a correction is open, then its acres are held with that reason; finishing it moves them in.
    When a pass is removed in an open correction, then the filed ticket for that field is listed.
 5. When Complete Job has a field with no crew entry, then its acres count; partly logged, only the rest; fully logged, none.
+   Finished with fewer than the crew logged, also 0 or over several days: the filed acres count and the entries are listed. A
+   difference under a millionth of an acre is none. A listed pass shows its Record Book number.
 6. When an entry names no field and Complete Job counts the job, then it is held and nothing doubles. When counted crew
    entries already used up the Complete Job acres, then none are offered beside a held pass. When another field has repeats,
    then what is said of an entry with no field does not change.
@@ -256,3 +263,13 @@ total that print and the CSV had. All three now show the report total.
 - *6, the function reference:* corrected.
 - *One filed record per pass:* `application_records_job_pass_unique_idx` (`20270417120000:114`) allows only one. A correction
   updates that record, or files a new one after the old one was deleted (`20270502010000:1091`).
+
+**Move to Dev (2026-12-31).** Two Claude Opus reviews of the first version, one of the version with Mason's rule, and Luna twice:
+no BLOCKER or HIGH. Fixed: the page's words, the Record Book number on a listed pass, a hair over the filed acres, and the undo's order.
+
+- *Older records without `sprayed_revision` add planned acres:* kept. Their spray record and bill use the same acres, and
+  live has no such record.
+- *A Complete Job record hides a ticket during a correction:* cannot happen. A correction opens only on a tank-stock job
+  (`FIELD_WORK_BATCH_ONLY`), and Complete Job refuses those.
+- *An empty season shows no zero total and has no CSV:* kept. The page says "No finished acres for this season".
+- *A job with no fields is credited to its customer:* kept, as billed; rule 3 now says it.

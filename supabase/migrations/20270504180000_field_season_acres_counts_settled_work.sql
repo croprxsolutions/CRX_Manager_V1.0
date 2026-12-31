@@ -106,7 +106,7 @@ BEGIN
      WHERE cr.total_acres > 0
        AND NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = cr.id)
   ), filed AS MATERIALIZED (
-    -- The acres each field was finished with, 0 included. A record from before sprayed acres were kept holds the plan: not here.
+    -- The acres each field was finished with, 0 included. A record from before sprayed acres were kept is billed from the plan: not here.
     SELECT cr.job_id, arf.field_id, sum(arf.acres) AS acres
       FROM completion cr JOIN public.application_record_fields arf ON arf.application_record_id = cr.id
      WHERE cr.sprayed_acres_filed GROUP BY cr.job_id, arf.field_id
@@ -131,7 +131,7 @@ BEGIN
     -- Finished with fewer acres than its crew entries show: the filed acres count, as on the spray record, stock and bill (Mason,
     -- 2026-12-31). The entries are listed instead of counted, so the Complete Job line below is the whole field.
     SELECT q.*, q.held_reason IS NULL AS counts FROM (SELECT w.*,
-             COALESCE(w.first_reason, CASE WHEN w.crew_acres > w.filed_acres THEN 'office_filed_less' END) AS held_reason
+             COALESCE(w.first_reason, CASE WHEN round(w.crew_acres, 6) > round(w.filed_acres, 6) THEN 'office_filed_less' END) AS held_reason
         FROM (SELECT s.*, fd.acres AS filed_acres,
                      sum(s.saved_acres) FILTER (WHERE s.first_reason IS NULL) OVER (PARTITION BY s.job_id, s.field_id) AS crew_acres
                 FROM sorted s LEFT JOIN filed fd ON fd.job_id = s.job_id AND fd.field_id = s.field_id) w) q

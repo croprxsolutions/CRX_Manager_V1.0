@@ -25,7 +25,7 @@ interface SeasonAcresProduct {
 
 /** Acres that count: one field on one pass, or from Complete Job, for one paying grower. A split field has one row each. */
 export interface SeasonAcresRow extends ServiceOf {
-  /** complete_job: acres the office finished the job with that no crew entry shows. */
+  /** complete_job: acres the job was finished with that no counted crew entry shows. */
   source: 'crew' | 'complete_job';
   record_id: string;
   /** The number the Record Book shows. Null for a pass that was not filed as a record. */

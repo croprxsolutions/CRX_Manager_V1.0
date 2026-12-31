@@ -14,7 +14,7 @@ import FieldReportFrame from './FieldReportFrame';
 const NOTES = [
   'Only finished jobs are in the totals. Acres on open jobs, jobs being corrected and possible repeats are listed under "Not in the totals" with the reason.',
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
-  'A line "From Complete Job" is acres the job was finished with that no crew entry shows. It has the day the office filed; a crew entry keeps the day the crew logged.',
+  'A line "From Complete Job" is acres the job was finished with that no counted crew entry shows. It has the day the job was finished with; a crew entry keeps the day the crew logged.',
   'When a job was finished with fewer acres on a field than the crew logged, the totals use the acres it was finished with.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres. The shares add up to the whole pass.',
   'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. When the split for that day is not known it says "check who pays": its acres are in the service and report totals and in no grower\'s total.',
@@ -65,7 +65,7 @@ function NotInTotals({ idPrefix, groups }: { idPrefix: string; groups: LeftOutGr
         <div className="font-semibold">
           {waiting.length > 0 && <p>{totalAcresText(waiting)} acres are waiting and are not in the totals.</p>}
           {maybe.length > 0 && <p>{totalAcresText(maybe)} acres may already be in the totals another way. The records do not say.</p>}
-          {replaced.length > 0 && <p>{totalAcresText(replaced)} acres logged by the crew are not used: the office finished those fields with fewer.</p>}
+          {replaced.length > 0 && <p>{totalAcresText(replaced)} acres logged by the crew are not used: the jobs were finished with fewer acres on those fields.</p>}
         </div>
         {groups.map((group) => (
           <div key={group.title}>

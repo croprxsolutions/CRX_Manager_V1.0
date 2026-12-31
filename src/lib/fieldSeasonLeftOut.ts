@@ -8,7 +8,7 @@ export interface LeftOutGroup {
   help: string;
   /**
    * waiting: in no total yet. maybe: acres already in the totals may be the same ones, and nothing on the record says. replaced: the
-   * office finished the job with fewer acres, and those are in the totals.
+   * job was finished with fewer acres, and those are in the totals.
    */
   state: 'waiting' | 'maybe' | 'replaced';
   entries: (HeldPass | BlendOnlyAcres)[];
@@ -49,7 +49,7 @@ export function leftOutGroups(held: HeldPass[], blendOnly: BlendOnlyAcres[]): Le
       help: 'The totals use the acres these jobs were finished with. These entries may be the same acres: they name no field, or may be repeats.' },
     { title: 'Blend tickets that may match their job', state: 'maybe', entries: tickets('may_be_job_acres'), lines: ticketLines(tickets('may_be_job_acres')),
       help: 'The job has acres in the totals. They or the ticket name no field, so these may be the same acres.' },
-    { title: 'Office filed fewer acres', state: 'replaced', entries: filedLess, lines: passLines(filedLess),
+    { title: 'Finished with fewer acres', state: 'replaced', entries: filedLess, lines: passLines(filedLess),
       help: 'The crew logged more acres on these fields than the job was finished with. The totals use the acres the job was finished with, like the spray record and the bill.' },
   ];
   return groups.filter((group) => group.entries.length > 0);
@@ -69,6 +69,6 @@ export const leftOutCsv = (groups: LeftOutGroup[]): Record<string, string>[] => 
     service: serviceText(e),
     [group.state]: exactAcres(e.acres),
     repeat: pass?.may_repeat ? 'Yes' : '',
-    completed: pass && pass.completed_acres_in_totals > 0 ? exactAcres(pass.completed_acres_in_totals) : '',
+    completed: pass && (pass.completed_acres_in_totals > 0 || pass.reason === 'office_filed_less') ? exactAcres(pass.completed_acres_in_totals) : '',
   };
 }));

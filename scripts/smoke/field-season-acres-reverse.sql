@@ -25,7 +25,7 @@ BEGIN
   -- A body changed outside a migration would be lost.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('public.get_field_season_acres_report(integer,uuid)', '58b7e597c9b3cf11eab54dc039431ed9'),
+      ('public.get_field_season_acres_report(integer,uuid)', 'd9d665e8e5184119346f60b685d34aeb'),
       ('public.get_field_blend_report(integer,date,date)', '91ecdceeac9465047b1796f98cf40bb2')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

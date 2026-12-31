@@ -43,7 +43,7 @@ function suppliedText({ unit, customer_supplied, mixed_sources, customer_quantit
 }
 
 export function tankProductsText(row: SeasonAcresRow): string {
-  if (row.source === 'complete_job') return 'From Complete Job, no crew entry';
+  if (row.source === 'complete_job') return 'From Complete Job';
   if (row.products.length === 0) return 'No tank record';
   return row.products.map((p) => {
     const amount = p.quantity === null ? 'amount not known' : `${amountText(p.quantity)} ${p.unit ?? ''}`.trim();
@@ -125,7 +125,7 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'total', header: 'Total acres', text: () => '', csvOnly: true },
   { key: 'waiting', header: 'Acres not counted', text: () => '', csvOnly: true },
   { key: 'maybe', header: 'Acres that may already be counted', text: () => '', csvOnly: true },
-  { key: 'replaced', header: 'Crew acres the office filed as fewer', text: () => '', csvOnly: true },
+  { key: 'replaced', header: 'Crew acres the job was finished with fewer than', text: () => '', csvOnly: true },
   { key: 'repeat', header: 'May repeat another pass', text: () => '', csvOnly: true },
   { key: 'completed', header: 'Complete Job acres in totals beside it', text: () => '', csvOnly: true },
 ];

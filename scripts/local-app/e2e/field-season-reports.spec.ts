@@ -184,10 +184,10 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(waiting).toContainText('May repeat another pass24.00 ac');
   await expect(waiting).toContainText('Filed from a blend ticket6.00 ac');
   // The crew logged 30 on North and the office finished the job with 25: the 25 count, the 30 are listed.
-  await expect(waiting).toContainText('30.00 acres logged by the crew are not used: the office finished those fields with fewer.');
-  await expect(waiting).toContainText('Office filed fewer acres30.00 ac');
+  await expect(waiting).toContainText('30.00 acres logged by the crew are not used: the jobs were finished with fewer acres on those fields.');
+  await expect(waiting).toContainText('Finished with fewer acres30.00 ac');
   await expect(waiting).toContainText('finished with 25.00 ac');
-  await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('From Complete Job, no crew entry');
+  await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('From Complete Job');
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await noSidewaysScroll(page);
   await shot(page, '01-admin-acres-1440');
@@ -210,7 +210,7 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   expect(all).toHaveLength(17); // the header, 6 lines, 2 service totals, 2 growers and the added field, the report total, 2 passes, a ticket and the higher crew entry
   expect(sumOf(all, 'Acres')).toBeCloseTo(185.5, 6);
   expect(sumOf(all, 'Acres not counted')).toBeCloseTo(30, 6);
-  expect(sumOf(all, 'Crew acres the office filed as fewer')).toBeCloseTo(30, 6);
+  expect(sumOf(all, 'Crew acres the job was finished with fewer than')).toBeCloseTo(30, 6);
   expect(all.filter((line) => line.startsWith('"Not in totals: may repeat') && line.includes('"Yes"'))).toHaveLength(2);
   expect(all.filter((line) => line.includes(`"INVENTED-${tag}"`))).toHaveLength(1); // the Complete Job line's record number
   expect(all[15]).toContain(`"TICKET-${tag}"`); // the filed record number

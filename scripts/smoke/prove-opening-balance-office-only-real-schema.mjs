@@ -68,6 +68,12 @@ function cases() {
   add('4 admin writes off', ADMIN, `PERFORM public.apply_write_off(${OB}, 1000, 'obo proof', '${ADMIN}', 'obo-wo');`, 'saved 0,0,0,1000,29000 / 0');
   add('4 admin pays, then voids the payment', ADMIN, `${pay(ADMIN, 5000, alloc([OB, 5000]), 'obo-4c')}
     PERFORM public.void_payment((r ->> 'allocation_set_id')::uuid, 'obo proof', '${ADMIN}', 'obo-4d');`, 'saved 0,0,0,0,30000 / 0');
+  // A credit that came from an opening balance still pays a normal invoice, by the own rep.
+  x.push(['4 own rep applies an opening credit to a normal invoice', attempt(REP, `SET LOCAL session_replication_role = replica;
+    UPDATE public.prepay_credits SET source_type = 'opening_balance' WHERE id = '${PREPAY}'; SET LOCAL session_replication_role = origin;
+    BEGIN ${asUser(`PERFORM public.apply_prepay_to_invoice('${PREPAY}', '${INV}', 1000, '${REP}', 'obo-open-credit');`)}
+    v := 'saved ' || (SELECT prepay_applied_cents FROM public.invoices WHERE id = '${INV}') || ' / ' || ${settled}; EXCEPTION WHEN OTHERS THEN v := SQLERRM; END;`).replace(/^ok\|/, ''),
+  'saved 1000 / 0,0,0,0,30000', 'saved 1000 / 0,0,0,0,30000']);
   for (const [who, uid] of [['driver', DRIVER], ['applicator', APPLICATOR]]) {
     add(`5 ${who} pays`, uid, `r := public.allocate_payment('${CUST}', 5000, 'check', 'x', 'x', ${TODAY}, NULL, '[]'::jsonb, '${uid}', 'obo-5');`, 'Not authorized to allocate payments, nothing changed');
   }
@@ -104,13 +110,13 @@ function seedFixtures() {
       'an earlier run stopped while seeding: remove this container and build a new one');
     return;
   }
-  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+  psql(`BEGIN; INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     ('${OFFICE}', 'obo-office@example.invalid', '{"full_name":"[OBO] Office","role":"office"}'::jsonb),
     ('${REP_B}', 'obo-rep-b@example.invalid', '{"full_name":"[OBO] Rep B","role":"sales_rep"}'::jsonb);
     INSERT INTO public.customers (id, farm_name, is_active, credit_limit_cents, assigned_sales_rep, prepay_balance_cents) VALUES
       ('${CUST}', '[OBO] Own Farm', true, 9000000, '${REP}', 0), ('${OTHER}', '[OBO] Other Farm', true, 9000000, NULL, 0);
     UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(
-      jsonb_build_object('recipient_user_id', '${REP}', 'percentage', 100))) WHERE id = '${CUST}';`);
+      jsonb_build_object('recipient_user_id', '${REP}', 'percentage', 100))) WHERE id = '${CUST}'; COMMIT;`);
   const row = (uuid, number, type, cents) => `INSERT INTO public.invoices (id, customer_id, invoice_number, invoice_type, status, total_amount_cents, created_by, salesman_id, invoice_date, due_date)
       VALUES ('${uuid}', '${CUST}', '[OBO] ${number}', '${type}', 'draft', ${cents}, '${ADMIN}', '${REP}', ${TODAY}, ${TODAY} + 30);
     UPDATE public.invoices SET status = 'posted', posted_by = '${ADMIN}', posted_at = now() WHERE id = '${uuid}';`;
@@ -134,6 +140,8 @@ function undoChange() {
 
 let code = 0;
 try {
+  // A kept container must be one the harness built: those have no network.
+  if (REUSE) assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
   if (!REUSE) { buildContainer({ stopBefore: `${STEM}.sql` }); seedUsers(); }
   seedFixtures();
   check('before');

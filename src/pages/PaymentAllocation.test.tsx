@@ -1159,6 +1159,28 @@ describe('Record Payments: faster entry', () => {
       expect(dialog).toHaveTextContent('$80.00 will be added as prepay credit');
     });
 
+    it('a part-prepay check names the prepay amount when a sales rep is asked', async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '20' } });
+      fireEvent.blur(screen.getByLabelText('Allocate to INV-OLD'));
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('Recording it adds $60.00 as prepay credit.');
+    });
+
+    it('a sales rep sees the rule even when no opening balance is listed (an earlier rep may hold it)', async () => {
+      mockAuth.role = 'sales_rep';
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: openInvoices, error: null, count: openInvoices.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.getByRole('note')).toHaveTextContent('Only an admin or Office can record a payment on an opening balance.');
+    });
+
     it.each(['admin', 'office'])('%s allocates to it as before', async (role) => {
       mockAuth.role = role;
       renderPayments();

@@ -245,8 +245,10 @@ function confirmTitle({ oldDays, laterInvoices, officeOnlyCents }: PaymentToConf
 }
 
 function confirmMessage({ payment, oldDays, laterInvoices, officeOnlyCents }: PaymentToConfirm): string {
+  const leftOver = payment.cents - payment.allocations.reduce((sum, line) => sum + line.amount_cents, 0);
   return [
     ...(officeOnlyCents > 0 ? [officeOnlyMessage(officeOnlyCents)] : []),
+    ...(officeOnlyCents > 0 && payment.allocations.length > 0 && leftOver > 0 ? [`Recording it adds ${formatPaymentCents(leftOver)} as prepay credit.`] : []),
     ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
     ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
     ...(payment.allocations.length === 0 ? [prepayMessage(payment.cents)] : []),
@@ -1316,6 +1318,10 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                   <p role="note" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                     This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. If one check covers both, send the whole check. Auto-Allocate skips it, and any amount left over here becomes prepay credit.
                   </p>
+                )}
+                {/* An opening balance kept by an earlier rep is not in this list, so a rep always sees the rule. */}
+                {!canPayOpeningBalance && officeOnlyCents === 0 && !invoicesNotReady && (
+                  <p role="note" className="mb-3 text-sm text-secondary">Only an admin or Office can record a payment on an opening balance. If this payment is for one, send it to the office.</p>
                 )}
                 {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">

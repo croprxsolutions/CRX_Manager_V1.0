@@ -1510,13 +1510,14 @@ export const ALL_CONTENT_MAX_BYTES = 64 * 1024 * 1024;
 export function allContentIsRisky(diffText) {
   return String(diffText || "").split("\ndiff --git ").some((file) => {
     if (!file.includes("\0")) return contentIsRisky(file);
-    const plain = (at) => { const code = file.charCodeAt(at); return code === 9 || (code >= 32 && code <= 126); };
+    // Letters of every language count; U+FFFD is what bytes that are not text turn into.
+    const plain = (at) => { const code = file.charCodeAt(at); return code === 9 || (code >= 32 && code <= 126) || (code > 159 && code !== 0xfffd); };
     for (const match of file.matchAll(riskyContentScanner())) {
       let start = match.index;
       let end = start + match[0].length;
       while (start > 0 && plain(start - 1)) start -= 1;
       while (end < file.length && plain(end)) end += 1;
-      if (end - start >= 12 || ((start === 0 || file[start - 1] === "\n") && (end === file.length || /[\r\n]/.test(file[end])))) return true;
+      if (end - start >= 12 || ((start === 0 || /[\r\n]/.test(file[start - 1])) && (end === file.length || /[\r\n]/.test(file[end])))) return true;
     }
     return false;
   });

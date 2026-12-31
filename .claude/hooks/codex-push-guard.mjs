@@ -97,7 +97,11 @@ if (nestedCommands.commands.some((inner) => isGitPush(inner))) {
 // second session's Sol run on a branch another session is landing is refused.
 let segmentsForClaim = [];
 try { segmentsForClaim = shellSegments(cmd); } catch { /* fail open; the push checks below parse it themselves */ }
+// All Git commands together stop 7 s after this process started, well inside the hook's 15 s: a hook killed
+// at its limit allows the push, while a Git command that fails in the push checks refuses it.
+const GIT_DEADLINE_MS = 7_000;
 for (const segment of segmentsForClaim) {
+  if (performance.now() > GIT_DEADLINE_MS) break; // fail open here; the push checks below then refuse a push
   const run = segment.match(/^\s*node(?:\.exe)?(?:\s+-\S+)*\s+("?)([^\s"]*write-codex-push-proof\.mjs)\1(.*)$/i);
   // A directory change in the command could point the run at another checkout: skip (fail open).
   if (!run || /--dry-run|--help|(?:^|\s)-h\b/.test(run[3]) || /\b(?:cd|pushd|Set-Location|sl)\b/i.test(cmd)) continue;
@@ -122,14 +126,12 @@ const projectDir = path.resolve(
 );
 // Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
 // settings: only for naming the commit a push will send, so the guard judges that same commit.
-// All Git commands together stop 9 s after this process started, well inside the hook's 15 s: a hook killed
-// at its limit allows the push, while a Git command that fails here refuses it.
-const GIT_DEADLINE_MS = 9_000;
 function git(args, cwd, { asPushed = false, maxBuffer = 1024 * 1024 } = {}) {
   const left = Math.floor(GIT_DEADLINE_MS - performance.now());
   if (left <= 0) throw new Error("this command takes too long to inspect; push one branch at a time");
   const env = { ...process.env, ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_DIFF_OPTS"]) delete env[key];
+  // Windows ignores the case of these names.
+  for (const key of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|DIFF_OPTS)$/i.test(key)) delete env[key];
   return execFileSync("git", args, {
     cwd,
     env,

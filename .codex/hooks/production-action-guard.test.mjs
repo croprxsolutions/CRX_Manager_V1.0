@@ -4697,9 +4697,9 @@ try {
     assert.equal(allContentIsRisky(inDiff("+\0\x01\x02", "+total_cents")), true, "so is a text file beside a binary one");
     assert.equal(allContentIsRisky(inDiff("+\0\x01\n+total = 5\r\n+\x02")), true, "a binary file's plain lines are judged");
     assert.equal(allContentIsRisky(inDiff("+\0\x01the invoice total_cents\x02")), true, "and its longer plain text");
-    let noise = "\0", hash = createHash("sha512").update("seed").digest();
-    while (noise.length < 4_000_000) { hash = createHash("sha512").update(hash).digest(); noise += hash.toString("latin1"); }
-    assert.equal(allContentIsRisky(inDiff(`+${noise}`)), false, "an ordinary binary file is not flagged by chance");
+    const noise = [Buffer.from([0])];
+    for (let hash = Buffer.from("seed"); noise.length < 65_000;) noise.push(hash = createHash("sha512").update(hash).digest());
+    assert.equal(allContentIsRisky(inDiff(`+${Buffer.concat(noise).toString("utf8")}`)), false, "an ordinary binary file is not flagged by chance");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

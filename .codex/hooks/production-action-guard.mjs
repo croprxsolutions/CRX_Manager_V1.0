@@ -377,7 +377,8 @@ export function isClearlyReadOnlySql(sql) {
 function defaultRunGit(args, cwd, { asPushed = false, maxBuffer = 1024 * 1024 } = {}) {
   // No Git tips: a refusal quotes Git's error text.
   const env = { ...process.env, GIT_ADVICE: "0", ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_DIFF_OPTS"]) delete env[key];
+  // Windows ignores the case of these names.
+  for (const key of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|DIFF_OPTS)$/i.test(key)) delete env[key];
   return execFileSync("git", args, {
     cwd,
     env,

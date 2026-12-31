@@ -9,7 +9,7 @@
  * project (--network none). Prints PREPAY_APPLY_OWN_PROOF_PASS.
  *
  * While iterating: UNDO_PATHS_CONTAINER=<name> PREPAY_OWN_KEEP=1 leaves the database running, and
- * PREPAY_OWN_REUSE=1 then runs against it (remove it yourself by name).
+ * PREPAY_OWN_REUSE=1 then runs against it (the name must start crx-prepay-own-proof; remove it yourself by name).
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -29,6 +29,9 @@ const INNER = '_apply_prepay_to_invoice_replay_impl_20261015';
 const OLD_MD5 = 'dcf4e049afaefc19d242b28e071478c7'; // also the live body, read 2026-12-31
 const reuse = process.env.PREPAY_OWN_REUSE === '1';
 const keep = reuse || process.env.PREPAY_OWN_KEEP === '1';
+
+// Reuse undoes and re-applies the migration, so it may only run on a database this proof built.
+if (reuse && !NAME.startsWith('crx-prepay-own-proof')) throw new Error('PREPAY_OWN_REUSE needs UNDO_PATHS_CONTAINER=crx-prepay-own-proof…');
 
 const { admin: ADMIN, rep: REP_A, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const REP_B = id('b5');
@@ -62,14 +65,14 @@ const everything = `(SELECT md5(string_agg(i::text, '' ORDER BY i.id)) FROM publ
   || (SELECT md5(string_agg(c::text, '' ORDER BY c.id)) FROM public.prepay_credits c)
   || (SELECT md5(string_agg(k::text, '' ORDER BY k.id)) FROM public.customers k)
   || (SELECT count(*) FROM public.prepay_applications) || '/' || (SELECT count(*) FROM public.financial_audit_log)
-  || '/' || (SELECT count(*) FROM public.idempotency_keys)`;
+  || '/' || (SELECT count(*) FROM public.idempotency_keys) || '/' || (SELECT count(*) FROM public.activity_feed)`;
 
 /** The money and retry rows alone: the waiting cases change an invoice's owner or a profile on purpose. */
 const moneyRows = `(SELECT md5(string_agg(concat_ws(',', i.id, i.balance_cents, i.prepay_applied_cents, i.status), '' ORDER BY i.id)) FROM public.invoices i)
   || (SELECT md5(string_agg(c::text, '' ORDER BY c.id)) FROM public.prepay_credits c)
   || (SELECT md5(string_agg(k::text, '' ORDER BY k.id)) FROM public.customers k)
   || (SELECT count(*) FROM public.prepay_applications) || '/' || (SELECT count(*) FROM public.financial_audit_log WHERE operation_type = 'prepay_applied')
-  || '/' || (SELECT count(*) FROM public.idempotency_keys)`;
+  || '/' || (SELECT count(*) FROM public.idempotency_keys) || '/' || (SELECT count(*) FROM public.activity_feed)`;
 
 /** `applied` or the SQL error; rolled back. */
 const applied = (uid, call) => attempt(uid, `${asUser(`PERFORM ${call};`)} v := 'applied';`).replace(/^ok\|/, '');

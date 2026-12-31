@@ -21,6 +21,8 @@ Read at `origin/Dev` f1bbe173a2 (2026-12-31); production read-only the same day.
 - **Batch:** a caller who became a sales rep while a batch waited is refused, and the whole batch rolls back.
 - **Retry:** the same key and request returns the first result only after the role and owner checks pass on the current rows. A result
   the inner function found before the wait still counts if its key was purged during it. A key used with another request is refused, as today.
+  So a retry now waits for the credit and invoice like a first call, for admin and Office too, and can time out while another save holds
+  them; nothing is lost, and the next try returns the result. A batch retry returns its saved result as today (role checked before its key).
 - **Refusal:** the call rolls back: no application, balance, audit or retry row.
 - **Existing rows:** production has 0 invoices and 0 prepay applications (2026-12-31). Nothing is rewritten.
 - **Not changed:** amounts, status, customer and period checks, audit, signature, owner, `search_path`, grants, and who may undo.
@@ -52,6 +54,11 @@ Astra `gpt-6.3-astra` high, 2026-12-31, on the draft: 91 points.
 - **Covered by proof cases:** 29, 38, 54, 73, 75, 78, 81, 82, 84, 85.
 - **As today, not part of this change:** 2, 3 (any open invoice of the customer may use its prepay); 14, 20 to 22 (the shared retry helpers);
   26 to 28, 65 to 70 (undo); 40, 46 to 52 (dates, deleted records and arithmetic). 87 asks for exactly this separation.
+
+## Settled for Sol
+
+- Sol (advisory) at cba9c38e17: 0 BLOCKER, 0 HIGH, 2 MED, 4 LOW. Fixed: reuse limited to this proof's own database, activity rows compared
+  and cleaned up, smoke wording. Accepted and written above: a retry that waits, and the batch retry (unchanged by this work).
 
 ## Business decisions
 

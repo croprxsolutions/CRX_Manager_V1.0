@@ -92,10 +92,12 @@ test('a sales rep applies prepay only to their own invoices, and Office and an a
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.idempotency_keys WHERE idempotency_key LIKE 'prepay-own-${tag}-%';
       DELETE FROM public.financial_audit_log WHERE new_values->>'prepay_credit_id' = '${credit}';
+      DELETE FROM public.activity_feed WHERE customer_id = '${farm}';
       DELETE FROM public.prepay_applications WHERE prepay_credit_id = '${credit}';
       DELETE FROM public.prepay_credits WHERE id = '${credit}';
       DELETE FROM public.invoices WHERE customer_id = '${farm}';
       DELETE FROM public.customers WHERE id = '${farm}';
+      DELETE FROM public.profile_public_directory WHERE id IN ('${rep}', '${otherRep}', '${office}');
       DELETE FROM public.profiles WHERE id IN ('${rep}', '${otherRep}', '${office}');
       DELETE FROM auth.users WHERE id IN ('${rep}', '${otherRep}', '${office}');
       COMMIT;`);

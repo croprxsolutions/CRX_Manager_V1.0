@@ -28,7 +28,7 @@ describe('commission payment Chicago business-date guard', () => {
   });
 
   it('keeps the applied payment-date migration on LF, so its bytes match what went live', () => {
-    expect(attributes).toContain(
+    expect(attributes.split('\n')).toContain(
       'supabase/migrations/20260914100400_enforce_commission_payment_business_date.sql text eol=lf',
     );
   });

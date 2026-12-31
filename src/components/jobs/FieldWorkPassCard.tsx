@@ -27,10 +27,14 @@ function heldText(number: number, overlong: number[]): string {
   return `This pass cannot be filed: a tank has ${OVERLONG}. ${named} ${others.length > 1 ? 'have' : 'has'} the same problem, so removing one will not let the job close. Leave them and ${REPORT_IT}.`;
 }
 
-export function PassActions({ pass, number, label, busy, canRemove, comparison, fieldKnown, onReview, onRemove, onLink }: {
-  pass: FieldWorkPass; number: number; label: string; busy: boolean; canRemove: boolean; comparison: LookAlikes | null; fieldKnown: boolean;
+interface PassActionsProps {
+  pass: FieldWorkPass; number: number; label: string; busy: boolean; canRemove: boolean;
+  /** Putting a removed pass back; on a closed job the database limits it to the same people as Remove. */
+  canRestore: boolean; comparison: LookAlikes | null; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
-}) {
+}
+
+export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink }: PassActionsProps) {
   const removed = pass.review_decision === 'removed';
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (comparison?.state === 'missing') {
@@ -54,6 +58,14 @@ export function PassActions({ pass, number, label, busy, canRemove, comparison, 
       </div>
     );
   }
+  // Everything offered on a removed pass puts it back, so the database's limit on that hides it all.
+  if (removed && !canRestore) return null;
+  return <DecisionButtons pass={pass} label={label} busy={busy} canRemove={canRemove} onReview={onReview} onRemove={onRemove} onLink={onLink} />;
+}
+
+function DecisionButtons({ pass, label, busy, canRemove, onReview, onRemove, onLink }: Pick<PassActionsProps,
+  'pass' | 'label' | 'busy' | 'canRemove' | 'onReview' | 'onRemove' | 'onLink'>) {
+  const removed = pass.review_decision === 'removed';
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {pass.duplicate && (
@@ -74,7 +86,6 @@ export function PassActions({ pass, number, label, busy, canRemove, comparison, 
     </div>
   );
 }
-
 
 function PassRecordLines({ record, differences }: { record: ReturnType<typeof passRecordFacts>; differences: string[] }) {
   return (

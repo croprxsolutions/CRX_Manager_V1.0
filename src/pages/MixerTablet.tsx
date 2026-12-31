@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -17,7 +18,7 @@ import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useU
 import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
+  confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
   mixerErrorMessage, recordLeftover,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
@@ -38,6 +39,9 @@ export default function MixerTablet() {
   return <OperatorMixer key={profile?.id} profileId={profile?.id} />;
 }
 
+/** Only a real id from the link may be looked up or become part of the way back. */
+const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
+
 function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
   const actor = profileId ?? 'signed-out';
@@ -46,6 +50,13 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
   const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
+  const [linkedLoad, linkedJob] = [idFrom(params.get('load')), idFrom(params.get('job'))];
+  const linkOpened = useRef(false);
+  // The revision whose leftover was saved here, so the tablet does not ask for it again.
+  const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
 
   function toggle(jobId: string) {
@@ -62,9 +73,22 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       setView({ kind: 'load', load });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
+      // The office came here for this one tank: without it, go back to the job.
+      if (loadId === linkedLoad && linkedJob) navigate(`/jobs/${linkedJob}`);
     } finally {
       setSaving(false);
     }
+  }
+
+  useEffect(() => {
+    if (!linkedLoad || linkOpened.current) return;
+    linkOpened.current = true;
+    void openLoad(linkedLoad);
+  });
+
+  function back(loadId: string) {
+    leaveLoad(loadId);
+    if (linkedJob && loadId === linkedLoad) navigate(`/jobs/${linkedJob}`);
   }
 
   async function listLoads(job: MixableJob) {
@@ -110,9 +134,16 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     try {
       await recordLeftover(load.load_id, load.current_revision_id, gallons, disposition, leftoverKeys.getKeyFor(scope));
       leftoverKeys.resetKeyFor(scope);
+      setLeftoverSavedFor(load.current_revision_id);
       await afterLoadChange(load.load_id, null, 'Leftover saved.');
     } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
+      // The database takes one leftover per mix and answers a second one as "changed": the same mix means it is already recorded.
+      const now = /^This load has changed/.test(String((error as { message?: unknown } | null)?.message ?? '')) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
+      if (now?.leftover_disposition && now.current_revision_id === load.current_revision_id) {
+        setLeftoverSavedFor(now.current_revision_id);
+        setView({ kind: 'load', load: now });
+        toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
+      } else toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
     } finally {
       setSaving(false);
     }
@@ -156,7 +187,9 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          onBack={() => leaveLoad(view.load.load_id)}
+          leftoverMayBeOld={leftoverMayBeOld(view.load, jobs) && leftoverSavedFor !== view.load.current_revision_id}
+          backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
+          onBack={() => back(view.load.load_id)}
           onCorrect={(reason, inputs) => void correct(view.load, reason, inputs)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
@@ -167,14 +200,21 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   );
 }
 
+/**
+ * A correction leaves an earlier leftover out of date until it is recorded again; on a closed job it follows the correction.
+ * shortcut: get_field_load does not say which revision the leftover belongs to, so this can also show when it is current.
+ */
+function leftoverMayBeOld(load: FieldLoad, openJobs: MixableJob[]): boolean {
+  return load.leftover_disposition != null && load.revisions.length > 1
+    && load.jobs.every((job) => openJobs.some((open) => open.job_id === job.job_id));
+}
+
 /** The ticked jobs as they are now, so the plan's acres are today's, not from when the list loaded (mr-a); null if one has closed. */
 async function readTicked(ticked: MixableJob[]): Promise<MixableJob[] | null> {
   const fresh = await loadMixableJobs();
   const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
   return picked.length === ticked.length ? picked : null;
 }
-
-const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
 
 /**
  * The proposed tank rows and the recipe panel's lines. A repeat load still opens when the recipe cannot be read, its

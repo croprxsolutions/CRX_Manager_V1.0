@@ -374,10 +374,11 @@ test('migrationChanges: a restamp is no edit only into staging, for a file not o
   assert.deepEqual(withNew('20270109100200_b.sql').problems, [], 'a new file after the restamps is fine');
 });
 
-test('renameTargetProblem: ledger rows are renamed on staging only (Sol, #1837)', () => {
+test('renameTargetProblem: ledger rows are renamed on staging and CRX Dev only (Sol, #1837; Taha, #4763)', () => {
   assert.equal(renameTargetProblem(true, 'fsnjredpmakbmhwowjjt'), null);
-  assert.match(renameTargetProblem(true, 'rhyzpcqhnizqbxphqdkr'), /staging database only/);
-  assert.match(renameTargetProblem(true, 'abcdefghijklmnopqrst'), /staging database only/);
+  assert.equal(renameTargetProblem(true, 'duqbejgonfvkqdkyzupk'), null);
+  assert.match(renameTargetProblem(true, 'rhyzpcqhnizqbxphqdkr'), /staging and CRX Dev databases only/);
+  assert.match(renameTargetProblem(true, 'abcdefghijklmnopqrst'), /staging and CRX Dev databases only/);
   assert.equal(renameTargetProblem(false, 'rhyzpcqhnizqbxphqdkr'), null);
 });
 

@@ -18,6 +18,7 @@ import {
   migrationIndexProblems,
   recordFileProblems,
   STRICT_INDEX_FROM,
+  unindexedMigrations,
 } from "./check-doc-drift-lib.mjs";
 import {
   MIGRATION_HISTORY_FILE,
@@ -25,6 +26,7 @@ import {
   readCombinedMigrationHistory,
 } from "../.claude/hooks/migration-records-lib.mjs";
 import { validateParkedMigrationCrossReferences } from "../.claude/hooks/worktree-awareness-lib.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 
 // --pins-only [dir]: only the sha256 pin check, on dir (pre-push passes the pushed commit's files).
 // --freshness-only [dir]: only the CURRENT_STATE / KNOWN_ISSUES stamp checks; pre-push runs it when
@@ -88,11 +90,7 @@ row("migration records match migration files by name", 0, recordFiles.orphans.le
     recordFiles.unrecorded.length ? `no record file: ${recordFiles.unrecorded.join(", ")}` : ""]
     .filter(Boolean).join("; "));
 
-const missingMigrations = migrations.filter((filename) => {
-  const base = filename.replace(/\.sql$/, "");
-  const match = base.match(/^(\d{8,14})_(.+)$/);
-  return match ? !history.includes(match[1]) && !history.includes(match[2]) : !history.includes(base);
-});
+const missingMigrations = unindexedMigrations(history, migrations);
 row("all migrations indexed", migrations.length, migrations.length - missingMigrations.length,
   missingMigrations.length === 0 ? "PASS" : "FAIL",
   missingMigrations.length ? `missing: ${missingMigrations.slice(0, 15).join(", ")}` : "");
@@ -196,8 +194,9 @@ function manualDocChecks(manualDocs) {
 // Bump the stamp ONLY after actually re-reading the doc against live state.
 // Files changed since the base (CI passes the PR base or push-before sha). An
 // unreadable base enforces, so a broken diff can never silence the gate.
-// Locally, feature branches come from staging (staging-first), so compare against it.
-const freshnessBase = process.env.DOCS_FRESHNESS_BASE || "origin/staging";
+// Locally, a branch cut from Dev is compared with Dev, any other with staging (scripts/lib/dev-base.mjs).
+const gitOut = (args) => { try { return execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+const freshnessBase = process.env.DOCS_FRESHNESS_BASE || (carriesDev(gitOut) ? DEV_BASE : "origin/staging");
 let changedFiles = null;
 try {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();

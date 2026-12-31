@@ -181,8 +181,11 @@ try {
   assert.equal(checkBranchStaleness(() => "0 2").status, "PASS");
   assert.equal(checkBranchStaleness(() => "3 1").status, "WARN");
   assert.equal(checkBranchStaleness(() => "bad output").status, "WARN");
-  const branchChecks = (branch, staging) => checkBranchBases(args => {
+  const branchChecks = (branch, staging, dev) => checkBranchBases(args => {
     if (args[0] === "branch") return branch;
+    if (args[0] === "merge-base") { if (!dev) throw new Error("no Dev"); return "d".repeat(40); }
+    if (args.includes("--count") && args.at(-1) === `refs/remotes/origin/staging..${"d".repeat(40)}`) return "4";
+    if (dev && args.at(-1) === "origin/Dev...HEAD") return dev;
     if (args.at(-1) === "origin/main...HEAD") return "0 241";
     assert.equal(args.at(-1), "origin/staging...HEAD");
     if (!staging) throw new Error("missing ref");
@@ -192,6 +195,9 @@ try {
   assert.match(branchChecks("codex/feature", "3 1")[1].note, /3 commit.*behind origin\/staging; 1 ahead/);
   assert.equal(branchChecks("codex/feature", "0 2")[1].status, "PASS");
   assert.match(branchChecks("codex/feature")[1].note, /could not compare origin\/staging/);
+  assert.match(branchChecks("claude/feature", "9 1", "2 1")[1].note, /2 commit.*behind origin\/Dev; 1 ahead/, "a branch cut from Dev is compared with Dev");
+  assert.match(branchChecks("Dev", "9 1", "5 0")[1].note, /5 commit.*behind origin\/Dev/);
+  assert.deepEqual(branchChecks("hotfix/fix", "9 1", "2 1").map(c => c.status), ["PASS"]);
   assert.equal(branchChecks("")[1].status, "WARN");
   for (const branch of ["hotfix/fix", "release/next", "main"]) {
     assert.deepEqual(branchChecks(branch).map(c => c.status), ["PASS"]);

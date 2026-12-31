@@ -567,6 +567,10 @@ function prFlagValue(args, long, short) {
   return value;
 }
 const branchName = (value) => String(value).replace(/^refs\/heads\//, "");
+// Where a PR may open: `Dev`, the default for agent work (Mason, 2026-12-30), or `staging` when Mason asks to move
+// finished work there. CI refuses a PR into staging or main that carries Dev's history ("Dev work stays in Dev").
+// GitHub branch names are case-sensitive, so `dev` is refused.
+const OPEN_PR_BASES = new Set(["staging", "Dev"]);
 // A REST field naming the PR's base: `-f base=x`, `--field=base=x`, `-fbase=x`.
 const REST_BASE_FIELD_RE = /^(?:--(?:raw-)?field=|-[fF])?base=(.*)$/;
 function currentGitBranch(cwd) {
@@ -579,10 +583,10 @@ export function checkPrBase(cmd, cwd, branchOf = currentGitBranch) {
   let commands = [text];
   try {
     const nested = expandNestedCommands(text);
-    if (nested.tooDeep) return "Blocked: commands nested too deeply to check for a PR into `main`. Run `gh pr create --base staging …` as its own plain command.";
+    if (nested.tooDeep) return "Blocked: commands nested too deeply to check for a PR into `main`. Run `gh pr create --base Dev …` as its own plain command.";
     commands = [text, ...nested.commands];
   } catch {
-    return "Blocked: could not unwrap the commands nested in this one to check for a PR into `main`. Run `gh pr create --base staging …` as its own plain command.";
+    return "Blocked: could not unwrap the commands nested in this one to check for a PR into `main`. Run `gh pr create --base Dev …` as its own plain command.";
   }
   for (const command of commands) {
     const reason = checkPrBaseText(command, cwd, branchOf);
@@ -603,15 +607,15 @@ function checkPrBaseText(text, cwd, branchOf) {
     if (words[ghIndex + 1] === "api") {
       // A query that only reads `baseRefName` is fine; a mutation that sets it is not.
       if (/\bmutation\b/i.test(segment) && /createPullRequest|baseRefName/i.test(segment)) {
-        return "Blocked a GraphQL call that opens a PR or sets its target branch: that branch cannot be checked here. Use `gh pr create --base staging`.";
+        return "Blocked a GraphQL call that opens a PR or sets its target branch: that branch cannot be checked here. Use `gh pr create --base Dev`.";
       }
       if (!words.some((word) => /\/pulls(?:\/\d+)?\/?$/.test(word))) continue;
       // `--method GET` sends the fields as a list filter, not a new PR.
       const method = prFlagValue(words.slice(ghIndex + 2), "--method", "-X");
       if (method !== null && method.toUpperCase() === "GET") continue;
       const bases = words.map((word) => REST_BASE_FIELD_RE.exec(word)?.[1]).filter((value) => value !== undefined);
-      if (words.some((word) => word === "--input" || word.startsWith("--input=")) || bases.some((value) => branchName(value) !== "staging")) {
-        return "Blocked a raw `gh api …/pulls` call that sets a PR's target branch to something other than `staging`. Use `gh pr create --base staging` (a hotfix: `--base main --head hotfix/<name>`).";
+      if (words.some((word) => word === "--input" || word.startsWith("--input=")) || bases.some((value) => !OPEN_PR_BASES.has(branchName(value)))) {
+        return "Blocked a raw `gh api …/pulls` call that sets a PR's target branch to something other than `Dev` or `staging`. Use `gh pr create --base Dev` (finished work Mason asked to move: `--base staging`; a hotfix: `--base main --head hotfix/<name>`).";
       }
       continue;
     }
@@ -622,22 +626,22 @@ function checkPrBaseText(text, cwd, branchOf) {
     const args = words.slice(prIndex + 2);
     if (args.includes("--help") || args.includes("-h")) continue;
     const base = prFlagValue(args, "--base", "-B");
-    // A shell-expanded value (`$BASE`) is not "staging" or "main", so it is refused below.
-    if (base !== null && branchName(base) === "staging") continue;
+    // A shell-expanded value (`$BASE`) is not a known branch, so it is refused below.
+    if (base !== null && OPEN_PR_BASES.has(branchName(base))) continue;
     if (sub === "edit") {
       if (base === null) continue;
-      return "Blocked moving a PR onto a branch other than `staging`. Staging-first: feature PRs target `staging`; a hotfix opens straight into `main` from `hotfix/<name>` (AGENTS.md, ship.md › Staging).";
+      return "Blocked moving a PR onto a branch other than `Dev` or `staging`. Agent work targets `Dev`; `staging` takes only finished work Mason asked to move; a hotfix opens straight into `main` from `hotfix/<name>` (AGENTS.md, ship.md › Dev).";
     }
     if (base === null || base === "") {
-      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base staging` (a hotfix uses `--base main --head hotfix/<name>`).";
+      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base Dev` (finished work Mason asked to move: `--base staging`; a hotfix uses `--base main --head hotfix/<name>`).";
     }
     if (branchName(base) !== "main") {
-      return `Blocked a PR into \`${base}\`. Staging-first: PRs open into \`staging\`, or into \`main\` from a \`hotfix/<name>\` branch.`;
+      return `Blocked a PR into \`${base}\`. PRs open into \`Dev\`, into \`staging\` (finished work Mason asked to move), or into \`main\` from a \`hotfix/<name>\` branch.`;
     }
     const explicitHead = prFlagValue(args, "--head", "-H");
     const head = explicitHead !== null ? explicitHead.replace(/^[^:]+:/, "") : (changesFolder ? "" : branchOf(cwd));
     if (!MAIN_PR_HEAD_RE.test(head) || /[$`%]/.test(head)) {
-      return `Blocked a PR into \`main\` from \`${head || "an unknown branch"}\`. Staging-first: feature PRs use \`--base staging\`; only a \`hotfix/<name>\` branch cut from \`main\` (or the bot's \`release/next\`) opens into \`main\`, and Taha or Mason merges it.`;
+      return `Blocked a PR into \`main\` from \`${head || "an unknown branch"}\`. Agent PRs use \`--base Dev\`; only a \`hotfix/<name>\` branch cut from \`main\` (or the bot's \`release/next\`) opens into \`main\`, and Taha or Mason merges it.`;
     }
   }
   return null;

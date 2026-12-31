@@ -5,9 +5,9 @@ name: CI -- Lint, Type Check, Test, Build
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main, staging, Dev]
   pull_request:
-    branches: [main, staging]
+    branches: [main, staging, Dev]
     types: [opened, reopened, synchronize, ready_for_review, edited]
 
 # Supersede stale runs only for the same pull request. Every listed PR event,
@@ -668,6 +668,14 @@ jobs:
     if: ${{ always() }}
 
     steps:
+      # Only Dev's copy of this file has this step, so any branch that carries Dev's history brings it
+      # along, whatever the branch is called. Never copy it to staging or main.
+      - name: Dev work stays in Dev
+        if: ${{ github.event_name == 'pull_request' && github.base_ref != 'Dev' }}
+        run: |
+          echo "::error::This branch contains Dev's history. Dev never merges into staging or main. Move finished work on a new branch cut from staging."
+          exit 1
+
       - name: Bind all prerequisite results into this required check
         env:
           CONTAINMENT_RESULT: ${{ needs.phase3-private-artifact-containment.result }}

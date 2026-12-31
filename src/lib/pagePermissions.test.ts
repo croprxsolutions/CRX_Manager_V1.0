@@ -85,6 +85,11 @@ describe('getPageKeyFromPath', () => {
     expect(getPageKeyFromPath('/integrity-report')).toBe('integrity');
     expect(getPageKeyFromPath('/integrity-cleanup')).toBe('integrity');
   });
+
+  it('opens and closes Season Reports with the Job Schedule switch, which its database function checks', () => {
+    expect(getPageKeyFromPath('/field-season-reports')).toBe('jobs');
+    expect(PAGE_PERMISSIONS.some((page) => page.key === 'field-season-reports')).toBe(false);
+  });
 });
 
 // ── hasPageAccess ───────────────────────────────────────────────────────

@@ -5,7 +5,7 @@ description: CRX continuation in either direction or a fresh chat. Use for “le
 
 # Codex To Claude Handoff
 
-For a routine staging PR handoff, follow **Hand the PR to Claude** in `.claude/skills/screen-walkthrough/SKILL.md` even for non-screen PRs. Skip the durable packet unless explicitly requested or needed as an offline fallback.
+For a routine PR handoff, follow **Hand the PR to Claude** in `.claude/skills/screen-walkthrough/SKILL.md` even for non-screen PRs. Skip the durable packet unless explicitly requested or needed as an offline fallback.
 
 Read `.claude/commands/codex-to-claude-handoff.md` from the active repository root completely and use it as the source of truth.
 

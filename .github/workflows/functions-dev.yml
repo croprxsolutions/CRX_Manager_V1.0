@@ -1,0 +1,82 @@
+# The Dev branch's own edge-function deploy (Max, 2026-12-29). After a push to Dev that changes a function,
+# every function is deployed to the CRX Dev project (duqbejgonfvkqdkyzupk). Staging and live are never touched:
+# the token reaches CRX Dev only, and the dev-db environment opens only for Dev. Inert until the dev-db secret
+# DEV_SUPABASE_ACCESS_TOKEN exists. This file lives on Dev only, so GitHub offers no "Run workflow" button for
+# it: re-run the newest run instead (Actions -> Dev edge functions).
+name: Dev edge functions
+
+on:
+  pull_request:
+    branches: [Dev]
+    paths: ['.github/workflows/functions-dev.yml', '.github/scripts/functions-dev.test.mjs']
+  push:
+    branches: [Dev]
+    paths: ['supabase/functions/**', '.github/workflows/functions-dev.yml']
+
+permissions: {}
+
+# One deploy at a time, so an older run never lands after a newer one.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('functions-dev-pr-{0}', github.run_id) || 'functions-dev' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Dev edge function checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/functions-dev.test.mjs
+
+  deploy:
+    name: Deploy edge functions to CRX Dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/Dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev-db
+    permissions:
+      contents: read
+    env:
+      PROJECT_REF: duqbejgonfvkqdkyzupk
+      # Functions woken without a user token, as on staging; everything else keeps verify_jwt on.
+      NO_VERIFY_JWT: send-delivery-receipts
+    steps:
+      - id: on
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.DEV_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then echo "::notice::Nothing deployed: DEV_SUPABASE_ACCESS_TOKEN is not in the dev-db environment yet."; exit 0; fi
+          echo "yes=1" >> "$GITHUB_OUTPUT"
+      - if: steps.on.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Every function, every run, so a failed run never leaves one stale. A deleted function folder stays
+      # deployed; removing it is a manual step.
+      - name: Deploy every edge function to CRX Dev
+        if: steps.on.outputs.yes
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.DEV_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          for fn in $(find supabase/functions -mindepth 1 -maxdepth 1 -type d ! -name '_shared' -exec basename {} \; | sort); do
+            flags=""
+            for nv in $NO_VERIFY_JWT; do [ "$fn" = "$nv" ] && flags="--no-verify-jwt"; done
+            echo "Deploying $fn to $PROJECT_REF $flags"
+            npx --yes supabase@2.122.0 functions deploy "$fn" --project-ref "$PROJECT_REF" --use-api $flags
+          done
+      - name: Tell Slack it failed
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_ALERTS_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then echo "::warning::SLACK_ALERTS_WEBHOOK_URL is not set; no Slack message sent."; exit 0; fi
+          text=$(printf ':red_circle: *Dev edge functions update failed* (CRX Dev only; live and staging are not affected)\n<%s|Open the run>' "$RUN_URL")
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"

@@ -210,13 +210,14 @@ domains or ownership.
 - **Agent sessions react to text.** The word "stop", "pause" or "hold" in a message to a running
   session latches a hold that blocks its pushes and merges until Mason writes again.
 - **You can hand work to an agent.** Asking a Claude session to "ship" your branch runs the whole
-  path in `.claude/commands/ship.md`, including the Sol pass and the merge, from Mason's machine.
+  path in `.claude/commands/ship.md`, including the Sol pass, from Mason's machine. A person merges
+  into `staging` and `main`; who merges into `Dev` is in `ship.md` › Dev.
 
 ## Current delivery workflow
 
 Use the [ship workflow](../../.claude/commands/ship.md) for current branch, review, and merge steps.
-Contributors can prepare and open PRs. An authorized Claude session can take the handoff for a
-staging merge. Taha or Mason handles merges into main.
+Contributors can prepare and open PRs. Agent work goes into `Dev`, and no agent merges into
+`staging` or `main` (Mason, 2026-12-30): a person merges there.
 
 ## Can a human merge without Claude Code or Codex?
 
@@ -291,7 +292,7 @@ to run it on the PR's head. Follow the current ship workflow for the merge.
 - `ci.yml` re-runs on every push; the new job must also re-run when the status is posted (a
   `status` event trigger, or a re-run the proof writer starts).
 
-**Recommended until then:** open PRs and hand guarded staging delivery to a Claude session.
+**Recommended until then:** open PRs and have a Claude session check them before a person merges.
 Use the ship workflow for required review and merge steps. Mason may want to
 make that a written decision in `docs/manual/DECISION_LOG.md`.
 

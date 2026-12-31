@@ -20,5 +20,5 @@ cannot review against Dev (#4756), so a Sol-list PR into Dev is merged by a pers
 The new merge rule is for our agents, not for the teams that work on staging, so it stays in `Dev`.
 
 **Rollout:** a session follows the rules and guards of the folder it started in, so this reaches a folder once that folder
-has this commit. Mason's main folder moves from `staging` to `Dev` after v0.6.0 is live. Until then, start agent work in
-a worktree cut from the new `Dev`, and a person merges any PR already open into `staging`.
+has this commit. Mason's main folder stays on `staging`, because releases to `main` are set up from there (Mason,
+2026-12-30). Start agent work in a worktree cut from the new `Dev`. A person merges any PR already open into `staging`.

@@ -3,7 +3,7 @@
 -- get_field_blend_report from 20270419180000, with the owner and grants they had. It reads and changes no table but the
 -- ledger: it takes the migration's own row out, so the migration can be applied again and the undo of an earlier one
 -- can go on. The Season acres tab refuses the old answer with "could not be loaded", so take that page back first.
--- Undo newest first: any later migration, then this file, then complete-job-takes-the-day-sprayed-reverse.sql (20270504140000).
+-- Undo newest first: any later migration, then this file, then the undo of the next older migration (20270504170000).
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;

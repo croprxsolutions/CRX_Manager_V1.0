@@ -228,6 +228,7 @@ const COVERED = new Set<string>([
   'FieldAppSplitInvoiceEditor',
   'FieldApplicationInvoice',
   'FieldProfitability',
+  'FieldSeasonReports',
   'FieldSetup',
   'Fields',
   'FinancialDashboard',

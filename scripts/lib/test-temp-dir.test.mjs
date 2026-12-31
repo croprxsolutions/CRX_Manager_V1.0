@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { removeTree, tempDir } from "./test-temp-dir.mjs";
+// The other shared test helper's suite runs with this one, so `test:correction-guards` needs no second entry.
+import "./test-parts.test.mjs";
 
 const outside = mkdtempSync(path.join(os.tmpdir(), "crx-tempdir-target-"));
 try {

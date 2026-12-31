@@ -450,7 +450,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await pickProduct(/Plain Adjuvant/);
     await waitFor(() => expect(priceInput().value).toBe('1200'));
     expect(box('Rate/ac').value).toBe('');
-    expect(box('Total Applied').value).toBe('0');
+    expect(box('Total Applied').value).toBe('');
     expect(rateUnit().value).toMatch(/^pt/);
     expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(false);
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Plain Adjuvant is billed as our product: Ounce Herbicide was customer supplied/));
@@ -470,6 +470,31 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
     expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
+  });
+
+  it('MONEY: a replacement with no usual rate cannot be saved with no amount, which would stop the invoice', async () => {
+    serveTables(TIER_1, OUNCES, [PLAIN], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    await pickProduct(/Plain Adjuvant/);
+    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    expect(screen.getByText(/cannot be saved/).parentElement).toHaveTextContent(/its quantity is blank/);
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    expect(box('Total Applied').value).toBe('20');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+  });
+
+  it('STOCK: a typed total that a new product cannot be counted in is cleared with a message, never quietly', async () => {
+    const SEED = { ...OUNCES, id: 'prod-seed', product_name: 'Seed Corn', product_form: 'seed', unit_size: 'Unit', inventory_unit: 'Unit', rate_per_acre: null, rate_unit: null };
+    serveTables(TIER_1, OUNCES, [SEED], JOB_80);
+    await openChemicalLine();
+    const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+    fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^gal$/i.test(o.value))!.value } });
+    fireEvent.change(box('Total Applied'), { target: { value: '5' } });
+    await pickProduct(/Seed Corn/);
+    await waitFor(() => expect(box('Total Applied').value).toBe(''));
+    expect(mockToast).toHaveBeenCalledWith('info', 'Seed Corn is counted in Unit, so the total of 5 Gal was cleared. Type the total in Unit.');
   });
 
   it('MONEY: no price or cost can be typed until the line has a product, so picking one never replaces it', async () => {
@@ -1030,6 +1055,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   it('MONEY: a reopened gallon line at the catalog cost keeps an automatic cost when its Unit changes', async () => {
     authRole.current = 'admin';
     const costAfterOunces = async (cost: number) => {
+      mockToast.mockClear();
       const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: cost, driver: 'rate' };
       serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
       const { unmount } = openJob();
@@ -1039,6 +1065,8 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       await waitFor(() => expect(unit).toBeEnabled());
       fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
       const placeholder = box('Cost ¢/unit').placeholder;
+      const said = mockToast.mock.calls.some(([, text]) => /cost matched the catalog, so the job will use the catalog cost\. If it was an agreed cost, type it/.test(String(text)));
+      expect(said).toBe(cost === 2000); // the switch is never silent
       unmount();
       return placeholder;
     };

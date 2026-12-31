@@ -412,6 +412,13 @@ describe('small amounts totalled in gallons', () => {
     expect(amounts(0.7891, { perLoadAcresOverride: [50, 50, 1] })).toEqual([0.3907, 0.3906, 0.0078]);
   });
 
+  it('STOCK: puts what is left where it moves a load least, so a printable split is not refused', () => {
+    // On the largest load the extra 0.0001 would be 2.8% off; on the second it is under 1%.
+    const plan = computeLoaderWorksheet({ total_acres: 20.3, carrier_rate_gpa: 10, tank_capacity: 52, perLoadAcresOverride: [5.155, 5.149, 5.049, 4.947],
+      products: [{ product_name: 'Tiny', total_quantity: 0.0203, unit: 'Gal' }] });
+    expect(plan.loads.map((load) => load.products[0].amount)).toEqual([0.0052, 0.0052, 0.005, 0.0049]);
+    expect(plan.loads.map((load) => previewAmountText(plan, 0, load))).toEqual(['0.0052', '0.0052', '0.005', '0.0049']);
+  });
   it('leaves an ordinary split alone', () => {
     expect(amounts(101)).toEqual([50, 50, 1]);
   });

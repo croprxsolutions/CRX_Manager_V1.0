@@ -351,7 +351,8 @@ function pricedLineDefect(
  * units do not convert, and amounts that 4 decimals or whole cents cannot hold.
  */
 export function chemLineEntryDefect(
-  row: ChemCalcRow & { price_per_unit_cents?: string; customer_supplied?: boolean },
+  /** `as_saved`: the numbers are untouched since they were saved, so older ones may keep more than 4 decimals. */
+  row: ChemCalcRow & { price_per_unit_cents?: string; customer_supplied?: boolean; as_saved?: boolean },
   acres: number | string,
   form?: ProductForm | null,
   usualRateUnit?: string | null,
@@ -366,8 +367,8 @@ export function chemLineEntryDefect(
     return `a rate in ${row.rate_unit} cannot be converted to a total in ${row.unit} for this product. Pick units that measure the same thing`;
   }
   if (row.driver && isPositive(quantity) && !isBlankText(row.rate_unit) && isBlankText(row.unit)) return `its total of ${row.quantity} has no unit. Pick the Unit that number is counted in`;
-  if (decimalPlaces(row.rate_per_acre) > 4) return 'its rate has more than 4 decimal places. Round it to 4 or fewer';
-  if (decimalPlaces(row.quantity) > 4) return 'its quantity has more than 4 decimal places. Round it to 4 or fewer';
+  if (!row.as_saved && decimalPlaces(row.rate_per_acre) > 4) return 'its rate has more than 4 decimal places. Round it to 4 or fewer';
+  if (!row.as_saved && decimalPlaces(row.quantity) > 4) return 'its quantity has more than 4 decimal places. Round it to 4 or fewer';
   const roundedAway = known.hasAcres ? roundedToZeroDefect(row, rate, quantity) : null;
   return roundedAway ?? pricedLineDefect(row.price_per_unit_cents, row.quantity, known, row.customer_supplied);
 }

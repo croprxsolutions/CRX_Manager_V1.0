@@ -140,17 +140,22 @@ export const LOAD_ACRES_TOLERANCE = 0.01;
  */
 const MANUAL_LOAD_CAPACITY_TOLERANCE = 0.005;
 
+/** More than 1% from the exact share. One test for the split, the screen and the printed sheet; the slack is only binary noise at the limit. */
+export function isOverOnePercent(amount: number, exact: number): boolean {
+  return Math.abs(amount - exact) > exact * 0.01 * (1 + 1e-9);
+}
+
 /**
  * The last load takes what rounding left over. On a small amount (1 fl oz/ac totalled in gallons) that can be
  * over 1% of a small last load, or of any load when there are many, and the worksheet would refuse to print the
- * product. Every load then gets its own rounded share and what is left is spread 0.0001 at a time, largest loads
- * first, where it is negligible. The sum stays the job total.
+ * product. Every load then gets its own rounded share and what is left is spread 0.0001 at a time, each to the load
+ * it moves the least. The sum stays the job total.
  */
 function spreadLeftoverFromLastLoad(loads: LoaderLoad[], total: number, shares: number[]): void {
   const last = loads.length - 1;
   const amountOf = (index: number) => loads[index].products[loads[index].products.length - 1];
   const exact = total * shares[last];
-  const isOff = (amount: number) => Math.abs(amount - exact) > exact * 0.01;
+  const isOff = (amount: number) => isOverOnePercent(amount, exact);
   // An amount too small for 4 decimals either way is left for the worksheet to refuse.
   if (last === 0 || !isOff(amountOf(last).amount) || isOff(round4(exact))) return;
   let leftover = Math.round(total * 10000);
@@ -158,10 +163,12 @@ function spreadLeftoverFromLastLoad(loads: LoaderLoad[], total: number, shares: 
     amountOf(index).amount = round4(total * share);
     leftover -= Math.round(amountOf(index).amount * 10000);
   });
-  const largestFirst = shares.map((_, index) => index).sort((a, b) => shares[b] - shares[a] || a - b);
-  for (let step = 0; step < Math.abs(leftover); step += 1) {
-    const load = amountOf(largestFirst[step % largestFirst.length]);
-    load.amount = round4(load.amount + Math.sign(leftover) * 0.0001);
+  const change = Math.sign(leftover) * 0.0001;
+  const offBy = (index: number) => Math.abs(amountOf(index).amount + change - total * shares[index]) / (total * shares[index]);
+  const takers = shares.map((_, index) => index).filter((index) => shares[index] > 0);
+  for (let step = 0; step < Math.abs(leftover) && takers.length > 0; step += 1) {
+    const load = amountOf(takers.reduce((best, index) => (offBy(index) < offBy(best) ? index : best)));
+    load.amount = round4(load.amount + change);
   }
 }
 

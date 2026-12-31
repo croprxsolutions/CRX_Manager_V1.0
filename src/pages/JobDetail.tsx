@@ -334,6 +334,8 @@ interface ChemRow {
   price_from_catalog?: true;
   /** The product's form as read with the saved job. Never saved. */
   saved_product_form?: ProductForm | null;
+  /** lineNumbers() as loaded, to tell an untouched saved line from an edited one. */
+  saved_numbers?: string;
   // Field-app parity #1: chemical extras.
   diluent_rate: string;
   rei_hours: string;
@@ -585,6 +587,8 @@ async function fetchJobDetailSupplementalReads(
   };
 }
 
+const lineNumbers = (row: Pick<ChemRow, 'quantity' | 'unit' | 'rate_per_acre' | 'rate_unit'>) => [row.quantity, row.unit, row.rate_per_acre, row.rate_unit].join('|');
+
 function jobChemicalEditorRows(
   chemicals: JobDbRow['job_chemicals'],
   vendorsByChemicalId: Record<string, string | null>,
@@ -592,7 +596,7 @@ function jobChemicalEditorRows(
   return (chemicals || []).map((chemical) => {
     const sourceVendorId = vendorsByChemicalId[chemical.id] ?? null;
     const driver = chemical.driver === 'rate' || chemical.driver === 'qty' ? chemical.driver : undefined;
-    return {
+    const row: ChemRow = {
       id: chemical.id,
       driver,
       product_id: chemical.product_id,
@@ -613,6 +617,7 @@ function jobChemicalEditorRows(
       source_vendor_id: sourceVendorId,
       sort_order: chemical.sort_order,
     };
+    return { ...row, saved_numbers: lineNumbers(row) };
   });
 }
 
@@ -622,8 +627,9 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 
 // Everything on a line that belongs to its product. Changing the product resets all of it,
 // so one product's dose, money or "customer supplied" tick never carries to another.
+// The amount is blank, not 0: the invoice refuses a line with no amount, so the save asks for one.
 const BLANK_PRODUCT_FIELDS = {
-  product_name: '', quantity: '0', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
+  product_name: '', quantity: '', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
   cost_per_unit_cents: '0', price_per_unit_cents: '0', price_from_catalog: undefined, rei_hours: '', phi_days: '', vendor: '',
   customer_supplied: false, source_vendor_id: null,
 } satisfies Partial<ChemRow>;
@@ -681,6 +687,15 @@ function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | und
     && row.cost_per_unit_cents === quantityTimesDollarsCents(1, product.current_cost).toString();
 }
 
+/** What a changed line unit cleared. A cost taken to be the catalog's only because it equals it is named, so an agreed one can be typed again. */
+function unitChangeNotice(row: ChemRow, value: string, admin: boolean, refillsCost: boolean): string {
+  const changed = `The Unit changed from ${row.unit} to ${value}. The line's`;
+  if (admin && !refillsCost) return `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.`;
+  const assumed = refillsCost && !row.cost_from_catalog && row.catalog_cost_per_line_unit_dollars == null
+    ? ' Its cost matched the catalog, so the job will use the catalog cost. If it was an agreed cost, type it.' : '';
+  return `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.${assumed}`;
+}
+
 function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
   if (!admin) return '0';
   if (!row.cost_from_catalog) return '';
@@ -721,9 +736,16 @@ function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pric
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
+/** A typed total the first product picked cannot be counted in is cleared, never re-labelled; this says so. */
+function clearedTotalNotice(before: ChemRow, after: ChemRow): string | null {
+  if (isBlankOrZeroAmount(before.quantity.trim()) || before.driver !== 'qty' || after.quantity !== '') return null;
+  return `${after.product_name || 'The product'} is counted in ${after.unit}, so the total of ${before.quantity} ${before.unit} was cleared. Type the total in ${after.unit}.`;
+}
+
 /** Says so when a new product drops the old one's customer-supplied tick or source, or has no usual rate to fill in, or null. */
 function productPickNotice(before: ChemRow, after: ChemRow): string | null {
-  if (!before.product_id || before.product_id === after.product_id) return null;
+  if (!before.product_id) return clearedTotalNotice(before, after);
+  if (before.product_id === after.product_id) return null;
   const supplied = before.customer_supplied || before.source_vendor_id
     ? `${after.product_name || 'The new product'} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.` : '';
   const noRate = isBlankOrZeroAmount(after.rate_per_acre.trim()) ? `No usual rate to fill in for ${after.product_name || 'the new product'}. Type its rate per acre or its total.` : '';
@@ -2578,7 +2600,7 @@ export default function JobDetail() {
       // refuses it on its own).
       const blankSides = chemUnitUnspecifiedSides(c.rate_unit, c.unit);
       const lineProduct = productFor(c.product_id);
-      const entryDefect = isCrew ? null : chemLineEntryDefect(c, exactAcres ?? '0', productFormFor(c.product_id), lineProduct?.rate_unit);
+      const entryDefect = isCrew ? null : chemLineEntryDefect({ ...c, as_saved: c.saved_numbers === lineNumbers(c) }, exactAcres ?? '0', productFormFor(c.product_id), lineProduct?.rate_unit);
       // A recipe's rate loads with its unit blank: name the number and the usual unit instead.
       const rateNeedsUnit = entryDefect != null && c.driver === 'rate' && c.rate_unit.trim() === '';
       if (blankSides && !rateNeedsUnit
@@ -4894,7 +4916,7 @@ export default function JobDetail() {
   // ── Chem row handlers ───────────────────────────────────────────────────
   const addChemRow = () => {
     setChemRows([...chemRows, {
-      ...BLANK_PRODUCT_FIELDS, product_id: '', diluent_rate: '', warehouse: '', sort_order: chemRows.length,
+      ...BLANK_PRODUCT_FIELDS, quantity: '0', product_id: '', diluent_rate: '', warehouse: '', sort_order: chemRows.length,
     }]);
   };
   const removeChemRow = (i: number) => setChemRows(chemRows.filter((_, idx) => idx !== i));
@@ -5008,12 +5030,8 @@ export default function JobDetail() {
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
+        toast('info', unitChangeNotice(updated[i], value, isAdmin, refillsCost));
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
-        toast('info', isAdmin && !refillsCost
-          ? `The Unit changed from ${beforeRaw} to ${value}. The line's cost and price were entered per ${beforeRaw}, `
-            + `so they were cleared — re-enter them per ${value} before saving.`
-          : `The Unit changed from ${beforeRaw} to ${value}. The line's price was entered per ${beforeRaw}, `
-            + `so it was cleared — re-enter it per ${value} before saving.`);
       }
       if (refillsCost) {
         updated[i] = { ...updated[i], cost_from_catalog: true };

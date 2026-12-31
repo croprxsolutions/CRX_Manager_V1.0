@@ -335,6 +335,9 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
   it('STOCK: two typed totals that differ only past the ninth digit per acre stay apart', () => {
     const out = buildMasterMixSummaryData([gallonJob('A', 200, 19.9111, 31.1099, 'fl oz/ac', 'qty'), gallonJob('B', 201.82, 19.9103, 31.393, 'fl oz/ac', 'qty')]);
     expect(out.load_groups).toHaveLength(2);
+    // The same totals per acre to 13 digits, but not the same.
+    const close = buildMasterMixSummaryData([gallonJob('A', 1000.0001, 128, 1000.0002, 'fl oz/ac', 'qty'), gallonJob('B', 1000.0002, 128, 1000.0003, 'fl oz/ac', 'qty')]);
+    expect(close.load_groups).toHaveLength(2);
     const same = buildMasterMixSummaryData([gallonJob('A', 30, 12.8, 3, 'fl oz/ac', 'qty'), gallonJob('B', 70, 12.8, 7, 'fl oz/ac', 'qty')]);
     expect(same.load_groups).toHaveLength(1);
   });

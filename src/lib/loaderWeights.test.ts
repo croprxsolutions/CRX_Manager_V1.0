@@ -42,6 +42,12 @@ describe('previewAmountText', () => {
     // 0.5 fl oz/ac: the 0.7-gal last load needs 0.00027 gal, which 4 decimals would show as 0.0003.
     expect(texts(0.3909)).toEqual(['Too small per load', 'Too small per load', 'Too small per load']);
   });
+  it('STOCK: gives the printed worksheet\'s answer when a load sits exactly on the 1% limit', () => {
+    const { ws, result } = weigh([{ id: 'l1', product_id: 'p1', quantity: 0.0175, unit: 'gal' }], {}, { acres: 13.2, capacity: 100 });
+    const printed = result.loads.map((load) => load.cells[0].amountCell);
+    expect(ws.loads.map((load) => previewAmountText(ws, 0, load))).toEqual(printed);
+    expect(printed).toEqual(['0.0133', '0.0042']);
+  });
   it('shows an amount the worksheet prints', () => {
     expect(texts(100.07)).toEqual(['50', '50', '0.07']);
   });

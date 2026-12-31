@@ -784,6 +784,19 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     expect(args.p_chemicals[0]).toMatchObject({ quantity: 0.0149, rate_per_acre: 0.05 });
   }, 30000);
 
+  it('SAVES an older line kept to more than 4 decimals while its numbers are untouched, and refuses a new one', async () => {
+    mountWith({
+      ...HAZARD_CHEM,
+      quantity: 0.01493, unit: 'Lb', rate_per_acre: 0.0501, rate_unit: 'Lb/ac',
+    }, [0.1, 0.2]);
+    const save = (await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 })).find((b) => !/recipe/i.test(b.textContent || '')) as HTMLElement;
+    expect(screen.queryByText(/more than 4 decimal places/)).toBeNull();
+    await clickSave(save);
+    await waitFor(() => expect(mockRpc.mock.calls.some((c) => c[0] === 'save_job')).toBe(true), { timeout: 15000 });
+    const args = mockRpc.mock.calls.find((c) => c[0] === 'save_job')![1] as { p_chemicals: { quantity: number; rate_per_acre: number }[] };
+    expect(args.p_chemicals[0]).toMatchObject({ quantity: 0.01493, rate_per_acre: 0.0501 });
+  }, 30000);
+
   it('SAVES the lower boundary that restoration of floating-point comparison rejects', async () => {
     // The field payload values sum to exact 1000000000000000.3 in PostgreSQL numeric,
     // while the browser's Number values cannot represent the product and subtraction

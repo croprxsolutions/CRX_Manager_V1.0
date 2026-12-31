@@ -24,7 +24,9 @@ prepay screen problems next", "finish the prepay fix here".
 - **One at a time:** a person has at most one unconfirmed batch in a browser. While it stands no prepay can be staged for any customer there; every
   customer's page, and the page with none chosen, says whose it is and opens that customer. So it is found even when the customer has no prepay
   left or the list fails to load.
-- **"Finish this save"** sends the same key and lines. The database holds a lock per key, answers a finished batch from its saved result and moves nothing.
+- **No clock decides whether money moves.** Before the first send the prepay records already on the batch's credits are noted. "Finish this save" reads them again:
+  if every line now has its own new record by this person, the batch is confirmed and nothing is sent. If they cannot be read, nothing is sent.
+- **Otherwise "Finish this save"** sends the same key and lines. The database holds a lock per key, answers a finished batch from its saved result and moves nothing.
   If the batch never arrived, it is applied now, once, under today's checks.
 - **Dropped when:** it succeeds; the first send is refused for certain (the lines stay staged); or a repeat is refused for a reason the database gives only
   after it looked for this key's result and found none (amount, status, customer, missing record, closed month), or because the key was
@@ -32,10 +34,11 @@ prepay screen problems next", "finish the prepay fix here".
 - **After 23 hours** Finish is off (the database keeps a result for 24). "I checked the records, clear this" asks the database: it clears
   only a batch that was saved, or that two checks 15 minutes apart by the database's clock did not find, and retires the key so a late copy is refused.
 - **Two tabs:** when another tab starts or settles a prepay save, lines staged here are dropped and the balances reloaded: they may be the same work.
-  A tab that still holds a batch another tab settled is told so; closing that tab ends it. A batch dropped after a refusal is never sent by any tab
+  A tab that still shows a batch another tab settled stops offering it. A batch dropped after a refusal is never sent by any tab
   of this browser again: the person was told to enter it anew.
 - **Unreadable entry:** nothing is sent or cleared; the screen says to check the invoices and report it. Same as the other screens.
-- **Leaving during a save:** the view that replaces it shows that the save is still running, and reloads itself when it ends. The closing message names the customer.
+- **No answer at all:** after 15 seconds the screen says to reload if a save hangs; the batch is kept, so it can be finished then.
+- **Leaving during a save:** the view that replaces it shows that the save is still running, and reloads itself when it ends. The closing message names the customer, and is shown only to the person who saved.
 - **Other person or browser:** as today. The database checks balances under locks.
 - **Undo:** unchanged. A finished batch whose payment was later voided still answers "applied"; the balances are reloaded and are what counts.
 
@@ -55,7 +58,7 @@ One screen PR into `Dev`. Rolling it back restores today's behavior; a kept batc
 8. When the browser cannot keep the batch, then nothing is sent.
 9. When the customer changes by the address while Apply is open, then the window closes and nothing can be staged under the other customer.
 10. Local copy, as Office and as admin: cases 2 and 3 with the reply really dropped and enough prepay left for a second one; the prepay records and
-    balances are read back. A sales rep has no Prepay page.
+    balances are read back; and two real tabs: one finishes what the other lost, and the same lines staged in both are saved once. A sales rep has no Prepay page.
 
 ## Not in this change
 
@@ -75,4 +78,7 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 43 findings on the first design, whic
 - **Targeted re-check of the changed design** (same day): 4 findings. Fixed: lines staged in two tabs (dropped when the other tab saves), a refused batch still
   held by another open tab (the message says to close it), a stale tab (told to close it). Accepted: the shared clear button does not say whether
   the old batch was saved; staff check the invoices first, and it is offered only after 23 hours.
+- **Sol advisory at 22411cb654** (same day): 0 BLOCKER, 0 HIGH. Fixed: a wrong clock, two tabs finishing together, wording that claimed another save, a refusal held by
+  another tab, a settled batch reopened, a message after sign-out, deeper reading checks, a paid-off discount warning, a hanging reply, a real two-tab walkthrough. Accepted: when a
+  browser loses one of its two copies the card appears only when Save is pressed, and then nothing is sent; the shared hook does this on every screen.
 - **Not changed here:** 19 (Reset and stage again, as today); 23, 24 (database checks: recorded in #4796); 25 (nothing links to an invoice page).

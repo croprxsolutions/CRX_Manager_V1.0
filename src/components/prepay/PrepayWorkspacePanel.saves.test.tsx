@@ -14,11 +14,15 @@ import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 type Row = Record<string, unknown>;
 type Reply = { data: unknown; error: unknown };
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, toast: vi.fn(), rpc: vi.fn(), user: 'user-1' }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, toast: vi.fn(), rpc: vi.fn(), user: 'user-1', session: 'user-1' as string | null }));
 
 vi.mock('../../lib/db', async () => ({
   ...await vi.importActual<typeof import('../../lib/db')>('../../lib/db'),
-  supabase: { from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []), rpc: H.rpc },
+  supabase: {
+    from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []),
+    rpc: H.rpc,
+    auth: { getSession: async () => ({ data: { session: H.session ? { user: { id: H.session } } : null } }) },
+  },
 }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', profile: { id: H.user, role: 'admin' } }) }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
@@ -71,11 +75,13 @@ beforeEach(() => {
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', new IDBFactory());
   H.user = 'user-1';
+  H.session = 'user-1';
   replies = [];
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }, { id: 'c2', farm_name: 'Beta Farm', is_active: true, prepay_balance_cents: 50000 }],
     invoices: [invoice('i1', 'c1', 'INV-1'), invoice('i2', 'c2', 'INV-2')],
     prepay_credits: [credit('k1', 'c1', 'Seed'), credit('k2', 'c2', 'Chemical')],
+    prepay_applications: [],
   };
   H.rpc.mockImplementation((name: string) => (name === 'batch_apply_prepayments'
     ? Promise.resolve(replies.shift() ?? SAVED) : Promise.resolve({ data: [], error: null })));
@@ -120,6 +126,30 @@ describe('a save belongs to its customer', () => {
     expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument();
   });
 
+  it.each([null, 'user-2'])('does not show its message to someone else (%s) after sign-out', async (session) => {
+    const answer = held();
+    const page = open();
+    await stage();
+    save();
+    await waitFor(() => expect(batches()).toHaveLength(1));
+    page.unmount();
+    H.session = session;
+    await answer(SAVED);
+    expect(said()).not.toContain('Alpha Farm');
+  });
+
+  it('says how to get on when no answer comes', async () => {
+    const answer = held();
+    open();
+    await stage();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    save();
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+    expect(screen.getByText(/reload the page/)).toBeInTheDocument();
+    vi.useRealTimers();
+    await answer(SAVED);
+  });
+
   it('closes the Apply window when the address moves to another customer', async () => {
     open();
     fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
@@ -156,6 +186,35 @@ describe('a save whose reply was lost', () => {
     save();
     await waitFor(() => expect(batches()).toHaveLength(3));
     expect(batches()[2].p_idempotency_key).not.toBe(batches()[0].p_idempotency_key);
+  });
+
+  const record = (id: string, extra: Row = {}) => ({ id, prepay_credit_id: 'k1', invoice_id: 'i1', applied_amount_cents: 1000, applied_by: 'user-1', ...extra });
+
+  it('is not sent again when the database already holds it, whatever the clock says', async () => {
+    H.tables.prepay_applications = [record('old')];
+    await lose();
+    H.tables.prepay_applications = [record('old'), record('new')];
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 2 * 60 * 60 * 1000 });
+    open();
+    fireEvent.click(await finish());
+    await waitFor(() => expect(said()).toContain('Already applied: $10.00 across 1 allocation(s) for Alpha Farm'));
+    expect(batches()).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument());
+  });
+
+  it.each([
+    ['only what was there before', [record('old')]],
+    ['the same amount by someone else', [record('old'), record('new', { applied_by: 'user-2' })]],
+    ['another amount', [record('old'), record('new', { applied_amount_cents: 999 })]],
+    ['another invoice', [record('old'), record('new', { invoice_id: 'i9' })]],
+  ])('is sent again when the database holds %s', async (_what, rows) => {
+    H.tables.prepay_applications = [record('old')];
+    await lose();
+    H.tables.prepay_applications = rows;
+    open();
+    fireEvent.click(await finish());
+    await waitFor(() => expect(batches()).toHaveLength(2));
+    expect(batches()[1]).toEqual(batches()[0]);
   });
 
   it.each(['c2', ''])('blocks prepay for another customer (%s) and leads back to its own', async (elsewhere) => {
@@ -247,7 +306,8 @@ describe('another tab', () => {
     sessionStorage.clear();
     ours.forEach(([k, v]) => sessionStorage.setItem(k, v));
     open();
-    fireEvent.click(await finish());
+    const left = screen.queryByRole('button', { name: 'Finish this save' });
+    if (left) fireEvent.click(left);
     await waitFor(() => expect(said()).toContain('was refused in another tab'));
     expect(batches()).toHaveLength(4);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument());
@@ -297,9 +357,13 @@ describe('the record this browser keeps', () => {
     page.unmount();
   }
 
-  it('is reported, not sent, when its lines cannot be read', async () => {
+  it.each<[string, (intent: Row) => void]>([
+    ['lines', (intent) => { delete intent.lines; }],
+    ['a credit', (intent) => { (intent.lines as Row[])[0].prepay_credit_id = ''; }],
+    ['a discount', (intent) => { intent.discounts = [null]; }],
+  ])('is reported, not sent, when %s cannot be read', async (_what, damage) => {
     await lose();
-    change((intent) => { delete intent.lines; });
+    change(damage);
     open();
     expect(await screen.findByText(/cannot be read/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument();
@@ -361,5 +425,23 @@ describe('a save that never went through', () => {
     save();
     fireEvent.click(await finish());
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('INV-1:')));
+  });
+
+  it('does not say a discount is still owed on an invoice paid off since', async () => {
+    H.tables.invoices[0].discount_earned_cents = 500;
+    const offer = { invoice_id: 'i1', offer_cents: 500, discount_date: '2099-01-01', taken_cents: 0, blocked: null };
+    H.rpc.mockImplementation((name: string) => Promise.resolve(name === 'batch_apply_prepayments' ? replies.shift() ?? SAVED : { data: [offer], error: null }));
+    replies.push(LOST);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Full' }));
+    fireEvent.click(screen.getByRole('button', { name: /Stage Allocations/ }));
+    save();
+    const button = await finish();
+    H.tables.invoices[0].balance_cents = 0;
+    fireEvent.click(button);
+    await waitFor(() => expect(said()).toContain('Applied $10.00'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('INV-1:'));
   });
 });

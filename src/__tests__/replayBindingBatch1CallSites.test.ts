@@ -41,8 +41,8 @@ describe('replay-binding batch 1 call sites keep the key on a receipt refusal', 
   it('the prepay workspace keeps its batch in the durable retry hook', () => {
     const source = readFileSync('src/components/prepay/usePrepayBatchSave.ts', 'utf8').replace(/\r\n/g, '\n');
     expect(source).toContain("operation: 'batch_apply_prepayments',");
-    expect(source).toContain('const mayStillBeSaved = repeat && !refusedAfterLookup(error);');
-    expect(source).toContain("const outcome = mayStillBeSaved ? 'uncertain' : await batch.classifyFailure(error);");
+    expect(source).toContain('if (!isDefinitiveRpcRejection(error) || !refusedAfterLookup(error)) {');
+    expect(source).toContain('await (repeat ? settleRepeatFailure(error, sent, key) : settleFirstFailure(error, sent));');
     expect(source).not.toMatch(/useIdempotencyKey|resetKey/);
   });
 

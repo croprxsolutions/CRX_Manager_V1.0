@@ -43,10 +43,10 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
   for (const role of ['TEST', 'OFFICE'] as const) {
     const [first, second] = [seed('FIRST'), seed('SECOND')];
     const page = await signIn(browser, baseURL!, role);
-    const stage = async (number: string, amount: string) => {
-      await page.getByRole('button', { name: 'Apply', exact: true }).click();
-      await page.getByLabel(`Amount for ${number}`).fill(amount);
-      await page.getByRole('button', { name: 'Stage Allocations' }).click();
+    const stage = async (number: string, amount: string, on = page) => {
+      await on.getByRole('button', { name: 'Apply', exact: true }).click();
+      await on.getByLabel(`Amount for ${number}`).fill(amount);
+      await on.getByRole('button', { name: 'Stage Allocations' }).click();
     };
     const save = page.getByRole('button', { name: 'Save Allocations' });
     const finish = page.getByRole('button', { name: 'Finish this save' });
@@ -85,10 +85,9 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     await page.getByRole('button', { name: `Open ${first.name}` }).click();
     mode = 'normal';
     await finish.click();
-    await expect(page.getByText(`Applied $40.00 across 1 allocation(s) for ${first.name}`).first()).toBeVisible();
+    await expect(page.getByText(`Already applied: $40.00 across 1 allocation(s) for ${first.name}`, { exact: false }).first()).toBeVisible();
     await expect(finish).toHaveCount(0);
-    expect(keys).toHaveLength(2);
-    expect(keys[1]).toBe(keys[0]);
+    expect(keys).toHaveLength(1); // the database already held it, so nothing was sent again
     expect(first.state()).toBe('1 | 26000 | 46000 | 46000');
 
     // This time the request never reaches the database: finishing it applies it, once.
@@ -101,8 +100,9 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     mode = 'normal';
     await finish.click();
     await expect(page.getByText(`Applied $20.00 across 1 allocation(s) for ${first.name}`).first()).toBeVisible();
-    expect(keys[3]).toBe(keys[2]);
-    expect(keys[2]).not.toBe(keys[0]);
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).toBe(keys[1]);
+    expect(keys[1]).not.toBe(keys[0]);
     expect(first.state()).toBe('2 | 24000 | 44000 | 44000');
 
     // A slow save: everything is locked, and its late reply does not change the customer opened meanwhile.
@@ -128,6 +128,30 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     await expect(page.getByText(`Applied $5.00 across 1 allocation(s) for ${second.name}`).first()).toBeVisible();
     expect(second.state()).toBe('1 | 29500 | 49500 | 49500');
     expect(first.state()).toBe('3 | 23000 | 43000 | 43000');
+
+    // Two real browser tabs. The other one finishes the save this one lost, and this one stops offering it.
+    const other = await page.context().newPage();
+    mode = 'lose the reply';
+    await stage(second.number, '7.00');
+    await save.click();
+    await expect(finish).toBeVisible();
+    await other.goto(`/prepay?customer=${second.farm}`);
+    await other.getByRole('button', { name: 'Finish this save' }).click();
+    await expect(other.getByText(`Already applied: $7.00 across 1 allocation(s) for ${second.name}`, { exact: false }).first()).toBeVisible();
+    await expect(finish).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+    expect(second.state()).toBe('2 | 28800 | 48800 | 48800');
+
+    // The same amount staged in both: when the other tab saves it, this one no longer offers to.
+    mode = 'normal';
+    await stage(second.number, '3.00');
+    await expect(save).toBeEnabled();
+    await stage(second.number, '3.00', other);
+    await other.getByRole('button', { name: 'Save Allocations' }).click();
+    await expect(other.getByText(`Applied $3.00 across 1 allocation(s) for ${second.name}`).first()).toBeVisible();
+    await expect(save).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+    expect(second.state()).toBe('3 | 28500 | 48500 | 48500');
     await page.context().close();
   }
 

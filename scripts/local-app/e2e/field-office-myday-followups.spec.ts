@@ -331,8 +331,9 @@ test('office review and Complete Job follow-ups', async ({ page }) => {
     await dialog.screenshot({ path: `${shots}/3-complete-locked-while-saving.png` });
     release();
     await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${first.job}';`)).toBe('completed');
-    await expect(dialog.getByLabel('Wind Speed (mph)')).toBeEnabled();
-    // The screen still says scheduled; the retry asks the database and replays the saved completion without a second Start.
+    // #3269: no answer came back, so the entries stay locked and the retry sends the same request again: the saved result, no second Start.
+    await expect(dialog.getByText(/may already be completed/)).toBeVisible();
+    await expect(dialog.getByLabel('Wind Speed (mph)')).toBeDisabled();
     await dialog.getByRole('button', { name: /Complete Job/ }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: /Complete Job/ }).click();
     await expect(page.getByText(/Job completed! Application record/)).toBeVisible();

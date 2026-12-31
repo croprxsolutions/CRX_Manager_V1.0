@@ -21,6 +21,8 @@ const H = vi.hoisted(() => ({
   startJob: vi.fn(),
   jobStatus: 'in_progress',
   plannedAcres: 40 as number | null,
+  jobTotal: 40 as number | null,
+  products: [] as unknown[],
   showSecondJob: false,
   listLoads: 0,
 }));
@@ -52,13 +54,13 @@ vi.mock('../lib/db', async () => {
   return {
     ...actual,
     supabase: {
-      from: () => reply(),
+      from: (table: string) => reply(table === 'job_chemicals_crew' ? H.products : []),
       rpc: (name: string, params: unknown) => {
         if (name === 'complete_job') return H.completeJob(params);
         if (name === 'start_job') return H.startJob(params);
         if (name === 'get_dispatched_list') {
           H.listLoads += 1;
-          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_status: H.jobStatus }));
+          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_total_acres: H.jobTotal, job_status: H.jobStatus }));
           if (H.showSecondJob) {
             rows.push({ ...rows[0], dispatch_id: 'd2', job_field_id: 'jf2', job_id: 'job-2', job_number: 'J-101', field_id: 'f2' });
           }
@@ -94,6 +96,8 @@ beforeEach(() => {
   H.online = false;
   H.queued = new Set();
   H.plannedAcres = 40;
+  H.jobTotal = 40;
+  H.products = [];
   H.showSecondJob = false;
   H.jobStatus = 'in_progress';
   H.startJob.mockReset().mockResolvedValue({ data: { success: true }, error: null });
@@ -272,6 +276,31 @@ describe('FieldView: completion submission', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100')));
     const reloadedCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
     expect(reloadedCard.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(12.5);
+  });
+});
+
+describe('FieldView: a job with product and no planned acres', () => {
+  const WARNING = 'No planned acres on this job, so the full 10 gal will be billed. Tell the office if you sprayed less.';
+  beforeEach(() => { H.products = [{ id: 'c1', quantity: 10, unit: 'gal', customer_supplied: false }]; });
+
+  it.each([true, false])('warns in the confirm box and still completes (online: %s)', async (online) => {
+    H.online = online;
+    H.plannedAcres = 0;
+    H.jobTotal = 0;
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('20');
+    expect(confirm).toHaveTextContent(WARNING);
+    expect(confirm).toHaveTextContent(online ? 'Inventory will be deducted' : "You're offline");
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    expect(online ? H.completeJob : H.queueAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing about a job that has planned acres', async () => {
+    H.online = true;
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('20');
+    expect(confirm).toHaveTextContent('Inventory will be deducted');
+    expect(confirm).not.toHaveTextContent('No planned acres');
   });
 });
 

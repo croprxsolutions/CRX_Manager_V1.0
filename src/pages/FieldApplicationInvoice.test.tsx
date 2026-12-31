@@ -67,6 +67,8 @@ vi.mock('../lib/db', () => ({
     INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED: 'INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED',
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
     FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
+    NO_RECIPIENTS: 'NO_RECIPIENTS',
+    APPLICATION_RECORD_BEING_CORRECTED: 'APPLICATION_RECORD_BEING_CORRECTED',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
@@ -99,8 +101,9 @@ vi.mock('../components/ui/Toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
+const { keyResets } = vi.hoisted(() => ({ keyResets: {} as Record<string, ReturnType<typeof vi.fn>> }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  useIdempotencyKey: (operation: string) => ({ getKey: () => 'test-idem-key', resetKey: (keyResets[operation] ??= vi.fn()) }),
 }));
 
 vi.mock('../hooks/useUnsavedChanges', () => ({
@@ -193,6 +196,7 @@ function makeFromMock(perTable: Record<string, { data: unknown; error?: unknown 
     chain.or = vi.fn().mockReturnValue(chain);
     chain.order = vi.fn().mockReturnValue(chain);
     chain.limit = vi.fn().mockReturnValue(chain);
+    chain.range = vi.fn().mockReturnValue(chain);
     chain.update = vi.fn().mockReturnValue(chain);
     chain.insert = vi.fn().mockReturnValue(chain);
     chain.delete = vi.fn().mockReturnValue(chain);
@@ -858,7 +862,7 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
 });
 
 describe('FieldApplicationInvoice — proof preview', () => {
-  it.each(['success', 'failure'])('keeps the preview open through send until %s', async (outcome) => {
+  it.each(['success', 'failure', 'nobody sprayed', 'refused'])('keeps the preview open through send until %s', async (outcome) => {
     mockUseParams.mockReturnValue({ id: 'inv-solo' });
     mockFrom.mockImplementation(makeFromMock({
       invoices: { data: [{
@@ -873,6 +877,10 @@ describe('FieldApplicationInvoice — proof preview', () => {
       if (name === 'get_job_proof_data') return { data: {
         job_id: 'job-1', job_number: 'J-1', application_date: '2026-04-29', fields: [], products: [],
       }, error: null };
+      if (name === 'record_job_post_notifications' && (outcome === 'nobody sprayed' || outcome === 'refused')) {
+        return { data: null, error: { code: 'P0001', message: outcome === 'refused' ? 'connection lost'
+          : 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.' } };
+      }
       if (name === 'record_job_post_notifications') return { data: {
         recipients_with_email: 1, recipients_without_email: 0,
         recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
@@ -880,6 +888,7 @@ describe('FieldApplicationInvoice — proof preview', () => {
       }, error: null };
       return { data: { success: true }, error: null };
     });
+    keyResets.record_job_post_notifications?.mockClear();
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     vi.mocked(sendEmail).mockImplementationOnce(async () => {
@@ -895,7 +904,20 @@ describe('FieldApplicationInvoice — proof preview', () => {
     const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
     const preview = within(dialog);
     const send = preview.getByRole('button', { name: 'Send Proof' });
+    expect(dialog).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
     fireEvent.click(send);
+    if (outcome === 'nobody sprayed' || outcome === 'refused') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', outcome === 'refused' ? 'Failed to send post-notification'
+        : 'No customer on this job had acres sprayed on its spray record. Nothing was sent.'));
+      expect(sendEmail).not.toHaveBeenCalled();
+      // A normal answer is not reported as a fault; a real failure still is.
+      const { Sentry } = await import('../lib/sentry');
+      const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
+      expect(contexts.some((hint) => hint?.includes('invoice_send_post_notification"'))).toBe(outcome === 'refused');
+      // Nobody to tell is a definite answer, so the next try has a new key. A try that failed keeps its key.
+      expect(keyResets.record_job_post_notifications?.mock.calls ?? []).toHaveLength(outcome === 'refused' ? 0 : 1);
+      return;
+    }
     await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
     expect(send).toBeDisabled();
     expect(preview.getByRole('button', { name: 'Cancel' })).toBeDisabled();
@@ -914,6 +936,142 @@ describe('FieldApplicationInvoice — proof preview', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(dialog).not.toBeInTheDocument();
     }
+  });
+});
+
+describe('FieldApplicationInvoice — the day the proof states', () => {
+  const PLANNED = '2026-04-29';
+  type Answer = { data: unknown; error?: unknown };
+  const pass = (id: string, date: string, field_id: string) => ({ id, application_date: date, application_record_fields: [{ field_id, acres: 10 }] });
+  const field = (field_id: string, acres = 10) => ({ field_id, field_name: field_id, acres, county: null, state: null });
+  let completion: Answer;
+  let passes: Answer;
+  let hold: Promise<void> | undefined;
+  beforeEach(() => { hold = undefined; });
+
+  const open = async (element = <FieldApplicationInvoice />) => {
+    mockUseParams.mockReturnValue({ id: 'inv-solo' });
+    const tables = makeFromMock({
+      invoices: { data: [{
+        id: 'inv-solo', invoice_number: 'INV-1001', invoice_type: 'field_application',
+        invoice_date: PLANNED, season: 2026, status: 'draft', job_id: 'job-1',
+        invoice_group_id: null, invoice_post_version: 'v1:inv-solo',
+      }] },
+      field_app_locations: { data: [{ id: 'loc-1', field_id: 'f1', applied_acres: 20 }] },
+      jobs: { data: [{ id: 'job-1', status: 'invoiced', job_number: 'J-1', job_date: PLANNED }] },
+    });
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'application_records') return tables(table);
+      let answered = completion;
+      const chain: Record<string, unknown> = {};
+      for (const method of ['select', 'eq', 'is', 'in', 'order', 'limit']) chain[method] = () => chain;
+      chain.not = () => { answered = passes; return chain; };
+      const reply = async () => {
+        await hold;
+        return { error: null, count: Array.isArray(answered.data) ? answered.data.length : null, ...answered };
+      };
+      chain.maybeSingle = reply;
+      chain.range = reply;
+      return chain;
+    });
+    mockRpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'get_job_proof_data') return { data: {
+        job_id: 'job-1', job_number: 'J-1', application_date: PLANNED, products: [],
+        // Grower 1 owns f1. On f2 only 0 acres are theirs.
+        fields: args.p_customer_id ? [field('f1'), field('f2', 0)] : [field('f1'), field('f2')],
+      }, error: null };
+      if (name === 'record_job_post_notifications') return { data: {
+        recipients_with_email: 1, recipients_without_email: 0,
+        recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
+          notification_id: 'notice-1', email_idempotency_key: 'test-key' }],
+      }, error: null };
+      return { data: { success: true }, error: null };
+    });
+    vi.mocked(sendEmail).mockResolvedValue({ success: true });
+    const page = render(element);
+    const button = await screen.findByRole('button', { name: 'Send Proof' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    return page;
+  };
+  const send = async () => fireEvent.click(within(await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ })).getByRole('button', { name: 'Send Proof' }));
+  const recorded = () => mockRpc.mock.calls.filter(([name]) => name === 'record_job_post_notifications');
+
+  it('previews the last day of the job and sends each grower the last day of their own fields', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1'), pass('b', '2026-05-01', 'f1'), pass('c', '2026-05-04', 'f2')] };
+    await open();
+    const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
+    expect(dialog).toHaveTextContent('2026-05-04');
+    expect(dialog).not.toHaveTextContent(PLANNED);
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('2026-05-02');
+    expect(html).not.toMatch(/2026-04-29|2026-05-04/);
+  });
+
+  it.each([
+    ['the filed day of an ordinary job', { data: { application_date: '2026-05-03' } }, '2026-05-03'],
+    ['the planned day when nothing is filed', { data: null }, PLANNED],
+  ])('sends %s', async (_name, filed, expected) => {
+    completion = filed;
+    passes = { data: [] };
+    await open();
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    expect(vi.mocked(sendEmail).mock.calls[0][0].html).toContain(expected);
+  });
+
+  it('previews and sends the acres filed for an ordinary job, not the size of the field', async () => {
+    completion = { data: { application_date: '2026-05-03', application_record_fields: [{ field_id: 'f1', acres: 7.5 }, { field_id: 'f2', acres: 0 }] } };
+    passes = { data: [] };
+    await open();
+    const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
+    expect(dialog).toHaveTextContent('7.5 ac');
+    expect(dialog).not.toHaveTextContent('10 ac');
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('7.5 ac');
+    expect(html).not.toMatch(/10 ac|f2/);
+  });
+
+  it('opens no preview and sends nothing when the day cannot be read', async () => {
+    completion = { data: null, error: { message: 'down' } };
+    passes = { data: [] };
+    await open();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Could not read the day this job was sprayed, so nothing was sent.')));
+    expect(screen.queryByRole('dialog', { name: /Your Field Was Sprayed/ })).toBeNull();
+    expect(recorded()).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('drops a day that arrives after another invoice was opened: no preview, nothing sent', async () => {
+    completion = { data: { application_date: '2026-05-03' } };
+    let release!: () => void;
+    hold = new Promise((resolve) => { release = resolve; });
+    // The app's route gives each invoice its own page, so the late answer has no page to open on.
+    const page = await open(<FieldApplicationInvoiceRoute />);
+    mockUseParams.mockReturnValue({ id: 'inv-other' });
+    await act(async () => page.rerender(<FieldApplicationInvoiceRoute />));
+    await act(async () => { release(); await hold; });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send Proof' })).toBeEnabled());
+    expect(screen.queryByRole('dialog', { name: /Your Field Was Sprayed/ })).toBeNull();
+    expect(recorded()).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('records and sends nothing when the read fails after the preview', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    await open();
+    await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
+    passes = { data: null, error: { message: 'down' } };
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('so nothing was sent.')));
+    expect(recorded()).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 });
 

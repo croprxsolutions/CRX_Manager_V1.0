@@ -16,6 +16,7 @@
  * worth testing without a DB.
  */
 
+import { hasRpcCode, RpcErrorCodes } from './db';
 import { buildEmailHtml, type SendEmailParams } from './emailService';
 
 // ── Template ───────────────────────────────────────────────────────────────
@@ -165,13 +166,16 @@ export function countSentPostNotifications(
   ).length;
 }
 
+/** Said before a first send and a re-send. */
+export const ZERO_ACRES_LEFT_OUT = 'A customer whose fields were all recorded at 0 acres sprayed is left out.';
+
 /**
  * Resolve the Send-control label + confirm-modal copy for the post-notification
  * action, given how many recipients have ALREADY been notified.
  *
  * When `alreadySentCount > 0` the job has live post-notices: relabel to "Re-send", and
- * the confirm modal must explicitly warn that confirming notifies those customers a
- * SECOND time. A stray second click sees the warning; a deliberate re-send is an
+ * the confirm modal must explicitly warn that a customer who already got it can get it a
+ * SECOND time. Who gets it is worked out again, so it does not promise the earlier ones. A stray second click sees the warning; a deliberate re-send is an
  * explicit, informed confirmation (mirrors #40's pre-notice re-send safety).
  */
 export function describePostNotificationSend(alreadySentCount: number): {
@@ -184,7 +188,7 @@ export function describePostNotificationSend(alreadySentCount: number): {
   const baseMessage =
     'Email an after-application notice to this job’s billed customer(s)? '
     + 'Each notification is recorded in the log below. Customers with no email on '
-    + 'file are logged but not emailed.';
+    + `file are logged but not emailed. ${ZERO_ACRES_LEFT_OUT}`;
   if (alreadySentCount > 0) {
     const plural = alreadySentCount === 1 ? 'customer' : 'customers';
     return {
@@ -193,7 +197,8 @@ export function describePostNotificationSend(alreadySentCount: number): {
       confirmTitle: 'Re-send Post-Notification',
       confirmMessage:
         `This job already has post-notifications sent to ${alreadySentCount} ${plural}. `
-        + 'Sending again will notify them a second time. '
+        + 'Sending again goes to the customers this job bills now, and one who already got the notice gets it a second time. '
+        + `${ZERO_ACRES_LEFT_OUT} `
         + 'Only continue if you intend a deliberate re-send.',
       confirmLabel: 'Re-send Anyway',
     };
@@ -205,6 +210,21 @@ export function describePostNotificationSend(alreadySentCount: number): {
     confirmMessage: baseMessage,
     confirmLabel: 'Send Post-Notification',
   };
+}
+
+/**
+ * The two answers that tell nobody and are no fault (20270504130000); null for any other error.
+ * `newKey`: the answer is definite, so a later try after a correction is not held to the first try's list. While the record is
+ * being corrected the key stays: an earlier try with it may already have recorded the notice.
+ */
+export function postNoticeRefusal(err: unknown): { message: string; newKey: boolean } | null {
+  if (hasRpcCode(err, RpcErrorCodes.APPLICATION_RECORD_BEING_CORRECTED)) {
+    return { message: "Nothing was sent. This job's spray record is being corrected. Finish the correction, then send the notice.", newKey: false };
+  }
+  if (!hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) return null;
+  // The server's sentence: nobody was sprayed, or none of the growers of an earlier try was.
+  const said = String((err as { message?: unknown }).message).replace(/^NO_RECIPIENTS:\s*/, '');
+  return { message: said.charAt(0).toUpperCase() + said.slice(1), newKey: true };
 }
 
 /** Minimal HTML escaping so a customer/job value with <, >, & renders safely. */

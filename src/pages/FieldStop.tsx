@@ -855,7 +855,8 @@ export default function FieldStop() {
               <p className="px-4 py-3 text-sm text-secondary">Tap Start Delivery when you arrive.</p>
             )}
           </div>
-          <PinnedAction className={DESKTOP_INLINE} onClick={handleArrive} disabled={confirming || !isOnline}>
+          {itemsError && <p role="alert" className="mt-3 text-center text-sm text-amber-800">Could not load items — refresh before starting.</p>}
+          <PinnedAction className={DESKTOP_INLINE} onClick={handleArrive} disabled={confirming || !isOnline || itemsError}>
             <PlayCircle className="w-6 h-6" aria-hidden="true" />
             {confirming ? 'Starting…' : "I'm Here — Start Delivery"}
           </PinnedAction>

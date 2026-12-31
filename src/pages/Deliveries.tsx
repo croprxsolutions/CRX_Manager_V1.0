@@ -52,7 +52,7 @@ import { logActivity } from '../lib/activityLogger';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { digestIntentPayload, fingerprintIntentPayload, getIdempotencyBindingRejection } from '../lib/idempotency';
 import { isValidDeliveredOn, isValidNoProofReason, MAX_PAPER_TICKET_PHOTOS, NO_PROOF_REASON_MAX_CHARS, NO_PROOF_REASON_MIN_CHARS, NO_PROOF_SIGNER, noProofReasonLength, PAPER_TICKET_PHOTO_CAPTION } from '../lib/paperTicket';
-import { buildLinesSeen, countTicketPhotosForLoad, staleProofPhotoMessage, COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, type LineSeen, LINES_LOADING_MESSAGE, loadProofProblem, sameLinesSeen, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, mergePhotosById, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadEvidencePhoto, uploadSignatureImage } from '../lib/deliveryEvidence';
+import { buildLinesSeen, countTicketPhotosForLoad, staleProofPhotoMessage, COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, type LineSeen, loadProofProblem, sameLinesSeen, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, mergePhotosById, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadEvidencePhoto, uploadSignatureImage } from '../lib/deliveryEvidence';
 import SignatureCanvas from '../components/ui/SignatureCanvas';
 import { useLoadBoundSignature } from '../hooks/useLoadBoundSignature';
 import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
@@ -698,7 +698,7 @@ export default function Deliveries() {
         return;
       }
       // No proof is bound to the lines, but nobody records a delivery whose products could not be read.
-      if (!currentCompleteLines) { toast('error', LINES_LOADING_MESSAGE); return; }
+      if (!currentCompleteLines?.length) { toast('error', 'The products on this delivery are not loaded. Wait a moment; if this stays, close and reopen this window.'); return; }
       setNoProofConfirmOpen(true);
       return;
     }

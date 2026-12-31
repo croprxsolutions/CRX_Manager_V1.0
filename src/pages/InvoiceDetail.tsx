@@ -2216,7 +2216,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       return {
         amountCents: request.amountCents,
         run: async () => {
-          const saved = await resendCredit(key, request);
+          const saved = await resendCredit(key, request, onScreen);
           settleCreditRetry(actorId, invoiceId, key);
           return saved;
         },
@@ -2296,8 +2296,18 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   };
 
   // Only for a request that cannot be read: the person has checked the invoice, so a new credit may be entered.
-  const startCreditOver = () => {
-    if (!profile || !id) return;
+  const startCreditOver = async () => {
+    if (!profile || !id || !appliedCredits) return;
+    const opening = creditOpeningRef.current;
+    let applied: AppliedCredit[];
+    try { applied = await readAppliedCredits(id); } catch (err: unknown) { toast('error', sanitizeError(err)); return; }
+    if (creditOpeningRef.current !== opening) return;
+    // A send still on its way may have been saved since the list was read: show it before anything is given up.
+    if (applied.length !== appliedCredits.length) {
+      setAppliedCredits(applied);
+      toast('info', 'The credits on this invoice just changed. Check the list again.');
+      return;
+    }
     const kept = readCreditRetry(profile.id, id);
     if (kept.kind === 'valid') { setKeptCredit(kept); showKeptCredit(kept, id); return; }
     clearPendingRetry(creditRetryName(profile.id, id));
@@ -3708,7 +3718,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                   ))}
                 </ul>
               )}
-              <Button variant="secondary" size="sm" disabled={appliedCredits === null} onClick={startCreditOver}>I checked, start over</Button>
+              <Button variant="secondary" size="sm" disabled={appliedCredits === null} onClick={() => void startCreditOver()}>I checked, start over</Button>
             </div>
           ) : (
             <p className="text-xs text-amber-700">

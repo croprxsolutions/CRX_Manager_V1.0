@@ -113,10 +113,11 @@ export async function sendNewCredit(request: Omit<CreditApplyRequest, 'knownIds'
  * Retry: when the database already holds the credit, nothing is sent and its row is returned. When it does not, the
  * same key goes out again, so an earlier send still on its way cannot add a second one.
  */
-export async function resendCredit(key: string, request: CreditApplyRequest): Promise<AppliedCredit | null> {
+export async function resendCredit(key: string, request: CreditApplyRequest, stillOpen: () => boolean): Promise<AppliedCredit | null> {
   const saved = (await readAppliedCredits(request.targetInvoiceId)).find((row) => row.credit_memo_id === request.creditMemoId
     && row.amount_cents === request.amountCents && row.applied_by === request.actorId && !request.knownIds.includes(row.id));
   if (saved) return saved;
+  if (!stillOpen()) throw new CreditNotSentError('The credit was not sent again, because you left the invoice first.');
   try {
     await callApplyCredit(key, request);
   } catch (err: unknown) {

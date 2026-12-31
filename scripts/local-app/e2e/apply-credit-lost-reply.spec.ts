@@ -61,9 +61,11 @@ test('a credit whose reply was lost is applied once, and its window stays with i
 
     // The database saves the credit, but its reply never reaches the browser.
     const keys: string[] = [];
+    let reaches = true;
     await page.route('**/rest/v1/rpc/apply_credit_memo_to_invoice', async (route) => {
       keys.push(route.request().postDataJSON().p_idempotency_key);
-      await route.fetch();
+      if (keys.length === 3) return route.continue();
+      if (reaches) await route.fetch();
       return route.abort('connectionreset');
     });
     await page.goto(`/invoices/${first}`);
@@ -102,6 +104,22 @@ test('a credit whose reply was lost is applied once, and its window stays with i
     await openCredit(page);
     await expect(amount).toHaveValue('50.00'); // this invoice's balance; the late list belonged to one that would show 60.00
     expect(applied(second)).toBe('0 for 0');
+
+    // This time the request never reaches the database: finishing it sends the same request, and it is applied once.
+    reaches = false;
+    await amount.fill('20.00');
+    await dialog.getByRole('button', { name: 'Apply Credit' }).click();
+    await expect(dialog.getByText(/previous response was not confirmed/)).toBeVisible();
+    expect(applied(second)).toBe('0 for 0');
+    await page.reload();
+    await heading(page, `SECOND-${tag}`);
+    await openCredit(page);
+    await expect(amount).toHaveValue('20.00');
+    await dialog.getByRole('button', { name: 'Apply Credit' }).click();
+    await expect(page.getByText('Applied $20.00 credit to this invoice').first()).toBeVisible();
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).toBe(keys[1]);
+    expect(applied(second)).toBe('1 for 2000');
     await page.context().close();
   }
 

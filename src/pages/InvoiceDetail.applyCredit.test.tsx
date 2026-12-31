@@ -323,6 +323,10 @@ describe('InvoiceDetail: Apply Credit', () => {
     await clickApplyCredit();
     expect(await screen.findByText(/\$50\.00 from CM-0001, applied/)).toBeInTheDocument();
     expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
+    h.applied = [savedCredit(null), { ...savedCredit(null), id: 'app-2' }];
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+    await waitFor(() => expect(screen.getAllByText(/\$50\.00 from CM-0001, applied/)).toHaveLength(2));
+    expect(sessionStorage).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: /start over/i }));
     await waitFor(() => expect(sessionStorage).toHaveLength(0));
     await clickApplyCredit();

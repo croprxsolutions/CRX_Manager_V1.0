@@ -1,5 +1,5 @@
 -- Reverse of 20270504080000_field_billing_preview.sql (field job billing, PR 1: the math and the preview).
--- Puts back the four Field 2.5 bodies it replaced (copied unchanged from
+-- Puts back the six Field 2.5 bodies it replaced (copied unchanged from
 -- 20270502010000_field_25_lite_usage_and_corrections.sql; md5 checked below) and drops the functions it added.
 -- KEPT: field_job_billing_choices and its rows (who picked which price, when and why is audit data) and
 -- the snapshots' price_unit and customer_id with the two triggers that fill them. Applying the preview again needs a new migration.
@@ -7,6 +7,7 @@
 -- confirmation within its day still returns its first result; the product asks all the same.) But a $0 confirmed BEFORE the
 -- preview counts again for its quantity, even where the office has priced the product since: 2.5 does not read the picks.
 -- The file warns with how many products that is; look at those jobs before billing them. A retry key is again checked only within its own kind of action once its day is over, as in 2.5.
+-- A correction whose only change was a $0 price stops showing "Usage changed", as in 2.5; its stored lists stay as they are.
 -- Run it before field-25-lite-reverse.sql, which also needs logbook-multi-field-reverse.sql (20270503140000) run first.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
@@ -23,7 +24,9 @@ BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> '8d0c3e9e93199d6233e6fe26c7525ca8'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> 'b247c8785ef7947b5f52b0f9617164b7'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '8bdb8c8ed546f594201c6329cc4a899f'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) <> 'aa0d06cd5ca328289179a3f15ade4403' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) <> 'aa0d06cd5ca328289179a3f15ade4403'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable(uuid)'::regprocedure) <> 'a1dede316432a4042faa21e140baef78'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)'::regprocedure) <> '49938c956cd0180431ae7aacfd6989cd' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a function this file restores is not the body it reverses (changed by a later migration?)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
@@ -235,6 +238,26 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public._field_job_billable(p_job_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', u.product_id, 'product_name', u.product_name,
+    'unit', u.unit, 'billable', u.billable) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
+    FROM public._field_job_usage_lines(p_job_id) u WHERE NOT u.customer_supplied
+$function$;
+
+CREATE OR REPLACE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb, p_acres_before jsonb, p_acres_after jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT p_after IS NOT NULL AND p_acres_after IS NOT NULL AND (
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
+    IS DISTINCT FROM
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(p_after) e)
+    OR COALESCE(p_acres_before,'[]'::jsonb) IS DISTINCT FROM p_acres_after)
+$function$;
+
 DROP INDEX public.field_job_billing_decisions_key_idx;
 DROP FUNCTION public.preview_field_job_invoices(uuid);
 DROP FUNCTION public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text);
@@ -265,11 +288,14 @@ BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) IS DISTINCT FROM 'dbff794a454b83d5624769585acf2428'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) IS DISTINCT FROM '33d8d3b5036077bc4185d10e2757f532'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) IS DISTINCT FROM '24cbfa01535ac3de6e70826ad92a0009'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) IS DISTINCT FROM '3704ae3fd9e25a0c21e7b56a33c429bf' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) IS DISTINCT FROM '3704ae3fd9e25a0c21e7b56a33c429bf'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable(uuid)'::regprocedure) IS DISTINCT FROM 'b87cc8348e53523133b3c8057492afed'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)'::regprocedure) IS DISTINCT FROM 'a7578d6c81f4afb0f2cc57dbbad92e98' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a restored function is not the reviewed 2.5 body';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
-       WHERE p.oid IN ('public._field_job_usage_lines(uuid)'::regprocedure,'public._field_job_ready_reasons(uuid)'::regprocedure)
+       WHERE p.oid IN ('public._field_job_usage_lines(uuid)'::regprocedure,'public._field_job_ready_reasons(uuid)'::regprocedure,
+         'public._field_job_billable(uuid)'::regprocedure,'public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)'::regprocedure)
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a private helper is executable by an API role';
   END IF;

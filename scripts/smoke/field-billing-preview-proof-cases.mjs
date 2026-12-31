@@ -1035,6 +1035,20 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     Array(3).fill('null ZERO_PRICE FIELD_BILLING_TARGET_INVALID FIELD_BILLING_TARGET_INVALID FIELD_BILLING_REASON_REQUIRED typed -> 0').join(' | '),
     [zeroLines(null), zeroLines(0), zeroLines(0, null)].join(' | '));
 
+  // A correction that changes only a $0 price says so, on the finish answer and in the job's list of corrections.
+  const startFix = (J) => call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'price check','start-${nid()}')`, 'start fix').correction_id;
+  const finishFix = (J, id) => call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${id}'::uuid,'finish-${nid()}')`, 'finish fix').usage_changed;
+  const Z16 = offPlan(null); const fix16 = startFix(Z16.J);
+  asFixture(`UPDATE public.jobs SET status='invoiced' WHERE id='${Z16.J.job}';`);
+  call(ADMIN, zeroExpr(Z16.J, Z16.product, usageLine(Z16.J, Z16.product).state, `z-${nid()}`), 'zero in a correction');
+  const zeroFix = finishFix(Z16.J, fix16); const listed16 = usage(Z16.J).corrections[0].usage_changed;
+  same('P16', 'On an invoiced job, a correction that only confirms a $0 price shows "Usage changed"; the next one, with no change, does not', 'true, listed true | next false',
+    `${zeroFix}, listed ${listed16} | next ${finishFix(Z16.J, startFix(Z16.J))}`);
+  const mixed16 = (b, a) => val(`SELECT public._field_job_billable_changed('[{"product_id":"p","billable":1${b}}]','[{"product_id":"p","billable":1${a}}]','[]','[]');`);
+  const mark16 = (v) => `,"zero_price_confirmed":${v}`;
+  same('P16b', 'The $0 is compared only when both lists hold it, so a correction opened before this file shows no false change', 'f f | t t f',
+    `${mixed16('', mark16(true))} ${mixed16(mark16(true), '')} | ${mixed16(mark16(false), mark16(true))} ${mixed16(mark16(true), mark16(false))} ${mixed16(mark16(true), mark16(true))}`);
+
   // A large job: the preview answers within three seconds.
   const big = mkJob({ fields: Array.from({ length: 30 }, () => ({ acres: 20, split: HALF })), recipe: Array.from({ length: 12 }, () => ({ product: mkProduct(), rate: 1, price: 1000 })) });
   spray(big, Array(30).fill(20));

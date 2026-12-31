@@ -4768,6 +4768,8 @@ export interface FieldJobBillableLine {
   product_name: string;
   unit: string | null;
   billable: number | null;
+  /** This product bills at $0 for this quantity. Absent on a correction from before 20270504080000. */
+  zero_price_confirmed?: boolean;
   /** Sprayed acres per field, with the payer of a field that is not on the job (null: the job's own customer). */
   field_acres: { field_id: string; extra_payer_id: string | null; acres: number }[];
 }

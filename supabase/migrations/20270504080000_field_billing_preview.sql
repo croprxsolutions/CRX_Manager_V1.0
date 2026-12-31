@@ -8,8 +8,9 @@
 --   5. The price half of 2.5's ready check now asks the same price question the bill does; its $0 button saves an
 --      office price of $0. A $0 confirmed before this file is asked again.
 --   6. A retry key is one action for good across prices, rates, splits and quantities, whichever was saved first.
+--   7. A correction that only confirms a $0 price, or loses one, shows "Usage changed".
 --
--- ROLLBACK: scripts/smoke/field-billing-preview-reverse.sql (puts the four 2.5 bodies back; keeps the picks, which are audit data).
+-- ROLLBACK: scripts/smoke/field-billing-preview-reverse.sql (puts the six 2.5 bodies back; keeps the picks, which are audit data).
 -- actor-binding-check: exempt (no public RPC takes an actor; callers are read from auth.uid())
 
 SET LOCAL lock_timeout = '5s';
@@ -37,15 +38,18 @@ BEGIN
      OR to_regprocedure('public.preview_field_job_invoices(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: this migration was already applied';
   END IF;
-  -- The four 2.5 bodies replaced below must be the reviewed ones.
+  -- The six 2.5 bodies replaced below must be the reviewed ones.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) IS DISTINCT FROM 'dbff794a454b83d5624769585acf2428'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) IS DISTINCT FROM '33d8d3b5036077bc4185d10e2757f532'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) IS DISTINCT FROM '24cbfa01535ac3de6e70826ad92a0009'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) IS DISTINCT FROM '3704ae3fd9e25a0c21e7b56a33c429bf' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) IS DISTINCT FROM '3704ae3fd9e25a0c21e7b56a33c429bf'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable(uuid)'::regprocedure) IS DISTINCT FROM 'b87cc8348e53523133b3c8057492afed'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)'::regprocedure) IS DISTINCT FROM 'a7578d6c81f4afb0f2cc57dbbad92e98' THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: a replaced 2.5 function is not the reviewed body';
   END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.proname IN ('_field_job_usage_lines','_field_job_ready_reasons','confirm_field_job_zero_price','decide_field_job_product')) <> 4 THEN
+       AND p.proname IN ('_field_job_usage_lines','_field_job_ready_reasons','confirm_field_job_zero_price','decide_field_job_product',
+         '_field_job_billable','_field_job_billable_changed')) <> 6 THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: overload drift on a replaced function';
   END IF;
 END
@@ -598,6 +602,8 @@ REVOKE ALL ON FUNCTION public._field_job_supplied_amounts(uuid) FROM PUBLIC, ano
 --     digits (the 12th decimal on a large quantity) times the price must not tip an exact half cent down.
 --     below_cost is NULL on a line whose price is the job screen's and no office price is saved: that price can be edited
 --     without a record, so it is checked against cost only once it is saved under a name (R9). costs always has the answer.
+--     A sales rep is told below_cost on purpose, and never the cost: they may bill below cost with a logged reason. What that
+--     answer can tell a rep about a cost is accepted (Mason, 2026-12-23, contract R9): every saved price keeps their name.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public._field_job_invoice_lines(p_job_id uuid, p_flip_field uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -1227,7 +1233,40 @@ END;
 $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 6. Grants and checks.
+-- 6. What a correction changed: 2.5's two bodies, with a confirmed $0 price beside each product's quantity.
+-- ---------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public._field_job_billable(p_job_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', u.product_id, 'product_name', u.product_name,
+    'unit', u.unit, 'billable', u.billable, 'zero_price_confirmed', u.zero_price_confirmed) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
+    FROM public._field_job_usage_lines(p_job_id) u WHERE NOT u.customer_supplied
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_billable(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Did a correction change what bills? Compares product, quantity and a confirmed $0 price, and the acres on each field, so a
+-- product renamed meanwhile is no change (Luna r2) and acres moved between fields are one, also on a job with no billable product.
+-- A list kept without this file (a correction opened before it, or finished after its undo) did not record the $0, so then only
+-- the rest is compared.
+CREATE OR REPLACE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb, p_acres_before jsonb, p_acres_after jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT p_after IS NOT NULL AND p_acres_after IS NOT NULL AND (
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable',
+         'free',CASE WHEN k.recorded THEN e->'zero_price_confirmed' END) ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
+    IS DISTINCT FROM
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable',
+         'free',CASE WHEN k.recorded THEN e->'zero_price_confirmed' END) ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(p_after) e)
+    OR COALESCE(p_acres_before,'[]'::jsonb) IS DISTINCT FROM p_acres_after)
+    FROM (SELECT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb) || COALESCE(p_after,'[]'::jsonb)) b
+                              WHERE NOT b ? 'zero_price_confirmed') AS recorded) k
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- 7. Grants and checks.
 -- ---------------------------------------------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION public.preview_field_job_invoices(uuid), public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text),
   public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
@@ -1243,7 +1282,8 @@ BEGIN
          '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
          '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
          '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities','preview_field_job_invoices',
-         'choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product')) <> 22 THEN
+         'choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product',
+         '_field_job_billable','_field_job_billable_changed')) <> 24 THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   -- Every private helper: no API role may run it (they return costs and other people's jobs).
@@ -1253,7 +1293,7 @@ BEGIN
            '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
            '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
            '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts',
-           '_field_job_billed_quantities')
+           '_field_job_billed_quantities','_field_job_billable','_field_job_billable_changed')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a private helper is executable by an API role';
   END IF;

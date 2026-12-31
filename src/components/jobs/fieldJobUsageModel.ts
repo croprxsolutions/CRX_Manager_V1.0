@@ -146,7 +146,11 @@ export function billableChanges(c: UsageCorrection): string[] {
   return [...new Set([...before.keys(), ...after.keys()])].flatMap((id) => {
     const [was, now] = [before.get(id), after.get(id)];
     const name = (now ?? was)?.product_name;
-    if (amount(was) !== amount(now)) return [`${name} ${amount(was)} → ${amount(now)}`];
+    // It can go from billed to no charge, or back, with or without its amount. Corrections from before this was kept do not say.
+    const free = was && now && (was.zero_price_confirmed ?? now.zero_price_confirmed) !== (now.zero_price_confirmed ?? was.zero_price_confirmed)
+      ? `, ${now.zero_price_confirmed ? 'now no charge' : 'no longer at no charge'}` : '';
+    if (amount(was) !== amount(now)) return [`${name} ${amount(was)} → ${amount(now)}${free}`];
+    if (free) return [`${name} ${amount(now)}${free}`];
     // Two amounts that read the same at 4 decimals can still differ.
     return Math.abs(Number(was?.billable ?? 0) - Number(now?.billable ?? 0)) > 1e-9 ? [`${name} ${amount(now)}, changed by under 0.0001`] : [];
   });

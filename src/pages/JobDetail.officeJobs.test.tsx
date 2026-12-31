@@ -173,7 +173,7 @@ async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
-    if (table === 'products') return chain({ data: [PRODUCT], error: null });
+    if (table === 'products' || table === 'products_crew') return chain({ data: [PRODUCT], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
     if (table === 'blend_recipes') return chain({ data: [{ id: 'recipe-1', name: 'Spring Mix', is_active: true }], error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });

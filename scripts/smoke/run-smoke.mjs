@@ -495,10 +495,8 @@ async function main() {
 
 // Importers use the parser regression tests below without starting a smoke
 // run. The command-line entry point remains exactly this file.
-const invokedPath = process.argv[1] && path.resolve(process.argv[1]);
-const modulePath = fileURLToPath(import.meta.url);
-if (invokedPath && (process.platform !== 'win32'
-  ? invokedPath === modulePath
-  : invokedPath.toLowerCase() === modulePath.toLowerCase())) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main().catch((e) => fail(e.message));
 }

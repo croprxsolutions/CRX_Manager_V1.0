@@ -131,7 +131,7 @@ export async function fetchChemicalApplicationReportData(
     if (!office) {
       const { data: chemicals, error: chemicalError } = await supabase
         .from('job_chemicals_crew')
-        .select('id, product_id, quantity, unit, rate_per_acre, rate_unit, driver, rei_hours, phi_days, sort_order, product:products(product_name)')
+        .select('id, product_id, quantity, unit, rate_per_acre, rate_unit, driver, rei_hours, phi_days, sort_order, product:products_crew(product_name)')
         .eq('job_id', jobId);
       if (chemicalError) throw chemicalError;
       row.job_chemicals = chemicals;
@@ -163,7 +163,7 @@ export async function fetchChemicalApplicationReportData(
   const labelById = new Map<string, ProductLabel>();
   if (pids.length > 0) {
     const { data: lp, error: lpErr } = await supabase
-      .from('products')
+      .from('products_crew')
       .select('id, rei_hours, phi_days, epa_registration, product_form')
       .in('id', pids);
     if (lpErr || !lp) throw (lpErr ?? new Error('Failed to load product label data for the chemical report'));

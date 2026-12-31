@@ -2,10 +2,10 @@
 // Runs every command in package.json's `test:correction-guards` chain side by
 // side, so CI gets the same suite without a second list that can drift from it.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { removeTree } from './lib/test-temp-dir.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,7 +63,9 @@ export async function runAll(commands, { cwd = REPO_ROOT, concurrency = DEFAULT_
   return failures;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   const { scripts } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   // Another chain (e.g. test:agent-workflows) runs one suite at a time, in its written order.
   const chain = process.argv[2];

@@ -15,9 +15,9 @@
 // The lock is read by .claude/hooks/staging-review-lock.mjs: while it exists, every
 // Supabase MCP database tool is denied, because those tools reach production.
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { PROJECTS } from "./regenerate-schema-registry.mjs";
 import { readCredentialToken } from "./lib/supabase-credential.mjs";
 
@@ -93,7 +93,9 @@ export async function main([cmd, ...rest], { projectDir, log = console.log } = {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
     process.exit(1);

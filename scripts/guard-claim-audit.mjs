@@ -40,7 +40,7 @@
 //   node scripts/guard-claim-audit.mjs --report        report only, never fails
 //   node scripts/guard-claim-audit.mjs --update-baseline   re-baseline deliberately
 
-import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -235,10 +235,9 @@ export function auditAll(root = ROOT) {
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
-const invokedDirectly = process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-
-if (invokedDirectly) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   const reportOnly = process.argv.includes("--report");
   const update = process.argv.includes("--update-baseline");
   const claims = auditAll();

@@ -7,7 +7,7 @@
 // READY line: this script does not check everything the gates do (Sol, 2026-11-08).
 // Exit 0 means every PR was read, not that any is ready.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
@@ -441,7 +441,9 @@ async function fetchAhead(n, limit) {
   } catch { return null; }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   const prs = [...new Set(process.argv.slice(2))]; // a number given twice is read and printed once
   if (!prs.length || !prs.every((n) => /^\d+$/.test(n))) {
     console.error("usage: npm run pr-readiness -- <pr-number> [<pr-number> ...]");

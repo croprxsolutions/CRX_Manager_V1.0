@@ -75,7 +75,7 @@ async function fetchLoaderJobs(jobIds: string[], office: boolean): Promise<Loade
         rows.map((job) => job.id),
         (ids, from, to) => pageWithList(supabase
           .from('job_chemicals_crew')
-          .select('id, job_id, product_id, quantity, unit, product:products(product_name)', { count: 'exact' })
+          .select('id, job_id, product_id, quantity, unit, product:products_crew(product_name)', { count: 'exact' })
           .in('job_id', ids)
           .order('id')
           .range(from, to)),

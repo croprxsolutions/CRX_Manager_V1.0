@@ -2,7 +2,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { normalizeEol } from "./normalize-eol.mjs";
 import { isTrustedStoreCodexPath, solTargetRef } from "./write-codex-push-proof.mjs";
 import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
@@ -663,6 +663,8 @@ async function main() {
   process.exit(summary.exitCode);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   await main();
 }

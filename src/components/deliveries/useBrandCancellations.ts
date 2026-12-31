@@ -32,7 +32,7 @@ function useProductRegistrations(productIds: string[], refresh: string) {
       setState((prev) => ({ key, ids, numbers: keep(prev), status: 'failed' }));
     };
     const wanted = ids.split('|');
-    supabase.from('products').select('id, epa_registration').in('id', wanted).then(({ data, error }) => {
+    supabase.from('products_crew').select('id, epa_registration').in('id', wanted).then(({ data, error }) => {
       // A product the read did not return (hidden or gone) was not checked, so it is never "none cancelled".
       if (error || !data || wanted.some((id) => !data.some((p) => p.id === id))) { fail(error); return; }
       if (active) setState({ key, ids, numbers: new Map(data.map((p) => [p.id, p.epa_registration])), status: 'loaded' });

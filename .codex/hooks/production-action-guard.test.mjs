@@ -4650,19 +4650,29 @@ try {
     recordReviewReceipt({ dir: receiptDirFor(path.join(fresh.repo, ".git")), kind: "luna", head: unreviewed, verdict: "findings" });
     assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:feature/test" }, repoDir: fresh.repo }).blocked, false, "after Luna runs on the commit, the push goes");
   }
-  // Every Git command the guard judges with gets its settings, whatever the shell had.
+  // Every Git command the guard judges with gets its settings, whatever the shell had. Only the lookup of
+  // the pushed commit keeps the shell's own, so it names the commit the push will send.
   {
     const stored = makeRepo("supabase/migrations/20260101000000_stored.sql", "select 1;\n");
-    const seen = gitCommandsSeen(() => evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:main" }, repoDir: stored.repo }), {
-      logFile: path.join(stored.repo, ".git", "commands.log"),
-      settings: ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_ADVICE"],
-      inherited: { GIT_GRAFT_FILE: "from-the-shell" },
-    });
-    assert.match(seen.result.reason, /changes 1 risky file/, "the logged push is refused as before");
-    assert.ok(seen.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
-    for (const { args, received } of seen.commands) {
-      assert.deepEqual(received, { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" }, `settings of git ${args.join(" ")}`);
-    }
+    const settingsOf = (destination, lookup) => {
+      const seen = gitCommandsSeen(() => evaluateProductionAction({ toolName: "Bash", toolInput: { command: `git push origin HEAD:${destination}` }, repoDir: stored.repo }), {
+        logFile: path.join(stored.repo, ".git", `${destination}.log`),
+        settings: ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_ADVICE"],
+        inherited: { GIT_GRAFT_FILE: "from-the-shell" },
+      });
+      assert.equal(seen.commands.filter(({ args }) => args.join(" ") === lookup).length, 1, `${destination}: the log holds the lookup of the pushed commit`);
+      for (const { args, received } of seen.commands) {
+        assert.deepEqual(received, args.join(" ") === lookup
+          ? { GIT_GRAFT_FILE: "from-the-shell", GIT_ADVICE: "0" }
+          : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" }, `${destination}: settings of git ${args.join(" ")}`);
+      }
+      return seen;
+    };
+    const toMain = settingsOf("main", "rev-parse --verify HEAD^{commit}");
+    assert.match(toMain.result.reason, /changes 1 risky file/, "the logged push is refused as before");
+    assert.ok(toMain.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
+    // A feature push goes on to the review-record check.
+    assert.equal(settingsOf("feature", "rev-parse --verify --end-of-options HEAD^{commit}").result.blocked, false, "a reviewed feature push passes as before");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

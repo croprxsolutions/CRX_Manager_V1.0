@@ -365,9 +365,11 @@ export function isClearlyReadOnlySql(sql) {
   return true;
 }
 
-function defaultRunGit(args, cwd) {
-  // Read Git objects and their history as they are stored. No Git tips: a refusal quotes Git's error text.
-  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" };
+// Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
+// settings: only for naming the commit a push will send, so the guard judges that same commit.
+function defaultRunGit(args, cwd, { asPushed = false } = {}) {
+  // No Git tips: a refusal quotes Git's error text.
+  const env = { ...process.env, GIT_ADVICE: "0", ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
   return execFileSync("git", args, {
     cwd,
@@ -487,7 +489,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
     }
     if (!headSha) {
       const ref = sourceRef === "HEAD" ? "HEAD" : sourceRef;
-      headSha = runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir);
+      headSha = runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { asPushed: true });
     } else {
       headSha = runGit(["rev-parse", "--verify", `${headSha}^{commit}`], repoDir);
     }
@@ -1749,7 +1751,7 @@ export function prePushReviewNotice({ segment, repoDir, command = segment, runGi
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
     for (const ref of pushSourceRefs(segment)) {
       if (outOfTime()) return skipped;
-      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
+      const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir, { asPushed: true })).trim();
       const refusal = prePushReviewRefusal(head, missingPrePushReviews({ dir, head }));
       if (refusal) return refusal;
     }

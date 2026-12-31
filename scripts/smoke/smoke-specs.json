@@ -3104,6 +3104,17 @@
         "idempotency"
       ]
     },
+    "get_field_job_usage": {
+      "chain": "smoke-field-tank-rates.sql",
+      "container_prover": "prove-field-tank-rates-real-schema.mjs",
+      "description": "REQUIRES 20270504220000. On a field job with a tank that was not accounted for, the office's usage reader shows, only for that tank, the rate the spray record counts and the higher one with the whole tank; no login can execute the private helper, and anon and service_role cannot execute the reader. Every rate, the label comparison, and that filed records, bills, holds and stock do not change run in scripts/smoke/prove-field-tank-rates-real-schema.mjs. Terminal rollback.",
+      "covers": [
+        "get_field_job_usage"
+      ],
+      "area": [
+        "regression"
+      ]
+    },
     "get_request_status": {
       "chain": "smoke-safe-save-request-status.sql",
       "description": "REQUIRES 20270502130000. Safe-save trial: after a real save_blend_recipe the read-only lookup answers saved with that recipe's id only, the receipt lasts 30 days and the same request makes no second recipe; an unknown key is not_found and a receipt with no recorded person is unclear, never saved; another person's key, another operation's key, an empty key and a signed-out caller are refused; other operations keep 24 hours; anon cannot execute it. Self-seeding, terminal rollback.",
@@ -3137,6 +3148,21 @@
       ],
       "area": [
         "security",
+        "regression"
+      ]
+    },
+    "tank_correction_rows": {
+      "chain": "smoke-tank-correction-rows.sql",
+      "container_prover": "prove-field-tank-correction-rows-real-schema.mjs",
+      "description": "REQUIRES 20270504210000 (#4649). Each saved row of a field tank shows its input_id, a correction that names a saved row the tank does not have is refused, and no login can execute the two private functions. Every row's line, supplier and warehouse, stock, carryover, the filed record, an older tablet and the undo run in scripts/smoke/prove-field-tank-correction-rows-real-schema.mjs. Terminal rollback.",
+      "covers": [
+        "_field_load_store_inputs",
+        "_field_load_public_json",
+        "correct_field_load",
+        "get_field_load"
+      ],
+      "area": [
+        "inventory",
         "regression"
       ]
     }

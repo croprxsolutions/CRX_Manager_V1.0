@@ -150,6 +150,8 @@ import { loaderPanelProducts } from '../components/jobs/loaderPanelWeights';
 import type { LoaderWorksheetDisplayMode } from '../lib/loaderWorksheets';
 import QuickTaskModal from '../components/team/QuickTaskModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import OtherRepNotice from '../components/jobs/OtherRepNotice';
+import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRepWarning';
 import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
@@ -428,7 +430,7 @@ function fetchJobDetailRecord(jobId: string, office: boolean) {
         job_fields(*, field:fields(field_name)),
         job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
         applied_info:job_applied_info(*),
-        application_service:application_services(name)
+        application_service:application_services_crew(name)
       `);
   return query.eq('id', jobId).single();
 }
@@ -961,6 +963,7 @@ export default function JobDetail() {
   // The job's edit version as last loaded: save_job refuses the Save if someone else changed the job since.
   const loadedJobVersionRef = useRef<JobEditVersion | null>(null);
   const isNew = id === 'new';
+  const otherRep = useOtherRepWarning(isNew || !id ? [] : [id]);
   const isEditable = role === 'admin' || role === 'sales_rep';
   // Cost is admin-only (Mason, 2026-10-15): the server works it out for everyone else's saves.
   const isAdmin = role === 'admin';
@@ -5206,6 +5209,9 @@ export default function JobDetail() {
     setChemRows(updated);
   };
 
+  // A late load can change the form while "This is Rep A's job" is being answered, so Save runs on what is on screen then.
+  const latestHandleSave = useLatestRef(handleSave);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -5276,6 +5282,7 @@ export default function JobDetail() {
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';
 
   return (
+    <OtherRepWarningContext value={otherRep}>
     <div className="phone-touch space-y-4">
       <UnsavedChangesModal
         open={blocker.state === 'blocked'}
@@ -5288,6 +5295,7 @@ export default function JobDetail() {
         { label: 'Jobs', href: '/jobs' },
         { label: isNew ? 'New Job' : (jobNumber || 'Job') },
       ]} />
+      <OtherRepNotice warning={otherRep} more={canCancel ? `You can still change it.${canStart || canComplete ? ' Only its rep, its applicator, the office or an admin can start or complete it.' : ''}` : ''} />
       {quoteLinkage && (
         <div className="flex items-center gap-2 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-lg text-sm">
           <FileText className="w-4 h-4 text-blue-500 shrink-0" />
@@ -5339,7 +5347,7 @@ export default function JobDetail() {
             </>
           )}
           {canCancel && (
-            <Button icon={<Ban className="w-4 h-4" />} variant="danger" onClick={() => setShowCancelConfirm(true)} loading={cancelling}>
+            <Button icon={<Ban className="w-4 h-4" />} variant="danger" onClick={() => otherRep.ask(() => setShowCancelConfirm(true))} loading={cancelling}>
               
               Cancel Job
             </Button>
@@ -5413,7 +5421,7 @@ export default function JobDetail() {
             </Button>
           )}
           {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={() => handleSave(false)} loading={saving} disabled={carrierDefaultBlocksSave}>
+            <Button icon={<Save className="w-4 h-4" />} onClick={() => otherRep.ask(() => void latestHandleSave.current(false))} loading={saving} disabled={carrierDefaultBlocksSave}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}
@@ -6942,5 +6950,6 @@ export default function JobDetail() {
         }}
       />
     </div>
+    </OtherRepWarningContext>
   );
 }

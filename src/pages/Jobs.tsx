@@ -57,6 +57,7 @@ import JobBatchAssignModal from '../components/jobs/JobBatchAssignModal';
 import PrintedStampRetryNotice, { type UnstampedReport } from '../components/jobs/PrintedStampRetryNotice';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import JobMassEditModal from '../components/jobs/JobMassEditModal';
+import { OtherRepJobsLine } from '../components/jobs/OtherRepNotice';
 import ListSettingsModal from '../components/jobs/ListSettingsModal';
 import {
   JOBS_LIST_KEY,
@@ -351,7 +352,7 @@ export default function Jobs() {
       supabase.from('profile_public_view').select('id, full_name')
         .in('role', ['applicator', 'admin', 'sales_rep']).eq('is_active', true).order('full_name'),
       supabase.from('vehicles').select('id, vehicle_name').eq('status', 'active').order('vehicle_name'),
-      supabase.from('application_services').select('id, name').eq('is_active', true).order('sort_order'),
+      supabase.from('application_services_crew').select('id, name').eq('is_active', true).order('sort_order'),
     ]);
     if (custRes.error) {
       // No list rather than a short one: the filter then offers no customers and says why.
@@ -2306,7 +2307,9 @@ export default function Jobs() {
         entityName="job"
         onConfirm={handleDelete}
         loading={deleting}
-      />
+      >
+        <OtherRepJobsLine jobIds={selectedRows.filter((j) => deletableStatuses.includes(j.status)).map((j) => j.id)} />
+      </BulkDeleteConfirmModal>
 
       {/* Field-app parity #4: tag catalog manager + bulk tag editor. */}
       <JobTagsManager

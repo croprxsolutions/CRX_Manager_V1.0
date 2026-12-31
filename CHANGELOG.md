@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.6.0 (2026-12-30)
+## v0.6.0 (2026-12-31)
 
 #### 🐛 Bug Fixes
 * clear the three code-scanning alerts on the v0.6.0 release PR (#4714)
@@ -14,6 +14,7 @@ Releases of CRX Manager, newest first.
 * recheck the mix after a license warning, keep the applicator when a crew change is refused (#4488)
 
 #### 🧹 Refactors & Chore
+* list twelve more accepted v0.6.0 findings and a rule for rare new ones (#4761)
 * complete the v0.6.0 known issues list for 20270501220000 (item 10, items 2 and 8) (#4758)
 * release apply reviews track nine accepted v0.6.0 known issues as MED (#4755)
 * match eight commands and skills to the current shipping rules (#4644)

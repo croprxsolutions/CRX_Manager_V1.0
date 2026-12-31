@@ -1,5 +1,7 @@
 # MISSION: field application, slice 1 paperwork lane
 
+> **Since 2026-12-30:** start from `origin/Dev` and open PRs into `Dev`. No agent merges into `staging` or `main`. Where this brief says staging, read `ship.md` › Dev first.
+
 You fix the printed applicator and loader sheets to match the field application design. No database changes: every value printed already exists. Read `docs/plans/field-application/BUILD-PLAN.md` first.
 
 ## Driver

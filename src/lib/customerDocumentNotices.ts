@@ -46,7 +46,7 @@ const keyFor = (userId: string, customerId: string) => `${userId}:${customerId}`
 export function deliverUploadNotice(userId: string, customerId: string, notice: UploadNotice): boolean {
   const key = keyFor(userId, customerId);
   const listener = listeners.get(key);
-  if (listener) {
+  if (typeof listener === 'function') {
     listener(notice);
     return true;
   }

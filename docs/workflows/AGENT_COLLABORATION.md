@@ -28,12 +28,12 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 
 ## Worktree and Writer Rules
 
-- Use exactly one writer per checkout. Concurrent writers require separate worktrees and disjoint file ownership. Start features from current `origin/staging` and hotfixes from current `origin/main` per `ship.md` Step 0.
+- Use exactly one writer per checkout. Concurrent writers require separate worktrees and disjoint file ownership. Start agent work from current `origin/Dev`, one task per branch and PR, and hotfixes from current `origin/main`, per `ship.md` Step 0.
 - Every Codex brief must say "Work ONLY in <worktree path>; never create another worktree or clone." (2026-11-29: a brief saying only "base on current staging" left a branch uncommitted in a second worktree.)
 - Preserve unrelated changes and active worktrees. Never clean up, reset, move, or delete another agent’s work.
 - Keep dependent database, API, UI, and test work sequential until the coordinator fixes the shared interface.
 - A worker does not merge, deploy, apply a live migration, mutate live data, or widen scope independently. The coordinator applies the authority and hard gates in `AGENTS.md`.
-- Claude and Codex are both staging landers (Mason, 2026-12-10): either may merge a PR into `staging` through the same merge gate, one lander per PR (the landing claim refuses a second). Production stays with Claude, Taha and Mason: Codex never applies live, deploys or merges into another branch.
+- No agent merges into `staging` or `main` (Mason, 2026-12-30). Into `Dev`, a Claude session may, through the merge gate, one lander per PR (the landing claim refuses a second); a person merges Sol-list and `.github/` PRs. Codex merges nothing, and never applies live or deploys. See `ship.md` › Dev.
 
 ## Review and Integration
 
@@ -55,16 +55,16 @@ Use Mason's words and the current task. Never require a skill name. Respect expl
 | “Get a second opinion”, “have Claude look” or “send this to Opus for review” | Direct independent review by the other model or named reviewer. Use the requested model and verify which one answered. A named plan challenge follows the plan workflow. |
 | “Both review”, “compare notes” | Pair review. Pin the same target and scope, collect independent findings, then reconcile. |
 | “Give this to Codex” or “send this to Claude” | With review intent, run direct review. With an explicit bounded Terra build, use terra-build. With continuation intent, transfer the job. For context alone, prepare a packet. Never infer editing or posting authority from a recipient's name. |
-| “Let Claude finish”, “have Codex take over”, “I'm starting a new chat” | Follow the project handoff in either direction or to the same host. A new chat request alone prepares context. Follow ship for every PR. Only Claude-bound staging transfers use screen-walkthrough. For Codex use the named session and verify acceptance of the exact PR and head. |
+| “Let Claude finish”, “have Codex take over”, “I'm starting a new chat” | Follow the project handoff in either direction or to the same host. A new chat request alone prepares context. Follow ship for every PR. Only Claude-bound PR transfers use screen-walkthrough. For Codex use the named session and verify acceptance of the exact PR and head. |
 | “Pick up where we left off” | Use the receiving steps in the project handoff. Locate and verify the matching task, preserve holds, then resume only authorized work. |
 | “Where are we on everything?” or “make sure nothing falls through the cracks” | Fleet for parallel work, status for one checkout, parked for pending migrations. Identify owner, next action and blockers. |
-| “Safe to close?” or “are we done?” | Use wrap-session for read-only closeout. Verify proof against the requested finish line and distinguish local, PR, staging and production status. Never expand a staging task into a release. |
+| “Safe to close?” or “are we done?” | Use wrap-session for read-only closeout. Verify proof against the requested finish line and distinguish local, PR, Dev, staging and production status. Never expand a Dev task into a staging move or a release. |
 
 Reuse proof only where the applicable workflow permits it and the inputs, revision, environment, reviewer, scope and freshness still qualify. Recheck mutable facts and rerun affected checks. Routine routing needs no full test run. Keep every required delivery check.
 
 ## Same review scope
 
-1. Record the actual PR base, merge base, full head, checkout and requested files before either review. For an unsubmitted feature use `origin/staging`, for a release or hotfix `origin/main`. Verify the ref against the remote. If missing, stale or inconsistent, resolve it before reviewing. Never silently substitute main. Keep an explicit single commit, document or working-tree request limited to that input.
+1. Record the actual PR base, merge base, full head, checkout and requested files before either review. For an unsubmitted feature use the branch it was cut from (`origin/Dev`; `origin/staging` for work being moved there), for a release or hotfix `origin/main`. Verify the ref against the remote. If missing, stale or inconsistent, resolve it before reviewing. Never silently substitute main. Keep an explicit single commit, document or working-tree request limited to that input.
 2. For a branch with pending edits, cover both parts without changing it. Use a separate clean checkout of the identical head for the committed range and the original checkout for the working-tree review (staged, unstaged and relevant new files). Check the combined behavior. For unrelated changes, sensitive files, a restricted checkout or an unsupported scope, give both reviewers the same sanitized, frozen evidence in a private packet. Record omissions. If the whole requested input is unavailable, mark incomplete. Packet reviews never count as gate proof.
 3. When a wrapper is used, keep the per-run capture, scope and actual model. Check that both reviewers saw the same files and revisions and that the inputs, including uncommitted content, still match before reconciling. Changed or incomplete inputs require fresh review of the affected scope. Never commit, stash, switch, clean, or apply fixes to make a review-only request pass.
 
@@ -82,7 +82,7 @@ For a staging review use only the target controls in `.claude/commands/review-wo
 | Both agents review and reconcile | `agent-pair-review` |
 | Continuation, incoming or outgoing, Claude or Codex | `codex-to-claude-handoff` |
 | Agent/tooling health | `agent-health` |
-| Local Docker screen walkthrough or acknowledged Claude handoff for any staging PR | `screen-walkthrough` |
+| Local Docker screen walkthrough or acknowledged Claude handoff for any PR | `screen-walkthrough` |
 | PR comment preview or post | `agent-pr-comment` |
 
 Direct reviews are read-only. PR comments default to dry-run. Production and delivery authority comes from `AGENTS.md` and the selected workflow.

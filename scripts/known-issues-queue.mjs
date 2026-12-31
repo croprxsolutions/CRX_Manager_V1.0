@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Usage: npm run known-issues-queue [-- --json] [--offline]
 // Read-only work queue for the known-issues orchestrator (docs/loops/known-issues-orchestrator.md).
-// Sorts every docs/manual/known-issues.d/ entry on origin/staging into WORK (a worker agent may
+// Sorts every docs/manual/known-issues.d/ entry on origin/Dev into WORK (a worker agent may
 // fix it) or a named skip, so the lane rules are decided by code, not remembered. When unsure it
 // skips: a wrong skip costs a look, a wrong WORK costs a PR in someone else's lane. It never
 // edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 
 const DIR = "docs/manual/known-issues.d";
-const REF = "origin/staging";
+const REF = "origin/Dev"; // where the fixes land (Mason, 2026-12-30)
 const SEVERITY_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 // Taha owns quotes, bookings, purchasing holds and chemical invoices/billing to 2026-12-15
@@ -81,10 +81,10 @@ function openPrs() {
   return prs;
 }
 
-// Read the entries from freshly fetched origin/staging, not the checkout: a PR that merged
+// Read the entries from freshly fetched origin/Dev, not the checkout: a PR that merged
 // and deleted an entry must not have it reappear as WORK from a stale working tree.
-function stagingEntries() {
-  run("git", ["fetch", "-q", "origin", "staging"]);
+function devEntries() {
+  run("git", ["fetch", "-q", "origin", "+refs/heads/Dev:refs/remotes/origin/Dev"]);
   return run("git", ["ls-tree", "--name-only", `${REF}:${DIR}`]).split("\n")
     .filter((n) => n.endsWith(".md") && n !== "README.md")
     .map((n) => parseEntry(n, run("git", ["show", `${REF}:${DIR}/${n}`])));
@@ -98,7 +98,7 @@ export function buildQueue(entries, prs) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
-  const queue = buildQueue(stagingEntries(), args.includes("--offline") ? [] : openPrs());
+  const queue = buildQueue(devEntries(), args.includes("--offline") ? [] : openPrs());
   if (args.includes("--json")) {
     console.log(JSON.stringify(queue.map(({ text, ...q }) => q), null, 2));
   } else {

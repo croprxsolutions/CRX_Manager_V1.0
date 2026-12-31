@@ -9,7 +9,7 @@ page summarises it and does not replace it.
 - **Production** is the Vercel deployment at [croprxsolutions.app](https://croprxsolutions.app),
   backed by the live Supabase project (`rhyzpcqhnizqbxphqdkr`). A separate **`staging`
   branch** has its own site and its own Supabase project (test data only): feature pull requests
-  merge into `staging` first, and only `release/next` and `hotfix/<name>` go into `main`.
+  start in `Dev` (own site and database), finished work is moved to `staging`, and only `release/next` and `hotfix/<name>` go into `main`.
 - **`main` is protected.** Nobody pushes to it directly; GitHub refuses the push.
 - **Landing = branch → pull request → required CI checks → review → merge.** Agents follow
   `.claude/commands/ship.md` for the exact order, the review gates, and the merge command.
@@ -184,11 +184,11 @@ GitHub Actions runs these workflows from `.github/workflows/` (the files are the
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every pull request into `main` or `staging` and every push to either | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
+| `ci.yml` | Every pull request into `main`, `staging` or `Dev` and every push to them | The main gate: lint, type check, unit tests with coverage, the production build, SQL migration validation, the documentation check, guard-hook regression tests, and the Phase 3C private-artifact containment check (plus two Windows jobs that re-run the containment and guard-hook tests). **No browser test runs** — see the note below. |
 | `phase3-private-artifact-containment.yml` | Pull requests into `main` or `staging` | Standalone containment check for private supplier-pricing artifacts, run from the trusted base branch. It uses `pull_request_target`, which GitHub blocks on public repositories from 2026-12-02 unless a repository Actions policy (Settings → Actions → Policies) allows that event for this workflow file. |
 | `daily-landing-summary.yml` | Daily on a schedule (and on manual dispatch) | Posts Mason's plain-English daily summary of what merged, what was applied, and what waits on him to one GitHub issue, so GitHub emails it. |
 
-Other workflows (all in `.github/workflows/`): `db-apply.yml` (database checks on migration pull requests and the nightly staging schema check), `release-flow.yml`, `release-pr.yml`, `release-labels.yml` and `release-tag.yml` (the staging-to-`main` release flow), `close-issues-on-staging-merge.yml`, `taha-ready.yml`, `slack-alerts.yml` and `sentry-slack-alerts.yml`.
+Other workflows (all in `.github/workflows/`): `db-apply.yml` (database checks on migration pull requests and the nightly staging schema check), `db-apply-dev.yml` and `functions-dev.yml` (the Dev site's database and Edge Functions after a merge into `Dev`), `release-flow.yml`, `release-pr.yml`, `release-labels.yml` and `release-tag.yml` (the staging-to-`main` release flow), `close-issues-on-staging-merge.yml`, `taha-ready.yml`, `slack-alerts.yml` and `sentry-slack-alerts.yml`.
 
 Two older workflows, `production-migration.yml` and `production-approval-canary.yml`, were
 **removed** on 2026-08-31 when the production migration approval gate was retired — see
@@ -210,7 +210,8 @@ start together, alongside `sql-validation`, once containment and `ci-scope` have
 both passed. Since 2026-11-01 Vitest runs as three shards: `unit-tests` merges them and enforces the coverage
 ratchet on the total. A failed shard skips `unit-tests`, and that skip turns the required check red. The
 guard suite runs its scripts side by side through `scripts/run-correction-guards.mjs`,
-which reads the `test:correction-guards` list in `package.json`; the agent-workflow chain runs through it too, one suite at a time.
+which reads the `test:correction-guards` list in `package.json`; the agent-workflow chain runs through it too (its list is `test:agent-workflows:suites`)
+— one suite at a time in CI, four at once on a developer computer.
 Each suite gets a private temp folder and fails if it leaves anything there; tests make temp folders with
 `tempDir()` from `scripts/lib/test-temp-dir.mjs`, which removes them on exit without following junctions. The two Windows suites likewise run as two parallel jobs
 (`phase3c-containment-windows`, `guard-hooks-windows`). The required check

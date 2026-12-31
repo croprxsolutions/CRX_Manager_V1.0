@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 const LIVE_REF = 'rhyzpcqhnizqbxphqdkr';
 const METAHIVE_REF = 'dyxaxsjrqprvxzxkfooi';
 const STAGING_REF = 'fsnjredpmakbmhwowjjt';
+const DEV_REF = 'duqbejgonfvkqdkyzupk'; // CRX Dev, the Dev branch's own database
 const LIQUID_DENSITY_ACTIVATION = /^\d{14}_enable_liquid_density_review$/;
 const LIQUID_DENSITY_MARKER = `SET LOCAL crx.liquid_weight_staging_project = '${STAGING_REF}';`;
 const STOCK_SPLIT = /^\d{14}_staging_fixture_stock_split$/;
@@ -225,6 +226,20 @@ export function fileProblems(stem, buf, { forRun = true } = {}) {
   // psql runs a backslash command anywhere outside quotes (\! runs a shell command), so none at all.
   if (skeleton.includes('\\')) problems.push(`${stem}: has a psql backslash command outside quotes`);
   return problems;
+}
+
+// PR check into Dev: which files came from staging or main as they are, and which of Dev's own files staging
+// restamped (Taha, #4763). upstream(f): f's blob is the same on staging or main; onUpstream(f): f exists there.
+// A restamp counts only when the new file came from there and the old one is on neither. Dev holding the
+// same SQL under two names would stop every later run of its database job, so that is a problem here already.
+export function devMigrationChanges({ removedOrEdited, deleted, added, head, baseBlob, headBlob, upstream, onUpstream }) {
+  const fromUpstream = added.filter(upstream);
+  const pairs = restampPairs({ deleted: deleted.filter((f) => !onUpstream(f)), added: fromUpstream, blob: (f) => (deleted.includes(f) ? baseBlob(f) : headBlob(f)) });
+  const restamped = new Set(pairs.map((p) => p.from));
+  const problems = fromUpstream.flatMap((to) => head
+    .filter((f) => f !== to && slug(f) === slug(to) && headBlob(f) === headBlob(to))
+    .map((f) => `${to}: the same SQL as ${f}, which Dev already has; staging gave it a new stamp. Delete ${f} in this PR, and the CRX Dev ledger row is renamed instead of the SQL running twice`));
+  return { changed: removedOrEdited.filter((f) => !restamped.has(f)), problems, pairs, fromUpstream };
 }
 
 // PR check: every new migration has a well-formed name, a stamp no other file shares, and a stamp
@@ -491,8 +506,9 @@ export function applyUserProblem(dbUrl) {
   return /^postgres(\.[a-z]{20})?$/.test(user) ? null : `migrations apply only as postgres, not ${user.split('.')[0]}`;
 }
 
-// Renaming ledger rows is for staging alone (live never renames; Sol, #1837).
-export const renameTargetProblem = (renameRestamps, expectedRef) => (renameRestamps && expectedRef !== STAGING_REF ? 'RENAME_RESTAMPS is for the staging database only' : null);
+// Renaming ledger rows is for staging and CRX Dev alone (live never renames; Sol, #1837). Dev needs it when a
+// migration it already ran comes back from staging under a newer stamp (Taha, #4763).
+export const renameTargetProblem = (renameRestamps, expectedRef) => (renameRestamps && ![STAGING_REF, DEV_REF].includes(expectedRef) ? 'RENAME_RESTAMPS is for the staging and CRX Dev databases only' : null);
 
 function apply({ dbUrl, expectedRef, repo, backfill, allowOutOfOrder, renameRestamps = false }) {
   const refused = refuseTarget(dbUrl, expectedRef) ?? applyUserProblem(dbUrl) ?? renameTargetProblem(renameRestamps, expectedRef);
@@ -522,7 +538,7 @@ function apply({ dbUrl, expectedRef, repo, backfill, allowOutOfOrder, renameRest
   // Every check runs before anything is written.
   const stored = new Map(query(dbUrl, "SELECT name || '|' || coalesce(encode(sha256(convert_to(statements[1], 'UTF8')), 'hex'), '') FROM supabase_migrations.schema_migrations")
     .map((l) => [l.slice(0, l.lastIndexOf('|')), l.slice(l.lastIndexOf('|') + 1)]));
-  // Staging only: a restamped file's old name already ran here, so its row is renamed, not run again.
+  // Staging and CRX Dev only: a restamped file's old name already ran here, so its row is renamed, not run again.
   const postFiles = new Map(files.map((n) => n.slice(0, -4)).filter((n) => n.slice(0, 14) > highWater).map((n) => [n, sha256(fileBytes(n))]));
   // sha256 of a migration file as this branch held it just before it left (needs full history), or null.
   // Staging's own first-parent line: the PR's merge commit, diffed against staging, so an edit on the PR
@@ -552,7 +568,7 @@ function apply({ dbUrl, expectedRef, repo, backfill, allowOutOfOrder, renameRest
   if (outOfOrder.length && !allowOutOfOrder) {
     throw new Error(`STOPPED: these files are older than the newest migration already applied, so they would run out of order: ${outOfOrder.join(', ')}. Restamp them (npm run next-migration-stamp).`);
   }
-  for (const stem of outOfOrder) console.log(`::warning::${stem} is older than the newest migration on this database; applying it now, after the newer ones (staging only).`);
+  for (const stem of outOfOrder) console.log(`::warning::${stem} is older than the newest migration on this database; applying it now, after the newer ones (staging and CRX Dev only).`);
   // Staging rows written by catchup-staging.sh carry no statements; give rows after the baseline the
   // file text once (baseline rows came from the restored dump, not these files). Never on live.
   const bare = backfill ? [...stored].filter(([n, h]) => !h && postBaseline(n)).map(([n]) => n) : [];
@@ -669,7 +685,7 @@ const commands = {
   drift() {
     return drift({ dbUrl: process.env.DB_URL, expectedRef: process.env.TARGET_REF ?? '', repo: process.cwd(), report: process.env.DRIFT_MODE === 'report' });
   },
-  // env: DB_URL, TARGET_REF; optional BACKFILL=1, ALLOW_OUT_OF_ORDER=1 and RENAME_RESTAMPS=1 (staging only)
+  // env: DB_URL, TARGET_REF; optional BACKFILL=1, ALLOW_OUT_OF_ORDER=1 and RENAME_RESTAMPS=1 (staging and CRX Dev only)
   apply() {
     const expectedRef = process.env.TARGET_REF ?? '';
     apply({ dbUrl: process.env.DB_URL, expectedRef, repo: process.cwd(), backfill: process.env.BACKFILL === '1', allowOutOfOrder: process.env.ALLOW_OUT_OF_ORDER === '1', renameRestamps: process.env.RENAME_RESTAMPS === '1' });
@@ -684,12 +700,23 @@ const commands = {
     // A back-merge into staging brings main's files as-is: same content as on main = already checked there.
     const blob = (ref, f) => { try { return execFileSync('git', ['rev-parse', `${ref}:supabase/migrations/${f}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
     const mainRef = baseRef.endsWith('/staging') ? baseRef.replace(/\/staging$/, '/main') : null;
-    const onMain = mainRef ? added.filter((f) => { const m = blob(mainRef, f); return m !== null && m === blob('HEAD', f); }) : [];
+    const upstreams = baseRef.endsWith('/Dev') ? ['staging', 'main'].map((b) => baseRef.replace(/\/Dev$/, `/${b}`)) : null;
+    const sameOn = (ref, f) => { const m = blob(ref, f); return m !== null && m === blob('HEAD', f); };
     const show = (ref, file) => { try { return JSON.parse(execFileSync('git', ['show', `${ref}:${file}`], { encoding: 'utf8' })); } catch { return null; } };
     const [oBase, oHead] = [show(baseRef, 'supabase/baselines/one-shot-migrations.json'), show('HEAD', 'supabase/baselines/one-shot-migrations.json')];
     // Mason's restamp: the same bytes under a newer stamp is not an edit (stampProblems still wants the new stamp newest).
     const mergeBase = git('merge-base', baseRef, 'HEAD')[0];
-    const moved = migrationChanges({
+    const headFiles = names(git('ls-tree', '--name-only', 'HEAD:supabase/migrations'));
+    const moved = upstreams ? devMigrationChanges({
+      removedOrEdited: diff('MDT'),
+      deleted: diff('D'),
+      added,
+      head: headFiles,
+      baseBlob: (f) => blob(mergeBase, f),
+      headBlob: (f) => blob('HEAD', f),
+      upstream: (f) => upstreams.some((ref) => sameOn(ref, f)),
+      onUpstream: (f) => upstreams.some((ref) => blob(ref, f) !== null),
+    }) : migrationChanges({
       toStaging: mainRef !== null,
       removedOrEdited: diff('MDT'),
       deleted: diff('D'),
@@ -702,10 +729,10 @@ const commands = {
     });
     const problems = stampProblems({
       added,
-      onMain,
+      onMain: upstreams ? moved.fromUpstream : added.filter((f) => mainRef && sameOn(mainRef, f)),
       changed: moved.changed,
       base: names(git('ls-tree', '--name-only', `${baseRef}:supabase/migrations`)),
-      head: names(git('ls-tree', '--name-only', 'HEAD:supabase/migrations')),
+      head: headFiles,
       mainFiles: mainRef ? names(git('ls-tree', '--name-only', `${mainRef}:supabase/migrations`)) : [],
       intoStaging: Boolean(mainRef),
       sha: (f) => sha256(readFileSync(path.join('supabase/migrations', f))),

@@ -42,7 +42,7 @@ way you'd explain something to a smart non-technical business partner.
  │  Browser / phone (PWA — installable, works offline-ish)     │
  │  React 19 + TypeScript + Vite + Tailwind CSS                │
  └───────────────────────────┬───────────────────────────────────┘
-                              │  feature PR → `staging`; weekly release → `main`
+                              │  agent PR → `Dev`; staging; release → `main`
                               ▼
  ┌─────────────────────────────────────────────────────────────┐
  │  Vercel — hosts the built static app + auto-deploys on merge │
@@ -65,7 +65,8 @@ way you'd explain something to a smart non-technical business partner.
   CSS. Packaged as a PWA (Progressive Web App — an installable, app-like
   website) via `vite-plugin-pwa` (see `vite.config.ts`). Error/performance
   monitoring via Sentry.
-- **Hosting/deploy**: Vercel. Feature PRs merge into `staging`, which deploys the
+- **Hosting/deploy**: Vercel. Agent PRs merge into `Dev`, which has its own site
+  (dev.croprxsolutions.app) and Supabase project. Finished work is moved to `staging`, which deploys the
   staging site with its own Supabase project (test data only). The staging Database
   workflow applies staging migrations. Vercel can skip builds for docs-only
   changes. **Production app changes deploy

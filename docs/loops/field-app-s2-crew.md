@@ -1,5 +1,7 @@
 # MISSION: field application, slice 2 crew screens lane
 
+> **Since 2026-12-30:** start from `origin/Dev` and open PRs into `Dev`. No agent merges into `staging` or `main`. Where this brief says staging, read `ship.md` › Dev first.
+
 You build the mixer tablet and the applicator phone screens. Read `docs/plans/field-application/BUILD-PLAN.md` (rules every session follows), `SPEC.md` stages 4–7, `CONTRACT-batch-stock.md` and `PROGRESS.md` › Slice 2 first. Written 2026-11-25.
 
 ## Start gate

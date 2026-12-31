@@ -141,6 +141,9 @@ try {
     assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.products FOR SELECT TO authenticated USING (false);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
     assert.match(run(`BEGIN;\nALTER VIEW public.products_crew SET (security_invoker = true);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew must exist/);
     assert.match(run(`BEGIN;\nGRANT UPDATE ON public.products_crew TO authenticated;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew must exist/);
+    // The same column names, one carrying a price.
+    const priced = viewSql.match(/CREATE VIEW public\.products_crew[\s\S]*?;/)[0].replace('CREATE VIEW', 'CREATE OR REPLACE VIEW').replace('p.max_label_rate,', 'p.tier1_price::numeric AS max_label_rate,');
+    assert.match(run(`BEGIN;\n${priced}\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew no longer has/);
     assert.match(run(`BEGIN;\nALTER VIEW public.products_crew RENAME COLUMN sku TO tier1_price;\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew no longer has/);
     assert.match(applied(ruleSql, 'step 2').stderr, /POSTFLIGHT_OK/);
     assert.match(run(ruleSql).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
@@ -149,7 +152,7 @@ try {
     for (const who of Object.keys(STAFF)) { assert.equal(step2[who].products, before[who].products, `${who}: products unchanged`); assert.equal(step2[who].every, before[who].every); assert.equal(step2[who].history, before[who].history); }
     for (const who of [...Object.keys(FIELD), ...Object.keys(EX)]) { assert.equal(step2[who].products, '[]', `${who}: no products rows`); assert.equal(step2[who].every, '0'); assert.equal(step2[who].history, '0|0', `${who}: no history rows`); }
     console.log('STEP 2: driver, applicators and commission recipient read 0 products and history rows, and the same names through the view; admin, Office and rep unchanged; inactive users read nothing');
-    applied(smoke('products-office-read-reverse.sql'), 'step 2 reverse');
+    assert.match(applied(smoke('products-office-read-reverse.sql'), 'step 2 reverse').stderr, /REVERSE_OK/);
     assert.equal(policies(), rules0, 'the exact rule is back');
     assert.deepEqual(snapshot(), step1);
     console.log('STEP 2 UNDONE: back to step 1 exactly');

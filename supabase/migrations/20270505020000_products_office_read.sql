@@ -26,7 +26,7 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.products_office_read_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
   END IF;
-  -- First, so neither the rules nor the view (its undo takes the same lock) can change after the checks below.
+  -- First, so the read rules cannot change, and the view's undo cannot run, after the checks below.
   LOCK TABLE public.products, public.product_rate_events, public.product_parent_events IN ACCESS EXCLUSIVE MODE;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
                   WHERE oid = to_regclass('public.products_crew') AND relkind = 'v' AND relowner = 'postgres'::regrole
@@ -41,13 +41,13 @@ BEGIN
   IF (SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_catalog.pg_attribute
        WHERE attrelid = 'public.products_crew'::regclass AND attnum > 0 AND NOT attisdropped)
      IS DISTINCT FROM 'id,product_name,sku,category,manufacturer,container_size,unit_size,container_unit,container_type,inventory_unit,product_form,packaging_variant,return_policy,is_full_tote_only,is_active,product_family_id,epa_registration,is_rup,signal_word,rei_hours,phi_days,rei_not_applicable,phi_not_applicable,max_label_rate,max_label_rate_unit,rate_per_acre,rate_unit,suggested_rate'
-     OR regexp_replace(split_part(pg_get_viewdef('public.products_crew'::regclass), 'FROM products p', 2), '\s+', '', 'g')
-     IS DISTINCT FROM 'WHERE((SELECTr.rolbypassrlsFROMpg_rolesrWHERE(r.rolname=CURRENT_USER))OR(SELECTis_active_profile()ASis_active_profile));' THEN
+     -- The whole definition, spacing aside, so no column can carry another column's value.
+     OR md5(regexp_replace(pg_get_viewdef('public.products_crew'::regclass), '\s+', '', 'g')) IS DISTINCT FROM '9304a752991fc622e6169da891d0214d' THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: products_crew no longer has the columns or rows 20270504190000 gave it';
   END IF;
-  IF (SELECT prosrc !~ 'public\.products_crew' FROM pg_catalog.pg_proc
-       WHERE oid = 'public.get_loader_worksheet_weights(uuid[],uuid[])'::regprocedure) THEN
-    RAISE EXCEPTION 'PREFLIGHT_FAIL: get_loader_worksheet_weights must read products_crew (20270504190000)';
+  IF (SELECT md5(replace(prosrc, E'\r', '')) FROM pg_catalog.pg_proc
+       WHERE oid = to_regprocedure('public.get_loader_worksheet_weights(uuid[],uuid[])')) IS DISTINCT FROM '00470050a81417a33d118747fb7d5594' THEN
+    RAISE EXCEPTION 'PREFLIGHT_FAIL: get_loader_worksheet_weights is not the 20270504190000 body, which reads products_crew';
   END IF;
   FOREACH t IN ARRAY ARRAY['products', 'product_rate_events', 'product_parent_events'] LOOP
     IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = t AND cmd IN ('SELECT', 'ALL')) <> 1

@@ -36,3 +36,15 @@ $reverse$;
 ALTER POLICY products_select ON public.products USING ((SELECT public.is_active_profile()));
 ALTER POLICY product_rate_events_select ON public.product_rate_events USING ((SELECT public.is_active_profile()));
 ALTER POLICY product_parent_events_select ON public.product_parent_events USING ((SELECT public.is_active_profile()));
+
+DO $reverse_check$
+BEGIN
+  IF (SELECT count(*) FROM pg_catalog.pg_policies
+       WHERE schemaname = 'public' AND tablename IN ('products', 'product_rate_events', 'product_parent_events')
+         AND policyname = tablename || '_select' AND cmd = 'SELECT' AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'::name[]
+         AND qual = '( SELECT is_active_profile() AS is_active_profile)') <> 3 THEN
+    RAISE EXCEPTION 'REVERSE_FAIL: the three earlier read rules are not back';
+  END IF;
+  RAISE NOTICE 'REVERSE_OK';
+END
+$reverse_check$;

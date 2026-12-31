@@ -14,7 +14,7 @@ part of that step still open: field crews receive only the product fields field 
 - Selling-price columns: `tier1_price`, `tier2_price`, `tier3_price`, `tier1_price_per_acre`, `tier2_price_per_acre`,
   `tier3_price_per_acre`, `msrp_cents`.
 - No field screen shows or uses a selling price. One (Job Detail) loads the full product row for crew without using the prices.
-- `product_rate_events` and `product_parent_events` (any active profile reads both; no screen does) keep per-size values, the per-acre
+- `product_rate_events` and `product_parent_events` (any active profile reads both; the only screen that does is Product Detail, which crews cannot open) keep per-size values, the per-acre
   prices included. Found by the security review, 2026-12-30.
 - `product_change_history` holds no tier price rows; its MSRP rows are already staff-only.
 

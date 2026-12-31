@@ -141,7 +141,7 @@ async function renderDeliveries(): Promise<number> {
   mockFrom.mockImplementation((table: string) => buildChain(
     tables.data[table] ?? [],
     table === 'delivery_items'
-      ? (columns) => columns === '*, product:products(product_name)'
+      ? (columns) => columns === '*, product:products_crew(product_name)'
         ? queryResults.deliveryItemDetails
         : undefined
       : undefined,
@@ -293,6 +293,14 @@ describe('Deliveries warehouse load sheet', () => {
     });
     expect(mockGenerateBatchDeliveryPdf).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Delivery receipt(s) generated');
+  });
+
+  it('does not generate a load sheet with a product that could not be read', async () => {
+    queryResults.deliveryItemDetails = { data: [{ id: 'item-1', product_id: 'product-1', quantity: 6, product: null }], error: null };
+    await renderDeliveries();
+    fireEvent.click(screen.getByRole('button', { name: 'Load Sheet' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'A product on DEL-TIER-1 could not be read'));
+    expect(mockGenerateBatchDeliveryPdf).not.toHaveBeenCalled();
   });
 
   it('generates the load sheet after delivery items load successfully', async () => {

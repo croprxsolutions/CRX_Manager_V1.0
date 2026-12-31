@@ -131,7 +131,7 @@ function serveTables(customerById: { data: unknown; error: unknown }, product: o
       };
       return chain;
     }
-    if (table === 'products') return buildChain({ data: [product, ...extraProducts], error: null });
+    if (table === 'products' || table === 'products_crew') return buildChain({ data: [product, ...extraProducts], error: null });
     if (table === 'unit_conversions') {
       return buildChain({ data: [
         { id: 'uc-floz', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' },

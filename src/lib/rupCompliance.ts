@@ -1,5 +1,6 @@
 import { supabase } from './db';
 import { localToday } from './dateUtils';
+import { chunkIds } from './dispatchDisplay';
 
 export interface RUPComplianceResult {
   hasRUPProducts: boolean;
@@ -49,14 +50,21 @@ export async function checkRUPCompliance(
 
   try {
     // 1. Check which products are RUP
-    const { data: rupProducts, error: rupError } = await supabase
-      .from('products')
-      .select('id, product_name')
-      .in('id', productIds)
-      .eq('is_rup', true);
+    const products: Array<{ id: string; product_name: string; is_rup: boolean | null }> = [];
+    // In parts, so a long list is never cut short by the URL length or the row limit.
+    for (const ids of chunkIds([...new Set(productIds)])) {
+      const { data, error } = await supabase
+        .from('products_crew')
+        .select('id, product_name, is_rup')
+        .in('id', ids);
+      if (error || !Array.isArray(data)) return failed();
+      products.push(...(data as typeof products));
+    }
+    // A product the read did not return was not checked, so it is never "not restricted".
+    const read = new Set(products.map((p) => p.id));
+    if (productIds.some((id) => !read.has(id))) return failed();
 
-    if (rupError || !Array.isArray(rupProducts)) return failed();
-
+    const rupProducts = products.filter((p) => p.is_rup === true);
     if (!rupProducts.length) return result;
 
     result.hasRUPProducts = true;

@@ -12,7 +12,7 @@ export function manualReceiptSigner(trip: Trip) {
 // Parent and lines come from one server statement; an exact count catches a limited response.
 export async function readManualConfirmation(deliveryId: string, customerId: string) {
   const { data, error, count } = await supabase.from('delivery_items')
-    .select('id, quantity, quantity_delivered, product:products(product_name), delivery:deliveries!inner(id, status, completed_at, updated_at, customer_id, delivery_number, signed_by, completion_evidence)', { count: 'exact' })
+    .select('id, quantity, quantity_delivered, product:products_crew(product_name), delivery:deliveries!inner(id, status, completed_at, updated_at, customer_id, delivery_number, signed_by, completion_evidence)', { count: 'exact' })
     .eq('delivery_id', deliveryId);
   const lines = data as unknown as Line[] | null;
   if (error || !lines?.length || count !== lines.length) throw new Error(unavailable);

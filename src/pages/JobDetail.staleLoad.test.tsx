@@ -1110,7 +1110,7 @@ describe('JobDetail customer/field/product lookups (Goal 4)', () => {
           ? buildChain({ data: null, error: { message: 'customers read failed' } })
           : buildChain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', is_active: true }], error: null });
       }
-      if (table === 'products') {
+      if (table === 'products' || table === 'products_crew') {
         return retried
           ? buildChain({ data: [], error: null })
           : buildChain({ data: null, error: { message: 'products read failed' } });
@@ -1162,14 +1162,14 @@ describe('JobDetail customer/field/product lookups (Goal 4)', () => {
     let phase = 0;
     const olderLoad = deferred();
     mockFrom.mockImplementation((table: string) => {
-      if (phase === 1 && (table === 'customers' || table === 'products' || table === 'fields')) {
+      if (phase === 1 && (table === 'customers' || table === 'products' || table === 'products_crew' || table === 'fields')) {
         return buildGatedChain(
           table === 'customers' ? { data: null, error: { message: 'customers read failed' } } : { data: [], error: null },
           olderLoad.promise,
         );
       }
       if (table === 'customers') return buildChain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', is_active: true }], error: null });
-      if (table === 'products') {
+      if (table === 'products' || table === 'products_crew') {
         return phase === 0
           ? buildChain({ data: null, error: { message: 'products read failed' } })
           : buildChain({ data: [], error: null });

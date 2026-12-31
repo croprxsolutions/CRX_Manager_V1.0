@@ -170,7 +170,7 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
 export async function loadProducts(): Promise<Choice[]> {
   // Read whole, page by page: one request stops silently at the server's row cap (Codex App P2).
   const { data, error } = await fetchAllRows((from, to) => supabase
-    .from('products').select('id, product_name', { count: 'exact' }).eq('is_active', true)
+    .from('products_crew').select('id, product_name', { count: 'exact' }).eq('is_active', true)
     .order('product_name').order('id').range(from, to));
   if (error) throw error;
   return (data ?? []).map((row) => ({ id: row.id, name: row.product_name }));

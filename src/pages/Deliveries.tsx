@@ -44,6 +44,7 @@ import type { Database, Json } from '../types/supabase';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { hasSignal, NO_SIGNAL_MESSAGE } from '../lib/connectivity';
+import { isUnnamedProductLine, type ProductLine } from '../lib/crewProducts';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { Sentry } from '../lib/sentry';
@@ -302,10 +303,10 @@ export default function Deliveries() {
     // The old lines stop counting at once: a failed reload must not leave proof controls bound to them (Luna).
     setCompleteLines(null);
     const { data, error } = await supabase.from('delivery_items')
-      .select('id, order_item_id, product_id, quantity, product:products(product_name)').eq('delivery_id', deliveryId);
+      .select('id, order_item_id, product_id, quantity, product:products_crew(product_name)').eq('delivery_id', deliveryId);
     if (completeDialogGenRef.current !== dialogGen) return;
-    if (error || !data) {
-      Sentry.captureException(error ?? new Error('delivery_items read returned no list'), { extra: { context: 'Load delivery lines for Mark Delivered' } });
+    if (error || !data || (data as unknown as ProductLine[]).some(isUnnamedProductLine)) {
+      Sentry.captureException(error ?? new Error('delivery_items read returned no list or an unnamed product'), { extra: { context: 'Load delivery lines for Mark Delivered' } });
       toast('error', 'The products on this delivery could not be loaded. Close and reopen this dialog to try again.');
       return;
     }
@@ -696,6 +697,8 @@ export default function Deliveries() {
         toast('error', `Write why there is no proof (${NO_PROOF_REASON_MIN_CHARS} to ${NO_PROOF_REASON_MAX_CHARS} characters)`);
         return;
       }
+      // No proof is bound to the lines, but nobody records a delivery whose products could not be read.
+      if (!currentCompleteLines?.length) { toast('error', 'The products on this delivery are not loaded. Wait a moment; if this stays, close and reopen this window.'); return; }
       setNoProofConfirmOpen(true);
       return;
     }
@@ -1158,12 +1161,15 @@ export default function Deliveries() {
         for (const del of rows) {
           const { data: items, error: itemsError } = await supabase
             .from('delivery_items')
-            .select('*, product:products(product_name)')
+            .select('*, product:products_crew(product_name)')
             .eq('delivery_id', del.id)
             .order('id');
           if (itemsError) throw itemsError;
           if (!items || items.length === 0) {
             throw new Error(`No delivery items found for ${del.delivery_number}`);
+          }
+          if ((items as unknown as ProductLine[]).some(isUnnamedProductLine)) {
+            throw new Error(`A product on ${del.delivery_number} could not be read`);
           }
 
           // Brand PR B-3: the brands under each line, from the current picks.

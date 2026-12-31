@@ -658,7 +658,7 @@ export default function FieldView() {
 
       // Chemicals (job_chemicals) — rate/quantity + REI/PHI only, NO pricing on this
       // screen (owner decision, U12). Readable via job_chemicals_select_location_dispatchee.
-      const columns = 'id, quantity, unit, rate_per_acre, rate_unit, customer_supplied, sort_order, product:products(product_name, rei_hours, phi_days)';
+      const columns = 'id, quantity, unit, rate_per_acre, rate_unit, customer_supplied, sort_order, product:products_crew(product_name, rei_hours, phi_days)';
       const chemQuery = office ? supabase.from('job_chemicals').select(columns) : supabase.from('job_chemicals_crew').select(columns);
       const chemRes = await chemQuery
         .eq('job_id', card.job_id)

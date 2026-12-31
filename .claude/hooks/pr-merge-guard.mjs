@@ -80,6 +80,8 @@ import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipState
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 
+import { stagingMergeProblem } from "./sol-risk-lib.mjs";
+
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
 // Under merge-guard-launcher.mjs, silence counts as an allow only when this
@@ -547,6 +549,9 @@ function gateRequest(request) {
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, String(pr.headRefName || ""));
   if (notAgents) deny(`PR MERGE GATE: this merge is refused: ${notAgents}.`);
+  // The staging checks below stay for the day agents land there again.
+  const peopleOnly = stagingMergeProblem(base);
+  if (peopleOnly) deny(`PR MERGE GATE: this merge is refused: ${peopleOnly}.`);
   if (base === "staging") {
     const backMerge = mainCommitsInPrOnGitHub({ stagingSha: pr.baseRefOid, headSha: pr.headRefOid, repo: request.repo, gh: hardGateGh });
     if (backMerge) deny(`PR MERGE GATE: this merge into staging is refused: ${backMerge}.`);
@@ -760,7 +765,7 @@ function gateRequest(request) {
   if (base === "dev") {
     deny(
       `PR MERGE GATE: this merge into Dev needs a clean Sol proof because ${risk.reason}, and the proof writer cannot review ` +
-      "against Dev yet, so running it again will not help. Mason, Max or Taha merges this one by hand (ship.md › Staging)."
+      "against Dev yet, so running it again will not help. A person merges this one by hand: hand Mason the link (ship.md › Dev)."
     );
   }
   deny(

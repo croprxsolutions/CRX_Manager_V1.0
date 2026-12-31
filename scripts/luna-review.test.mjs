@@ -255,6 +255,36 @@ if (part(1)) {
         }
       }
     }
+    // A branch cut from Dev is reviewed against Dev by default (Mason, 2026-12-30): Dev holds a commit staging lacks and
+    // the feature carries it. A same-named local branch does not stand in for the ref.
+    const feature = gitC("rev-parse", "feature").trim();
+    gitC("checkout", "-q", "--detach", baseSha);
+    writeFileSync(path.join(dir, "dev.txt"), "only in Dev\n");
+    gitC("add", "dev.txt");
+    gitC("commit", "-q", "-m", "dev work");
+    const devSha = gitC("rev-parse", "HEAD").trim();
+    gitC("update-ref", "refs/remotes/origin/Dev", devSha);
+    gitC("branch", "origin/Dev", feature);
+    launch([], cloudEnv);
+    assert.ok(reviewed.some((line) => line.includes("branch against origin/main")), "a detached checkout keeps main, Dev or not");
+    gitC("checkout", "-q", "feature");
+    launch([], cloudEnv);
+    assert.ok(reviewed.some((line) => line.includes(`branch against origin/staging (${baseSha.slice(0, 9)})`)), "a branch cut from staging still reviews against staging");
+    gitC("checkout", "-q", "-b", "claude/on-dev", devSha);
+    writeFileSync(path.join(dir, "mine.txt"), "mine\n");
+    gitC("add", "mine.txt");
+    gitC("commit", "-q", "-m", "my work");
+    assert.equal(hasPair(launch([], cloudEnv)), process.platform === "linux", "the pair reaches a Dev review on Linux Cloud too");
+    assert.ok(reviewed.some((line) => line.includes(`branch against origin/Dev (${devSha.slice(0, 9)})`)), "a branch cut from Dev reviews against the remote-tracking Dev");
+    gitC("checkout", "-q", "-b", "hotfix/x");
+    launch([], cloudEnv);
+    assert.ok(reviewed.some((line) => line.includes("branch against origin/main")), "a hotfix name keeps main");
+    gitC("update-ref", "refs/remotes/origin/staging", devSha);
+    gitC("checkout", "-q", "claude/on-dev");
+    launch([], cloudEnv);
+    assert.ok(reviewed.some((line) => line.includes("branch against origin/staging")), "once staging holds that Dev commit, staging is the base again");
+    gitC("update-ref", "refs/remotes/origin/staging", baseSha);
+    gitC("checkout", "-q", "feature");
     // Rejected at the observed spawn, whatever the platform: other bases and scopes, wrong or partial
     // markers, a whitespace-only id, a wrong or partial pair. Nothing else is passed through.
     const rejected = [

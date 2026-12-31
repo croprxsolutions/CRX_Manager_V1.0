@@ -1,5 +1,7 @@
 # Field application: build plan
 
+> **Since 2026-12-30:** field work starts from `origin/Dev` and its PRs go into `Dev`; Max's team moves finished work to staging. No agent merges into `staging` or `main`. Where this plan says staging, read `.claude/commands/ship.md` › Dev first. The schema registry and types cannot be regenerated from the Dev database yet (`docs/manual/known-issues.d/2026-12-30-dev-base-tool-gaps.md`).
+
 **Master copy (2026-11-24). Nothing here authorizes building: Mason starts each slice (M7).** Design: `SPEC.md`. Contracts: `CONTRACT-who-pays.md`, `CONTRACT-batch-stock.md`, `CONTRACT-field-billing.md`. Numbers: `SCENARIOS.md`. Progress and Mason batches: `PROGRESS.md`.
 
 **Timing (2026-12-22):** real use about **March 1, 2027**; Chem Man bills field work until Mason sets the billing start date.

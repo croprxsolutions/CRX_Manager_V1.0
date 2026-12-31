@@ -7,7 +7,7 @@ Use this when Mason asks whether the agents, hooks, handoff workflow, direct rev
 - Claude workflow files exist.
 - Codex-facing skills are synced from `.claude`.
 - Codex hooks are tracked, worktree-aware, and invoke the shared `.claude/hooks/` source.
-- Report freshness against the local `origin/main` ref and, for features and staging, `origin/staging` too. A missing comparison is a warning. Refresh remote refs before relying on this result.
+- Report freshness against the local `origin/main` ref and also against `origin/Dev` for a branch cut from Dev, or `origin/staging` for staging and work cut from it. A missing comparison is a warning. Refresh remote refs before relying on this result.
 - Check installed Codex reviewer paths on disk, including locally excluded copies. File checks alone cannot prove runtime discovery.
 - Direct Claude review helper exists.
 - Pair review helper exists.

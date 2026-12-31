@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeEol } from "./normalize-eol.mjs";
 import { isTrustedStoreCodexPath, solTargetRef } from "./write-codex-push-proof.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { localCodexExecutable } from "./lib/local-codex.mjs";
 // Named for its original test use, but the hazard is not test-specific: git exports
 // repository-local GIT_* variables to hook children, and GIT_DIR outranks BOTH `cwd`
@@ -97,7 +98,10 @@ export function checkBranchBases(git = healthGit) {
     const branch = git(["branch", "--show-current"]).trim();
     if (!branch) throw new Error("detached HEAD");
     // Check staging itself too. A missing remote ref must surface as a warning.
-    if (branch === "staging" || solTargetRef(branch, true) === "origin/staging") {
+    const out = (args) => { try { return git(args).trim(); } catch { return ""; } };
+    if (branch === "Dev" || (solTargetRef(branch, true) === "origin/staging" && carriesDev(out))) {
+      results.push(checkBranchStaleness(git, DEV_BASE));
+    } else if (branch === "staging" || solTargetRef(branch, true) === "origin/staging") {
       results.push(checkBranchStaleness(git, "origin/staging"));
     }
   } catch (error) {

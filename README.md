@@ -162,7 +162,7 @@ See the [database schema reference](./docs/reference/database-schema.md) for the
 
 Deployed to **Vercel** at [croprxsolutions.app](https://croprxsolutions.app). Configuration in `vercel.json` with security headers.
 
-`main` is protected: nobody pushes to it directly. A change lands through a branch, a pull request, the required CI checks, and review; feature pull requests merge into `staging` first, and only a `release/next` or `hotfix/<name>` pull request merged into `main` deploys the live site, and Vercel keeps one-click rollback to an earlier deployment.
+`main` is protected: nobody pushes to it directly. A change lands through a branch, a pull request, the required CI checks, and review; agent work goes into `Dev`, finished work is moved to `staging`, and only a `release/next` or `hotfix/<name>` pull request merged into `main` deploys the live site, and Vercel keeps one-click rollback to an earlier deployment.
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for full deployment instructions, environment setup, and rollback procedures.
 

@@ -20,6 +20,7 @@ let tables = defaultTables();
 let tableError: { message: string } | null = null;
 // How many tanks each input read asked for.
 let inputReads: number[] = [];
+let loadReads: number[] = [];
 // Only these tables fail to read.
 let failing: Record<string, { message: string }> = {};
 vi.mock('../../lib/db', () => ({
@@ -27,10 +28,18 @@ vi.mock('../../lib/db', () => ({
     rpc: (...args: unknown[]) => (args[0] === 'get_field_job_usage' ? usageRpc(...args) : rpc(...args)),
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
-      const result = () => Promise.resolve({ data: tables[table] ?? [], error: failing[table] ?? tableError });
-      if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => Promise.resolve({
+      // One read answers at most 1,000 rows, as the API does; pages come from order().range().
+      const reply = (rows: unknown[]) => Object.assign(Promise.resolve({ data: rows.slice(0, 1000), count: rows.length, error: failing[table] ?? tableError }), {
+        order: () => ({ range: (from: number, to: number) => Promise.resolve({ data: rows.slice(from, Math.min(to + 1, from + 1000)), count: rows.length, error: failing[table] ?? tableError }) }),
+      });
+      const result = () => reply(tables[table] ?? []);
+      const within = (column: string, ids: unknown[]) => reply((tables[table] ?? []).filter((row) => {
+        const value = (row as Record<string, unknown>)[column];
+        return value === undefined || ids.includes(value);
+      }));
+      if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => { loadReads.push(ids.length); return Promise.resolve({
         data: tables.field_loads.filter((row) => ids.includes((row as { id: string }).id)), error: tableError,
-      }) }) };
+      }); } }) };
       if (table === 'field_load_inputs') {
         const rows = tables[table];
         const range = (from: number, to: number) => Promise.resolve({
@@ -38,7 +47,7 @@ vi.mock('../../lib/db', () => ({
         });
         return { select: () => ({ in: (_: string, ids: string[]) => { inputReads.push(ids.length); return { order: () => ({ range }) }; } }) };
       }
-      return { select: () => ({ eq: result, in: result }) };
+      return { select: () => ({ eq: result, in: within }) };
     },
   },
   assertRpcResult: (data: unknown) => data,
@@ -109,6 +118,7 @@ describe('fieldWorkReviewModel', () => {
 
 describe('FieldWorkReview', () => {
   beforeEach(() => {
+    window.sessionStorage.clear();
     rpc.mockReset(); usageRpc.mockReset(); usageRpc.mockResolvedValue({ data: usage(), error: null }); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
     creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
   });
@@ -381,6 +391,18 @@ describe('FieldWorkReview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove pass' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('review_field_work_pass', expect.objectContaining({ p_record_id: 'R1', p_decision: 'removed', p_reason: 'Logged twice', p_expected_version: 3 })));
     expect(await screen.findByRole('button', { name: /^Restore pass .*, pass 1$/ })).toBeVisible();
+  });
+
+  it('a closed job with many tanks reads them in short requests, and a pass past the filing limit can be edited or removed', async () => {
+    overlongTank();
+    tables.field_load_jobs = tables.field_loads.map((row) => ({ load_id: (row as { id: string }).id }));
+    usageRpc.mockResolvedValueOnce({ data: usage({ status: 'completed', open_correction_id: 'C1' }), error: null });
+    rpc.mockResolvedValueOnce({ data: work({ status: 'completed', passes: [from('R1', 'L1'), from('R2', 'OK')] }), error: null });
+    loadReads = [];
+    show({ isAdmin: true });
+    expect(await screen.findByRole('button', { name: /^Edit pass .*, pass 1$/ })).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Remove pass .*, pass 1$/ })).toBeVisible();
+    expect(loadReads).toEqual([50, 50, 3]);
   });
 
   it('a readable pass beside two over-long ones is told the same next step as they are', async () => {
@@ -910,6 +932,58 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText(/cleared the lots/)).not.toBeInTheDocument();
   });
 
+  it('names every record and lot of a correction past one read (Sol)', async () => {
+    usageRpc.mockResolvedValue({ data: usage({ status: 'completed', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: '2026-12-02T16:00:00Z', billable_before: [], billable_after: [], usage_changed: false }] }), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed' }), error: null });
+    const ids = Array.from({ length: 1001 }, (_, i) => `A${i}`);
+    tables.field_job_corrections = [{ id: 'C1', lots_to_review: ids.map((application_record_id) => ({ application_record_id })) }];
+    tables.application_records = ids.map((id) => ({ id, record_number: `APP-${id}`, product_data: [{ product_id: 'P1', product_name: 'Weedout' }] }));
+    // The first record has over 1,000 lots of its own, and every other record but the last has its lot.
+    tables.application_record_lots = [...Array.from({ length: 1001 }, (_, i) => ({ id: `x${i}`, application_record_id: 'A0', product_id: 'P1' })),
+      ...ids.slice(1, -1).map((id) => ({ id: `L${id}`, application_record_id: id, product_id: 'P1' }))];
+    show();
+    expect(await screen.findByText('APP-A1000: no lot for Weedout')).toBeInTheDocument();
+    expect(screen.getAllByText(/: no lot for Weedout$/)).toHaveLength(1);
+    // A list of corrections cut short is said, not shown as the whole list.
+    tables.field_job_corrections = Array.from({ length: 1001 }, () => ({ lots_to_review: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Could not check which spray records need their lots entered again. Refresh to try again.')).toBeInTheDocument();
+  });
+
+  const openC1 = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+    opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+  const north = { field_id: 'F1', field_name: 'North', planned_acres: 40, sprayed_acres: 40, closed_acres: 0, acres_left: 0, reported_acres_left: 0 };
+  const south = { ...north, field_id: 'F2', field_name: 'South', sprayed_acres: 0, closed_acres: 30, acres_left: 10 };
+  it.each([
+    ['a planned field with no sprayed acres that is not closed in full', { fields: [north, south] },
+      'South has no sprayed acres. Add its pass, or close all 40 ac of it as not sprayed.'],
+    ['acres its last pass reported left', { fields: [{ ...north, closed_acres: 4, reported_acres_left: 5 }] },
+      'The last pass on North reports 5 ac left. Close them as not sprayed, or correct that pass.'],
+    ['a possible duplicate nobody decided', { passes: [pass(), pass({ record_id: 'R2', duplicate: true })] },
+      'A pass may duplicate another on the same field and day. Keep or remove it first.'],
+  ])('Finish correction waits, and says why, for %s (Sol)', async (_, over, reason) => {
+    usageRpc.mockResolvedValue({ data: usage(openC1), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed', ...over }), error: null });
+    show();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finish correction' })).toBeDisabled();
+  });
+
+  it.each([
+    ['the field is closed in full', { fields: [north, { ...south, closed_acres: 40, acres_left: 0 }] }],
+    ['the acres reported left are closed', { fields: [{ ...north, closed_acres: 5, reported_acres_left: 5 }] }],
+    ['an unplanned field has no acres', { fields: [north, { ...south, planned_acres: 0, closed_acres: 0 }] }],
+    // Then the job ends as unsprayed, and the database checks none of these.
+    ['nothing on the job was sprayed', { applied_acres: 0, passes: [], fields: [{ ...north, sprayed_acres: 0 }, south] }],
+  ])('Finish correction does not wait when %s', async (_, over) => {
+    usageRpc.mockResolvedValue({ data: usage(openC1), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed', ...over }), error: null });
+    show();
+    expect(await screen.findByRole('button', { name: 'Finish correction' })).toBeEnabled();
+    expect(screen.queryByText('Before the correction can finish:')).not.toBeInTheDocument();
+  });
+
   it('Finish correction sends the open correction once the passes are the same', async () => {
     const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
       opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
@@ -957,6 +1031,32 @@ describe('FieldWorkReview', () => {
     await visit(free, true); await visit(note, true); await visit(free, false); await visit(note, false);
     expect(used[2]).toBe(used[0]);
     expect(used[3]).toBe(used[1]);
+  });
+
+  it('a note with a lost reply keeps its retry key through a page reload, for 10 minutes (Sol)', async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const used: string[] = [];
+    // A reload starts the page's code again: nothing in memory is left, only the tab's storage.
+    const visit = async (lost: boolean, at: number) => {
+      vi.resetModules();
+      vi.spyOn(Date, 'now').mockReturnValue(at);
+      const page = await import('./useFieldWork');
+      const { result, unmount } = renderHook(() => page.useFieldWork('J1', 'u1'));
+      await waitFor(() => expect(result.current.work).not.toBeNull());
+      await act(async () => {
+        await result.current.send('save_field_job_label_note', async (key) => { used.push(key); if (lost) throw new Error('Failed to fetch'); return { success: true }; },
+          ['save_field_job_label_note', 'J1', 'P1', 'S1', 'Agreed'], 'Saved.');
+      });
+      unmount();
+    };
+    const start = 1_800_000_000_000;
+    try {
+      await visit(true, start); await visit(false, start + 60_000); await visit(true, start + 120_000); await visit(false, start + 120_000 + 11 * 60_000);
+    } finally { vi.restoreAllMocks(); }
+    expect(used[1]).toBe(used[0]);
+    // Saved, so the same words are a new note; and so is a try long after the lost reply.
+    expect(used[2]).not.toBe(used[0]);
+    expect(used[3]).not.toBe(used[2]);
   });
 
   it('Finish correction stops when an earlier tank changed what this job used (Sol)', async () => {

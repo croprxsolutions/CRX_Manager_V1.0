@@ -2570,8 +2570,10 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     "a NUL-separated listing is split only on NUL");
   ok(evaluate(root, { gitTrackedMigrations: () => "supabase/migrations/20260810120000_made_up.sql\t\0" }).decision !== "block",
     "a listed name is used exactly as it is");
-  ok(fileNameForMessage("docs/a file.md") === "docs/a file.md" && !/[\n\u2028]/.test(fileNameForMessage("docs/a\nb\u2028c.md")),
-    "a message shows an ordinary name as it is and keeps every name on one line");
+  ok(fileNameForMessage("docs/a file.md") === "docs/a file.md" && !/[\n\u2028\u{E0041}]/u.test(fileNameForMessage("docs/a\nb\u2028c\u{E0041}.md")),
+    "a message shows an ordinary name as it is, keeps every name on one line and hides nothing");
+  ok(!/made\nup/.test(evaluate(root, { gitTrackedMigrations: () => "supabase/migrations/made\nup.sql\0" }).reason ?? ""),
+    "a waiting file without a date is named on one line too");
   // The queue is read from the checkout it was asked about, whatever repository the shell points at.
   const elsewhere = path.join(root, "nowhere", ".git");
   process.env.GIT_DIR = elsewhere;

@@ -983,7 +983,7 @@ const RISKY_PATH_RES = [
   /(^|\/)\.codex\/hooks\.json$/i,
 ];
 export function riskyFiles(files) {
-  return (files || []).filter((f) => RISKY_PATH_RES.some((re) => re.test(String(f || ""))));
+  return (files || []).filter((f) => RISKY_PATH_RES.some((re) => re.test(String(f || "").trim())));
 }
 
 // This gate exists to protect the CRX Manager production app repo. It has no
@@ -1748,7 +1748,8 @@ export function riskyContentMatches(diffText) {
 // embedding/override set, invisible math operators, the bidi isolates, and BOM.
 const UNSAFE_DISPLAY_RE = new RegExp(
   "[\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u061C\\u180E\\u200B-\\u200F"
-  + "\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]",
+  + "\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]"
+  + "|\\uDB40[\\uDC00-\\uDC7F]", // the invisible tag characters
   "g",
 );
 

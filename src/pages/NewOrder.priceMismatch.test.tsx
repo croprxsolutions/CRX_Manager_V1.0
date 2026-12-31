@@ -88,6 +88,9 @@ const pressCreate = async () => {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
   fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
 };
+// The page opens the order last, after its saved request is cleared. A test that ends at the create call leaves that work
+// running into the next test, whose own Create is then refused ("Another order request needs to be finished first").
+const orderFinished = () => waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
 
 describe('NewOrder price mismatch (T1.4)', () => {
   beforeEach(() => {
@@ -155,7 +158,8 @@ describe('NewOrder price mismatch (T1.4)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Use the quoted/ }, { timeout: 3000 }));
     await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(cents / 100), { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await orderFinished();
+    expect(creates()).toHaveLength(1);
     expect(JSON.stringify(creates()[0])).toContain(`"price_per_unit":${String(cents / 100)}`);
   });
 
@@ -163,7 +167,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     renderWithDraft(7.25);
     await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    await orderFinished();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(creates()).toHaveLength(1);
     const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
@@ -190,7 +194,8 @@ describe('NewOrder price mismatch (T1.4)', () => {
     renderWithDraft(8.5);
     await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await orderFinished();
+    expect(creates()).toHaveLength(1);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
     expect(key).toEqual(expect.any(String));
@@ -202,7 +207,8 @@ describe('NewOrder price mismatch (T1.4)', () => {
     H.role = 'office';
     renderWithDraft(7.25);
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await orderFinished();
+    expect(creates()).toHaveLength(1);
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -214,7 +220,8 @@ describe('NewOrder price mismatch (T1.4)', () => {
     // Page load plus the real 300 ms pause before the lookup: the default 1 s is short under a loaded full run.
     await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    await orderFinished();
+    expect(creates()).toHaveLength(1);
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(H.toast).not.toHaveBeenCalledWith('error', expect.anything());

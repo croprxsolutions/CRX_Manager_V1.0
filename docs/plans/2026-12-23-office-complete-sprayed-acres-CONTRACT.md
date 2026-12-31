@@ -109,8 +109,10 @@ Field work review; `complete_job` refuses them). None changes.
 ## Delivery
 
 One screen PR. Files: `src/pages/JobDetail.tsx`, new `completionAcres.ts`, `useCompletionAcres.ts` and
-`CompletionAcresFields.tsx` in `src/components/jobs/`, tests, one local walkthrough spec, docs. Opened and not merged: staging is on hold.
-Rollback is reverting the PR.
+`CompletionAcresFields.tsx` in `src/components/jobs/`, tests, one local walkthrough spec, docs.
+On `Dev` (2026-12-31) it travels with its three database changes: `20270504120000`, `20270504130000`, `20270504140000`. To undo it,
+take the page back first, then run the three undo scripts in `scripts/smoke/`, newest first, each named in its record under
+`docs/reference/migrations.d/`. Reverting the PR alone leaves the database changes in place.
 
 ## Proof cases
 
@@ -363,3 +365,16 @@ Sol's second read (advisory, 3 HIGH, 11 MED, 2 LOW):
   button returns without a reload.
 - **Declined:** a weather reading taken in the minute around midnight; more than 15 digits in the acres shown beside a box; the scope
   of a local test's cleanup. The other points repeat the list above.
+
+Sol's third read (advisory, 0 BLOCKER, 0 HIGH, 8 MED, 1 LOW):
+
+- **Fixed:** the delivery section above described a page without database changes.
+- **Refuted: the harvest warning uses the start day, not the filed day.** Completion writes the day sprayed into the start time, so
+  the two are the same. Only a job completed before this change can differ, and live has no finished job.
+- **Accepted (#4681):** a field's default payer changed while the form is open (the bill goes to whoever is set up as payer when
+  the job is done, Mason 2026-12-30); a failed read of the passes leaves the harvest warning at the start day, while the
+  page's own list of passes says that it could not be read; an old phone job without field rows gets no warning about its full
+  product amount; two fields with the same farm, name and place are listed in another order on the form; after someone else
+  finished the job, one more press of Complete is needed before the form closes, and it completes nothing.
+- **Declined:** a computer clock that is a day behind while weather is fetched; acres typed with more than seven digits before the
+  point, which are refused with a message.

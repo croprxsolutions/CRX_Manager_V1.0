@@ -1513,6 +1513,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "blend_tickets_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "blend_tickets_applicator_id_fkey"
             columns: ["applicator_id"]
             isOneToOne: false
@@ -2346,6 +2353,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "customer_application_rates_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "customer_application_rates_created_by_fkey"
             columns: ["created_by"]
             isOneToOne: false
@@ -2908,6 +2922,13 @@ export type Database = {
             columns: ["default_application_service_id"]
             isOneToOne: false
             referencedRelation: "application_services"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "customers_default_application_service_id_fkey"
+            columns: ["default_application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
             referencedColumns: ["id"]
           },
           {
@@ -4393,6 +4414,13 @@ export type Database = {
             columns: ["application_service_id"]
             isOneToOne: false
             referencedRelation: "application_services"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "field_app_billing_lines_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
             referencedColumns: ["id"]
           },
           {
@@ -6600,6 +6628,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "invoices_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "invoices_blend_ticket_id_fkey"
             columns: ["blend_ticket_id"]
             isOneToOne: false
@@ -7995,6 +8030,13 @@ export type Database = {
             columns: ["application_service_id"]
             isOneToOne: false
             referencedRelation: "application_services"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jobs_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
             referencedColumns: ["id"]
           },
           {
@@ -15419,6 +15461,16 @@ export type Database = {
         }
         Relationships: []
       }
+      // Source-verified pending 20270504150000 overlay; retain until live type regeneration.
+      application_services_crew: {
+        Row: {
+          id: string
+          is_active: boolean
+          name: string
+          sort_order: number
+        }
+        Relationships: []
+      }
       // Source-verified pending 20270417190000 overlay; retain until live type regeneration.
       customers_crew: {
         Row: {
@@ -15680,6 +15732,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "invoices_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "invoices_blend_ticket_id_fkey"
             columns: ["blend_ticket_id"]
             isOneToOne: false
@@ -15872,6 +15931,13 @@ export type Database = {
             columns: ["application_service_id"]
             isOneToOne: false
             referencedRelation: "application_services"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jobs_application_service_id_fkey"
+            columns: ["application_service_id"]
+            isOneToOne: false
+            referencedRelation: "application_services_crew"
             referencedColumns: ["id"]
           },
           {

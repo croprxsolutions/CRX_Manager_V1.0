@@ -11,9 +11,11 @@ import { closeSync, existsSync, fstatSync as fstatNumberSync, lstatSync as lstat
 const lstatSync = file => lstatNumberSync(file, { bigint: true });
 const statSync = file => statNumberSync(file, { bigint: true });
 const fstatSync = fd => fstatNumberSync(fd, { bigint: true });
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { APPROVED_SERIALIZED_FORMATS, OWNER_DECISION_HEADERS, PRIVATE_ARTIFACT_BASENAMES, REPO_ROOT } from './supplier-pricing-phase3-private-artifacts.mjs';
 
 // These are resource bounds, not format allowlists. They are deliberately
@@ -36,6 +38,15 @@ export const GIT_OUTPUT_MAX_BUFFER = 64 * 1024 * 1024;
 export const GITHUB_EVENT_HANDOFF_PROTOCOL = 'phase3c-github-event-root-v2';
 export const GITHUB_EVENT_HANDOFF_FLAG = '--attest-github-handoff';
 const WORKTREE_SCAN_CHUNK_BYTES = 64 * 1024;
+// Git objects are scanned on several threads once there is enough to share out.
+// Every byte still goes through the same structural scanner; below these sizes
+// starting threads costs more than it saves.
+const PARALLEL_SCAN_MIN_ENTRIES = 16;
+const PARALLEL_SCAN_MIN_BYTES = 2 * 1024 * 1024;
+const MAX_SCAN_THREADS = 12;
+const SCAN_SHARD_ROLE = 'phase3c-git-object-shard';
+// Commits per `diff-tree --stdin` process; keeps each output well inside the buffer bound.
+const HISTORY_DIFF_BATCH_COMMITS = 200;
 const UTF16_REPLAY_BYTES = 4096;
 const UTF16_LE_BOM = Buffer.from([0xff, 0xfe]);
 const UTF16_BE_BOM = Buffer.from([0xfe, 0xff]);
@@ -146,8 +157,8 @@ export function hermeticGitEnvironment(environment = process.env) {
 export function gitOutput(args, root = REPO_ROOT, execute = execFileSync, { encoding = 'utf8', input, maxBuffer = GIT_OUTPUT_MAX_BUFFER } = {}) {
   return execute('git', args, { cwd: root, encoding, input, maxBuffer, env: hermeticGitEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] });
 }
-function gitNulRecords(args, root = REPO_ROOT, execute = execFileSync, label = 'Git path') {
-  const output = gitOutput(args, root, execute, { encoding: null });
+function gitNulRecords(args, root = REPO_ROOT, execute = execFileSync, label = 'Git path', input = undefined) {
+  const output = gitOutput(args, root, execute, { encoding: null, input });
   if (!Buffer.isBuffer(output)) throw new Error(`private Phase 3C containment requires Buffer output for ${label}`);
   if (output.length === 0) return [];
   if (output.at(-1) !== 0) throw new Error(`private Phase 3C containment received unterminated ${label} records`);
@@ -708,6 +719,17 @@ export function readWorktreeCandidate(root, repoPath, { beforeRead, afterRead, m
     return { bytes: buffer.subarray(0, read), size: Number(entry.size), complete: read === Number(entry.size) };
   } finally { closeSync(fd); }
 }
+/** Same characters as OWNER_HEADER_RECORD_DELIMITER_RE, without a regex call per character. */
+function isRecordDelimiter(character) {
+  const code = character.charCodeAt(0);
+  return (code >= 0x0a && code <= 0x0d) || (code >= 0x1c && code <= 0x1f) || code === 0x85 || code === 0x2028 || code === 0x2029;
+}
+const RECORD_DELIMITER_SEARCH_RE = new RegExp(OWNER_HEADER_RECORD_DELIMITER_RE.source, 'g');
+/** Index of the next header record delimiter at or after `from`, or -1. */
+function nextRecordDelimiter(text, from) {
+  RECORD_DELIMITER_SEARCH_RE.lastIndex = from;
+  return RECORD_DELIMITER_SEARCH_RE.exec(text)?.index ?? -1;
+}
 function createOwnerHeaderStreamDetector() {
   const canonicalHeader = OWNER_DECISION_HEADERS.join(',');
   let line = '';
@@ -726,13 +748,20 @@ function createOwnerHeaderStreamDetector() {
   };
   return {
     feed(text) {
-      for (const character of text) {
-        if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character)) { finishLine(); continue; }
+      for (let index = 0; index < text.length; index += 1) {
+        if (discarded) {
+          index = nextRecordDelimiter(text, index);
+          if (index === -1) return;
+          finishLine();
+          continue;
+        }
+        const character = text[index];
+        if (isRecordDelimiter(character)) { finishLine(); continue; }
         // Header names contain no whitespace or quote characters. Compacting
         // only those legal CSV wrappers keeps arbitrary padding bounded while
         // retaining every meaningful byte in the exact ordered comparison.
         if (character === '"' || isPaddingWhitespace(character)) continue;
-        if (line.length < canonicalHeader.length) line += character;
+        if (character === canonicalHeader[line.length]) line += character;
         else discarded = true;
       }
     },
@@ -759,27 +788,39 @@ function createProductHeaderStreamDetector() {
   };
   return {
     feed(text) {
-      for (const character of text) {
-        if (OWNER_HEADER_RECORD_DELIMITER_RE.test(character) && character !== '\t') { finishLine(); continue; }
+      for (let index = 0; index < text.length; index += 1) {
+        if (discarded) {
+          index = nextRecordDelimiter(text, index);
+          if (index === -1) return;
+          finishLine();
+          continue;
+        }
+        const character = text[index];
+        if (isRecordDelimiter(character)) { finishLine(); continue; }
         if (character === '"' || isPaddingWhitespace(character)) continue;
-        if (line.length < canonicalHeader.length) line += character;
+        const expected = canonicalHeader[line.length];
+        if (character === expected || (expected === ',' && character === '\t')) line += character;
         else discarded = true;
       }
     },
     finish() { finishLine(); return found; },
   };
 }
+// Built once: a scanner is created per decoded token, and compiling these for
+// each one dominated the scan. The exec loops reset lastIndex before every use.
+const STRUCTURAL_ALTERNATION = ['format', ...new Set(STRUCTURAL_KEY_GROUPS.flat())].map(escapedRegex).join('|');
+const STRUCTURAL_PROPERTY_RE = new RegExp(`"(${STRUCTURAL_ALTERNATION})"\\s*:`, 'g');
+const DEFERRED_STRUCTURAL_PROPERTY_RE = new RegExp(`"(${STRUCTURAL_ALTERNATION})"\\s*$`);
+const FORMAT_VALUE_RE = new RegExp(`"(${[...JSON_FORMATS].map(escapedRegex).join('|')})(?:"|(?=\\s*[,}\\]]|$))`, 'g');
 function createStructuralTextStreamScanner() {
   let tail = '';
   let incompleteUnicodeEscape = '';
   let formatPropertySignal = false;
   const formatValueSignals = new Set();
   const propertySignals = new Set();
-  const structuralKeys = ['format', ...new Set(STRUCTURAL_KEY_GROUPS.flat())];
-  const structuralAlternation = structuralKeys.map(escapedRegex).join('|');
-  const propertyPattern = new RegExp(`"(${structuralAlternation})"\\s*:`, 'g');
-  const deferredPropertyPattern = new RegExp(`"(${structuralAlternation})"\\s*$`);
-  const formatValuePattern = new RegExp(`"(${[...JSON_FORMATS].map(escapedRegex).join('|')})(?:"|(?=\\s*[,}\\]]|$))`, 'g');
+  const propertyPattern = STRUCTURAL_PROPERTY_RE;
+  const deferredPropertyPattern = DEFERRED_STRUCTURAL_PROPERTY_RE;
+  const formatValuePattern = FORMAT_VALUE_RE;
   const ownerHeader = createOwnerHeaderStreamDetector();
   const productHeader = createProductHeaderStreamDetector();
   let pendingProperty = null;
@@ -969,6 +1010,17 @@ function createOffsetStreamDecoder(decoder, initialSkip) {
   };
 }
 
+// The buffer the decoded-transfer lanes collect bytes in. Most tokens are short,
+// so it starts small and grows: a full chunk for every token took most of the
+// scan. The lanes still hand bytes on only at the full chunk size or at the end.
+function batchWithRoom(batch, used) {
+  if (batch === null) return Buffer.allocUnsafe(256);
+  if (used < batch.length) return batch;
+  const grown = Buffer.allocUnsafe(Math.min(batch.length * 8, TRANSFER_DECODE_CHUNK_BYTES));
+  batch.copy(grown, 0, 0, used);
+  return grown;
+}
+
 function createBase64TransferScanner({ checkArchives = true } = {}) {
   let decoded = null;
   let quartet = ''; let active = true; let saw = false; let terminal = false; let preserveDecodedPrefix = false;
@@ -1035,6 +1087,11 @@ function base64AlphabetValue(byte) {
   if (byte === 0x5f) return '/';
   return null;
 }
+const BASE64_SEXTETS = new Int8Array(256).fill(-1);
+for (let byte = 0; byte < 256; byte += 1) {
+  const symbol = base64AlphabetValue(byte);
+  if (symbol !== null) BASE64_SEXTETS[byte] = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.indexOf(symbol);
+}
 function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharacterSkip = 0 } = {}) {
   if (!Number.isInteger(initialCharacterSkip) || initialCharacterSkip < 0 || initialCharacterSkip > 3) throw new Error('private Phase 3C Base64 alignment is invalid');
   let characterSkip = initialCharacterSkip;
@@ -1046,9 +1103,9 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     used = 0;
   };
   const addDecodedByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) flushDecodedBytes();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)flushDecodedBytes();
   };
   const decodeQuartet = value => {
     const sextet = character => {
@@ -1092,7 +1149,7 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     if ((quartet.length === 2 || quartet.length === 3) && !feedDecoded(quartet.padEnd(4, '='))) return null;
     return finishDecoded();
   };
-  const reset = () => { characterSkip = initialCharacterSkip; quartet = ''; decoded = null; pendingQuartets = ''; batch = null; used = 0; length = 0; whitespace = 0; whitespaceOverbound = false; active = true; preserveDecodedPrefix = false; terminal = false; terminalTail = 0; };
+  const reset = () => { characterSkip = initialCharacterSkip; quartet = ''; decoded = null; pendingQuartets = ''; used = 0; length = 0; whitespace = 0; whitespaceOverbound = false; active = true; preserveDecodedPrefix = false; terminal = false; terminalTail = 0; };
   const flush = () => { found ??= finishToken(); reset(); };
   const receive = byte => {
     const alphabet = base64AlphabetValue(byte);
@@ -1126,8 +1183,87 @@ function createEmbeddedBase64PhaseScanner({ checkArchives = true, initialCharact
     flush();
   };
   return {
-    feed(bytes) { for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) receive(byte); },
+    feed(bytes) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      let index = 0;
+      while (index < source.length) {
+        // Inside a long token with nothing half-read, take four symbols at a
+        // time. `receive` would do exactly this, one symbol per call.
+        if (length >= 32 && active && !terminal && !whitespaceOverbound && characterSkip === 0 && quartet === '' && pendingQuartets === '') {
+          const start = index;
+          while (index + 4 <= source.length) {
+            const first = BASE64_SEXTETS[source[index]]; const second = BASE64_SEXTETS[source[index + 1]];
+            const third = BASE64_SEXTETS[source[index + 2]]; const fourth = BASE64_SEXTETS[source[index + 3]];
+            if ((first | second | third | fourth) < 0) break;
+            addDecodedByte((first << 2) | (second >> 4));
+            addDecodedByte(((second & 0x0f) << 4) | (third >> 2));
+            addDecodedByte(((third & 0x03) << 6) | fourth);
+            index += 4;
+          }
+          if (index > start) { length += index - start; whitespace = 0; }
+          if (index >= source.length) return;
+        }
+        receive(source[index]);
+        index += 1;
+      }
+    },
     finish() { flush(); return found; },
+  };
+}
+// Byte classes for the short-token gate below.
+const GATE_DELIMITER = 0; const GATE_SYMBOL = 1; const GATE_WHITESPACE = 2; const GATE_PADDING = 3;
+function gateClasses(isSymbol, paddingByte = -1) {
+  const classes = new Uint8Array(256);
+  for (let byte = 0; byte < 256; byte += 1) {
+    if (isSymbol(byte)) classes[byte] = GATE_SYMBOL;
+    else if (byte === paddingByte) classes[byte] = GATE_PADDING;
+    else if (isHexTransferWhitespace(byte)) classes[byte] = GATE_WHITESPACE;
+  }
+  return classes;
+}
+const BASE64_GATE_CLASSES = gateClasses(byte => base64AlphabetValue(byte) !== null, 0x3d);
+const HEX_GATE_CLASSES = gateClasses(byte => hexNibble(byte) !== -1);
+const GATE_HOLD_BYTES = 256;
+/**
+ * Hands the phase lanes only tokens long enough to matter. A lane ignores any
+ * token that a delimiter ends before `minimumSymbols` symbols, and every lane
+ * is back in its initial state after a delimiter, so dropping such a token
+ * whole cannot change a result. Anything else reaches the lanes byte for byte:
+ * a token that hits the minimum, contains padding (lanes can then disagree
+ * about where it ends), or outgrows the hold buffer is replayed from its start.
+ */
+function createShortTokenGate(phases, classes, minimumSymbols) {
+  const hold = Buffer.alloc(GATE_HOLD_BYTES);
+  let held = 0; let symbols = 0; let live = false;
+  const feedLanes = bytes => { for (const phase of phases) phase.feed(bytes); };
+  return {
+    feed(bytes) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      let liveStart = 0;
+      for (let index = 0; index < source.length; index += 1) {
+        const kind = classes[source[index]];
+        if (live) {
+          if (kind !== GATE_DELIMITER) continue;
+          feedLanes(source.subarray(liveStart, index + 1));
+          live = false;
+          continue;
+        }
+        if (kind === GATE_DELIMITER) { held = 0; symbols = 0; continue; }
+        if (kind === GATE_WHITESPACE && held === 0) continue;
+        hold[held++] = source[index];
+        if (kind === GATE_SYMBOL) symbols += 1;
+        if (symbols < minimumSymbols && kind !== GATE_PADDING && held < hold.length) continue;
+        feedLanes(hold.subarray(0, held));
+        held = 0; symbols = 0; live = true; liveStart = index + 1;
+      }
+      if (live && liveStart < source.length) feedLanes(source.subarray(liveStart));
+    },
+    // Bytes still held are a token below the minimum: no lane would report it.
+    finish() {
+      let found = null;
+      for (const phase of phases) found ??= phase.finish();
+      return found;
+    },
   };
 }
 function createEmbeddedBase64TokenScanner({ checkArchives = true } = {}) {
@@ -1137,14 +1273,7 @@ function createEmbeddedBase64TokenScanner({ checkArchives = true } = {}) {
   // Every lane retains the same bounded batch/state and never recursively
   // re-enters transfer decoding.
   const phases = [0, 1, 2, 3].map(initialCharacterSkip => createEmbeddedBase64PhaseScanner({ checkArchives, initialCharacterSkip }));
-  return {
-    feed(bytes) { for (const phase of phases) phase.feed(bytes); },
-    finish() {
-      let found = null;
-      for (const phase of phases) found ??= phase.finish();
-      return found;
-    },
-  };
+  return createShortTokenGate(phases, BASE64_GATE_CLASSES, 32);
 }
 function hexNibble(byte) {
   if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
@@ -1158,9 +1287,9 @@ function createHexTransferScanner({ checkArchives = true, wholeFile = false, ini
   let nibbleSkip = initialNibbleSkip;
   let scanner = null; let high = -1; let length = 0; let effectiveLength = 0; let active = true; let found = null; let prefix = ''; let decoding = false; let batch = null; let used = 0;
   const addByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) feedBatch();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)feedBatch();
   };
   const feedBatch = () => {
     if (used === 0) return;
@@ -1199,7 +1328,12 @@ function createHexTransferScanner({ checkArchives = true, wholeFile = false, ini
     flush();
   };
   return {
-    feed(bytes) { for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) receive(byte); },
+    feed(bytes) {
+      for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) {
+        if (wholeFile && !active) return;
+        receive(byte);
+      }
+    },
     finish() { if (wholeFile) return finishToken(); flush(); return found; },
   };
 }
@@ -1213,9 +1347,9 @@ function createEmbeddedWhitespaceHexPhaseScanner({ checkArchives = true, initial
     scanner.feed(batch.subarray(0, used)); used = 0;
   };
   const addByte = value => {
-    batch ??= Buffer.allocUnsafe(TRANSFER_DECODE_CHUNK_BYTES);
+    batch = batchWithRoom(batch, used);
     batch[used++] = value;
-    if (used === batch.length) feedBatch();
+    if (used === TRANSFER_DECODE_CHUNK_BYTES)feedBatch();
   };
   const finishToken = () => {
     if (effectiveLength < 64) return null;
@@ -1225,7 +1359,7 @@ function createEmbeddedWhitespaceHexPhaseScanner({ checkArchives = true, initial
     feedBatch();
     return scanner?.finish() ?? null;
   };
-  const reset = () => { nibbleSkip = initialNibbleSkip; scanner = null; high = -1; length = 0; effectiveLength = 0; whitespace = 0; whitespaceOverbound = false; prefix = ''; batch = null; used = 0; };
+  const reset = () => { nibbleSkip = initialNibbleSkip; scanner = null; high = -1; length = 0; effectiveLength = 0; whitespace = 0; whitespaceOverbound = false; prefix = ''; used = 0; };
   const flush = () => { if (length > 0) found ??= finishToken(); reset(); };
   const receive = byte => {
     const nibble = hexNibble(byte);
@@ -1265,14 +1399,7 @@ function createEmbeddedWhitespaceHexTokenScanner({ checkArchives = true } = {}) 
   // Two fixed lanes cover both nibble phases without retaining an unbounded
   // token or recursively decoding the resulting bytes.
   const phases = [0, 1].map(initialNibbleSkip => createEmbeddedWhitespaceHexPhaseScanner({ checkArchives, initialNibbleSkip }));
-  return {
-    feed(bytes) { for (const phase of phases) phase.feed(bytes); },
-    finish() {
-      let found = null;
-      for (const phase of phases) found ??= phase.finish();
-      return found;
-    },
-  };
+  return createShortTokenGate(phases, HEX_GATE_CLASSES, 64);
 }
 function createPemBase64Scanner({ checkArchives = true } = {}) {
   let line = ''; let overflow = false; let body = null; let found = null;
@@ -1289,7 +1416,17 @@ function createPemBase64Scanner({ checkArchives = true } = {}) {
   };
   return {
     feed(bytes) {
-      for (const byte of Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)) {
+      const source = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      for (let index = 0; index < source.length; index += 1) {
+        // Outside a PEM body only a BEGIN marker line matters, and it starts
+        // with '-', so jump over every other line without building it.
+        if (body === null && line === '' && !overflow && source[index] !== 0x2d) {
+          const newline = source.indexOf(0x0a, index);
+          if (newline === -1) { line = ' '; return; }
+          index = newline;
+          continue;
+        }
+        const byte = source[index];
         if (byte === 0x0a) { finishLine(); continue; }
         if (overflow) { body?.feed(Buffer.from([byte])); continue; }
         if (line.length < 256) { line += String.fromCharCode(byte); continue; }
@@ -1489,7 +1626,7 @@ class AsyncByteReader {
   }
 }
 
-async function scanGitObjectEntries(entries, root, budget) {
+async function scanGitObjectEntriesInThread(entries, root, budget) {
   if (entries.length === 0) return new Map();
   const child = spawn('git', ['cat-file', '--batch'], { cwd: root, env: hermeticGitEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] });
   const exit = new Promise((resolve, reject) => {
@@ -1527,6 +1664,60 @@ async function scanGitObjectEntries(entries, root, budget) {
     try { await exit; } catch (_ignored) { /* preserve the containment error */ }
     throw error;
   }
+}
+// The sizes and types of every entry, checked as the content stream checks them.
+function gitObjectHeaders(entries, root) {
+  const lines = String(gitOutput(['cat-file', '--batch-check'], root, execFileSync, { input: `${entries.map(entry => entry.spec).join('\n')}\n` })).split('\n');
+  if (lines.pop() !== '' || lines.length !== entries.length) throw new Error('private Phase 3C containment received an invalid Git blob header');
+  return entries.map((entry, index) => {
+    const match = /^([0-9a-f]{40,64}) (blob|commit) ([0-9]+)$/i.exec(lines[index]);
+    if (!match) throw new Error('private Phase 3C containment received an invalid Git blob header');
+    if (match[1].toLowerCase() !== entry.spec.toLowerCase()) throw new Error('private Phase 3C containment received a mismatched Git blob header');
+    if (match[2] !== (entry.type ?? 'blob')) throw new Error('private Phase 3C containment received an unexpected Git object type');
+    return { id: `${match[2]} ${entry.spec}`, size: Number(match[3]) };
+  });
+}
+function startScanShard(shard, root) {
+  const worker = new Worker(new URL(import.meta.url), { workerData: { role: SCAN_SHARD_ROLE, entries: shard, root } });
+  const done = new Promise((resolve, reject) => {
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    // A thread that stops without a result has proved nothing; after a result this is a no-op.
+    worker.once('exit', () => reject(new Error('private Phase 3C containment scan thread stopped without a result')));
+  });
+  return { worker, done };
+}
+async function scanGitObjectEntries(entries, root, budget) {
+  const threads = Math.min(MAX_SCAN_THREADS, availableParallelism());
+  if (threads < 2 || entries.length < PARALLEL_SCAN_MIN_ENTRIES) return scanGitObjectEntriesInThread(entries, root, budget);
+  const headers = gitObjectHeaders(entries, root);
+  // An object listed twice has the same bytes, so it is scanned once; the budget still charges every entry.
+  const unique = new Map();
+  headers.forEach(({ id, size }, index) => {
+    const { spec, type, repoPath } = entries[index];
+    if (!unique.has(id)) unique.set(id, { key: id, size, spec, type, repoPath });
+  });
+  if ([...unique.values()].reduce((total, item) => total + item.size, 0) < PARALLEL_SCAN_MIN_BYTES) return scanGitObjectEntriesInThread(entries, root, budget);
+  headers.forEach(({ size }, index) => budget.admit(size, entries[index].repoPath));
+  const shards = Array.from({ length: Math.min(threads, unique.size) }, () => ({ bytes: 0, items: [] }));
+  for (const item of [...unique.values()].sort((left, right) => right.size - left.size)) {
+    const lightest = shards.reduce((best, shard) => (shard.bytes < best.bytes ? shard : best));
+    lightest.bytes += item.size;
+    lightest.items.push(item);
+  }
+  const running = [];
+  let results;
+  try {
+    for (const shard of shards) running.push(startScanShard(shard.items, root));
+    results = new Map((await Promise.all(running.map(shard => shard.done))).flat());
+  } catch (error) {
+    await Promise.allSettled(running.map(shard => shard.worker.terminate()));
+    throw error;
+  }
+  return new Map(entries.map((entry, index) => {
+    if (!results.has(headers[index].id)) throw new Error('private Phase 3C containment scan thread returned no result for a Git object');
+    return [entry.key, results.get(headers[index].id)];
+  }));
 }
 function currentIndexEntries(root, execute) {
   const entries = [];
@@ -1896,22 +2087,48 @@ function commitsForRange(range, root, execute) {
   if (extra.length || !base || !head) throw new Error('private Phase 3C history containment requires an explicit base..head range');
   return gitLines(['rev-list', '--reverse', `--max-count=${MAX_HISTORY_COMMITS + 1}`, `${assertCommitSha(base, 'base')}..${assertCommitSha(head, 'head')}`], root, execute);
 }
-function changedEntriesForCommit(commit, root, execute) {
-  // -m compares a merge result with every parent, so a conflict-resolution
-  // blob that exists only in the merge commit cannot disappear from history
-  // containment. Raw output already includes the destination mode and object,
-  // avoiding one ls-tree process per path during a new branch's ancestry scan.
-  // Rename detection is disabled so every record is one header/path pair.
-  const records = gitNulRecords(['diff-tree', '--root', '-m', '-r', '--no-commit-id', '--diff-filter=AMT', '--no-renames', '--raw', '-z', commit], root, execute, 'raw history');
-  if (records.length % 2 !== 0) throw new Error('private Phase 3C containment received malformed raw history entries');
-  const entries = new Map();
-  for (let index = 0; index < records.length; index += 2) {
-    const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(decodeGitAsciiRecord(records[index], 'raw history header'));
-    const repoPath = decodeGitPathRecord(records[index + 1], 'raw history path');
-    if (!match || !repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
-    entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
+// The output bound holds per process, so a batch too large for it is halved down
+// to the one commit per process the bound was set for.
+function rawHistoryRecords(commits, root, execute) {
+  try {
+    // -m compares a merge result with every parent, so a conflict-resolution
+    // blob that exists only in the merge commit cannot disappear from history
+    // containment. Raw output already includes the destination mode and object,
+    // avoiding one ls-tree process per path during a new branch's ancestry scan.
+    // Rename detection is disabled so every record is one header/path pair.
+    // --always names every commit Git read, even one that changed nothing.
+    return gitNulRecords(['diff-tree', '--stdin', '--always', '--root', '-m', '-r', '--diff-filter=AMT', '--no-renames', '--raw', '-z'], root, execute, 'raw history', `${commits.join('\n')}\n`);
+  } catch (error) {
+    if (error?.code !== 'ENOBUFS' || commits.length < 2) throw error;
+    const half = Math.ceil(commits.length / 2);
+    return rawHistoryRecords(commits.slice(0, half), root, execute).concat(rawHistoryRecords(commits.slice(half), root, execute));
   }
-  return [...entries.values()];
+}
+// The changed entries of each commit, in the order given. One `diff-tree --stdin`
+// process covers a batch: it prints the commit's name ahead of that commit's
+// records (once per parent for a merge). In this mode Git skips a commit it cannot
+// read and still succeeds, so a commit that is never named is refused. A batch is
+// read only when the caller reaches it, so a history cap stops the reading.
+function* changedEntriesByCommit(commits, root, execute) {
+  for (let start = 0; start < commits.length; start += HISTORY_DIFF_BATCH_COMMITS) {
+    const batch = commits.slice(start, start + HISTORY_DIFF_BATCH_COMMITS);
+    const byCommit = new Map(batch.map(commit => [commit, new Map()]));
+    const records = rawHistoryRecords(batch, root, execute);
+    const named = new Set();
+    let entries = null;
+    for (let index = 0; index < records.length; index += 1) {
+      const header = decodeGitAsciiRecord(records[index], 'raw history header');
+      if (byCommit.has(header)) { named.add(header); entries = byCommit.get(header); continue; }
+      const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([AMT])$/.exec(header);
+      index += 1;
+      if (!match || !entries || index >= records.length) throw new Error('private Phase 3C containment received malformed raw history entries');
+      const repoPath = decodeGitPathRecord(records[index], 'raw history path');
+      if (!repoPath) throw new Error('private Phase 3C containment could not parse raw history entry');
+      entries.set(Buffer.from(repoPath, 'utf8').toString('hex'), { repoPath, mode: match[2], type: match[2] === '160000' ? 'commit' : 'blob', object: match[3] });
+    }
+    if (batch.some(commit => !named.has(commit))) throw new Error('private Phase 3C containment could not read every history commit');
+    for (const commit of batch) yield [...byCommit.get(commit).values()];
+  }
 }
 function commitTreeEntries(commit, root, execute) {
   const entries = [];
@@ -1959,8 +2176,9 @@ async function historyViolations(commits, root, execute, budget, historyBudget) 
     const reason = commitReasons.get(entry.key);
     if (reason) violations.push({ repoPath: entry.repoPath, reason });
   }
+  const changedByCommit = changedEntriesByCommit(commitEntries.map(entry => entry.spec), root, execute);
   for (const commit of commits) {
-    const changedEntries = changedEntriesForCommit(assertCommitSha(commit, 'history'), root, execute);
+    const changedEntries = changedByCommit.next().value;
     historyBudget.admit(changedEntries.length);
     for (const tree of changedEntries) {
       const { repoPath } = tree;
@@ -2306,4 +2524,8 @@ async function main() {
   else console.log(`PHASE3_PRIVATE_ARTIFACT_CONTAINMENT_PASS checked_paths=${result.checked_path_count} checked_commits=${result.checked_commit_count} scanned_candidates=${result.scanned_candidate_count} scanned_logical_bytes=${result.scanned_logical_bytes}`);
 }
 
-if (process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+// A scan thread inherits process.argv, so only the main thread may run the command.
+if (!isMainThread && workerData?.role === SCAN_SHARD_ROLE) {
+  scanGitObjectEntriesInThread(workerData.entries, workerData.root, new ScanBudget()).then(reasons => parentPort.postMessage([...reasons]));
+}
+if (isMainThread && process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main().catch(error => { console.error(error.message); process.exitCode = 1; });

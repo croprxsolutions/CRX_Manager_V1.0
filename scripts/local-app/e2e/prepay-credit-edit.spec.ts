@@ -28,7 +28,7 @@ test('an edit of a prepay credit never puts back prepay that was used meanwhile'
   const who = (role: string) => localSql(`SELECT id FROM public.profiles WHERE email = '${process.env[`LOCAL_${role}_EMAIL`]!.replaceAll("'", "''")}';`);
   const [admin, office] = [who('TEST'), who('OFFICE')];
   const [farm, invoice, credit] = Array.from({ length: 3 }, () => randomUUID());
-  const tag = farm.slice(0, 6).toUpperCase();
+  const tag = farm.replaceAll('-', '').slice(0, 16).toUpperCase();
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers (id, farm_name, is_active, prepay_balance_cents) VALUES ('${farm}', 'Invented Edit Farm ${tag}', true, 50000);
     INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, salesman_id, posted_by, posted_at)
@@ -88,6 +88,7 @@ test('an edit of a prepay credit never puts back prepay that was used meanwhile'
 
   const refused = await asOffice.call('edit_prepay_credit', { p_credit_id: credit, p_notes: 'office', p_performed_by: office, p_idempotency_key: `edit-${randomUUID()}` });
   expect(refused.ok()).toBe(false);
+  expect(await refused.text()).toMatch(/admin/i);
   expect(state()).toBe('34000 | 49000 | 15000 | 34000 | mistyped');
   await page.context().close();
   await asOffice.page.context().close();

@@ -48,7 +48,7 @@ const saveNow = (args: Row): Reply => {
   if (earlier === JSON.stringify(intent)) return { data: { success: true, idempotent: true }, error: null };
   if (earlier) return { data: null, error: { code: '22023', message: 'IDEMPOTENCY_INTENT_MISMATCH' } };
   receipts.set(key, JSON.stringify(intent));
-  const row = stored();
+  const row = H.tables.prepay_credits.find((r) => r.id === args.p_credit_id)!;
   if (args.p_new_balance_cents !== undefined) row.balance_cents = args.p_new_balance_cents;
   if (args.p_reference_number !== undefined) row.reference_number = args.p_reference_number;
   if (args.p_bucket_label !== undefined) row.bucket_label = args.p_bucket_label;
@@ -229,6 +229,49 @@ describe('Edit Prepay Credit', () => {
     save();
     await closed();
     expect(stored().balance_cents).toBe(0);
+  });
+
+  it('refuses a changed balance even when others brought the stored one to the same amount', async () => {
+    await openEdit();
+    type('Balance ($)', '400');
+    type('Notes', 'call Friday');
+    stored().balance_cents = 40000;
+    save();
+    await waitFor(() => expect(said()).toContain('the balance is now $400.00, not $500.00'));
+    expect(edits()).toHaveLength(0);
+  });
+
+  it('plans again from what is stored when the retry key of a repeat is refused', async () => {
+    next = [savedButLost, () => ({ data: null, error: { code: '22023', message: 'IDEMPOTENCY_INTENT_MISMATCH' } })];
+    await openEdit();
+    type('Balance ($)', '450');
+    await loseReply();
+    await loseReply(2);
+    expect(screen.getByLabelText('Balance ($)')).toBeEnabled();
+    save();
+    await waitFor(() => expect(said()).toContain('the balance is now $450.00, not $500.00'));
+    expect(edits()).toHaveLength(2);
+  });
+
+  it('does not repeat a lost save after a day', async () => {
+    next = [savedButLost];
+    await openEdit();
+    type('Notes', 'call Friday');
+    await loseReply();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 60 * 60 * 1000);
+    save();
+    await waitFor(() => expect(said()).toContain('too old to send again'));
+    vi.restoreAllMocks();
+    expect(edits()).toHaveLength(1);
+  });
+
+  it('sends nothing when the page is left while the balance is read', async () => {
+    await openEdit();
+    type('Balance ($)', '450');
+    save();
+    cleanup();
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(edits()).toHaveLength(0);
   });
 
   it('starts a new edit when the form is opened again after a lost reply', async () => {

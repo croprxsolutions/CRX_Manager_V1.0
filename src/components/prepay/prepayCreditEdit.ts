@@ -5,6 +5,7 @@
  * Contract: docs/plans/2026-12-31-prepay-credit-edit-CONTRACT.md.
  */
 import { supabase } from '../../lib/db';
+import { centsToDollarInput } from '../../lib/money';
 
 export interface EditableCredit {
   id: string;
@@ -33,6 +34,8 @@ export interface CreditEditRequest {
 export interface UnansweredEdit {
   request: CreditEditRequest;
   keptNote: string;
+  /** When it was first sent. */
+  since: number;
 }
 
 const FIELDS = [
@@ -42,7 +45,7 @@ const FIELDS = [
 ] as const;
 
 export const creditEditForm = (credit: EditableCredit): CreditEditForm => ({
-  balance: (credit.balance_cents / 100).toFixed(2),
+  balance: centsToDollarInput(credit.balance_cents),
   reference_number: credit.reference_number ?? '',
   bucket_label: credit.bucket_label ?? '',
   notes: credit.notes ?? '',
@@ -72,7 +75,7 @@ function planNewEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: 
     else notCleared.push(name);
   }
   let balanceMoved = false;
-  if (balanceCents !== null && balanceCents !== shown.balance_cents && balanceCents !== stored.balance_cents) {
+  if (balanceCents !== null && balanceCents !== shown.balance_cents) {
     balanceMoved = stored.balance_cents !== shown.balance_cents;
     if (!balanceMoved) {
       request.p_new_balance_cents = balanceCents;
@@ -94,7 +97,9 @@ function planNewEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: 
  */
 export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit, unanswered: UnansweredEdit | null) {
   const plan = planNewEdit(shown, form, balanceCents, stored);
-  if (!unanswered) return plan;
+  if (!unanswered) return { ...plan, since: Date.now() };
+  // The database remembers a save for a day.
+  if (Date.now() - unanswered.since > 23 * 60 * 60 * 1000) throw new Error('This save is too old to send again. Cancel, check the credit, and enter it again if needed.');
   const sent = unanswered.request.p_new_balance_cents;
   const balanceMoved = sent !== undefined && stored.balance_cents !== shown.balance_cents && stored.balance_cents !== sent;
   return { ...unanswered, balanceMoved, empty: false, form: balanceMoved ? plan.form : null };

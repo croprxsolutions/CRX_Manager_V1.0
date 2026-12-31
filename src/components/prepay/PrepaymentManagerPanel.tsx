@@ -142,6 +142,11 @@ export default function PrepaymentManagerPanel() {
   const [savingEdit, setSavingEdit] = useState(false);
   // Set in the same tick as the click: two quick clicks are one save.
   const editRunning = useRef(false);
+  const panelOpen = useRef(true);
+  useEffect(() => {
+    panelOpen.current = true;
+    return () => { panelOpen.current = false; };
+  }, []);
   const [unansweredEdit, setUnansweredEdit] = useState<UnansweredEdit | null>(null);
   const editLocked = savingEdit || unansweredEdit !== null;
 
@@ -345,6 +350,8 @@ export default function PrepaymentManagerPanel() {
     await runCriticalAction({
       action: async () => {
         const stored = await readStoredCredit(creditId);
+        // The page was left during the read: a save must not start after that.
+        if (!panelOpen.current) throw new Error('The prepay credit edit was not sent, because the page was left.');
         const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, stored, unansweredEdit);
         const { request } = plan;
         keptNote = plan.keptNote;
@@ -357,6 +364,7 @@ export default function PrepaymentManagerPanel() {
           toast('info', keptNote || 'Nothing was changed.');
           throw new CriticalActionHandledError('prepay credit unchanged');
         }
+        const held = { request, keptNote, since: plan.since };
         // One key for the open form: a repeat is answered once.
         const { data, error } = await supabase.rpc('edit_prepay_credit', {
           ...request,
@@ -371,12 +379,14 @@ export default function PrepaymentManagerPanel() {
           // A first send refused for certain can be corrected. Otherwise the form stays on this very save: a refused repeat
           // does not say what became of the first send.
           const refused = isDefinitiveRpcRejection(error) || (bindingRejection !== null && bindingRejection !== 'receipt');
-          if (refused && !unansweredEdit) refresh();
-          else setUnansweredEdit({ request, keptNote });
+          if (refused && (!unansweredEdit || bindingRejection)) {
+            setUnansweredEdit(null);
+            refresh();
+          } else setUnansweredEdit(held);
           throw error;
         }
         // An answer that cannot be read says nothing about the save either.
-        setUnansweredEdit({ request, keptNote });
+        setUnansweredEdit(held);
         const result = assertRpcResult<{ success: boolean; idempotent?: boolean }>(data, 'edit_prepay_credit');
         if (!result?.success) throw new Error('Edit failed');
         setUnansweredEdit(null);

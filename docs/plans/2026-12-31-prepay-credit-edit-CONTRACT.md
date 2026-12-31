@@ -39,7 +39,7 @@ One screen PR into `Dev`. Rolling it back restores today's behavior.
 1. When prepay is applied after the form opened and only the note is saved, then the balance stays as applied and the note is saved. (Fails today.)
 2. When the balance is retyped to the same amount, then no balance is sent.
 3. When the balance is changed and nothing else happened, then the new balance is stored.
-4. When the balance is changed but the stored one moved, or cannot be read, then nothing is sent, the current balance is shown and the note typed is kept.
+4. When the balance is changed but the stored one moved, then nothing is sent, the current balance is shown and the note typed is kept; when it cannot be read, then nothing is sent and the screen says so.
 5. When a save's reply is lost, then the fields stay locked and saving again settles that same save once, whether it was saved or never arrived; when prepay was applied since, then nothing is
    sent, and the same balance typed again is really stored; when the repeat is refused, then the form stays held; when the form is opened again, then it is a new edit.
 6. When a save is running, then the fields, Cancel and the window's close are locked.
@@ -66,3 +66,7 @@ The first LOWs are fixed or named above, except a
 bucket that is no longer in Settings showing as "No bucket" in the form, which was there before (findings list).
 
 **Luna** (1d09a3b534): 0 BLOCKER, 0 HIGH, 1 MED, 1 LOW. The MED, a refused repeat that frees the form, was already gone (5c3cd82ef4). The LOW was this contract's wording about an unread balance.
+
+**Sol advisory** (92f5b6897e): 0 BLOCKER, 0 HIGH, 5 MED, 6 LOW. Fixed: no save starts after the page was left; a refused retry key frees the form to plan again; a balance others brought to the
+typed amount also counts as moved; exact dollars for very large amounts; no repeat after a day; three test gaps. Accepted: a field typed to a value someone else stored, then changed again, follows
+the stored one; the balance shown on a held note-only save can be older (nothing is sent from it). An unread balance stays on the form next to the message that it could not be read.

@@ -195,6 +195,8 @@ Every role has a ready login for agents, both locally and on staging (set up 202
 
 **Local Docker app** (`scripts/local-app`): the lane's git-ignored settings file holds one login per role. Main app (`app.mjs`, `http://127.0.0.1:5199`): `scripts/local-app/.state/local.env`. Screen walkthrough (`walkthrough.mjs`): `scripts/local-app/.state/screen-walk/local.env` in the feature checkout, at the URL `walkthrough.mjs status` prints (its own port, not 5199). Keys: `LOCAL_TEST_*` (admin), `LOCAL_REP_*`, `LOCAL_APPLICATOR_*`, `LOCAL_DRIVER_*`, `LOCAL_OFFICE_*` (`_EMAIL` / `_PASSWORD`). `rebuild` and `seed` create them, and `seed` repairs one whose password drifted. Sign in from a script or Playwright spec that reads the file (see `scripts/local-app/README.md`), never by pasting the password. The sales-gauntlet lane has the admin plus two sales-rep logins (`LOCAL_REP_*`, `LOCAL_OTHER_REP_*`); the doc-bytes lane has only the admin login.
 
+**Dev** (`https://dev.croprxsolutions.app`, the violet "DEV · not the live app" strip, its own database): where agent work is tried after its merge (`ship.md` › Dev). The role windows below are signed in to staging, not Dev; ask Mason for a Dev sign-in when a check needs one. Never test on a Vercel preview link: except for `Dev` and `staging`, previews use the live database.
+
 **Staging** (`https://staging.croprxsolutions.app`, test data only): one Chrome profile per role, each signed in once by Mason with the Claude in Chrome extension connected:
 
 | Role | Staging account | Lands on |

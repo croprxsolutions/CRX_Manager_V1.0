@@ -16,7 +16,7 @@ Terra (`gpt-6.1-terra`) is Codex's default model on Mason's account and the newe
 
 ## 2. Worktree
 
-A clean worktree from current `origin/staging` at `C:\CRX_wt\<name>` on branch `claude/<name>` (AGENTS.md › Start and Route). One writer: nobody else edits it while Terra runs. Link `node_modules` (`cmd /c mklink /J node_modules C:\CRX_Manager\node_modules`) so Terra can run the checks.
+A clean worktree from current `origin/Dev` at `C:\CRX_wt\<name>` on branch `claude/<name>` (AGENTS.md › Start and Route). One writer: nobody else edits it while Terra runs. Link `node_modules` (`cmd /c mklink /J node_modules C:\CRX_Manager\node_modules`) so Terra can run the checks.
 
 ## 3. The brief
 

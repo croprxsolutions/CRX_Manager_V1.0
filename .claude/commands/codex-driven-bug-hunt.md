@@ -24,7 +24,7 @@ On top of it, **this loop deliberately launches the hunter with no database conn
 
 ## Branch, scope, state
 
-- **Branch:** an isolated debug branch (based on `origin/staging`) in a **fresh dedicated worktree** — check `git worktree list` live before starting; do NOT reuse a torn-down path (e.g. `C:\CRX_MainDebug` was torn down 2026-07-01 — a path that "exists" may be a revived or half-deleted leftover). Stay on the debug branch — never commit to `main`, `staging` or any feature branch, and **never edit a sibling worktree another session is actively working in** (again: `git worktree list` is the source of truth, not memory).
+- **Branch:** an isolated debug branch (based on `origin/Dev`) in a **fresh dedicated worktree** — check `git worktree list` live before starting; do NOT reuse a torn-down path (e.g. `C:\CRX_MainDebug` was torn down 2026-07-01 — a path that "exists" may be a revived or half-deleted leftover). Stay on the debug branch — never commit to `main`, `staging`, `Dev` or any feature branch, and **never edit a sibling worktree another session is actively working in** (again: `git worktree list` is the source of truth, not memory).
 - **Scope order:** the billing / money engine first (where ~80% of past bugs lived), then a broad whole-app sweep. **1–3 subsystem keys per cycle** keeps Codex's hunt focused and under the timeout.
 - **State dir:** `docs/audits/codex-driven-bug-hunt/` — `LEDGER.json` (every candidate + dedupe key + tier + status), `REPORT.md` (Mason's morning read), `PHASE-PLAN.md` (subsystem queue + drained markers). Initialize them on the first run.
 
@@ -57,7 +57,7 @@ On top of it, **this loop deliberately launches the hunter with no database conn
 ### Step 0 — Resume state + SAFETY SELF-TEST (abort the loop if either check fails)
 ```bash
 git rev-parse --abbrev-ref HEAD     # must be the debug branch, NOT main/feature
-git fetch origin staging && git rev-list --left-right --count origin/staging...HEAD
+git fetch origin Dev && git rev-list --left-right --count origin/Dev...HEAD
 
 # (a) SCRIPT sanity: the guard logic itself must DENY a push.
 echo '{"tool_name":"Bash","tool_input":{"command":"git push origin HEAD"}}' | node .claude/hooks/loop-guard.mjs

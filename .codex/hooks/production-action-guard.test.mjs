@@ -135,12 +135,41 @@ const withTitleDefault = (runGh, renames = "") => runGh && ((args, ...rest) => {
       author: "author" in data ? data.author : { login: "masonwells1" } });
   } catch { return out; }
 });
+// Agents no longer merge into staging (Mason, 2026-12-30), so this wrapper turns on the checks behind that refusal;
+// the refusal itself is tested through evaluateProductionActionRaw below.
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+  { stagingChecksOnly: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
     ((threaded) => (options?.rawTitle ? threaded : withTitleDefault(threaded, options?.renames)))(options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh))) },
 );
 
-// Codex lands staging PRs through the merge gate (Mason, 2026-12-10). A gh or connector merge now reads the PR
+// Codex merges nothing, staging included (Mason, 2026-12-30): every spelling, nested shells, the connector tool and
+// auto-merge, on a PR the other gates have no reason to refuse yet. No landing claim is taken and nothing is posted.
+{
+  const head = "a".repeat(40);
+  const pr = { number: 123, url: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/123", title: "feat: x", author: { login: "masonwells1" },
+    baseRefOid: "b".repeat(40), headRefName: "codex/x", headRefOid: head, mergeStateStatus: "CLEAN", reviews: [], body: "",
+    statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }] };
+  for (const [baseRefName, reason] of [["staging", /no agent merges into staging/], ["main", /never merges into main/], ["Dev", /Codex merges no pull request/], ["claude/x", /Codex merges no pull request/]]) {
+    for (const [toolName, toolInput] of [
+      ["Bash", { command: `gh pr merge 123 --squash --match-head-commit ${head}` }],
+      ["Bash", { command: "gh pr merge 123 --auto --squash" }],
+      ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
+      ["PowerShell", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }],
+      ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+    ]) {
+      const ghCalls = [];
+      const claims = [];
+      const verdict = evaluateProductionActionRaw({ toolName, toolInput, repoDir: process.cwd(), runGit: () => "",
+        runGh: (args) => { ghCalls.push(args); return JSON.stringify({ ...pr, baseRefName }); }, claim: (...c) => { claims.push(c); return ""; } });
+      assert.equal(verdict.blocked, true, `Codex must not merge into ${baseRefName}: ${toolInput.command || toolName}`);
+      assert.match(verdict.reason, reason);
+      assert.equal(ghCalls.length, 1, "refused on the first read of the PR");
+      assert.equal(claims.length, 0, "a refused merge takes no landing claim");
+    }
+  }
+}
+
+// The merge gate behind that refusal (Mason, 2026-12-10). A gh or connector merge reads the PR
 // first (here GitHub answers nothing, so it fails closed); routes the gate cannot verify are refused unread.
 const gqlMutation = (name) => `gh api graphql -f query='mutation{${name}(input:{pullRequestId:"X"}){clientMutationId}}'`;
 for (const [toolName, toolInput, reason, readsPr] of [
@@ -2011,7 +2040,7 @@ try {
     nowMs: now,
     runGh: () => mainPrJson,
   }).blocked, false, "full Windows GitHub CLI paths are gated too");
-  // Codex lands into staging only (Mason, 2026-12-10): a stacked PR into a feature branch is refused before any claim.
+  // Codex merges nothing: a stacked PR into a feature branch is refused before any claim.
   {
     const claims = [];
     const intoFeature = evaluateProductionAction({
@@ -2021,8 +2050,8 @@ try {
       runGh: () => featurePrJson,
       claim: (branch, action, record) => { claims.push({ branch, action, record }); return ""; },
     });
-    assert.equal(intoFeature.blocked, true, "Codex never merges into a branch other than staging");
-    assert.match(intoFeature.reason, /Codex merges only into `staging`/);
+    assert.equal(intoFeature.blocked, true, "Codex never merges into a feature branch");
+    assert.match(intoFeature.reason, /Codex merges no pull request/);
     assert.equal(claims.length, 0, "a refused merge takes no landing claim");
   }
 
@@ -2106,7 +2135,7 @@ try {
     for (const baseRefName of ["Staging", "staging ", "main", "master", "production", "release/next"]) {
       const r = withPr({ baseRefName });
       assert.equal(r.blocked, true, `only the exact staging base is allowed: ${JSON.stringify(baseRefName)}`);
-      assert.match(r.reason, /Codex merges only into `staging`/);
+      assert.match(r.reason, /Codex merges no pull request/);
     }
     assert.match(withPr({ baseRefName: "main" }).reason, /Taha or Mason merges them/, "a main merge still says who does");
     for (const login of ["TahaKhanAbdalli", "tahakhanabdalli"]) {

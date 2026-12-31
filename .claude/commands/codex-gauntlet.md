@@ -70,7 +70,7 @@ git ls-files --others --exclude-standard -- supabase/migrations    # untracked n
 
 (Diff the **merge-base**, never `origin/main` directly: a two-dot `git diff origin/main HEAD` on a behind branch reports every migration main added since the fork as a deletion from `HEAD` — the exact false finding this rule exists to prevent.)
 
-The remedy for a stale branch is to judge drift against `origin/main` as above, and to refresh the branch only from its own PR base (`origin/staging` for a feature; never merge `main` into one) — NOT to import the live migrations onto the branch, which manufactures duplicate-version drift. The live-row-count vs disk-file-count gap is pre-existing MCP-stamp/rename drift and is out of scope.
+The remedy for a stale branch is to judge drift against `origin/main` as above, and to refresh the branch only from its own PR base (`origin/Dev` for agent work; never merge `main` into one) — NOT to import the live migrations onto the branch, which manufactures duplicate-version drift. The live-row-count vs disk-file-count gap is pre-existing MCP-stamp/rename drift and is out of scope.
 
 ## Per-Change Mode
 
@@ -78,7 +78,7 @@ The remedy for a stale branch is to judge drift against `origin/main` as above, 
 
 Choose one per run:
 
-- The whole branch (after `git fetch origin`) against its PR base, for a review before push: `origin/staging` for a feature, `origin/main` for a hotfix or release. Never a bare local branch name; a stale one distorts the diff.
+- The whole branch (after `git fetch origin`) against its PR base, for a review before push: `origin/Dev` for a branch cut from Dev, `origin/staging` for one cut from staging, `origin/main` for a hotfix or release. Never a bare local branch name; a stale one distorts the diff.
 - `--uncommitted` for staged, unstaged, and untracked working-tree changes.
 - `--commit <sha>` for one commit.
 
@@ -124,7 +124,7 @@ review, then kills its own process tree while still exiting 0 with no verdict (2
 Use Step 3A or Step 3B, both of which review a sanitized snapshot or a frozen diff with no
 agent-instruction files in it. Full detail in `.claude/skills/codex-review/SKILL.md`.
 
-**The Sol wrapper serves the whole-branch scope only.** It picks the base itself (`origin/staging` for
+**The Sol wrapper serves the whole-branch scope only, and not for a branch cut from Dev (#4756).** It picks the base itself (`origin/staging` for
 a named feature branch, `origin/main` for a hotfix or release) and fails closed on a dirty worktree, so
 it cannot honor the `--uncommitted` or `--commit <sha>` scopes offered in Step 1. For those, use Step
 3A, commit onto a branch first, or fall back to `/codex-cross-review` — never substitute the legacy

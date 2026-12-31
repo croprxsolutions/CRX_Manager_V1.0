@@ -13,7 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Resolve routine technical choices yourself. Skip repeat notices for an unchanged outage. A blocked gate stays blocked and all stop rules apply.
+- Correct your own wording and records openly. Never falsify approval or evidence. Skip repeat notices for an unchanged outage. A blocked gate stays blocked and all stop rules apply.
 
 ## Operating Contract
 
@@ -24,7 +24,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 
 ## Start and Route
 
-Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; use a clean worktree from current `origin/staging` if dirty, stale, or occupied; create a new one at `C:\CRX_wt\<name>`, never under `.claude\`, which the guards protect. One writer per checkout.
+Before presenting findings as current, confirm the checkout is not behind `origin/main`. Before writing: `git status --short --branch`; keep unrelated work; one task per branch and PR, in its own clean worktree from current `origin/Dev`, at `C:\CRX_wt\<name>`, never under `.claude\` (guarded). One writer per checkout. Check open PRs for the same files.
 Current code, migrations, tests, grants, and live read-only evidence outrank history. Load task-relevant guidance only; search large logs/schema registries, never read them whole.
 
 | Task | Read or invoke |
@@ -45,7 +45,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 
 ## Engineering Principles
 
-Choose the simplest complete implementation preserving business rules: existing patterns, focused functions, clarity, not cleverness. Stay in scope and follow coding guidelines.
+Choose the simplest complete implementation preserving business rules: existing patterns, focused functions, clarity, not cleverness.
 
 ## CRX Hard Rules
 
@@ -58,15 +58,15 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 ## Safety and Protected Delivery
 
-- Never expose secrets or `.env` contents; never use `--no-verify`; never bypass, disable, or weaken hooks, CI, review, branch protection, migration proofs, or rollback gates; and never push directly to `main` or `staging`.
+- Never expose secrets or `.env` contents; never use `--no-verify`; never bypass, disable, or weaken hooks, CI, review, branch protection, migration proofs, or rollback gates; and never push directly to `main`, `staging` or `Dev`.
 - **Guard-cleanup exception:** a reviewed PR may narrow/remove a local agent hook that blocks harmless work or duplicates CI/GitHub, naming what still enforces it; Mason's 2026-10-30 reductions are the approved baseline, not a weakening. **Always kept:** secret protection, no force-push, no direct push to `main`, no `--admin` merges, CI and status checks, the destructive-migration approval, the migration-apply proof gate (Mason's logged Sol accepts count), and the money and inventory database rules.
 - **Public security write-ups:** in any public artifact, describe what changes, never how to exploit the hole, until the whole fix is live (migration applied, code deployed).
 - Follow `.claude/commands/ship.md` for delivery. Sol-list changes: **Luna** at most two rounds, then **Sol on the computer, before the PR opens**, rerun after each fix until no BLOCKER or HIGH remains (round 6 needs Mason), with every MED/LOW fixed, refuted with evidence, or named as a deferral (never one Sol repeats that could lose or change a lot, spray record, stock or bill: `ship.md` Step 6); other code: Terra; Codex adds the ship policy reviews; every hotfix or release migration applied live BEFORE merge; merge pinned to the PR's head. Use pinned models/effort, never a newer model the gates do not yet accept.
 - **Sol:** a merge needs one clean independent **Sol** high-effort review, inside 24 hours, of the PR's head or of an earlier commit on its branch, when the PR touches money, inventory, the database, or logins (the list: `docs/reference/sol-required-paths.md`). A later commit off the list needs no new Sol; a later listed commit does. On a listed change, green checks or Luna never replace Sol. Live applies, bases and carry-forwards: `ship.md`.
 - **Taha (Mason, 2026-11-06):** only comment on his PRs; his own Sol lands his; our applies + hold-list PRs wait for him: `ship.md` › Taha's PRs.
-- **Staging-first:** feature PRs, migrations too, target `staging` with all `main` gates; only `release/next` and `hotfix/<name>` go into `main`; Taha or Mason merges them and the back-merge, never an agent. Agents never approve PRs or merge a `.github/` change. Taha's PRs: comment only. Details: `ship.md` › Staging and › Taha's PRs.
+- **Dev-first:** agent work, migrations too, starts from `origin/Dev` and its PR targets `Dev` with every gate. Never PR `Dev`, or a branch cut from it, into `staging` or `main`: Max's team moves finished work, unless Mason asks. Only `release/next` and `hotfix/<name>` go into `main`; Taha or Mason merges them and the back-merge. Agents never approve PRs or merge a `.github/` change. Details: `ship.md` › Dev.
 - **CodeRabbit is optional:** only a PR labelled `needs-coderabbit` needs its review. Never post `@coderabbitai` commands on an unlabelled PR; never ask Mason to comment, label, or click for CodeRabbit. For CodeRabbit and the Codex GitHub App, fix or refute every comment in one push and resolve its thread (replies optional; outdated threads never hold a merge); fixes stay on the same PR. Rules: `ship.md` Step 8.
-- **Autonomous landing.** Claude or Codex merges a PR into `staging` once the merge gate passes and any owner hold clears (Mason, 2026-12-10). Codex never touches production: no other base, no deploy, and every live apply, dry runs too, goes to Claude. Claude applies a hotfix's or release's NON-destructive migration before Taha or Mason merges it, through the apply gate (`ship.md` Step 8).
+- **Autonomous landing.** No agent merges, or arms auto-merge, into `staging` or `main`. Into `Dev`, Claude may, once the merge gate passes and any owner hold clears (not Sol-list or `.github/` PRs). Codex merges nothing. Codex never touches production: no deploy, and every live apply, dry runs too, goes to Claude. Claude applies a hotfix's or release's NON-destructive migration before Taha or Mason merges it, through the apply gate (`ship.md` Step 8).
 - Get Mason’s explicit approval in the current conversation before force-pushing, applying a DESTRUCTIVE migration (deletes rows or drops data; his plain `yes` to its request, valid 24 hours), changing live data outside a reviewed migration, deploying an Edge Function or out-of-band production change, deleting data, or changing secrets, authentication, permissions (outside a migration), billing, domains, or ownership.
 
 ## Verification and Closeout

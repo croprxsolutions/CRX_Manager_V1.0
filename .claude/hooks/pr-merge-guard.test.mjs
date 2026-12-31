@@ -3,8 +3,9 @@
 // codex-push-lib.mjs and the hook's no-gh-needed decision paths via stdin spawn.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -829,6 +830,9 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/headRefName,headRefOid/.test(gateRequestSource), "the guard reads the PR's head branch name to spot the back-merge");
   ok(gateRequestSource.indexOf("agentMergeProblem(") < gateRequestSource.indexOf("pullRequestReviewBlocked(pr)"),
     "the main and back-merge refusal runs before any allow point");
+  ok(/const peopleOnly = stagingMergeProblem\(base\);\s*if \(peopleOnly\) deny\(/.test(gateRequestSource) &&
+    gateRequestSource.indexOf("stagingMergeProblem(base)") < gateRequestSource.indexOf("tahaLaneGate({"),
+    "a merge into staging is refused for every agent, before any check that could post on the PR");
   ok(!/stagingMigration/.test(guardSource), "no migration refusal for staging is left");
   ok(!/docs\/changelog\.d|docs\/workflows/.test(guardSource), "no path list is forked into the guard itself");
   // The Follow-ups merge veto was removed (Mason, 2026-11-23); the section stays a /ship habit.
@@ -1139,5 +1143,46 @@ ok(
   !/toolInput\.command\.split\(/.test(guardSource),
   "no raw regex split of the command survives in this guard",
 );
+
+// The real guard process with GitHub answered by a preload (Mason, 2026-12-30): no agent merges or arms auto-merge into
+// staging or main, by any spelling, whatever the PR looks like. A feature-branch base shows the stand-in PR is readable.
+{
+  const dir = mkdtempSync(path.join(tmpdir(), "crx-staging-refusal-"));
+  const preload = path.join(dir, "fake-gh.cjs");
+  writeFileSync(preload, `
+    const cp = require("node:child_process");
+    const real = cp.execFileSync;
+    cp.execFileSync = (cmd, args, ...rest) => {
+      if (cmd !== "gh") return real(cmd, args, ...rest);
+      if (args[0] !== "pr" || args[1] !== "view") throw new Error("unexpected gh call: " + args.join(" "));
+      return JSON.stringify({ number: 999999, url: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/999999", title: "feat: x",
+        author: { login: "masonwells1" }, baseRefName: process.env.FAKE_BASE, baseRefOid: "b".repeat(40), headRefName: "claude/no-such-branch-" + process.pid,
+        headRefOid: "a".repeat(40), mergeStateStatus: "CLEAN", reviewDecision: "", reviews: [], statusCheckRollup: [], commits: [], body: "" });
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  // cwd is the temp folder, outside any repository, so the allowed case records no landing claim in a real checkout.
+  const run = (base, tool_name, tool_input) => {
+    const res = spawnSync(process.execPath, ["--require", preload, HOOK], {
+      input: JSON.stringify({ tool_name, tool_input, session_id: "staging-refusal-test", cwd: dir }), encoding: "utf8", timeout: 30000, env: { ...process.env, FAKE_BASE: base },
+    });
+    return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput : null;
+  };
+  const spellings = [
+    ["Bash", { command: "gh pr merge 999999 --squash --match-head-commit " + "a".repeat(40) }],
+    ["PowerShell", { command: "gh pr merge 999999 --auto --squash" }],
+    ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999/merge -f merge_method=squash" }],
+    ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 999999 }],
+  ];
+  for (const [tool, input] of spellings) {
+    const label = input.command || tool;
+    for (const [base, why] of [["staging", /no agent merges into staging/], ["main", /never merges into main/]]) {
+      const verdict = run(base, tool, input);
+      ok(verdict?.permissionDecision === "deny" && why.test(verdict.permissionDecisionReason), `refused into ${base}: ${label}`);
+    }
+  }
+  ok(run("claude/feature", ...spellings[0]) === null, "the same stand-in PR into a feature branch is not refused, so the refusals above are about the base");
+  rmSync(dir, { recursive: true, force: true });
+}
 
 console.log(`pr-merge-guard: ${pass} assertions passed`);

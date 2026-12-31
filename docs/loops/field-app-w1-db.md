@@ -1,5 +1,7 @@
 # MISSION: field application, slices 0–1 database lane
 
+> **Since 2026-12-30:** start from `origin/Dev` and open PRs into `Dev`. No agent merges into `staging` or `main`. Where this brief says staging, read `ship.md` › Dev first.
+
 You build the foundation of the field application system: tooling, who pays for each field, the Chem Man field import and billable acres. Loads and stock is slice 2 (`BUILD-PLAN.md`), under Mason's slice 2 go. Read `docs/plans/field-application/BUILD-PLAN.md` (rules every session follows) before anything else.
 
 ## Driver

@@ -467,7 +467,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     const fresh = await load();
     setBusy(false);
     if (holds.current !== holdsBefore) {
-      toast('info', 'The job changed, or products started loading into it. Press Close job again when it is saved.');
+      toast('info', 'The job changed, or products started loading into it. Save or discard any changes, then press Close job again.');
       return;
     }
     if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });

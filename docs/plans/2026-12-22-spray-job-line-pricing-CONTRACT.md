@@ -68,7 +68,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
-- With a total only: the total is the typed side, and the rate is worked out in the product's usual unit. A seed or each product is only ever rated in its stock unit, so that unit is filled in (#4717, 2026-12-31).
+- With a total only: the total is the typed side, and the rate is worked out in the product's usual unit. A seed or each product is only ever rated in its stock unit, so that unit is filled in when the recipe's total can be worked out in it (#4717, 2026-12-31).
 - A discontinued product is looked up before its line loads, for recipes and crop programs alike. If that lookup fails, or the load is cancelled, or the fields or chemicals change meanwhile, nothing loads. The same goes for a product that no longer exists.
 - "Save as recipe" asks about every line that was set by its total: the same total on every job, or the rate it works out to here. Nothing is assumed, because the two apply different amounts on the next job.
 - The database works out the cost from the exact catalog cost when an admin saves, as it does for a picked product; whole cents per ounce would move $30.00 a gallon to $29.44. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.

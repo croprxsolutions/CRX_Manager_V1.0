@@ -263,7 +263,8 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
     IF v_existing.entry_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.'; END IF;
     -- Sol r8 HIGH 3 (Mason "Yes, same rule"): other office users edit only as an admin or the job's creator, like removal.
-    IF v_existing.created_by IS DISTINCT FROM v_actor AND v_existing.applicator_id IS DISTINCT FROM v_actor
+    -- #3941: naming the applicator lets the crew's own applicator in; a former one who works in the office now follows the office's rule.
+    IF v_existing.created_by IS DISTINCT FROM v_actor AND (v_existing.applicator_id IS DISTINCT FROM v_actor OR public._field_work_is_office(v_actor))
        AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin')
        AND NOT (public._field_work_is_office(v_actor)
                 AND EXISTS(SELECT 1 FROM public.jobs j WHERE j.id=p_job_id AND j.created_by=v_actor)) THEN
@@ -559,7 +560,7 @@ BEGIN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: get_field_load body, owner, settings or grants are not as reviewed';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure)
-       IS DISTINCT FROM '4647420655a10663a9af98a973b25229'
+       IS DISTINCT FROM '81c95eb3b520c9bde2e7e59fed77e76f'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.save_pass_meta', true) THEN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: save_field_work_pass body, owner, settings or grants are not as reviewed';

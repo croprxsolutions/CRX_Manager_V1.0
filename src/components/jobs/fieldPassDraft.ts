@@ -32,8 +32,8 @@ export interface PassForm {
 
 /** One of the job's tanks as it is now. */
 export type JobTank = Pick<TankInfo, 'loadId' | 'revisionId' | 'vehicleId' | 'confirmedAt' | 'gallons' | 'noProduct' | 'mix'>;
-/** The pass being edited (null = a missed pass being added) and the job's tanks. */
-export interface PassSource { pass: FieldWorkPass | null; tanks: Map<string, JobTank> }
+/** The pass being edited (null = a missed pass being added), the job's tanks, and those tanks as they were when the form opened. */
+export interface PassSource { pass: FieldWorkPass | null; tanks: Map<string, JobTank>; opened?: Map<string, JobTank> }
 
 /** Finish files no pass from a tank that holds only water, has no gallons, or has more than 100 earlier tanks behind it. */
 export const canBeFiled = (tank: JobTank) => !tank.noProduct && tank.gallons > 0 && tank.mix !== 'tooLong';
@@ -167,7 +167,7 @@ function repeatNote(form: PassForm, pass: FieldWorkPass | null, day: string | nu
     && p.field.field_id !== null && p.field.field_id === form.fieldId && p.spray_date === day);
   if (same.length === 0) return null;
   const listed = same.map((p) => `pass ${passes.indexOf(p) + 1}, ${acres(p.applied_acres)}`).join('; ');
-  return `Already in the list on this field and day: ${listed}. You will be asked to keep or remove a repeat.`;
+  return `Already in the list on this field and day: ${listed}. You may be asked to keep or remove a repeat.`;
 }
 
 /** The form was opened on something that has moved on since. */
@@ -224,14 +224,16 @@ function timeNotes(form: PassForm, pass: FieldWorkPass | null): Note[] {
 }
 
 /** What the office should know before saving. None of these stops the save. */
-export function passNotes(form: PassForm, { pass, tanks }: PassSource, job: JobNow): string[] {
+export function passNotes(form: PassForm, { pass, tanks, opened }: PassSource, job: JobNow): string[] {
   const start = momentOf(form, pass, 'start');
   const day = centralParts(start).day;
   const field = job.fields.find((f) => f.field_id === form.fieldId);
   const mixedLater = form.tanks.map((tank) => tanks.get(tank.loadId)?.confirmedAt)
     .find((at) => at && start && new Date(start).getTime() < new Date(at).getTime());
+  const corrected = form.tanks.some(({ loadId }) => { const then = opened?.get(loadId); return then && tanks.get(loadId) && tanks.get(loadId)?.revisionId !== then.revisionId; });
   const notes: Note[] = [
     ...staleNotes(pass, job),
+    corrected && 'The tank was corrected after this form was opened. Check what it holds now before saving.',
     ...(field ? acresNotes(form, pass, start, field, job.passes) : []),
     mixedLater && `The start is before the tank was recorded as mixed (${when(mixedLater)}).`,
     day && repeatNote(form, pass, day, job.passes),
@@ -267,6 +269,12 @@ const keptFrom = (pass: FieldWorkPass) => ({
   beginning_tach: pass.beginning_tach ?? null,
   end_tach: pass.end_tach ?? null,
 });
+
+/** Whether the form says anything the save would carry: a finish day without a finish time is not sent. */
+export const sameForm = (a: PassForm, b: PassForm) => {
+  const meant = (form: PassForm) => JSON.stringify(form.endTime.trim() === '' ? { ...form, endDay: null } : form);
+  return meant(a) === meant(b);
+};
 
 /** The pass as save_field_work_pass takes it, for the correction the form was opened in. Call only while passProblem is null. */
 export function passPayload(form: PassForm, { pass, tanks }: PassSource, correctionId: string) {

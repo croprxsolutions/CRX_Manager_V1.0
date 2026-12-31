@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { centralInstant, emptyPassForm, formFromPass, passNotes, passPayload, passProblem, readClock, type PassForm } from './fieldPassDraft';
+import { centralInstant, emptyPassForm, formFromPass, passNotes, passPayload, passProblem, readClock, sameForm, type PassForm } from './fieldPassDraft';
 import type { FieldWorkField, FieldWorkPass } from './fieldWorkReviewModel';
 
 const saved: FieldWorkPass = {
@@ -25,6 +25,13 @@ const missed = (over: Partial<PassForm> = {}): PassForm => ({ ...emptyPassForm()
   rate: '10', startDay: '2026-06-02', startTime: '10:15 am', endDay: '2026-06-02', endTime: '', ...over });
 
 describe('times', () => {
+  it('a finish day alone is no change: without a finish time it is not sent', () => {
+    const open = missed();
+    expect(sameForm(open, { ...open, endDay: '2026-06-03' })).toBe(true);
+    expect(sameForm(open, { ...open, endDay: '2026-06-03', endTime: '1:00 AM' })).toBe(false);
+    expect(sameForm(edit(), edit({ endDay: '2026-06-02' }))).toBe(false);
+  });
+
   it('reads a clock time only when the half of the day is certain', () => {
     expect(['9:30 AM', '930a', '9 am', '12:05 am', '12 pm', '1:15 P.M.', '14:05', '09:30'].map((t) => { const c = readClock(t); return c && `${c.hour}:${c.minute}`; }))
       .toEqual(['9:30', '9:30', '9:0', '0:5', '12:0', '13:15', '14:5', '9:30']);
@@ -190,7 +197,7 @@ describe('a missed pass', () => {
     expect(passProblem(missed({ applicatorId: '' }), { pass: null, tanks })).toBe('Choose who sprayed it.');
     expect(passProblem(missed({ tanks: [{ loadId: '', sprayed: null, acres: '12' }] }), { pass: null, tanks })).toBe('Choose the tank it came from.');
     expect(passNotes(missed({ startDay: '2026-06-01', tanks: [{ loadId: 'L1', sprayed: null, acres: '5' }] }), { pass: null, tanks }, job))
-      .toContain('Already in the list on this field and day: pass 1, 40 ac. You will be asked to keep or remove a repeat.');
+      .toContain('Already in the list on this field and day: pass 1, 40 ac. You may be asked to keep or remove a repeat.');
   });
 
   it('notes blank restricted-use answers and a field whose state is unknown; neither stops the save', () => {

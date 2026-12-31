@@ -259,11 +259,15 @@ function formerApplicator() {
     'their pass sent for another job': tryEdit(ADMIN, theirs, person, { job: elsewhere.job }),
     'a crew login': tryEdit(APP, theirs, person),
   };
+  const role = (to) => psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='${to}' WHERE id='${person}'; COMMIT;`);
+  role('sales_rep');
+  const asRep = tryEdit(person, theirs, person);
+  role('driver');
   const toCrew = tryEdit(ADMIN, theirs, APP);
   const edit = tryEdit(ADMIN, theirs, person, { commit: true });
   finish(ADMIN, j.job, correction);
   const acres = edit === 'ok' ? 4 : 5;
-  return { edit: `${edit}, ${filed() === filedAs(acres) ? `filed ${acres} ac under the same number, person and name` : `FILED ${was} -> ${filed()}`}`,
+  return { asRep, edit: `${edit}, ${filed() === filedAs(acres) ? `filed ${acres} ac under the same number, person and name` : `FILED ${was} -> ${filed()}`}`,
     refusals: Object.entries({ ...refusals, 'their pass given to a crew applicator': toCrew }).map(([what, answer]) => `${what}: ${answer}`).join(' | ') };
 }
 const FORMER_REFUSALS = 'a new pass: FIELD_PASS_APPLICATOR_INVALID | their pass given to another former applicator: FIELD_PASS_APPLICATOR_INVALID'
@@ -410,6 +414,7 @@ function prove() {
   check('R8', 'moving a kept pass onto the times of another leaves the old Keep standing, and both are filed', "a note: kept, the first one's times: kept, close: ok", keptPair());
   const formerBefore = formerApplicator();
   check('R9', "an office edit of a pass whose applicator's role has changed since is refused", 'FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number, person and name', formerBefore.edit);
+  check('R10', 'the named applicator, a sales rep now, is refused on a pass and job of others', 'FIELD_PASS_APPLICATOR_INVALID', formerBefore.asRep);
   const phoneBefore = phoneSave();
   const named = val("SELECT member_id::text FROM public.job_applied_record_crew WHERE member_id IS NOT NULL LIMIT 1;");
   check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
@@ -489,6 +494,7 @@ function prove() {
 
   const formerAfter = formerApplicator();
   check('E14', "an office edit keeps the pass's own applicator after that person's role changed", 'ok, filed 4 ac under the same number, person and name', formerAfter.edit);
+  check('E16', 'and they themselves, a sales rep now, are still refused: an office edit is for an admin, the creator or whoever entered the pass', 'FIELD_PASS_EDITOR', formerAfter.asRep);
   check('E15', 'and nothing else about them changed: the same answers as before', `${formerBefore.refusals} || ${FORMER_REFUSALS}`, `${formerAfter.refusals} || ${formerAfter.refusals}`);
 
   const after = readAs(L1);
@@ -586,7 +592,7 @@ function prove() {
   const smoke = psql(readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-invoiced-tank-read.sql'), 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
   const said = (/(SMOKE_[^\n]*)/.exec(smoke.stderr) ?? [smoke.stderr])[0];
   check('S', 'the rolled-back smoke passes here, where an invoiced job has a tank and every check has something to test', 'SMOKE_PASS_ROLLBACK, all checked',
-    said.startsWith('SMOKE_PASS_ROLLBACK') ? `SMOKE_PASS_ROLLBACK, ${said.includes('not checked') ? said : 'all checked'}` : said);
+    /^SMOKE_PASS_ROLLBACK.*S3 ok, S4 ok\s*$/.test(said) ? 'SMOKE_PASS_ROLLBACK, all checked' : said);
   proveUndo({ stateBefore, readTank: () => codes(readAs(L1)), readBefore: `admin:FIELD_LOAD_ALREADY_INVOICED, ${REFUSED}`, readAfter: `admin:ok, ${REFUSED}` });
 }
 

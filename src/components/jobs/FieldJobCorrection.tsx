@@ -14,7 +14,7 @@ import { replyOf, type LotsToEnter, type Ok, type Send } from './useFieldWork';
 
 const finishMessage = (work: FieldJobWork, invoiced: boolean) => [
   work.applied_acres > 0
-    ? 'The spray records of the passes you changed are written again, and lots typed on them are cleared so they can be entered again. Passes you did not change stay as they are.'
+    ? 'The spray records of the passes you changed, or whose tank was corrected, are written again, and lots typed on them are cleared so they can be entered again. Every other pass stays as it is.'
     : 'No sprayed acres are left, so this job will end as unsprayed and its spray records will be removed from the Record Book. Their history is kept.',
   invoiced ? 'The invoice does not change. If the amounts changed, the job is marked so you can adjust the billing yourself.' : '',
 ].filter(Boolean).join(' ');

@@ -207,7 +207,11 @@ export function useFieldWork(jobId: string, actorId: string) {
       if (alone) writeStored(id, key, Date.now());
     }
     store.set(id, key);
-    const settled = () => { store.delete(id); if (alone) removeStored(id); };
+    // Only this request's own key: a late reply must not take away the key of a newer one.
+    const settled = () => {
+      if (store.get(id) === key) store.delete(id);
+      if (alone && readStored(id).key === key) removeStored(id);
+    };
     setBusy(true);
     let succeeded = false;
     let landedEarlier = false;

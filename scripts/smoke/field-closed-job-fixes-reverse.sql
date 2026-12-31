@@ -29,7 +29,7 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('get_field_load', 'public.get_field_load(uuid)', '4d4bb79c077eea0bcf377ccb7b8d317e'),
-      ('save_field_work_pass', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', '4647420655a10663a9af98a973b25229')
+      ('save_field_work_pass', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', '81c95eb3b520c9bde2e7e59fed77e76f')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5

@@ -132,3 +132,27 @@ the bodies pinned here.
   sends it); `keep` also works for the crew's own pass; a changed time clears an office Keep without its own history line, as a changed
   date does; a pass the crew saved with a future time needs its time corrected first; a kept answer for a product a tank correction took
   out needs the pass removed and added again; the form tells that a tank changed only through the refused save.
+
+### Sol, advisory, on `8078f4b26c`: 0 BLOCKER, 0 HIGH, 12 MED, 3 LOW, 2 older
+
+Fixed, each with a test that fails without it:
+
+- **A former applicator who works in the office now** could edit their old pass on another rep's job by a direct request. Editing now takes an admin,
+  the job's creator or whoever entered the pass, as Remove does and as the page shows. The crew's own applicator is not affected. Cases R10 and E16.
+- **A tank corrected while the form is open:** the form now says so, and shows it before the next save.
+- **A retired restricted-use question:** its answer is no longer sent once the question is gone from the form.
+- **A late reply** no longer takes away the retry key of a newer missed pass.
+- **A tank no pass used that cannot be read** no longer takes the passes' own tanks with it; the missed-pass form says some tanks are missing.
+- **A half-typed number** (`1e`) stays in its box and is refused. Before, the browser handed the form a blank.
+- **A finish day without a finish time** no longer counts as a change.
+- **Words:** Finish names passes whose tank was corrected; a repeat "may" be asked about; the smoke must have checked everything to pass case S.
+
+Left as they are:
+
+- **Finish can still refuse an acres closure older than a pass edit.** The page lists what Finish is sure to refuse; this one shows in the database's
+  words. A later piece narrows the rule itself (see "Acres left").
+- **A browser that stores nothing** keeps the retry key only while the page is open.
+- **A changed missed pass sent after the first did save** is refused once with a message to check the list; saving again adds it, on purpose
+  ("Lost reply, add").
+- **More than 1,000 crew members or applicators** would cut the list of people short.
+- **A tablet correction whose reply is a gateway's own text** shows that text. The tank correction piece that follows gives it the safe-retry words.

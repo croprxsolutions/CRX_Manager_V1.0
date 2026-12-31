@@ -11,7 +11,7 @@ import { todayInBusinessTz } from '../../lib/dateUtils';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { tankCode } from '../field-app/tankCode';
 import { when, type FieldJobUsage } from './fieldJobUsageModel';
-import { canBeFiled, emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type JobTank, type PassForm, type WeatherForm } from './fieldPassDraft';
+import { canBeFiled, emptyPassForm, formFromPass, passNotes, passPayload, passProblem, sameForm, type JobTank, type PassForm, type WeatherForm } from './fieldPassDraft';
 import type { FieldWorkDetails } from './fieldWorkDetails';
 import type { FieldJobWork, FieldWorkField, FieldWorkPass } from './fieldWorkReviewModel';
 import { loadPassPeople, type PassPeople, type PassPerson } from './passPeople';
@@ -86,7 +86,7 @@ function WhereParts({ form, change, busy, work, fieldLabels, people, onRetry }: 
   );
 }
 
-function TankParts({ form, change, busy, tanks, vehicles }: PartProps & Pick<FieldPassEditorProps, 'vehicles'> & { tanks: Map<string, JobTank> }) {
+function TankParts({ form, change, busy, tanks, unread, vehicles }: PartProps & Pick<FieldPassEditorProps, 'vehicles'> & { tanks: Map<string, JobTank>; unread: boolean }) {
   const label = (id: string) => {
     const tank = tanks.get(id);
     const rig = vehicles.find((v) => v.id === tank?.vehicleId)?.vehicle_name;
@@ -103,8 +103,8 @@ function TankParts({ form, change, busy, tanks, vehicles }: PartProps & Pick<Fie
       {tank.sprayed
         ? <p className="text-sm text-nav-dark">{label(tank.loadId)}</p>
         : <Dropdown label="Tank" value={tank.loadId || null} onChange={(loadId) => setTank(index, { loadId })} options={choices} placeholder="Choose the tank it came from" disabled={busy}
-            helper={hidden > 0 ? `The tanks mixed for this job. Not listed, because a pass from them cannot be filed: ${hidden}.` : choices.length === 0 ? 'No tank could be read for this job.' : 'The tanks mixed for this job.'} />}
-      <Input id={`pass-acres-${index}`} label={form.tanks.length > 1 ? `Acres from ${tankCode(tank.loadId)}` : 'Acres sprayed'} type="number" inputMode="decimal" min={0} step="any"
+            helper={unread ? 'Some of this job\'s tanks could not be read. Close this and press Refresh to see them all.' : hidden > 0 ? `The tanks mixed for this job. Not listed, because a pass from them cannot be filed: ${hidden}.` : choices.length === 0 ? 'No tank could be read for this job.' : 'The tanks mixed for this job.'} />}
+      <Input id={`pass-acres-${index}`} label={form.tanks.length > 1 ? `Acres from ${tankCode(tank.loadId)}` : 'Acres sprayed'} inputMode="decimal" autoComplete="off"
         value={tank.acres} disabled={busy} onChange={(e) => setTank(index, { acres: e.target.value })} />
     </div>
   ));
@@ -127,7 +127,7 @@ function TimeParts({ form, change, busy }: PartProps) {
 function WeatherParts({ form, change, busy, end }: PartProps & { end: 'weather' | 'endWeather' }) {
   const box = (key: keyof WeatherForm, label: string, numeric = true) => (
     <Input id={`pass-${end}-${key}`} label={label} value={form[end][key]} disabled={busy} autoComplete="off"
-      {...(numeric ? { type: 'number', inputMode: 'decimal' as const, step: 'any' } : {})}
+      {...(numeric ? { inputMode: 'decimal' as const } : {})}
       onChange={(e) => change({ [end]: { ...form[end], [key]: e.target.value } })} />
   );
   return (
@@ -200,13 +200,14 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
   const change: Change = (next) => setForm((now) => ({ ...now, ...next }));
   const [people, loadPeople] = usePassPeople(!pass);
   const tanks = details?.tanks ?? NO_TANKS;
-  const source = { pass, tanks };
+  const [opened] = useState(tanks);
+  const source = { pass, tanks, opened };
   // What was sent for the form as it stands. Without an answer the same request goes again, whatever was read since or could
   // not be read; an answer or a change makes a new one.
   const [sent, setSent] = useState<{ form: PassForm; body: ReturnType<typeof passPayload> } | null>(null);
   const waiting = sent?.form === form ? sent : null;
   const problem = waiting ? null : passProblem(form, source);
-  const unchanged = JSON.stringify(form) === JSON.stringify(initial);
+  const unchanged = sameForm(form, initial);
   const notes = passNotes(form, source, { fields: work.fields, passes: work.passes, invoiced: usage?.invoiced ?? work.status === 'invoiced',
     correctionEnded: usage !== null && usage.open_correction_id !== correctionId });
   const field = work.fields.find((f) => f.field_id === form.fieldId);
@@ -216,7 +217,10 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
     if (problem || unchanged) return;
     // Always the version the form was opened on: sent again after a lost reply it returns the first result, and it can never
     // replace what someone else saved meanwhile.
-    const body = waiting?.body ?? passPayload(form, source, correctionId);
+    // An answer goes only while its question is on the screen: one retired since would be refused with nothing left to change.
+    const asked = new Set((field?.rup_prompts ?? []).map((prompt) => prompt.prompt_id));
+    const answers = Object.fromEntries(Object.entries(form.answers).filter(([id]) => asked.has(id)));
+    const body = waiting?.body ?? passPayload({ ...form, answers }, source, correctionId);
     setSent({ form, body });
     void send('save_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('save_field_work_pass',
       { p_job_id: jobId, p_pass: body, p_record_id: pass?.record_id ?? null, p_expected_version: pass?.entry_version ?? null, p_load_finished: null, p_idempotency_key: key });
@@ -240,11 +244,11 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
       )}>
       <div className="phone-touch space-y-4">
         {!pass && <WhereParts {...parts} work={work} fieldLabels={fieldLabels} people={people} onRetry={loadPeople} />}
-        <TankParts {...parts} tanks={tanks} vehicles={vehicles} />
-        <Input id="pass-rate" label="Gallons per acre" type="number" inputMode="decimal" min={0} step="any" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
+        <TankParts {...parts} tanks={tanks} unread={details?.someTanksUnread ?? false} vehicles={vehicles} />
+        <Input id="pass-rate" label="Gallons per acre" inputMode="decimal" autoComplete="off" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
         <TimeParts {...parts} />
         <Notes notes={notes} />
-        <Input id="pass-acres-left" label="Acres the crew said were left (if any)" type="number" inputMode="decimal" min={0} step="any" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
+        <Input id="pass-acres-left" label="Acres the crew said were left (if any)" inputMode="decimal" autoComplete="off" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
         <Part title="Weather at the start"><WeatherParts {...parts} end="weather" /></Part>
         <Part title="Weather at the finish"><WeatherParts {...parts} end="endWeather" /></Part>
         {!pass && <MissedPassParts {...parts} field={field} people={people} />}

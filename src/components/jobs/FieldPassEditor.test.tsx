@@ -10,14 +10,17 @@ const table = (rows: unknown[]) => {
   return { select: () => ({ eq: answer, in: answer }) };
 };
 /** The tank's current revision and what it holds. */
-const tank = vi.hoisted(() => ({ revision: 'V2', amount: 10, fails: false }));
+const tank = vi.hoisted(() => ({ revision: 'V2', amount: 10, fails: false, other: false }));
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
     rpc: (...args: unknown[]) => rpc(...args),
     from: (name: string) => {
       if (name === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { created_by: 'boss' }, error: null }) }) }) };
-      if (name === 'field_load_jobs') return table([{ load_id: 'L1' }]);
+      if (name === 'field_load_jobs') return table(tank.other ? [{ load_id: 'L1' }, { load_id: 'L2' }] : [{ load_id: 'L1' }]);
       if (name === 'field_loads' && tank.fails) return { select: () => ({ in: async () => ({ data: null, error: { message: 'offline' } }) }) };
+      // A tank no pass used, whose read fails.
+      if (name === 'field_loads' && tank.other) return { select: () => ({ in: async (_: string, ids: string[]) => (ids.includes('L2') ? { data: null, error: { message: 'offline' } }
+        : { data: [{ id: 'L1', confirmed_at: '2026-06-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat', current_revision_id: 'V2', vehicle_id: 'v1' }], error: null }) }) };
       if (name === 'field_loads') return table([{ id: 'L1', confirmed_at: '2026-06-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat', current_revision_id: tank.revision, vehicle_id: 'v1' }]);
       if (name === 'field_load_inputs') return { select: () => ({ in: () => ({ order: () => ({ range: async () => ({ data: [{ id: 'i1', load_id: 'L1', revision_id: tank.revision, product_name: 'Weedout', input_amount: tank.amount, input_unit: 'gal', stock_amount: tank.amount, stock_unit: 'gal' }], count: 1, error: null }) }) }) }) };
       return table([]);
@@ -82,7 +85,7 @@ const fillMissed = async () => {
 describe('changing a pass on a closed job', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    workNow = work(); usageNow = usage(); readFails = false; saves = []; Object.assign(tank, { revision: 'V2', amount: 10, fails: false });
+    workNow = work(); usageNow = usage(); readFails = false; saves = []; Object.assign(tank, { revision: 'V2', amount: 10, fails: false, other: false });
     peopleRead.mockResolvedValue(PEOPLE);
     rpc.mockImplementation(async (name: string) => {
       if (name === 'get_field_job_usage') return { data: usageNow, error: null };
@@ -142,11 +145,11 @@ describe('changing a pass on a closed job', () => {
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     expect(await screen.findByText(/Field work could not load/)).toBeInTheDocument();
     expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/may already be saved.*cannot save it twice/));
-    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
+    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue('32');
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     // The second request did land. The form cannot know whose new version this is, so it stays and says how to find out.
     expect(await dialog().findByText(/^The pass in the list changed after this form was opened/)).toBeInTheDocument();
-    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
+    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue('32');
     await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -167,7 +170,7 @@ describe('changing a pass on a closed job', () => {
     await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'This pass changed on another device. Reload it.'));
-    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
+    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue('32');
     expect(saveCalls().map((c) => c.p_expected_version)).toEqual([3, 3]);
   });
 
@@ -194,7 +197,7 @@ describe('changing a pass on a closed job', () => {
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'This job is closed.'));
     expect(await dialog().findByText(/^The correction this form was opened in has ended/)).toBeInTheDocument();
-    expect(dialog().getByLabelText('Gallons per acre')).toHaveValue(12);
+    expect(dialog().getByLabelText('Gallons per acre')).toHaveValue('12');
   });
 
   it('a database that does not know "keep" yet refuses the edit, and the page says so in plain words', async () => {
@@ -228,9 +231,77 @@ describe('changing a pass on a closed job', () => {
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This load changed.'));
     await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
+    expect(dialog().getByText(/^The tank was corrected after this form was opened/)).toBeInTheDocument();
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(saveCalls()).toHaveLength(2));
     expect(saveCalls().map((c) => c.p_pass.segments[0].observed_revision_id)).toEqual(['V2', 'V3']);
+  });
+
+  it('a half-typed number is refused, never saved as a blank', async () => {
+    show();
+    await openEdit();
+    fireEvent.change(dialog().getAllByLabelText('Wind speed (mph)')[0], { target: { value: '1e' } });
+    expect(dialog().getByText('Enter the wind speed as a number.')).toBeInTheDocument();
+    expect(dialog().getByRole('button', { name: 'Save pass' })).toBeDisabled();
+  });
+
+  it('a tank no pass used that cannot be read leaves the passes and their edit working, and the missed-pass form says so', async () => {
+    tank.other = true;
+    show();
+    await openEdit();
+    type('Acres sprayed', '32');
+    expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled();
+    fireEvent.click(dialog().getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    expect(dialog().getByText(/^Some of this job's tanks could not be read/)).toBeInTheDocument();
+  });
+
+  it('an answer to a question retired meanwhile is not sent again', async () => {
+    const field = (workNow.fields as Record<string, unknown>[])[0];
+    saves = [() => { workNow = work({ fields: [{ ...field, rup_prompts: [] }] }); return { error: { message: 'FIELD_PASS_RUP_INVALID: A restricted-use answer names a prompt not active.', code: 'P0001' } }; }];
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    await waitFor(() => expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeEnabled());
+    await fillMissed();
+    type('Certification', '55');
+    fireEvent.click(dialog().getByRole('button', { name: 'Add pass' }));
+    await waitFor(() => expect(dialog().queryByLabelText('Certification')).not.toBeInTheDocument());
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled());
+    fireEvent.click(dialog().getByRole('button', { name: 'Add pass' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(2));
+    expect(saveCalls().map((c) => c.p_pass.rup_values.length)).toEqual([1, 0]);
+  });
+
+  it("a late reply never takes away a newer add's retry key", async () => {
+    let late: () => void = () => {};
+    const slow = new Promise<void>((resolve) => { late = resolve; });
+    saves = [() => ({ data: { success: true }, wait: slow }) as Reply, () => ({ data: { success: true } }), () => { throw new TypeError('Failed to fetch'); }];
+    const answer = rpc.getMockImplementation()!;
+    rpc.mockImplementation(async (name: string, args: unknown) => { const reply = await answer(name, args); await reply.wait; return reply; });
+    const add = async (acres: string, calls: number) => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+      await waitFor(() => expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeEnabled());
+      await fillMissed();
+      type('Acres sprayed', acres);
+      fireEvent.click(dialog().getByRole('button', { name: 'Add pass' }));
+      await waitFor(() => expect(saveCalls()).toHaveLength(calls));
+    };
+    const first = show();
+    await add('12', 1);
+    first.unmount();
+    show();
+    await add('12', 2);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await add('9', 3);
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/may already be saved/)));
+    late();
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('success', 'Pass added.'));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add pass' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(4));
+    const keys = saveCalls().map((c) => c.p_idempotency_key);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[3]).toBe(keys[2]);
   });
 
   it('a tank that holds only water is not offered for a missed pass', async () => {

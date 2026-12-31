@@ -19,6 +19,8 @@ export interface FieldWorkDetails {
   tanks: Map<string, TankInfo>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
   jobHasLoad: boolean;
+  /** A tank of this job that no pass used could not be read: only the missed-pass form needs those, so the passes still show. */
+  someTanksUnread?: boolean;
   /** Field id → "Farm · FSA farm/tract/field · County", for telling same-named fields apart. */
   fieldTags: Map<string, string>;
   /** Pass record id → gallons per acre; two look-alike passes can differ only in the rate that sets the filed dose. */
@@ -261,7 +263,8 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
   // Only pass cards display mixes, and only the pass form on a closed job needs the other tanks.
   const closed = work.status === 'completed' || work.status === 'invoiced';
-  const ids = unique([...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)), ...(closed ? jobLoads : [])]);
+  const ids = unique(work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)));
+  const all = unique([...ids, ...(closed ? jobLoads : [])]);
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
@@ -277,9 +280,13 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   });
   const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
   // End unsprayed needs the confirmed job link, independent of the tank contents.
-  const tanks = await readTanks(ids).catch((error) => {
+  let someTanksUnread = false;
+  const tanks = await readTanks(all).catch((error) => {
     reportFailedRead('readTanks', error);
-    return new Map<string, TankInfo>();
+    if (all.length === ids.length) return new Map<string, TankInfo>();
+    // A tank no pass used must not take the passes' own tanks with it.
+    someTanksUnread = true;
+    return readTanks(ids).catch((again) => { reportFailedRead('readPassTanks', again); return new Map<string, TankInfo>(); });
   });
-  return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
+  return { someTanksUnread, tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

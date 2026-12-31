@@ -1023,6 +1023,20 @@ describe('FieldApplicationInvoice — the day the proof states', () => {
     expect(vi.mocked(sendEmail).mock.calls[0][0].html).toContain(expected);
   });
 
+  it('previews and sends the acres filed for an ordinary job, not the size of the field', async () => {
+    completion = { data: { application_date: '2026-05-03', application_record_fields: [{ field_id: 'f1', acres: 7.5 }, { field_id: 'f2', acres: 0 }] } };
+    passes = { data: [] };
+    await open();
+    const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
+    expect(dialog).toHaveTextContent('7.5 ac');
+    expect(dialog).not.toHaveTextContent('10 ac');
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('7.5 ac');
+    expect(html).not.toMatch(/10 ac|f2/);
+  });
+
   it('opens no preview and sends nothing when the day cannot be read', async () => {
     completion = { data: null, error: { message: 'down' } };
     passes = { data: [] };

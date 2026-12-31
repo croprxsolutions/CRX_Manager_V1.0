@@ -139,7 +139,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   /**
    * The job now. Throws when it is not the job as `shown`. `ownStart`: only this form's own Start may have moved it.
    * A pass whose own date changes after this read is not seen: that save does not move the job's version. The day filed is
-   * still the one the person confirmed (#4681 item 10; known-issues.d 2026-12-25 completion-date-gaps).
+   * still the one the person confirmed (#4681 item 10).
    */
   const recheck = async (shown: CompletionReview | null, ownStart: boolean, here: () => boolean): Promise<CompletionReview> => {
     const read = here() ? ++readRef.current : -1;

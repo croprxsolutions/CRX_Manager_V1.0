@@ -77,8 +77,11 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   return (data ?? []) as unknown as SprayRecordRow[];
 }
 
-/** The days a job was sprayed, from its filed records: the job's own day, and for a field-work job the last day of each field. */
-export interface FiledSprayDays { day: string | null; byField: Map<string, string> }
+/**
+ * The days a job was sprayed, from its filed records: the job's own day, and for a field-work job the last day of each field.
+ * acresByField: an ordinary job's filed acres; null when no such record says them (a field-work job, or an older record).
+ */
+export interface FiledSprayDays { day: string | null; byField: Map<string, string>; acresByField: Map<string, number> | null }
 
 /**
  * An ordinary job has one completion record, picked as a field invoice's date is (20270504120000): the record that kept the
@@ -88,7 +91,7 @@ export interface FiledSprayDays { day: string | null; byField: Map<string, strin
 export async function readFiledSprayDays(jobId: string): Promise<FiledSprayDays> {
   const { data: record, error } = await supabase
     .from('application_records')
-    .select('application_date')
+    .select('application_date, application_record_fields(field_id, acres)')
     .eq('source_type', 'job')
     .eq('source_id', jobId)
     .is('job_applied_record_id', null)
@@ -99,7 +102,12 @@ export async function readFiledSprayDays(jobId: string): Promise<FiledSprayDays>
     .maybeSingle();
   if (error) throw error;
   const byField = new Map<string, string>();
-  if (record) return { day: record.application_date, byField };
+  if (record) {
+    const filed = record.application_record_fields ?? [];
+    const acresByField = new Map<string, number>();
+    for (const { field_id, acres } of filed) if (field_id) acresByField.set(field_id, (acresByField.get(field_id) ?? 0) + Number(acres ?? 0));
+    return { day: record.application_date, byField, acresByField: filed.length > 0 ? acresByField : null };
+  }
 
   const { data: passes, error: passError } = await fetchAllRows((from, to) => supabase
     .from('application_records')
@@ -118,7 +126,13 @@ export async function readFiledSprayDays(jobId: string): Promise<FiledSprayDays>
       if (field_id && date > (byField.get(field_id) ?? '')) byField.set(field_id, date);
     }
   }
-  return { day, byField };
+  return { day, byField, acresByField: null };
+}
+
+/** What the grower's notice may say was sprayed: each field at its filed acres, without the fields filed at 0. */
+export function fieldsAsFiled<T extends { field_id: string; acres: number | null }>({ acresByField }: FiledSprayDays, fields: T[]): T[] {
+  if (!acresByField) return fields;
+  return fields.map((f) => ({ ...f, acres: acresByField.get(f.field_id) ?? 0 })).filter((f) => f.acres > 0);
 }
 
 /** The day a finished job was sprayed, the last one when there were several. Null when it has no filed record. */

@@ -102,7 +102,7 @@ import type {
   Profile,
 } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { filedDayOfFields, readFiledSprayDays, type FiledSprayDays } from '../lib/sprayRecordFigures';
+import { fieldsAsFiled, filedDayOfFields, readFiledSprayDays, type FiledSprayDays } from '../lib/sprayRecordFigures';
 
 // Joined applicator/vehicle/weather/crew record is read with the same shape
 // AppliedRecordsManager uses, so the carry-over panel and the job's Applied Info
@@ -2950,8 +2950,8 @@ export default function FieldApplicationInvoice() {
     const { data, error } = await supabase.rpc('get_job_proof_data', { p_job_id: jobId });
     if (error) throw error;
     const proof = assertRpcResult<JobProofData>(data, 'get_job_proof_data');
-    const { day } = await readProofSprayDays(jobId);
-    const draft = buildProofDraft({ ...proof, application_date: day ?? proof.application_date });
+    const filed = await readProofSprayDays(jobId);
+    const draft = buildProofDraft({ ...proof, fields: fieldsAsFiled(filed, proof.fields), application_date: filed.day ?? proof.application_date });
     setProofDraft(draft);
     return draft;
   }, [jobId]);
@@ -3082,10 +3082,12 @@ export default function FieldApplicationInvoice() {
           const scopedRes = await supabase.rpc('get_job_proof_data', { p_job_id: jobId, p_customer_id: r.customer_id });
           if (scopedRes.error) throw scopedRes.error;
           const scopedProof = assertRpcResult<JobProofData>(scopedRes.data, 'get_job_proof_data');
-          // The last day this customer's own fields were sprayed.
-          const sprayedFieldIds = scopedProof.fields.filter((f) => Number(f.acres) > 0).map((f) => f.field_id);
+          // The filed acres of this customer's own fields, and the last day those were sprayed.
+          const ownFields = fieldsAsFiled(sprayDays, scopedProof.fields);
+          const sprayedFieldIds = ownFields.filter((f) => Number(f.acres) > 0).map((f) => f.field_id);
           const recipientDraft = buildProofDraft({
             ...scopedProof,
+            fields: ownFields,
             application_date: filedDayOfFields(sprayDays, sprayedFieldIds) ?? scopedProof.application_date,
           });
           const recipientText = renderProofText({ customerName: recipientName, draft: recipientDraft });

@@ -318,7 +318,7 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   backfilled, and the split save still decides whether a quote price is valid by the planned day.
 - The screen works before and after this apply. Proof: `prove-field-invoice-date-sprayed-real-schema.mjs`.
 - The proof email sent from a field invoice states the same day, set on the screen after `get_job_proof_data` answers; each grower
-  gets the last day of their own fields (2026-12-26).
+  gets the last day of their own fields (2026-12-26). An ordinary job states its filed acres, without fields filed at 0 (2026-12-31).
 - Follow-ups (#4681): printed job papers that show the planned day, an ordinary job sprayed over several days
   (it has one record, under one day), and the date for field-work (batch) jobs once they can be billed.
 - Follow-ups from the security read, not built here: the check for a day still to come on the other ways to complete a job; what a

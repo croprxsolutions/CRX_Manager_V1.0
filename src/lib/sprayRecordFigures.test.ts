@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
-import { filedDayOfFields, readFiledSprayDay, readFiledSprayDays, readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
+import { fieldsAsFiled, filedDayOfFields, readFiledSprayDay, readFiledSprayDays, readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
@@ -48,6 +48,20 @@ describe('the day a job was sprayed', () => {
     const filed = await readFiledSprayDays('job-1');
     expect(filed.day).toBe('2026-06-03');
     expect(filedDayOfFields(filed, ['f1'])).toBe('2026-06-03');
+  });
+
+  it('gives an ordinary job its filed acres, and leaves off a field filed at 0', async () => {
+    filedDays({ data: { application_date: '2026-06-03', application_record_fields: [{ field_id: 'f1', acres: '30' }, { field_id: 'f2', acres: 0 }] } });
+    const filed = await readFiledSprayDays('job-1');
+    expect(fieldsAsFiled(filed, [{ field_id: 'f1', acres: 80 }, { field_id: 'f2', acres: 40 }])).toEqual([{ field_id: 'f1', acres: 30 }]);
+  });
+
+  it('leaves the fields as they are when the record does not say the acres', async () => {
+    const fields = [{ field_id: 'f1', acres: 80 }];
+    filedDays({ data: { application_date: '2026-06-03', application_record_fields: [] } });
+    expect(fieldsAsFiled(await readFiledSprayDays('job-1'), fields)).toEqual(fields);
+    filedDays({ data: null }, { data: [pass('a', '2026-06-05', 'f1', 10)] });
+    expect(fieldsAsFiled(await readFiledSprayDays('job-1'), fields)).toEqual(fields);
   });
 
   it('is the last day with acres for a field-work job, and each field has its own last day', async () => {

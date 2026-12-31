@@ -1,6 +1,6 @@
 ## 2026-12-29 — Faster New Order page: follow-ups after T1.6 (rush units, old drafts, booking and stock figures, message timing)
 
-**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 25-27 and 30-32); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
+**Severity:** HIGH, in place before this change (item 18); MED (items 1-6, 13, 25-27, 30 and 31); LOW (the rest). **Area:** Orders, New Order. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** T1.6 (Track 1 quote to order). Every item below is a named deferral from its reviews.
 "As today" means the page did the same before this change. Two quote checks answering out of order for one product: item 23 of the quote-price note file (2026-12-24, T1.4).
 
@@ -40,6 +40,4 @@
 29. **LOW, tidy-up (Gemini on #4764).** The picker looks up each row's line number with a new short array (`NewOrderPicker.tsx`, `lineOf`). Work them out once per render; `findLastIndex` needs a newer `lib` than the app's ES2020.
 30. **MED, in place before this change.** The price box takes more than two decimals and the page shows a total with it, but the database refuses the order. Nothing is saved; type the price in whole cents.
 31. **MED, in place before this change.** Two lines with the same product and unit, both with **Use $X** checking while the quote changes: the older answer can put the quote's earlier price on its line. The line shows the price it will save.
-32. **MED, in place before this change.** New Order opened from a customer's or a delivery's page (`?customer_id=` in the address), then reloaded: the draft comes back, but a typed price goes back to the customer's list price, with no message. The page shows the price it will save.
-    - **Why:** the customer in the address is applied again after the draft, as if the customer had been changed.
-    - **Fix:** keep the typed prices when that customer is the draft's own (`handleCustomerChange` in `NewOrder.tsx`).
+32. **FIXED before this page went out.** New Order opened from a customer's or a delivery's page, then reloaded: the draft came back, but a typed price went back to the customer's list price with no message. The draft's typed prices now stay when the address names the draft's own customer; another customer still clears them.

@@ -207,14 +207,15 @@ export default function NewOrder() {
 
   // Restore draft on mount (runs once after loading completes)
   const [draftRestored, setDraftRestored] = useState(false);
-  const unloadedDraftCustomerRef = useRef<string | null>(null);
+  const keepPricesForCustomerRef = useRef<string | null>(null);
   useEffect(() => {
     if (!loading && !draftRestored && draft) {
       // A draft customer whose row could not be read stays unselected (customerLoadError says why).
       const draftCustomerId = draft.customerId || '';
       const draftCustomerLoaded = customers.some((customer) => customer.id === draftCustomerId);
-      // Picking that same customer again later must keep the draft's manual price overrides.
-      unloadedDraftCustomerRef.current = draftCustomerId && !draftCustomerLoaded ? draftCustomerId : null;
+      // Choosing that same customer again must keep the draft's manual price overrides: later by hand when it could
+      // not be read, or right after this restore when the page's address names it (a reload; item 32).
+      keepPricesForCustomerRef.current = !draftCustomerLoaded || draftCustomerId === customerIdParam ? draftCustomerId : null;
       setCustomerId(draftCustomerLoaded ? draftCustomerId : '');
       setOrderName(draft.orderName || '');
       setOrderDate(draft.orderDate || localToday());
@@ -435,9 +436,9 @@ export default function NewOrder() {
     setCustomerLoadError(null);
     setCustomerId(customer.id);
     // Recalculate all items with the new customer's tier, clearing overrides, except when this is
-    // the draft's own customer chosen again after its row failed to load: its overrides stand.
-    const keepOverrides = customer.id === unloadedDraftCustomerRef.current;
-    unloadedDraftCustomerRef.current = null;
+    // the draft's own customer chosen again (its row failed to load, or the address names it): its overrides stand.
+    const keepOverrides = customer.id === keepPricesForCustomerRef.current;
+    keepPricesForCustomerRef.current = null;
     const newTier = customer.assigned_tier || 1;
     setItems((previousItems) =>
       previousItems.map((item) => recalcItem(keepOverrides ? item : { ...item, price_override: null }, newTier))

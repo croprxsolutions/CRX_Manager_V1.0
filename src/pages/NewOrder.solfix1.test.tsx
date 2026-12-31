@@ -100,11 +100,11 @@ const line = (over: Record<string, unknown> = {}) => ({
 });
 const glyLine = line({ _key: 'k2', product_id: 'p-gly', product_name: 'Glyphosate 5.5', quantity: 4, price_per_unit: 4.25, unit_cost: 3.2, total_price: 17, profit: 4.2 });
 
-function renderPage(items: unknown[], customerId = 'cust-1') {
+function renderPage(items: unknown[], customerId = 'cust-1', url = '/orders/new') {
   localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
     customerId, orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false, items,
   } }));
-  return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={[url]}><NewOrder /></MemoryRouter>);
 }
 // A width that can change while the page is open: the media-query listeners hear it, as in a browser.
 const widthListeners = new Set<() => void>();
@@ -462,5 +462,22 @@ describe('NewOrder after the outside reviews (T1.6)', () => {
     const row = within(dialog).getByRole('button', { name: /^ZZ Unpriced \(fake\)/ });
     expect(row).toHaveTextContent('No tier price');
     expect(row).not.toHaveTextContent('$0.00');
+  });
+
+  // Item 32: the address still names the customer after a reload, and applying it cleared the draft's typed prices.
+  it('a reload of a page opened from a customer keeps that customer\'s typed prices, and the order gets them', async () => {
+    renderPage([line({ price_per_unit: 4.95, price_override: 4.95, total_price: 49.5 }), glyLine], 'cust-1', '/orders/new?customer_id=cust-1');
+    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
+    // The other line, whose price was not typed, stays at the customer's own tier price.
+    expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' }).map((box) => (box as HTMLInputElement).value)).toEqual(['4.95', '4.25']);
+    fireEvent.click(createButton());
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    expect(JSON.stringify(creates()[0].args)).toContain('4.95');
+  });
+
+  it('a link to another customer than the draft\'s still clears the typed prices', async () => {
+    renderPage([line({ price_per_unit: 4.95, price_override: 4.95, total_price: 49.5 })], 'cust-other', '/orders/new?customer_id=cust-1');
+    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
+    expect(priceBox()).toHaveValue(5.45);
   });
 });

@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   // Each read of a customer's credit list waits here when a test holds it.
   holdCredits: null as null | ((customerId: string) => Promise<Reply> | null),
   apply: vi.fn(),
+  invoiceReads: 0,
 }));
 
 function invoice(id: string) {
@@ -31,6 +32,7 @@ function invoicesQuery() {
       const credits = { data: [{ id: `memo-${customer}`, invoice_number: `CM-${customer}`, balance_cents: h.creditBalance, salesman_id: 'user-1', created_by: 'user-1' }], error: null };
       return h.holdCredits?.(customer) ?? Promise.resolve(credits);
     }
+    if (typeof eq.id === 'string') h.invoiceReads += 1;
     return Promise.resolve({ data: typeof eq.id === 'string' ? invoice(eq.id) : [], error: null });
   };
   const chain: Record<string, unknown> = new Proxy({}, {
@@ -257,6 +259,20 @@ describe('InvoiceDetail: Apply Credit', () => {
     await act(async () => release(APPLIED));
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(h.toast).toHaveBeenCalledWith('success', expect.stringContaining('to this invoice'));
+  });
+
+  it('refreshes the invoice when a credit is saved after the page was closed and reopened', async () => {
+    let release!: (r: Reply) => void;
+    h.apply.mockImplementationOnce(() => new Promise((done) => { release = done; }));
+    openPage('inv-a');
+    await shown('inv-a');
+    await clickApplyCredit();
+    await send();
+    await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(1));
+    await reload('inv-a');
+    const before = h.invoiceReads;
+    await act(async () => release(APPLIED));
+    await waitFor(() => expect(h.invoiceReads).toBeGreaterThan(before));
   });
 
   it('asks for a check when the kept request cannot be read', async () => {

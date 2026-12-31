@@ -41,6 +41,6 @@ export function readCreditRetry(actorId: string, invoiceId: string): RetryInspec
  */
 export function refusedAfterReceiptCheck(error: unknown): boolean {
   const message = String((error as { message?: unknown } | null)?.message ?? '');
-  return /^(?:INVOICE_DELETED|NOT_A_CREDIT_MEMO|CREDIT_MEMO_NOT_POSTED|TARGET_IS_CREDIT_MEMO|TARGET_NOT_OPEN|CUSTOMER_MISMATCH|AMOUNT_EXCEEDS_CREDIT|AMOUNT_EXCEEDS_BALANCE|OPENING_BALANCE_OFFICE_ONLY)\b/.test(message)
+  return /^(?:INVOICE_DELETED|NOT_A_CREDIT_MEMO|CREDIT_MEMO_NOT_POSTED|TARGET_IS_CREDIT_MEMO|TARGET_NOT_OPEN|CUSTOMER_MISMATCH|AMOUNT_EXCEEDS_CREDIT|AMOUNT_EXCEEDS_BALANCE)\b/.test(message)
     || /falls in closed accounting period/.test(message);
 }

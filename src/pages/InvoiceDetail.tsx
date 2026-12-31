@@ -1159,8 +1159,13 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const profileId = profile?.id;
   useEffect(() => {
     if (!id || !profileId) return;
-    creditWindowRef.current = creditRetryName(profileId, id);
+    const name = creditRetryName(profileId, id);
+    creditWindowRef.current = name;
+    // A credit sent before this page was left and reopened has just been saved: show the invoice as it is now.
+    const saved = () => { void fetchInvoice(id); };
+    window.addEventListener(name, saved);
     return () => {
+      window.removeEventListener(name, saved);
       creditWindowRef.current = null;
       creditOpeningRef.current += 1;
       setShowApplyCreditModal(false);
@@ -1170,7 +1175,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       setApplyingCredit(false);
       setKeptCredit({ kind: 'absent' });
     };
-  }, [id, profileId]);
+  }, [id, profileId, fetchInvoice]);
 
   // Product search
   const searchProducts = useCallback(async (q: string) => {
@@ -2196,7 +2201,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const handleApplyCredit = async () => {
     if (!profile || !id) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
     const name = creditRetryName(profile.id, id);
-    if (creditSends.has(name)) return;
+    // The page can already be on the next invoice while the last one's window is still closing.
+    if (creditWindowRef.current !== name || creditSends.has(name)) return;
     const pending = prepareCredit(profile.id, id);
     if (!pending) return;
     const { key, request, first } = pending;
@@ -2222,8 +2228,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         setSelectedCreditId('');
         setApplyCreditAmount('');
         fetchInvoice(request.targetInvoiceId);
-      } else if (await stillThisClerk()) {
-        toast('success', `Applied ${fmt(request.amountCents)} credit to invoice ${invoiceName}`, { sticky: true });
+      } else {
+        window.dispatchEvent(new Event(name));
+        if (await stillThisClerk()) toast('success', `Applied ${fmt(request.amountCents)} credit to invoice ${invoiceName}`, { sticky: true });
       }
     } catch (err: unknown) {
       // A refused retry settles the first send only when the server had already looked for its saved result.

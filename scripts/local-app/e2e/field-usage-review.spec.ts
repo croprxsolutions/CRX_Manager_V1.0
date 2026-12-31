@@ -26,7 +26,7 @@ const setRole = (actor: string, role: string) => asOwner(`UPDATE public.profiles
 interface Job { job: string; number: string; load: string; weed: string; wet: string; weedName: string; wetName: string; passId: string }
 
 /** A batch job on one 40 ac field. Plan: Weedout 0.15 gal/ac = 6 gal (label maximum 0.1), Wetter 0.05 gal/ac = 2 gal with
- *  no price. One 400 gal tank took 8 gal of Weedout and 2 of Wetter. `spray` logs the 40 ac pass and marks the job done. */
+ *  no price, on the job or listed. One 400 gal tank took 8 gal of Weedout and 2 of Wetter. `spray` logs the 40 ac pass and marks the job done. */
 function makeJob(actor: string, tag: string, spray: boolean): Job {
   const id = { customer: randomUUID(), field: randomUUID(), weed: randomUUID(), wet: randomUUID(), rig: randomUUID(), job: randomUUID(),
     weedLine: randomUUID(), wetLine: randomUUID(), load: randomUUID(), crew: randomUUID() };
@@ -37,7 +37,7 @@ function makeJob(actor: string, tag: string, spray: boolean): Job {
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.field}','${id.customer}','Usage Field ${tag}',40,true,'IA');
     INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup,max_label_rate,max_label_rate_unit)
       VALUES ('${id.weed}','${weedName}','liquid','Gal','Gal','gal',5,12,13,14,true,false,0.1,'gal'),
-             ('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,12,13,14,true,false,NULL,NULL);
+             ('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,0,0,0,true,false,NULL,NULL);
     INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Usage Test Rig ${tag}','ground','active');
     INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Usage Test Crew ${tag}','${actor}');
     INSERT INTO public.ground_crew_members(crew_id,name,is_active) VALUES ('${id.crew}','Usage Test Mixer ${tag}',true);`);

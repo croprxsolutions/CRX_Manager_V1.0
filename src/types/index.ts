@@ -4706,7 +4706,7 @@ export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
   product_id: string;
-  /** 'zero_price' is no longer written since 20270504060000 (a $0 price is a FieldJobBillingChoice); old rows only answer a late retry. */
+  /** 'zero_price' is no longer written since 20270504080000 (a $0 price is a FieldJobBillingChoice); old rows only answer a late retry. */
   kind: 'quantity' | 'zero_price';
   choice: 'planned' | 'actual' | 'typed' | null;
   quantity: number;
@@ -4722,7 +4722,7 @@ export interface FieldJobBillingDecision {
   updated_at: string;
 }
 
-// Field job billing, 20270504060000. No API role reads the table; the preview and choose_field_job_billing do.
+// Field job billing, 20270504080000. No API role reads the table; the preview and choose_field_job_billing do.
 export interface FieldJobBillingChoice {
   id: string;
   job_id: string;

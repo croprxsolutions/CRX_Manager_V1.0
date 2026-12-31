@@ -1,4 +1,4 @@
--- Reverse of 20270504060000_field_billing_preview.sql (field job billing, PR 1: the math and the preview).
+-- Reverse of 20270504080000_field_billing_preview.sql (field job billing, PR 1: the math and the preview).
 -- Puts back the four Field 2.5 bodies it replaced (copied unchanged from
 -- 20270502010000_field_25_lite_usage_and_corrections.sql; md5 checked below) and drops the functions it added.
 -- KEPT: field_job_billing_choices and its rows (who picked which price, when and why is audit data) and
@@ -16,7 +16,7 @@ SET LOCAL lock_timeout = '5s';
 DO $reverse_preflight$
 BEGIN
   IF to_regclass('public.field_job_billing_choices') IS NULL OR to_regprocedure('public.preview_field_job_invoices(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_BILLING_REVERSE: 20270504060000 is not applied here';
+    RAISE EXCEPTION 'FIELD_BILLING_REVERSE: 20270504080000 is not applied here';
   END IF;
   -- Replace only the bodies this file reverses; a later migration that changed one, or that bills from the
   -- calculation, must be reversed first.

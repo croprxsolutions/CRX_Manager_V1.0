@@ -10,7 +10,7 @@ import FieldJobTankLog from './FieldJobTankLog';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import { CorrectionHistory, StartCorrection } from './FieldJobCorrection';
 import {
-  billableChanges, differenceText, quantity, typedQuantityProblem, usageRights, type FieldJobUsage, type UsageCorrection, type UsageProduct,
+  billableChanges, differenceText, quantity, readyReasonText, typedQuantityProblem, usageRights, type FieldJobUsage, type UsageCorrection, type UsageProduct,
 } from './fieldJobUsageModel';
 import type { Send } from './useFieldWork';
 
@@ -54,6 +54,16 @@ describe('fieldJobUsageModel', () => {
     expect(differenceText(product({ actual: null, difference_percent: null }))).toBe('Tank amount unknown');
     expect(differenceText(product({ planned: 0, difference_percent: null }))).toBe('Not on the plan');
     expect(differenceText(product({ planned: 0, actual: 0, difference_percent: null }))).toBe('None');
+  });
+
+  it('says in words, by name, what each billing question is', () => {
+    const named = { product_id: 'P1', product_name: 'Weedout' };
+    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['quote', 'two_job_prices'] }))
+      .toBe('Weedout: its price has to be chosen, because the customer was quoted a different price; the job lists it at two prices.');
+    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['something_new'] })).toBe('Weedout: its price has to be chosen, because it is not settled.');
+    for (const code of ['UNIT_CHANGED', 'COST_MISSING', 'AMOUNT_NOT_SETTLED']) expect(readyReasonText({ code, ...named })).toMatch(/^Weedout: its /);
+    expect(readyReasonText({ code: 'SERVICE_RATE_NEEDED', service_name: 'Ground spray' })).toBe('Ground spray: its rate per acre has to be set.');
+    expect(readyReasonText({ code: 'FIELD_PAYER_MISSING', field_id: 'F1', field_name: 'North 40' })).toBe('North 40: nobody is set to pay for it. Set who pays on the field.');
   });
 
   it('takes the amounts the database takes', () => {

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   apply: vi.fn(),
   invoiceReads: 0,
   applied: [] as Array<Record<string, unknown>>,
+  appliedError: null as unknown,
 }));
 
 function invoice(id: string) {
@@ -45,13 +46,13 @@ function invoicesQuery() {
   });
   return chain;
 }
-function rowsQuery(rows: unknown[]) {
+function rowsQuery(rows: unknown[], error: unknown = null) {
   const chain: Record<string, unknown> = new Proxy({}, {
-    get: (_t, name) => (name === 'then' ? (ok: never, no: never) => Promise.resolve({ data: rows, error: null }).then(ok, no) : () => chain),
+    get: (_t, name) => (name === 'then' ? (ok: never, no: never) => Promise.resolve({ data: error ? null : rows, error }).then(ok, no) : () => chain),
   });
   return chain;
 }
-const from = (table: string) => (table === 'invoices' || table === 'invoices_postable' ? invoicesQuery() : rowsQuery(table === 'credit_memo_applications' ? h.applied : []));
+const from = (table: string) => (table === 'invoices' || table === 'invoices_postable' ? invoicesQuery() : table === 'credit_memo_applications' ? rowsQuery(h.applied, h.appliedError) : rowsQuery([]));
 
 vi.mock('../lib/db', async () => {
   const { sanitizeError } = await import('../lib/errorSanitizer');
@@ -86,6 +87,11 @@ const TITLE = 'Apply a credit memo?';
 const LOST: Reply = { data: null, error: { code: 'ETIMEDOUT', message: 'network response lost after commit' } };
 const APPLIED: Reply = { data: 'application-1', error: null };
 const REFUSED: Reply = { data: null, error: { code: 'P0001', message: 'INSUFFICIENT_ROLE: only active admins and sales reps can apply credit memos' } };
+
+const savedCredit = (reversedAt: string | null) => ({
+  id: 'app-1', credit_memo_id: 'memo-cust-inv-a', amount_cents: 5000, applied_by: 'user-1', applied_at: '2026-12-31T00:00:00Z',
+  reversed_at: reversedAt, memo: { invoice_number: 'CM-0001' },
+});
 
 function openPage(id: string) {
   render(
@@ -134,6 +140,7 @@ describe('InvoiceDetail: Apply Credit', () => {
     h.creditBalance = -8000;
     h.holdCredits = null;
     h.applied = [];
+    h.appliedError = null;
     sessionStorage.clear();
   });
 
@@ -206,26 +213,37 @@ describe('InvoiceDetail: Apply Credit', () => {
     expect(sent(1)).toMatchObject({ p_target_invoice_id: 'inv-b', p_credit_memo_id: 'memo-cust-inv-b', p_amount_cents: 1200 });
   });
 
-  it('never re-sends a credit older than the saved result, even in a window left open', async () => {
+  it('finishes the same request however old it is, once the database shows it was never saved', async () => {
     await loseReply();
     const sentAt = Date.now();
-    h.applied = [{ id: 'app-1', credit_memo_id: 'memo-cust-inv-a', amount_cents: 5000, applied_by: 'user-1', applied_at: '2026-12-31T00:00:00Z', reversed_at: null }];
-    vi.spyOn(Date, 'now').mockReturnValue(sentAt + 13 * 60 * 60 * 1000);
-    const reads = h.invoiceReads;
-    await send();
-    expect(await screen.findByText(/too old or damaged to send again safely/i)).toBeInTheDocument();
-    expect(h.invoiceReads).toBeGreaterThan(reads); // the balance to check is fresh
-    expect(h.apply).toHaveBeenCalledTimes(1);
-    expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
-    expect(screen.getByText(/\$50\.00 applied/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull());
-    await clickApplyCredit();
-    await dialog();
-    expect(amount()).toBeEnabled();
+    vi.spyOn(Date, 'now').mockReturnValue(sentAt + 25 * 60 * 60 * 1000);
     await send();
     await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(2));
-    expect(sent(1).p_idempotency_key).not.toBe(sent(0).p_idempotency_key);
+    expect(sent(1)).toEqual(sent(0));
+  });
+
+  it('does not take an earlier credit of the same amount for the unconfirmed one', async () => {
+    h.applied = [savedCredit(null)];
+    await loseReply();
+    await send();
+    await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(2));
+    expect(sent(1)).toEqual(sent(0));
+  });
+
+  it.each(['first send', 'retry'])('sends nothing when the credits on the invoice cannot be read (%s)', async (kind) => {
+    if (kind === 'retry') await loseReply();
+    else {
+      openPage('inv-a');
+      await shown('inv-a');
+      await clickApplyCredit();
+      await dialog();
+    }
+    const [sends, toasts] = [h.apply.mock.calls.length, h.toast.mock.calls.length];
+    h.appliedError = { code: 'X', message: 'list failed' };
+    await send();
+    await waitFor(() => expect(h.toast.mock.calls.length).toBeGreaterThan(toasts));
+    expect(h.apply).toHaveBeenCalledTimes(sends);
+    expect(sessionStorage).toHaveLength(kind === 'retry' ? 1 : 0);
   });
 
   it('keeps the unconfirmed credit when its retry is refused before the saved result is looked up', async () => {
@@ -262,13 +280,14 @@ describe('InvoiceDetail: Apply Credit', () => {
     await clickApplyCredit();
     const button = within(await dialog()).getByRole('button', { name: 'Apply Credit' });
     act(() => { button.click(); button.click(); });
+    await waitFor(() => expect(h.apply).toHaveBeenCalledTimes(1));
     await goTo('inv-b');
     await goTo('inv-a');
     await clickApplyCredit();
     expect(h.toast).toHaveBeenCalledWith('info', expect.stringContaining('still being sent'));
     await act(async () => release(APPLIED));
     expect(h.apply).toHaveBeenCalledTimes(1);
-    expect(h.toast).toHaveBeenCalledWith('success', expect.stringContaining('to this invoice'));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('success', expect.stringContaining('INV-A'), { sticky: true }));
   });
 
   it('refreshes the invoice when a credit is saved after the page was closed and reopened', async () => {
@@ -287,7 +306,7 @@ describe('InvoiceDetail: Apply Credit', () => {
 
   it.each([['applied', null, 'success', 'Applied $50.00'], ['undone', '2026-12-31T00:00:00Z', 'info', 'then undone']])('finds the credit the database already holds instead of sending again (%s)', async (_l, reversedAt, tone, text) => {
     await loseReply();
-    h.applied = [{ id: 'app-1', credit_memo_id: 'memo-cust-inv-a', amount_cents: 5000, applied_by: 'user-1', applied_at: new Date().toISOString(), reversed_at: reversedAt }];
+    h.applied = [savedCredit(reversedAt)];
     await reload('inv-a');
     await clickApplyCredit();
     await send();
@@ -299,10 +318,16 @@ describe('InvoiceDetail: Apply Credit', () => {
   it('asks for a check when the kept request cannot be read', async () => {
     await loseReply();
     sessionStorage.setItem(sessionStorage.key(0)!, '{broken');
+    h.applied = [savedCredit(null)];
     await reload('inv-a');
     await clickApplyCredit();
-    expect(await screen.findByRole('button', { name: /start over/i })).toBeInTheDocument();
+    expect(await screen.findByText(/\$50\.00 from CM-0001, applied/)).toBeInTheDocument();
     expect(within(await dialog()).getByRole('button', { name: 'Apply Credit' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }));
+    await waitFor(() => expect(sessionStorage).toHaveLength(0));
+    await clickApplyCredit();
+    await dialog();
+    expect(amount()).toBeEnabled();
   });
 
   it('sends nothing when the browser cannot keep the request', async () => {
@@ -312,9 +337,9 @@ describe('InvoiceDetail: Apply Credit', () => {
     await dialog();
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
     await send();
-    expect(h.toast).toHaveBeenCalledWith('error', expect.stringContaining('was not sent'));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('error', expect.stringContaining('was not sent')));
     expect(h.apply).not.toHaveBeenCalled();
-    expect(amount()).toBeEnabled();
+    await waitFor(() => expect(amount()).toBeEnabled());
   });
 
   it.each([['another person', 'user-2', 'inv-a'], ['another invoice', 'user-1', 'inv-b']])('does not use a credit kept for %s', async (_l, user, id) => {

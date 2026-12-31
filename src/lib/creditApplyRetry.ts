@@ -1,5 +1,7 @@
 import { assertRpcResult, supabase } from './db';
-import { inspectPendingRetry, type RetryInspection } from './pendingRetry';
+import { sanitizeError } from './errorSanitizer';
+import { generateIdempotencyKey, isDefinitiveRpcRejection } from './idempotency';
+import { clearPendingRetry, createPendingRetryIfAbsent, inspectPendingRetry, type RetryInspection } from './pendingRetry';
 
 /** One Apply Credit request, kept in the browser tab until its outcome is known (#4342). */
 export interface CreditApplyRequest {
@@ -8,10 +10,11 @@ export interface CreditApplyRequest {
   creditMemoNumber: string;
   targetInvoiceId: string;
   amountCents: number;
+  /** Credits already on the invoice before the first send: any other match is this one, whatever the clocks say. */
+  knownIds: string[];
 }
 
-/** Half of the 24 hours the server keeps a saved result: a slow retry, or a computer clock set back by hours, still finds it. */
-const RETRY_WINDOW_MS = 12 * 60 * 60 * 1000;
+export const CREDIT_STORAGE_TOAST = 'The credit was not sent, because this browser could not keep a record of it. Check that site storage is allowed, then reload.';
 
 /** Requests waiting for a reply. Module-level: a send outlives the page that made it. */
 export const creditSends = new Set<string>();
@@ -20,27 +23,31 @@ export const creditRetryName = (actorId: string, invoiceId: string) => `apply-cr
 
 const isText = (value: unknown) => typeof value === 'string' && value.length > 0;
 
-export function isCreditApplyRequest(value: unknown): value is CreditApplyRequest {
+function isCreditApplyRequest(value: unknown): value is CreditApplyRequest {
   const request = value as Partial<CreditApplyRequest> | null;
   return !!request && typeof request === 'object' && isText(request.actorId) && isText(request.creditMemoId)
     && isText(request.creditMemoNumber) && isText(request.targetInvoiceId)
-    && Number.isSafeInteger(request.amountCents) && (request.amountCents as number) > 0;
+    && Number.isSafeInteger(request.amountCents) && (request.amountCents as number) > 0
+    && Array.isArray(request.knownIds) && request.knownIds.every(isText);
 }
 
-/** The unconfirmed request for this person and invoice. `expired`: too old to send again safely. */
+/** The unconfirmed request for this person and invoice. Its age does not matter: a retry checks the database first. */
 export function readCreditRetry(actorId: string, invoiceId: string): RetryInspection<CreditApplyRequest> {
   const kept = inspectPendingRetry(creditRetryName(actorId, invoiceId), isCreditApplyRequest, actorId);
-  if (kept.kind !== 'valid') return kept;
-  if (kept.pending.request.targetInvoiceId !== invoiceId) return { kind: 'damaged' };
-  const expired = kept.pending.expired || Date.now() - kept.pending.sentAt >= RETRY_WINDOW_MS;
-  return { kind: 'valid', pending: { ...kept.pending, expired } };
+  return kept.kind === 'valid' && kept.pending.request.targetInvoiceId !== invoiceId ? { kind: 'damaged' } : kept;
+}
+
+/** Drops the kept request once its outcome is known, unless another one has taken its place. */
+export function settleCreditRetry(actorId: string, invoiceId: string, key: string): void {
+  const kept = readCreditRetry(actorId, invoiceId);
+  if (kept.kind === 'valid' && kept.pending.key === key) clearPendingRetry(creditRetryName(actorId, invoiceId));
 }
 
 /**
  * Refusals apply_credit_memo_to_invoice makes only after it looked for this key's saved result and found none, so
  * they prove an earlier send saved nothing. It checks sign-in, role and owner before that look-up: those prove nothing.
  */
-export function refusedAfterReceiptCheck(error: unknown): boolean {
+function refusedAfterReceiptCheck(error: unknown): boolean {
   const message = String((error as { message?: unknown } | null)?.message ?? '');
   return /^(?:INVOICE_DELETED|NOT_A_CREDIT_MEMO|CREDIT_MEMO_NOT_POSTED|TARGET_IS_CREDIT_MEMO|TARGET_NOT_OPEN|CUSTOMER_MISMATCH|AMOUNT_EXCEEDS_CREDIT|AMOUNT_EXCEEDS_BALANCE)\b/.test(message)
     || /falls in closed accounting period/.test(message);
@@ -50,31 +57,25 @@ export interface AppliedCredit {
   id: string;
   credit_memo_id: string;
   amount_cents: number;
-  applied_by: string | null;
+  applied_by: string;
   applied_at: string;
   reversed_at: string | null;
+  memo: { invoice_number: string } | null;
 }
 
 /** Every credit the database holds for this invoice, newest first. Throws when it cannot be read. */
 export async function readAppliedCredits(invoiceId: string): Promise<AppliedCredit[]> {
   const { data, error } = await supabase.from('credit_memo_applications')
-    .select('id, credit_memo_id, amount_cents, applied_by, applied_at, reversed_at')
+    .select('id, credit_memo_id, amount_cents, applied_by, applied_at, reversed_at, memo:invoices!credit_memo_applications_credit_memo_id_fkey(invoice_number)')
     .eq('target_invoice_id', invoiceId).order('applied_at', { ascending: false });
   if (error) throw error;
   return data ?? [];
 }
 
-/**
- * Sends a credit once. A retry first asks the database what it holds, so it relies on neither the server's saved result
- * nor this computer's clock being right; when the credit is there, nothing is sent and its row is returned.
- * A clock that runs fast only misses the match, and the same key then returns the first result.
- */
-export async function sendCreditApply(key: string, request: CreditApplyRequest, firstSentAt: number | null): Promise<AppliedCredit | null> {
-  if (firstSentAt !== null) {
-    const saved = (await readAppliedCredits(request.targetInvoiceId)).find((row) => row.credit_memo_id === request.creditMemoId
-      && row.amount_cents === request.amountCents && row.applied_by === request.actorId && Date.parse(row.applied_at) >= firstSentAt);
-    if (saved) return saved;
-  }
+/** Nothing left this browser. The message is ready to show. */
+export class CreditNotSentError extends Error {}
+
+async function callApplyCredit(key: string, request: CreditApplyRequest): Promise<void> {
   const { data, error } = await supabase.rpc('apply_credit_memo_to_invoice', {
     p_credit_memo_id: request.creditMemoId,
     p_target_invoice_id: request.targetInvoiceId,
@@ -84,5 +85,43 @@ export async function sendCreditApply(key: string, request: CreditApplyRequest, 
   });
   if (error) throw error;
   assertRpcResult(data, 'apply_credit_memo_to_invoice');
+}
+
+/** First send: note the credits already on the invoice, keep the request in this tab, then send it. */
+export async function sendNewCredit(request: Omit<CreditApplyRequest, 'knownIds'>, stillOpen: () => boolean): Promise<string> {
+  let knownIds: string[];
+  try {
+    knownIds = (await readAppliedCredits(request.targetInvoiceId)).map((row) => row.id);
+  } catch (err: unknown) {
+    throw new CreditNotSentError(`The credit was not sent. ${sanitizeError(err)}`);
+  }
+  if (!stillOpen()) throw new CreditNotSentError('The credit was not sent, because you left the invoice first.');
+  const key = generateIdempotencyKey('apply_credit_memo_to_invoice', request.actorId);
+  const pending = { key, request: { ...request, knownIds }, sentAt: Date.now() };
+  if (!createPendingRetryIfAbsent(creditRetryName(request.actorId, request.targetInvoiceId), pending)) throw new CreditNotSentError(CREDIT_STORAGE_TOAST);
+  try {
+    await callApplyCredit(key, pending.request);
+  } catch (err: unknown) {
+    // Only this send used the key, so a definitive refusal proves nothing was saved.
+    if (isDefinitiveRpcRejection(err)) settleCreditRetry(request.actorId, request.targetInvoiceId, key);
+    throw err;
+  }
+  return key;
+}
+
+/**
+ * Retry: when the database already holds the credit, nothing is sent and its row is returned. When it does not, the
+ * same key goes out again, so an earlier send still on its way cannot add a second one.
+ */
+export async function resendCredit(key: string, request: CreditApplyRequest): Promise<AppliedCredit | null> {
+  const saved = (await readAppliedCredits(request.targetInvoiceId)).find((row) => row.credit_memo_id === request.creditMemoId
+    && row.amount_cents === request.amountCents && row.applied_by === request.actorId && !request.knownIds.includes(row.id));
+  if (saved) return saved;
+  try {
+    await callApplyCredit(key, request);
+  } catch (err: unknown) {
+    if (isDefinitiveRpcRejection(err) && refusedAfterReceiptCheck(err)) settleCreditRetry(request.actorId, request.targetInvoiceId, key);
+    throw err;
+  }
   return null;
 }

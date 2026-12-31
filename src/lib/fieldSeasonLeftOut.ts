@@ -16,7 +16,7 @@ export interface LeftOutGroup {
 }
 
 const passText = (p: HeldPass) => [
-  p.job_number, nameText(p.customer_name), fieldText(p), reportDate(p.application_date), serviceText(p),
+  p.record_number, p.job_number, nameText(p.customer_name), fieldText(p), reportDate(p.application_date), serviceText(p),
   p.may_repeat && 'may repeat another pass',
   p.reason === 'office_filed_less' ? `finished with ${acresText(p.completed_acres_in_totals)} ac`
     : p.completed_acres_in_totals > 0 && `${acresText(p.completed_acres_in_totals)} ac from Complete Job in the totals beside it`,
@@ -65,7 +65,7 @@ export const leftOutCsv = (groups: LeftOutGroup[]): Record<string, string>[] => 
     job: e.job_number ?? '',
     grower: `${e.job_number === null ? 'Ticket' : 'Job'} for ${nameText(e.customer_name)}`,
     field: `${fieldText(e)} · ${reportDate(e.application_date)}`,
-    pass: 'record_number' in e ? e.record_number : shortId(e.record_id),
+    pass: 'record_id' in e ? e.record_number ?? shortId(e.record_id) : e.record_number,
     service: serviceText(e),
     [group.state]: exactAcres(e.acres),
     repeat: pass?.may_repeat ? 'Yes' : '',

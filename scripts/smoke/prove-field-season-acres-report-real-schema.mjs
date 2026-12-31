@@ -369,6 +369,9 @@ const CASES = [
     SELECT t || ' THEN ' || v || ' TICKET ' || COALESCE(string_agg((e->>'field_name') || '|' || (e->>'acres') || '|' || (e->>'reason'), ', '), 'hidden') INTO v
       FROM jsonb_array_elements(r->'blend_only') e WHERE e->>'record_number' = 'B-REMOVED';
     ${expect('Removed later|Grower A|3 THEN HELD TICKET Removed later|3|ticket_only')}` },
+  { name: '4d a held pass carries its Record Book number', body: `${asUser(`PERFORM public.start_field_job_correction('${u('J-REMOVED')}', 'Wrong field', 'sa-held-number');`)}
+    ${read()} SELECT string_agg(COALESCE(e->>'record_number', 'none') || '|' || (e->>'reason'), ', ') INTO v
+      FROM jsonb_array_elements(r->'held') e WHERE e->>'job_number' = 'J-REMOVED'; ${expect('R-REMOVED|being_corrected')}` },
   { name: '1b an undecided entry of 0.0000004 acres still makes its field and day a possible repeat, as the close check says',
     body: `${read()} ${counted('J-TINY')} ${held('J-TINY')} ${expect('HELD Tiny twice|0|possible_repeat, Tiny twice|40|possible_repeat')}` },
   { name: '5c each line carries the record number the Record Book shows: Complete Job and a closed job\'s pass; an unfiled pass has none', body: `${read()}

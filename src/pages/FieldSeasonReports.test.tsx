@@ -19,7 +19,7 @@ const acres = (over: Partial<AcresLine> & { record_id?: string; billed_by_crx?: 
   acres: 40, products: [], ...service, billed_by_crx: true, ...over,
 });
 const held = (over = {}) => ({
-  record_id: 'r9', application_date: '2026-10-05', job_id: 'j9', job_number: 'JOB-9', customer_name: 'Grower Nine', field_name: 'North', note: null, acres: 25,
+  record_id: 'r9', record_number: null, application_date: '2026-10-05', job_id: 'j9', job_number: 'JOB-9', customer_name: 'Grower Nine', field_name: 'North', note: null, acres: 25,
   reason: 'job_open', may_repeat: false, completed_acres_in_totals: 0, ...service, ...over,
 });
 /** What the database adds up from the rows. */

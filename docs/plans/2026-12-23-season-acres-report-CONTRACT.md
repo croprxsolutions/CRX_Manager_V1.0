@@ -80,7 +80,7 @@ the job's service, beside the acres it may repeat; the Record Book files it unde
 counted, with the plain reason, and never dropped. So a held pass says a fact, not a verdict: `completed_acres_in_totals` is
 the Complete Job acres in `rows` for its field (for the whole job when either names no field). When there are some, the page
 lists the pass under "Beside Complete Job acres" and says the acres may already be in the totals; otherwise it is waiting.
-Each held pass is a line of its own with its field and acres, and says when it may repeat another one, on screen, in print
+Each held pass is a line of its own with its Record Book number when it is filed, its field and its acres, and says when it may repeat another one, on screen, in print
 and in the CSV.
 
 The office cannot keep or remove a pass on a finished older job (`review_field_work_pass` is for tank-stock jobs, and the
@@ -94,7 +94,7 @@ job page locks its entries), so such a repeat stays listed. **Open for Mason**, 
   rule the batch spray report uses, `batchReportPayers.ts`): grower "Crew-added field: check who pays", no grower id, in no grower's total. It still counts
   for the service.
 - **Another field no longer on the job:** the same rule, reading "Field not on the job: check who pays".
-- **Acres with no field:** the job's one payer when every field on the job has the same single payer; otherwise "No field
+- **Acres with no field:** a job with no fields is its customer's, as billed. Otherwise the job's one payer when every field on the job has the same single payer; otherwise "No field
   recorded: check who pays".
 
 **4. Exact shares.** Shares are whole millionths of an acre by largest remainder: round each share down, then give the

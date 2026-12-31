@@ -42,9 +42,11 @@ export interface SeasonAcresRow extends ServiceOf {
   billed_by_crx: boolean;
 }
 
-/** A crew pass that is in no total yet, whole, with the reason. */
+/** A crew pass that is in no total, whole, with the reason. */
 export interface HeldPass extends ServiceOf {
   record_id: string;
+  /** Its number in the Record Book; null when the pass is not filed. */
+  record_number: string | null;
   application_date: string;
   job_id: string;
   job_number: string;
@@ -138,7 +140,7 @@ const isSeasonAcresRow = (r: Loose) =>
 const HELD_REASONS = ['job_open', 'being_corrected', 'possible_repeat', 'no_field', 'office_filed_less'];
 const isHeldPass = (r: Loose) =>
   [r.record_id, r.job_id, r.job_number].every(isText) && isName(r.customer_name) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
-  && [r.field_name, r.note].every(isTextOrNull) && HELD_REASONS.includes(r.reason as string)
+  && isIdOrNull(r.record_number) && [r.field_name, r.note].every(isTextOrNull) && HELD_REASONS.includes(r.reason as string)
   && typeof r.may_repeat === 'boolean' && isAmount(r.completed_acres_in_totals);
 
 const isBlendOnlyAcres = (r: Loose) =>

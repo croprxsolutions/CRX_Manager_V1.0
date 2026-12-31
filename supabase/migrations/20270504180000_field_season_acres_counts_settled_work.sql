@@ -37,7 +37,7 @@ END $preflight$;
 
 -- One statement builds the whole answer, so rows, held passes, blend lines and totals are one snapshot.
 --   rows        acres that count: one line per pass (or Complete Job field) and paying grower.
---   held        passes that wait, whole, with a reason: job_open, being_corrected, possible_repeat, no_field.
+--   held        passes not counted, whole, with a reason: job_open, being_corrected, possible_repeat, no_field, office_filed_less.
 --   blend_only  filed blend ticket acres its job does not show for that field. In no total.
 --   acres, totals_by_grower, payer_not_known, totals_by_service   the totals of rows. The page shows these.
 -- No price or cost column.
@@ -156,8 +156,8 @@ BEGIN
         FROM completed_left cl WHERE cl.acres_left > 0
     ) x
   ), share AS MATERIALIZED (
-    -- Who pays for each field on the job: the job's saved split, else Field Setup's, as Create Invoice bills a job finished with Complete Job. A field with
-    -- no split is the job's customer's here; Create Invoice stops until one is set.
+    -- Who pays for each field on the job: the job's saved split, else Field Setup's, as Create Invoice bills a job
+    -- finished with Complete Job. A field with no split is the job's customer's here; Create Invoice stops until one is set.
     SELECT jf.job_id, jf.field_id, COALESCE(s.customer_id, j.customer_id) AS customer_id,
            COALESCE(s.split_pct, 100) AS weight, COALESCE(s.is_primary, true) AS is_primary
       FROM season_job j
@@ -181,7 +181,7 @@ BEGIN
      WHERE ct.field_id IS NOT NULL AND (sv.history_known OR ct.day > (sv.created_at AT TIME ZONE 'America/Chicago')::date)
        AND (ct.extra_field OR NOT EXISTS (SELECT 1 FROM share s WHERE s.job_id = ct.job_id AND s.field_id = ct.field_id))
     UNION ALL
-    -- No field named: known only when one grower pays for the whole job.
+    -- No field named: known only when one grower pays for the whole job. A job with no fields is its customer's, as billed.
     SELECT ct.line_no, COALESCE(one.customer_id, j.customer_id), 100, true
       FROM counted ct
       JOIN season_job j ON j.id = ct.job_id
@@ -262,7 +262,7 @@ BEGIN
                                ORDER BY e.application_date, e.grower_name, e.field_name, e.job_number, e.record_id, e.record_field_id, e.grower_id)
                         FROM entry e LEFT JOIN tank t ON e.source = 'crew' AND t.record_id = e.record_id), '[]'::jsonb),
     'held', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-          'record_id', g.record_id, 'record_field_id', g.record_field_id, 'application_date', g.day,
+          'record_id', g.record_id, 'record_number', ar.record_number, 'record_field_id', g.record_field_id, 'application_date', g.day,
           'job_id', g.job_id, 'job_number', j.job_number, 'customer_name', j.customer_name,
           'field_id', g.field_id, 'field_name', fl.field_name, 'note', g.note, 'acres', trim_scale(g.acres),
           'reason', g.held_reason, 'may_repeat', g.may_repeat,
@@ -273,6 +273,7 @@ BEGIN
           'outside_vendor_id', j.outside_vendor_id, 'outside_vendor_name', j.outside_vendor_name)
           ORDER BY g.day, j.job_number, fl.field_name, g.record_id, g.record_field_id)
         FROM judged g JOIN season_job j ON j.id = g.job_id LEFT JOIN public.fields fl ON fl.id = g.field_id
+        LEFT JOIN public.application_records ar ON ar.job_applied_record_id = g.record_id
         LEFT JOIN completed_left on_field ON on_field.job_id = g.job_id AND on_field.field_id = g.field_id
         LEFT JOIN (SELECT cl.job_id, sum(cl.acres_left) AS acres, sum(cl.acres_left) FILTER (WHERE cl.field_id IS NULL) AS no_field
                      FROM completed_left cl GROUP BY cl.job_id) on_job ON on_job.job_id = g.job_id

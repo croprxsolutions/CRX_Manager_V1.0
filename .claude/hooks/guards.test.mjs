@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { isHoldPhrase, isResumePhrase, isBuildActionUnderHold, holdDecision, holdStatePath } from "./hold-latch-lib.mjs";
 import { classifySql, liveTableName } from "./live-testdata-lib.mjs";
-import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
+import { isGitPush, pushTargetsMain, mainPushSource, riskyFiles, allContentIsRisky, contentIsRisky, proofValid } from "./codex-push-lib.mjs";
 import { DENY_TOOLNAME_RE } from "./autopilot-lib.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import { gitCommandsSeen } from "./git-test-env.mjs";
@@ -1310,6 +1310,10 @@ for (const command of [
     .flatMap(({ hooks }) => hooks).filter(({ command }) => command.includes("codex-push-guard.mjs")).map(({ timeout }) => timeout * 1000);
   const deadline = Number(/const GIT_DEADLINE_MS = ([\d_]+);/.exec(fs.readFileSync(path.join(__dirname, "codex-push-guard.mjs"), "utf8"))?.[1].replaceAll("_", ""));
   ok(limits.length > 0 && limits.every((limit) => deadline > 0 && deadline <= limit - 5000), `the guard's own deadline (${deadline}) leaves 5 s of ${limits}`);
+  // The content check has a limit of its own, and running out is an error, never an answer.
+  let outOfTime = "";
+  try { allContentIsRisky("diff --git a/x b/x\n+hello\n", { limitMs: -1 }); } catch (error) { outOfTime = error.message; }
+  ok(/too long to inspect/.test(outOfTime), "the content check stops with an error when it runs out of time");
 
   fs.rmSync(repo, { recursive: true, force: true });
 }

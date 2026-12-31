@@ -1515,12 +1515,19 @@ export const allContentDiffArgs = (range) => [...PLAIN_CONTENT, "--text", range]
 export const ALL_CONTENT_MAX_BYTES = 64 * 1024 * 1024;
 // Text files are judged in full and binary files on their text: random bytes spell short words by chance,
 // so there a match counts when it is a line of plain text, or part of 12 plain characters or more.
-export function allContentIsRisky(diffText) {
+// It stops with an error after 4 s, which both guards turn into a refusal, well before a hook's own time limit.
+export function allContentIsRisky(diffText, { limitMs = 4_000 } = {}) {
+  const stopAt = performance.now() + limitMs;
+  const checkTime = () => {
+    if (performance.now() > stopAt) throw new Error("this change takes too long to inspect; split it into smaller pushes");
+  };
   return String(diffText || "").split("\ndiff --git ").some((file) => {
+    checkTime();
     if (!file.includes("\0")) return contentIsRisky(file);
     // Letters of every language count; U+FFFD is what bytes that are not text turn into.
     const plain = (at) => { const code = file.charCodeAt(at); return code === 9 || (code >= 32 && code <= 126) || (code > 159 && code !== 0xfffd); };
     for (const match of file.matchAll(riskyContentScanner())) {
+      checkTime();
       let start = match.index;
       let end = start + match[0].length;
       while (start > 0 && plain(start - 1)) start -= 1;

@@ -2547,5 +2547,6 @@ async function runCommand() {
 if (!isMainThread && workerData?.role === SCAN_SHARD_ROLE) {
   scanGitObjectEntriesInThread(workerData.entries, workerData.root, new ScanBudget()).then(reasons => parentPort.postMessage([...reasons]));
 }
-// Node names this module by its real path, so the command it was given is compared by its real path too.
-if (isMainThread && process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) runCommand();
+// Node 24 says whether this file is the command; an older Node on a CI runner does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]));
+if (isMainThread && isCommand) runCommand();

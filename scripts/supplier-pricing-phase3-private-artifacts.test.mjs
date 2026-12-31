@@ -1693,12 +1693,13 @@ git() { return 0; }
         assert.match(`${result.stdout}${result.stderr}`, output, `${size} ${kind} ${mode} must say why`);
       };
       check('pre-commit'); // reads what is staged, so it runs before the commit
-      if (size === 'small') { // the same answer by either name of the folder
-        const alias = `${root}-alias`; symlinkSync(root, alias, 'junction');
-        check('pre-commit', undefined, { root: alias }); check('pre-commit', undefined, { root: alias, script: path.join(alias, 'scripts', checkerName) });
-      }
+      const alias = `${root}-alias`; symlinkSync(root, alias, 'junction');
+      const checkByEveryName = (mode, head) => { // the same answer by every name of the folder
+        for (const name of size === 'small' ? [alias, path.toNamespacedPath(root)] : []) for (const script of [`scripts/${checkerName}`, path.join(name, 'scripts', checkerName)]) check(mode, head, { root: name, script });
+      };
+      checkByEveryName('pre-commit');
       git(root, ['commit', '--quiet', '-m', 'synthetic candidate']); const head = git(root, ['rev-parse', 'HEAD']).trim();
-      check('pre-push', head); check('push event', head);
+      check('pre-push', head); checkByEveryName('pre-push', head); check('push event', head);
     }
   }
   // A command that stops before it has a result fails, whatever stopped it.

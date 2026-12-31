@@ -5,3 +5,4 @@
 - Guard messages that told agents to write a `known-issues.d` file now name the list. What any guard blocks is unchanged. The Follow-ups parser also accepts the list as a home.
 
 - Review fixes: the Follow-ups parser no longer counts a line that says an item is not on the list, and one older "each with its issue" instruction now says "each with its home".
+- Second review fixes: the two reviewer charters now send unchanged-code findings to the private list, and the stop reminder says where a new bug goes.

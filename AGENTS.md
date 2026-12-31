@@ -13,7 +13,7 @@ Crop RX Solutions' production ag-chemical distribution app. Repo `croprxsolution
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- Correct your own wording and records openly. Never falsify approval or evidence. No repeat outage notices. A blocked gate stays blocked.
+- Correct your own wording and records openly. Never falsify approval or evidence. Don't repeat unchanged-outage notices. A blocked gate stays blocked.
 
 ## Operating Contract
 

@@ -657,7 +657,7 @@ export function evaluateMigrationApply({
         `If this migration is genuinely meant to ship, MOVE THE FILE into supabase/migrations/ as a ` +
         `tracked, reviewable change and take it through review — do not route around this by pasting the ` +
         `body under a canonical-looking name. If it is parked or rejected, it is not meant to ship: check ` +
-        `docs/manual/DECISION_LOG.md, decision-log.d/, docs/manual/KNOWN_ISSUES.md and its older ` +
+        `docs/manual/DECISION_LOG.md, docs/manual/decision-log.d/, docs/manual/KNOWN_ISSUES.md and the older ` +
         `known-issues.d/ entries before doing anything else.`);
     }
     migrationSourceFile = source.file;

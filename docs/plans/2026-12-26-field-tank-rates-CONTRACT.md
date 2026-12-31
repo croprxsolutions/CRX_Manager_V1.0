@@ -46,3 +46,15 @@ Either order works. A page loaded before the update ignores the new list. The ne
 
 - The applicator's phone does not say this before the pass is saved. It already asks when gallons are missing.
 - Stopping the close, or an "accept the gap" step.
+
+## Moved onto Dev, 2026-12-31: findings and answers
+
+Two Opus database reviews on `2e6e3662ab`: 0 BLOCKER, 0 HIGH, 4 MED, 13 LOW. They also read "This is Rep A's job", which is in the same PR and has no migration.
+
+- **Fixed:** the line that a rate may be over the label says so when another job on the tank is still open; rates read "as entered now" until the job is
+  closed; Close and Finish are asked about each time they are opened; a leftover is asked about per saved mix; a question nobody can answer any more
+  counts as "Go back"; the migration refuses by name outside one transaction; the older undo of field 2.5 waits for this one's; the smoke reads the
+  mix as sprayed.
+- **The maximum can be older or newer than the spraying** (MED, older): see "Timing of the maximum" above.
+- **A very large job** (LOW): 100 passes on 100 flagged tanks read in 0.26 seconds on the test database.
+- **Left:** Assign to several jobs at once does not say whose they are (changelog). The undo also waits for unrelated later migrations, as its header says.

@@ -36,7 +36,7 @@ export default function JobAmountTotals({ amounts, rows, planned, isAdmin, isCre
     const sprayed = calculateJobChemicalTotals(rows.map((row) => ({ ...row, quantity: sprayedText(amounts, row.quantity) ?? row.quantity })));
     return (
       <div className="space-y-1 pt-2">
-        <p className="text-sm text-secondary">Sprayed {acres(amounts.figures.sprayedAcres)} of {acres(amounts.figures.plannedAcres ?? 0)} planned acres.</p>
+        <p className="text-sm text-secondary">Sprayed {acres(amounts.figures.sprayedAcres)} of {acres(amounts.figures.plannedAcres ?? 0)} planned acres.{!isCrew && " The sprayed totals use this job's saved prices, so its invoice can differ."}</p>
         {!isCrew && line('Sprayed ', sprayed, 'font-medium text-nav-dark')}
         {!isCrew && line('Planned ', planned, 'text-secondary')}
       </div>

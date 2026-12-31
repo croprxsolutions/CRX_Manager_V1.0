@@ -781,10 +781,12 @@ function blankUnitReason({ stockBlank, rateBlank }: ChemUnitBlankSides, row: Pic
   return `${side}. Pick ${[stockBlank && pickTotal, rateBlank && pickRate].filter(Boolean).join(', and ')}`;
 }
 
+const decimalsHint = (typed: string): string => (/\.\d{5}/.test(typed) ? ', with 4 decimals or fewer' : '');
+
 /** A typed total the first product picked cannot be counted in is cleared, never re-labelled; this says so. */
 function clearedTotalNotice(before: ChemRow, after: ChemRow): string | null {
   if (isBlankOrZeroAmount(before.quantity.trim()) || before.driver !== 'qty' || after.quantity !== '') return null;
-  return `${after.product_name || 'The product'} is counted in ${after.unit}, so the total of ${before.quantity} ${before.unit} was cleared. Type the total in ${after.unit}${/\.\d{5}/.test(before.quantity) ? ', with 4 decimals or fewer' : ''}.`;
+  return `${after.product_name || 'The product'} is counted in ${after.unit}, so the total of ${before.quantity} ${before.unit} was cleared. Type the total in ${after.unit}${decimalsHint(before.quantity)}.`;
 }
 
 /** Says so when a new product drops the old one's customer-supplied tick or source, or has no usual rate to fill in, or null. */
@@ -2796,7 +2798,8 @@ export default function JobDetail() {
     [shareRows]
   );
   const isMultiOwner = distinctBilledCustomers.size > 1;
-  const ownerAcres = useMemo(() => billedOwnerAcres(fieldRows, shareRows), [fieldRows, shareRows]);
+  // A field-work job is billed another way, which can leave an owner's empty share off, so it has no such limit.
+  const ownerAcres = useMemo(() => (jobStockPath.path === 'batch' ? [] : billedOwnerAcres(fieldRows, shareRows)), [fieldRows, shareRows, jobStockPath.path]);
 
   // Single dirty engine: when no baseline is set yet, ADOPT the current form as the
   // clean baseline (but only once the load has settled, so we don't adopt a half-
@@ -3434,7 +3437,7 @@ export default function JobDetail() {
   const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(billedChemRows);
   // Display only: the save keeps storing the planned totals above.
   const sprayedAmounts = useSprayedAmounts({ jobId: isNew ? undefined : id, finished: status === 'completed' || status === 'invoiced',
-    isBatchJob: (isCrew ? crewStockPathRead?.read.path : jobStockPath.path) === 'batch', office: !isCrew, refreshKey: baselineSettleTick });
+    office: !isCrew, refreshKey: baselineSettleTick });
   const totalAppliedLabel = sprayedAmounts.kind === 'plan' ? 'Total Applied' : 'Planned Total';
   const costCalculatedOnSave = billedChemRows.some((row) => row.cost_from_catalog && !row.customer_supplied);
 
@@ -4827,7 +4830,7 @@ export default function JobDetail() {
       if (error) throw error;
       const result = assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
       saveRecipeIdem.resetKeyFor(saveScope);
-      unconfirmedRecipes.forget(recipeName);
+      unconfirmedRecipes.forget(recipeName, idemKey);
       logActivity({ event: 'recipe_created', description: `Recipe "${newRecipeName.trim()}" saved from job ${jobNumber}`, performedBy: profile.id });
       toast('success', `Recipe "${newRecipeName.trim()}" saved`);
       // Refresh the picker so the new recipe is selectable, and mark it last-used.
@@ -4841,7 +4844,7 @@ export default function JobDetail() {
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_blend_recipe' } });
       // Anything but a clear refusal may have saved the recipe. A refusal of the contents proves no try did.
-      if (isDefinitiveRpcRejection(err) && (!unconfirmed || recipeWasNeverSaved(err))) unconfirmedRecipes.forget(recipeName);
+      if (isDefinitiveRpcRejection(err) && (!unconfirmed || recipeWasNeverSaved(err))) unconfirmedRecipes.forget(recipeName, idemKey);
       toast('error', sanitizeError(err));
     }
     setSavingRecipe(false);
@@ -5133,7 +5136,7 @@ export default function JobDetail() {
       const before = updated[i];
       updated[i] = applyChemUnitEdit(before, key, value, acres, productFormFor(before.product_id));
       if (key === 'unit' && value && before.driver !== 'rate' && !isBlankOrZeroAmount(before.quantity.trim()) && updated[i].quantity === '') {
-        toast('info', `The total of ${before.quantity} ${before.unit} cannot be kept in ${value}, so it was cleared. Type the total in ${value}.`);
+        toast('info', `The total of ${before.quantity} ${before.unit} cannot be kept in ${value}, so it was cleared. Type the total in ${value}${decimalsHint(before.quantity)}.`);
       }
       if (key === 'rate_unit' && before.driver !== 'qty' && before.rate_per_acre.trim() !== '' && updated[i].rate_per_acre === '') {
         toast('info', `The Rate Unit changed from ${before.rate_unit} to ${value || 'blank'}, so the rate was cleared. Type the rate per acre in the new unit.`);

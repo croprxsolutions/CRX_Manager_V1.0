@@ -33,7 +33,9 @@ export function useUnconfirmedRecipeSaves(userId: string) {
     held.current.set(slot(name), save);
     try { window.sessionStorage.setItem(slot(name), `${save.scope}|${save.key}|${Date.now()}`); } catch { /* kept in memory */ }
   }, [slot]);
-  const forget = useCallback((name: string) => {
+  /** Only the save it was called for: a late answer to an older one must not release a newer one's name. */
+  const forget = useCallback((name: string, key: string) => {
+    if ((readStored(slot(name)) ?? held.current.get(slot(name)))?.key !== key) return;
     held.current.delete(slot(name));
     try { window.sessionStorage.removeItem(slot(name)); } catch { /* nothing stored */ }
   }, [slot]);

@@ -49,7 +49,7 @@ import type { ProductForm, ProductWeight, WeightUnitFactors } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
 import { fmtNum } from './applicatorSheetData';
 import { toGallonOrLbEquivalent } from './chemCalculator';
-import {
+import { isOverOnePercent,
   computeLoaderWorksheet,
   type LoaderProductInput,
   type LoaderWorksheet,
@@ -280,6 +280,8 @@ const cleanSum = (x: number): number => Number(x.toPrecision(15));
  */
 function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number, jobId: string): string {
   const total = loadTotal(p);
+  // The job's own worksheet refuses a total that 4 decimals move over 1%; added to another job's it would look fine.
+  if (isOverOnePercent(round4(total), total)) return `own\u0000${jobId}`;
   const sizes = p.rate_per_acre == null || p.driver === 'qty' ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
   const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
   if (sizes == null || p.rate_per_acre == null || fromRate == null) return perAcreFraction(total, acres);
@@ -388,7 +390,7 @@ export function buildMasterMixSummaryData(
       const key = lineKey(p, unit);
       const existing = acc.get(key);
       if (existing) {
-        existing.total = round4(existing.total + p.total_applied);
+        existing.total = cleanSum(existing.total + loadTotal(p));
         existing.job_ids.add(job_id);
         existing.lines.push(p);
         // Flag a product_form conflict (null treated as distinct) so gal/lb renders '—'
@@ -398,7 +400,7 @@ export function buildMasterMixSummaryData(
         acc.set(key, {
           product_name: p.product_name,
           unit,
-          total: round4(p.total_applied),
+          total: loadTotal(p),
           job_ids: new Set([job_id]),
           form: p.product_form,
           form_conflict: false,
@@ -416,7 +418,7 @@ export function buildMasterMixSummaryData(
       return {
         product_name: a.product_name,
         unit: a.unit,
-        total_quantity: a.total,
+        total_quantity: round4(a.total),
         total_quantity_display: `${fmtNum(a.total)} ${a.unit}`.trim(),
         gl_lb_display: conv ? `${fmtNum(conv.value)} ${conv.unit}` : '—',
         job_count: a.job_ids.size,

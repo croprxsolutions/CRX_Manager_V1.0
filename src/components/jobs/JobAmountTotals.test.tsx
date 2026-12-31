@@ -17,10 +17,10 @@ const LINE: JobChemicalPayloadSource = {
 const figures = (planned: number | null, sprayed: number) =>
   ({ fieldAcres: new Map([['f1', sprayed]]), plannedAcres: planned, sprayedAcres: sprayed });
 
-function Page({ finished = true, isBatchJob = false, viewer = 'admin', rows = [LINE], refreshKey = 0 }: {
-  finished?: boolean; isBatchJob?: boolean; viewer?: 'admin' | 'rep' | 'crew'; rows?: JobChemicalPayloadSource[]; refreshKey?: number;
+function Page({ finished = true, viewer = 'admin', rows = [LINE], refreshKey = 0 }: {
+  finished?: boolean; viewer?: 'admin' | 'rep' | 'crew'; rows?: JobChemicalPayloadSource[]; refreshKey?: number;
 }) {
-  const amounts = useSprayedAmounts({ jobId: 'job-1', finished, isBatchJob, office: viewer !== 'crew', refreshKey });
+  const amounts = useSprayedAmounts({ jobId: 'job-1', finished, office: viewer !== 'crew', refreshKey });
   return (
     <>
       {rows.map((row, i) => <SprayedLineAmount key={i} amounts={amounts} quantity={row.quantity} unit={row.unit} />)}
@@ -39,7 +39,7 @@ describe('a finished job sprayed on fewer acres than planned', () => {
     expect(await screen.findByText('Sprayed Total Cost: $411.75')).toBeInTheDocument();
     expect(screen.getByText('Sprayed Total Price: $481.50')).toBeInTheDocument();
     expect(screen.getByText('Sprayed: 15 Gal')).toBeInTheDocument();
-    expect(screen.getByText('Sprayed 60 of 75 planned acres.')).toBeInTheDocument();
+    expect(screen.getByText("Sprayed 60 of 75 planned acres. The sprayed totals use this job's saved prices, so its invoice can differ.")).toBeInTheDocument();
     expect(screen.getByText('Planned Total Cost: $514.69')).toBeInTheDocument();
     expect(screen.getByText('Planned Total Price: $601.88')).toBeInTheDocument();
   });
@@ -98,9 +98,10 @@ describe('when the sprayed amount is not known', () => {
   });
 
   it('names a finished field-work job\'s totals as the plan, and does not scale them', async () => {
-    render(<Page isBatchJob />);
+    readSprayedFigures.mockResolvedValue({ ...figures(null, 60), batch: {} });
+    render(<Page />);
     await waitFor(() => expect(screen.getByText('These are the planned amounts, not what was sprayed.')).toBeInTheDocument());
     expect(screen.getByText('Planned Total Price: $601.88')).toBeInTheDocument();
-    expect(readSprayedFigures).not.toHaveBeenCalled();
+    expect(text()).not.toMatch(/Sprayed:|Sprayed Total/);
   });
 });

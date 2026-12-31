@@ -347,7 +347,7 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(typed.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
   });
 
-  it('two half-sprayed jobs from one quote still combine: their total is close to its rate, though not to 2 decimals', () => {
+  it('two half-sprayed jobs from one quote still combine by their same amount per acre, near their rate but not to 2 decimals', () => {
     // 5.67 gal quoted for 33 ac at 22 fl oz/ac, half of it sprayed.
     const half = (name: string) => gallonJob(name, 16.5, 22, 2.835);
     expect(buildMasterMixSummaryData([half('A'), half('B')]).load_groups).toHaveLength(1);
@@ -357,6 +357,12 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     const [group] = buildMasterMixSummaryData([gallonJob('A', 5, 0.1011, 0.00395, 'fl oz/ac', 'qty')]).load_groups;
     // Printed, the load would read 0.004: 1.27% over, which the job's own worksheet refuses.
     expect(previewAmountText(group.worksheet, 0, group.worksheet.loads[0])).toBe('Too small per load');
+    // Two of them add up to a total that rounds well, but neither job's own dose does.
+    const two = buildMasterMixSummaryData([gallonJob('A', 5, 0.1011, 0.00395, 'fl oz/ac', 'qty'), gallonJob('B', 10, 0.1011, 0.0079, 'fl oz/ac', 'qty')]);
+    expect(two.load_groups.map((g) => g.job_numbers)).toEqual([['A'], ['B']]);
+    // The total to mix adds the totals as saved, as the loads do, not ten times 0.004.
+    const ten = buildMasterMixSummaryData(Array.from({ length: 10 }, (_, i) => gallonJob(`J${i}`, 5, 0.1011, 0.00395, 'fl oz/ac', 'qty')));
+    expect(ten.rows[0].total_quantity).toBe(0.0395);
     const [boundary] = buildMasterMixSummaryData([gallonJob('A', 5, 80, 3.14124999996, 'fl oz/ac', 'qty')]).load_groups;
     expect(previewAmountText(boundary.worksheet, 0, boundary.worksheet.loads[0])).toBe('3.1412');
     const [normal] = buildMasterMixSummaryData([gallonJob('A', 5, 12.8, 0.50004, 'fl oz/ac', 'qty')]).load_groups;

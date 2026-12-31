@@ -538,6 +538,10 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
     fireEvent.change(unit, { target: { value: 'pt' } });
     expect(box('Total Applied').value).toBe('8.0012');
+    fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
+    fireEvent.change(unit, { target: { value: 'Gal' } });
+    expect(box('Total Applied').value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', 'The total of 1.00015 pt cannot be kept in Gal, so it was cleared. Type the total in Gal, with 4 decimals or fewer.');
   });
 
   it('MONEY: a line too small to split between the job\'s two owners says so, and one owner is not told', async () => {

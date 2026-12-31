@@ -319,6 +319,7 @@ describe('another tab', () => {
     await stage();
     save();
     await waitFor(() => expect(said()).toContain('Applied $10.00'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled());
     other.unmount();
     const key = Object.keys(localStorage).find((k) => k.startsWith('crx:uncertain-mutation:v4:'))!;
     const record = localStorage.getItem(key)!;

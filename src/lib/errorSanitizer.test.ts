@@ -117,6 +117,17 @@ describe('sanitizeError', () => {
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
   });
 
+  it('shows the server sentence about the date sprayed without its code', () => {
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed must be one calendar day, without a time. Nothing was completed.'))
+      .toBe('The date sprayed must be one calendar day, without a time. Nothing was completed.');
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.'))
+      .toBe('The date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.');
+    expect(sanitizeError('SPRAYED_ON_NEEDS_ACRES: the acres sprayed must be sent for every field on this job. Nothing was completed.'))
+      .toBe('The acres sprayed must be sent for every field on this job. Nothing was completed.');
+    expect(sanitizeError("SPRAYED_ON_NEEDS_PLAN: this job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed."))
+      .toBe("This job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed.");
+  });
+
   it('keeps the product and order details from active-status refusals', () => {
     expect(sanitizeError('PRODUCT_INACTIVE: Atrazine 4L is turned off; an admin must reactivate it before reopening order ORD-42'))
       .toBe('Atrazine 4L is turned off; an admin must reactivate it before reopening order ORD-42');

@@ -395,6 +395,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Batch 4d (20261114200000) renamed the save_field body; field application FP-1 (20270305190000) re-emits it to
   // save splits through the versioned writer and keeps the public 'save_field' literal the wrapper's receipts use.
   _save_field_replay_impl_20261015: ['save_field'],
+  // 20270502220000 replaces the body behind the record_job_post_notifications wrapper; the receipt keeps the public name.
+  _record_job_post_notifications_replay_impl_20261015: ['record_job_post_notifications'],
   // Direct EXECUTE is revoked (postgres-only; service_role on the cancel layer, pinned by batch 4c). Both were renamed
   // from the public cancel_purchase_order and create_vendor_bill bodies (ALTER FUNCTION ... RENAME TO), so they kept the
   // public literal their wrapper binds. 20270103180000 (KI-142) re-emits them only to refuse a closed PO and to bill one;

@@ -67,6 +67,8 @@ import { sendEmail, buildInvoiceEmailPayload, invoiceEmailSnapshot, isInvoiceEma
 import {
   countSentPostNotifications,
   describePostNotificationSend,
+  ZERO_ACRES_LEFT_OUT,
+  postNoticeRefusal,
 } from '../lib/postNotification';
 // §6: "Your Field Was Sprayed" rich proof — assembled from get_job_proof_data and
 // sent through the SAME record/confirm post-notification RPCs (office one-tap, not auto).
@@ -100,6 +102,7 @@ import type {
   Profile,
 } from '../types';
 import { toSentryError } from '../lib/sentryError';
+import { filedDayOfFields, readFiledSprayDays, type FiledSprayDays } from '../lib/sprayRecordFigures';
 
 // Joined applicator/vehicle/weather/crew record is read with the same shape
 // AppliedRecordsManager uses, so the carry-over panel and the job's Applied Info
@@ -368,6 +371,15 @@ function fieldAppError(err: unknown): string {
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
   return fieldAppPricingError(err) ?? sanitizeError(err);
+}
+
+/** The days the proof states. A failed read stops the preview and the send, so nobody is told a guessed day. */
+async function readProofSprayDays(jobId: string): Promise<FiledSprayDays> {
+  try {
+    return await readFiledSprayDays(jobId);
+  } catch (err) {
+    throw new Error(`Could not read the day this job was sprayed, so nothing was sent. ${sanitizeError(err)}`);
+  }
 }
 
 const FIELD_APP_DRAFT_CHANGED_MESSAGE = 'Nothing was saved. This invoice was changed since you opened it. Reload it and make your changes again.';
@@ -2938,7 +2950,8 @@ export default function FieldApplicationInvoice() {
     const { data, error } = await supabase.rpc('get_job_proof_data', { p_job_id: jobId });
     if (error) throw error;
     const proof = assertRpcResult<JobProofData>(data, 'get_job_proof_data');
-    const draft = buildProofDraft(proof);
+    const { day } = await readProofSprayDays(jobId);
+    const draft = buildProofDraft({ ...proof, application_date: day ?? proof.application_date });
     setProofDraft(draft);
     return draft;
   }, [jobId]);
@@ -3002,6 +3015,8 @@ export default function FieldApplicationInvoice() {
       // on a failed build so a transient error never sends an empty/wrong proof.
       const draft = proofDraft ?? (await loadProofDraft());
       if (!draft) throw new Error('Could not build the proof for this job.');
+      // Read again before anything is logged or sent: the preview may be older than a correction.
+      const sprayDays = await readProofSprayDays(jobId);
 
       // The application date + job number live on the draft (from the source job — the
       // proof tells the customer when the application happened, not the billing date).
@@ -3067,7 +3082,12 @@ export default function FieldApplicationInvoice() {
           const scopedRes = await supabase.rpc('get_job_proof_data', { p_job_id: jobId, p_customer_id: r.customer_id });
           if (scopedRes.error) throw scopedRes.error;
           const scopedProof = assertRpcResult<JobProofData>(scopedRes.data, 'get_job_proof_data');
-          const recipientDraft = buildProofDraft(scopedProof);
+          // The last day this customer's own fields were sprayed.
+          const sprayedFieldIds = scopedProof.fields.filter((f) => Number(f.acres) > 0).map((f) => f.field_id);
+          const recipientDraft = buildProofDraft({
+            ...scopedProof,
+            application_date: filedDayOfFields(sprayDays, sprayedFieldIds) ?? scopedProof.application_date,
+          });
           const recipientText = renderProofText({ customerName: recipientName, draft: recipientDraft });
           const recipientInvoiceId = customerToInvoiceId[r.customer_id] ?? (!invoiceGroupId ? id : null);
           if (!recipientInvoiceId) throw new Error('Could not resolve this customer’s invoice send gate.');
@@ -3120,11 +3140,13 @@ export default function FieldApplicationInvoice() {
       }
       await loadJobNotifications();
     } catch (err) {
-      let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
+      const refusal = postNoticeRefusal(err);
+      let msg = refusal?.message ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
+      if (refusal?.newKey) postNoticeIdem.resetKey();
       toast('error', msg);
-      Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
+      if (!refusal) Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
     } finally {
       setSendingPostNotice(false);
     }
@@ -4344,7 +4366,7 @@ export default function FieldApplicationInvoice() {
 
             <div className="text-xs text-gray-500 border-t pt-3">
               This proof is emailed to the job&apos;s billed customer(s). Customers with no email on file are
-              logged but not emailed. Each send is recorded in the notification log below.
+              logged but not emailed. {!postSendCopy.isResend && `${ZERO_ACRES_LEFT_OUT} `}Each send is recorded in the notification log below.
             </div>
 
             <div className="flex justify-end gap-2 pt-1">

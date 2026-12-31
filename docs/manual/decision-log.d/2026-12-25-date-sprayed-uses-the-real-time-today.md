@@ -1,0 +1,5 @@
+## 2026-12-25 — The date sprayed uses the real time when the date is today (#3269)
+
+**Decision (Mason, 2026-12-25):** option A, in chat: when the date sprayed is today, the record uses the real time; only an earlier day is saved as midday. The other choice was to remove the date box and always file under the day the job was started.
+**Why:** the Complete Job form sent midday for the chosen day, so choosing today before noon saved a start later than the completion. Reviews found a serious problem in this box three times, so the choice went to Mason.
+**What this forbids/implies:** the page sends only the day. The server decides, by its own clock in Central time, what today is and what time to save: the real start on the day the job was started, now for today, midday for an earlier day, and a refusal for a day still to come (`20270503130000_complete_job_takes_the_day_sprayed.sql`). Do not send a start time from the office form again. The migration goes live before the page that sends the day.

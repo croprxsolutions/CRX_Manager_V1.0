@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
-import { readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
+import { filedDayOfFields, readFiledSprayDay, readFiledSprayDays, readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
@@ -24,6 +24,61 @@ const SPRAYED = {
 };
 
 beforeEach(() => { vi.clearAllMocks(); });
+
+describe('the day a job was sprayed', () => {
+  const PLANNED = '2026-06-01';
+  /** Answers the completion-record read, then the read of the passes. */
+  const filedDays = (completion: { data: unknown; error?: unknown }, passes: { data: unknown; error?: unknown } = { data: [] }) => {
+    mockFrom.mockImplementation(() => {
+      let answered = completion;
+      const chain: Record<string, unknown> = {};
+      for (const method of ['select', 'eq', 'is', 'order', 'limit']) chain[method] = () => chain;
+      chain.not = () => { answered = passes; return chain; };
+      const reply = async () => ({ error: null, count: Array.isArray(answered.data) ? answered.data.length : null, ...answered });
+      chain.maybeSingle = reply;
+      chain.range = reply;
+      return chain;
+    });
+  };
+  const pass = (id: string, date: string, field_id: string | null, acres: number | string) =>
+    ({ id, application_date: date, application_record_fields: [{ field_id, acres }] });
+
+  it('is the filed day for an ordinary job, for every field, without reading passes', async () => {
+    filedDays({ data: { application_date: '2026-06-03' } }, { data: null, error: { message: 'must not be read' } });
+    const filed = await readFiledSprayDays('job-1');
+    expect(filed.day).toBe('2026-06-03');
+    expect(filedDayOfFields(filed, ['f1'])).toBe('2026-06-03');
+  });
+
+  it('is the last day with acres for a field-work job, and each field has its own last day', async () => {
+    filedDays({ data: null }, { data: [
+      pass('a', '2026-06-05', 'f2', '10.5'), pass('b', '2026-06-03', 'f1', 20), pass('c', '2026-06-04', 'f1', 5), pass('d', '2026-06-09', 'f1', 0),
+    ] });
+    const filed = await readFiledSprayDays('job-1');
+    expect(filed.day).toBe('2026-06-05');
+    expect(filedDayOfFields(filed, ['f1'])).toBe('2026-06-04');
+    expect(filedDayOfFields(filed, ['f1', 'f2'])).toBe('2026-06-05');
+    expect(filedDayOfFields(filed, ['unknown'])).toBe('2026-06-05');
+  });
+
+  it('still counts a pass whose field was deleted', async () => {
+    filedDays({ data: null }, { data: [pass('a', '2026-06-03', 'f1', 20), pass('b', '2026-06-04', null, 5)] });
+    expect(await readFiledSprayDay('job-1')).toBe('2026-06-04');
+  });
+
+  it('is unknown with nothing filed, so the caller keeps its own fallback', async () => {
+    filedDays({ data: null });
+    const filed = await readFiledSprayDays('job-1');
+    expect(filedDayOfFields(filed, ['f1']) ?? PLANNED).toBe(PLANNED);
+  });
+
+  it('fails when either read fails', async () => {
+    filedDays({ data: null, error: { message: 'down' } });
+    await expect(readFiledSprayDay('job-1')).rejects.toMatchObject({ message: 'down' });
+    filedDays({ data: null }, { data: null, error: { message: 'down' } });
+    await expect(readFiledSprayDay('job-1')).rejects.toMatchObject({ message: 'down' });
+  });
+});
 
 describe('readSprayedFigures', () => {
   it('reads the sprayed acres and scales each line as billing does, numbers given as text included', async () => {

@@ -77,6 +77,60 @@ async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   return (data ?? []) as unknown as SprayRecordRow[];
 }
 
+/** The days a job was sprayed, from its filed records: the job's own day, and for a field-work job the last day of each field. */
+export interface FiledSprayDays { day: string | null; byField: Map<string, string> }
+
+/**
+ * An ordinary job has one completion record, picked as a field invoice's date is (20270502210000): the record that kept the
+ * sprayed acres, else the older one without them. A field-work job files one per pass instead: the last one with acres is the
+ * day it was completed. A removed pass has no filed record. The day is null when nothing is filed.
+ */
+export async function readFiledSprayDays(jobId: string): Promise<FiledSprayDays> {
+  const { data: record, error } = await supabase
+    .from('application_records')
+    .select('application_date')
+    .eq('source_type', 'job')
+    .eq('source_id', jobId)
+    .is('job_applied_record_id', null)
+    .order('sprayed_revision', { nullsFirst: false })
+    .order('created_at')
+    .order('id')
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  const byField = new Map<string, string>();
+  if (record) return { day: record.application_date, byField };
+
+  const { data: passes, error: passError } = await fetchAllRows((from, to) => supabase
+    .from('application_records')
+    .select('id, application_date, application_record_fields(field_id, acres)', { count: 'exact' })
+    .eq('source_type', 'job')
+    .eq('source_id', jobId)
+    .not('job_applied_record_id', 'is', null)
+    .order('id')
+    .range(from, to));
+  if (passError) throw passError;
+  let day: string | null = null;
+  for (const { application_date: date, application_record_fields: fields } of passes ?? []) {
+    for (const { field_id, acres } of fields) {
+      if (!(Number(acres) > 0)) continue;
+      if (!day || date > day) day = date;
+      if (field_id && date > (byField.get(field_id) ?? '')) byField.set(field_id, date);
+    }
+  }
+  return { day, byField };
+}
+
+/** The day a finished job was sprayed, the last one when there were several. Null when it has no filed record. */
+export async function readFiledSprayDay(jobId: string): Promise<string | null> {
+  return (await readFiledSprayDays(jobId)).day;
+}
+
+/** The last day any of these fields was sprayed, else the job's day. */
+export function filedDayOfFields({ day, byField }: FiledSprayDays, fieldIds: string[]): string | null {
+  return fieldIds.flatMap((id) => byField.get(id) ?? []).sort().slice(-1)[0] ?? day;
+}
+
 /** The oldest sprayed job-level record for ordinary jobs, or all filed passes for a closed batch. */
 export async function readSprayedFigures(jobId: string, options: SprayedReadOptions = {}): Promise<SprayedFigures | null> {
   const { office = true, finished = false, includeBatch = true } = options;

@@ -76,6 +76,8 @@ interface Props {
   fieldCentroid: { lat: number; lng: number } | null;
   canEdit: boolean;
   performedBy: string | null;
+  /** Called each time the entries were read, also after one is saved or deleted. */
+  onPassesRead?: () => void;
 }
 
 
@@ -109,6 +111,7 @@ export default function AppliedRecordsManager({
   fieldCentroid,
   canEdit,
   performedBy,
+  onPassesRead,
 }: Props) {
   const { toast } = useToast();
   const [records, setRecords] = useState<JobAppliedRecordRow[]>([]);
@@ -195,7 +198,8 @@ export default function AppliedRecordsManager({
     }
     setRecords((data as JobAppliedRecordRow[]) ?? []);
     setLoading(false);
-  }, [jobId, toast]);
+    onPassesRead?.();
+  }, [jobId, toast, onPassesRead]);
 
   // #21: load the ground-crew catalog (crews + their members). Catalog SELECT RLS
   // is `USING(true)`, so any viewer can read it for the picker/filter. Members are

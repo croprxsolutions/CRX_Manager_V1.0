@@ -42,6 +42,8 @@ interface FieldWorkReviewProps {
   shownCustomerId: string;
   /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
   onJobClosed: () => void;
+  /** Called each time the job's passes were read, also after a correction. */
+  onPassesRead?: () => void;
 }
 
 type Pending =
@@ -407,11 +409,12 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   );
 }
 
-export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed }: FieldWorkReviewProps) {
+export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed, onPassesRead }: FieldWorkReviewProps) {
   const { toast } = useToast();
   const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
+  useEffect(() => { if (work) onPassesRead?.(); }, [work, onPassesRead]);
   // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
   useEffect(() => {
     if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));

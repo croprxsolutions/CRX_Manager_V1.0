@@ -1492,6 +1492,24 @@ export function contentIsRisky(diffText) {
   return RISKY_CONTENT_RE.test(String(diffText || ""));
 }
 
+// ── how both push guards read a main-bound diff ──────────────────────────────
+// The remote-tracking ref by its full name, so no other ref can stand in for it.
+export const MAIN_REF = "refs/remotes/origin/main";
+// Every option is stated, so a computer's saved Git settings do not decide what the guards read.
+const PLAIN_DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
+// Both sides of a move, with names separated by NUL, which is how Git gives them unchanged.
+export const changedFilesArgs = (range) => [...PLAIN_DIFF, "--no-renames", "--name-only", "-z", range];
+export const splitChangedFiles = (output) => String(output || "").split(/[\0\r\n]+/).map((file) => file.trim()).filter(Boolean);
+export const contentDiffArgs = (range) => [...PLAIN_DIFF, "--find-renames", range];
+// The first content read leaves out files that are not text. This second one shows every file.
+export const allContentDiffArgs = (range) => [...PLAIN_DIFF, "--find-renames", "--text", range];
+export const ALL_CONTENT_MAX_BYTES = 64 * 1024 * 1024;
+// A file with a NUL byte is a real binary. Its random bytes spell short words, so only its readable runs are judged.
+export function allContentIsRisky(diffText) {
+  return String(diffText || "").split("\ndiff --git ").some((file) =>
+    contentIsRisky(file.includes("\0") ? (file.match(/[\x20-\x7e]{12,}/g) || []).join("\n") : file));
+}
+
 // ── diagnosis only: WHICH pattern fired, and in which file ───────────────────
 // `contentIsRisky` answers yes/no; the guards then had to describe WHY, and both
 // hard-coded a list of four identifiers (`_cents`, `financial_audit_log`,

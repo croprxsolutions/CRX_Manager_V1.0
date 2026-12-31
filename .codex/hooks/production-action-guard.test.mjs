@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { PROTECTED_HARNESS_FILES, canonicalizeGuardPath, evaluateProductionAction as evaluateProductionActionRaw, isClearlyReadOnlySql, nativePatchEnvelope, parseNativePatch, prePushReviewNotice, realPathThroughLinks, repositoryWorktreeRoots, pullRequestChecksGreen } from "./production-action-guard.mjs";
 import { missingPrePushReviews, receiptDirFor, recordReviewReceipt } from "../../.claude/hooks/review-receipt-lib.mjs";
-import { pushSourceRefs } from "../../.claude/hooks/codex-push-lib.mjs";
+import { allContentIsRisky, pushSourceRefs, splitChangedFiles } from "../../.claude/hooks/codex-push-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
@@ -4673,6 +4673,26 @@ try {
     assert.ok(toMain.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
     // A feature push goes on to the review-record check.
     assert.equal(settingsOf("feature", "rev-parse --verify --end-of-options HEAD^{commit}").result.blocked, false, "a reviewed feature push passes as before");
+  }
+  // Main is looked up by its full name, and every option of a diff is stated, so saved Git settings do not
+  // decide what the guard reads. An ordinary push is read all three ways and passes.
+  {
+    const plain = makeRepo("notes.md", "hello\n");
+    const { result, commands } = gitCommandsSeen(() => evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:main" }, repoDir: plain.repo }), {
+      logFile: path.join(plain.repo, ".git", "ordinary.log"), settings: ["GIT_NO_REPLACE_OBJECTS"],
+    });
+    assert.equal(result.blocked, false, "an ordinary push passes as before");
+    assert.ok(commands.some(({ args }) => args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/main"), "main is looked up by its full name");
+    const range = `${plain.base}...${plain.sha}`;
+    const stated = "diff --no-color --no-ext-diff --no-textconv --no-relative --ignore-submodules=none";
+    assert.deepEqual(commands.filter(({ args }) => args[0] === "diff").map(({ args }) => args.join(" ")), [
+      `${stated} --no-renames --name-only -z ${range}`, `${stated} --find-renames ${range}`, `${stated} --find-renames --text ${range}`,
+    ], "the options of the guard's three diffs");
+    // What the two readers do with that output.
+    assert.deepEqual(splitChangedFiles("docs/a.md\0docs/b c.md\0"), ["docs/a.md", "docs/b c.md"]);
+    assert.equal(allContentIsRisky("diff --git a/x b/x\n+total_cents\n"), true, "text is judged in full");
+    assert.equal(allContentIsRisky("diff --git a/x b/x\n+\0\x01 rls \x02\0\n"), false, "a short word among a binary's bytes is not a finding");
+    assert.equal(allContentIsRisky("diff --git a/x b/x\n+\0\x01\ndiff --git a/y b/y\n+total_cents\n"), true, "a text file beside a binary is still judged");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

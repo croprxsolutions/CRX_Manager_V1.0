@@ -15,6 +15,12 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import {
+  ALL_CONTENT_MAX_BYTES,
+  MAIN_REF,
+  allContentDiffArgs,
+  allContentIsRisky,
+  changedFilesArgs,
+  contentDiffArgs,
   contentIsRisky,
   describeRiskyContent,
   expandNestedCommands,
@@ -40,6 +46,7 @@ import {
   MAX_HOOK_INPUT_LENGTH,
   readHookInputBounded,
   sanitizeForMessage,
+  splitChangedFiles,
 } from "./codex-push-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "./pr-claim-lib.mjs";
 
@@ -115,7 +122,7 @@ const projectDir = path.resolve(
 );
 // Reads Git objects and their history as they are stored. `asPushed` keeps the shell's own
 // settings: only for naming the commit a push will send, so the guard judges that same commit.
-function git(args, cwd, { asPushed = false } = {}) {
+function git(args, cwd, { asPushed = false, maxBuffer = 1024 * 1024 } = {}) {
   const env = { ...process.env, ...(asPushed ? {} : { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }) };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
   return execFileSync("git", args, {
@@ -123,6 +130,7 @@ function git(args, cwd, { asPushed = false } = {}) {
     env,
     encoding: "utf8",
     timeout: 5000,
+    maxBuffer,
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
 }
@@ -237,7 +245,7 @@ for (const pushCmd of pushCommands) {
     // Capture the exact origin/main the diff is gated against, so the proof can
     // be bound to the SAME base it was reviewed on (a moved base forces a fresh
     // review). `--verify` prints the resolved sha on success.
-    baseSha = git(["rev-parse", "--verify", "--quiet", "origin/main"], pushRepoDir);
+    baseSha = git(["rev-parse", "--verify", "--quiet", MAIN_REF], pushRepoDir);
   } catch (error) {
     deny(`CODEX GATE: could not resolve origin/main for the selected push repository, so the push is denied. ${error?.message || error}`);
   }
@@ -251,10 +259,7 @@ for (const pushCmd of pushCommands) {
 
   let files = [];
   try {
-    files = git(["diff", "--name-only", `origin/main...${srcSha}`], pushRepoDir)
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    files = splitChangedFiles(git(changedFilesArgs(`${baseSha}...${srcSha}`), pushRepoDir));
   } catch (error) {
     deny(`CODEX GATE: could not inspect the main-bound diff, so the push is denied. ${error?.message || error}`);
   }
@@ -264,8 +269,12 @@ for (const pushCmd of pushCommands) {
   let contentDiffText = "";
   if (risky.length === 0) {
     try {
-      contentDiffText = git(["diff", `origin/main...${srcSha}`], pushRepoDir);
+      contentDiffText = git(contentDiffArgs(`${baseSha}...${srcSha}`), pushRepoDir);
       contentFlagged = contentIsRisky(contentDiffText);
+      if (!contentFlagged) {
+        contentDiffText = git(allContentDiffArgs(`${baseSha}...${srcSha}`), pushRepoDir, { maxBuffer: ALL_CONTENT_MAX_BYTES });
+        contentFlagged = allContentIsRisky(contentDiffText);
+      }
     } catch (error) {
       deny(`CODEX GATE: could not inspect the full main-bound diff for money/security risk, so the push is denied. ${error?.message || error}`);
     }

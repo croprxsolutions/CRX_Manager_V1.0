@@ -164,7 +164,7 @@ node() {
   case "$*" in
     *--map) echo "$MAP" ;;
     *--pins) if [ -n "$PINS_REPO" ]; then (cd "$PINS_REPO" && command node "$PINS_SCRIPT" --pins); else echo "$PINS"; fi ;;
-    *--freshness) echo "$FRESHNESS" ;;
+    *--freshness) env | grep -E '^GIT_(NO_REPLACE_OBJECTS|GRAFT_FILE|ADVICE)=' | sort > "$MARKS/settings"; echo "$FRESHNESS" ;;
     *--registry) echo "$REGISTRY" ;;
     *--edge-tests) [ "$FAIL" != edge-list ] ;;
     *private-artifacts.mjs*) check containment ;;
@@ -190,7 +190,7 @@ npm() {
         const child = spawn(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
           env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map,
             PINS: pins, FRESHNESS: freshness, REGISTRY: registry, PINS_REPO: pinsRepo.replaceAll('\\', '/'),
-            PINS_SCRIPT: path.resolve('scripts/prepush-needs-build.mjs').replaceAll('\\', '/'), GIT_NO_REPLACE_OBJECTS: undefined },
+            PINS_SCRIPT: path.resolve('scripts/prepush-needs-build.mjs').replaceAll('\\', '/'), GIT_NO_REPLACE_OBJECTS: undefined, GIT_GRAFT_FILE: undefined, GIT_ADVICE: undefined },
         });
         let out = '';
         child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
@@ -199,7 +199,8 @@ npm() {
         child.on('close', (status) => resolve({ status, out }));
         child.stdin.end(`${refs}\n`);
       });
-      return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs) };
+      const settings = path.join(marks, 'settings');
+      return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs), settings: existsSync(settings) ? readFileSync(settings, 'utf8') : '' };
     } finally {
       rmSync(marks, { recursive: true, force: true });
       rmSync(logs, { recursive: true, force: true });
@@ -242,6 +243,7 @@ npm() {
   assert.equal(Object.keys(results).length, Object.keys(cases).length, 'every hook case ran');
   const { good, two, early } = results;
   assert.equal(good.status, 0, `all checks passing must allow the push, and they must overlap: ${good.out}`);
+  assert.equal(good.settings, 'GIT_ADVICE=0\nGIT_GRAFT_FILE=/dev/null\nGIT_NO_REPLACE_OBJECTS=1\n', 'the settings every check in the hook receives');
   assert(good.marks.includes('build'), 'an app push must build');
   assert.deepEqual(good.leftovers, [], 'the hook must remove its log folder');
   for (const [fail, message] of Object.entries(messages)) {

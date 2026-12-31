@@ -1249,6 +1249,23 @@ ok(path.resolve(OWNER_TRUST_ROOT, ".claude", "hooks") === HERE, "the files are r
   assert.deepEqual(commands.map(({ args, received }) => [args[0], received.GIT_NO_REPLACE_OBJECTS]), [["show", "1"]], "the reviewed file passes, read with the setting"); pass++;
   writeFileSync(path.join(root, "lib.mjs"), "export const x = 2;\n", "utf8");
   assert.throws(readReal(reviewed), /differ from the reviewed commit/, "an edited file is refused"); pass++;
+
+  // The two request scripts give every Git command the same settings. Both stop early here, before GitHub.
+  git("commit", "-q", "-a", "-m", "clean");
+  const migration = "supabase/migrations/20260101000000_made_up.sql";
+  mkdirSync(path.join(root, "supabase", "migrations"), { recursive: true });
+  writeFileSync(path.join(root, migration), "DELETE FROM public.widgets;\n", "utf8");
+  const settings = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" };
+  for (const [name, args, stops] of [
+    ["owner-approve-migration.mjs", [migration, "--show-elsewhere"], /must be committed at HEAD/],
+    ["owner-accept-sol-finding.mjs", ["1"], /Run the full Sol review at this head first/],
+  ]) {
+    const seen = gitCommandsSeen(() => spawnSync(process.execPath, [path.join(OWNER_TRUST_ROOT, "scripts", name), ...args], {
+      cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, CLAUDE_PROJECT_DIR: root, CLAUDE_CODE_SESSION_ID: SID },
+    }), { logFile: path.join(root, ".git", `${name}.log`), settings: Object.keys(settings) });
+    assert.match(seen.result.stderr, stops, `${name} stops where expected`); pass++;
+    for (const { args: command, received } of seen.commands) { assert.deepEqual(received, settings, `${name}: settings of git ${command.join(" ")}`); pass++; }
+  }
   rmSync(root, { recursive: true, force: true });
   Object.assign(process.env, shellGit);
 }

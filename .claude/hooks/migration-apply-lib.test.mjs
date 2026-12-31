@@ -2562,6 +2562,13 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
   const queue = seen("queue", () => evaluate(root, { gitTrackedMigrations: undefined }));
   allows(queue.result, "the logged apply passes as before");
   allSet(queue.commands, "ls-tree", "the pending queue");
+  // Main by its full name, and file names exactly as Git stores them.
+  ok(JSON.stringify(queue.commands.filter(({ args }) => args[0] === "ls-tree").map(({ args }) => args.join(" "))) === JSON.stringify(
+    ["refs/remotes/origin/main", "HEAD"].map((ref) => `ls-tree -r -z --name-only ${ref} -- supabase/migrations`)), "how the pending queue is listed");
+  // The queue is read from the checkout it was asked about, whatever repository the shell points at.
+  const elsewhere = path.join(root, "nowhere", ".git");
+  process.env.GIT_DIR = elsewhere;
+  try { allows(evaluate(root, { gitTrackedMigrations: undefined }), "the queue is read from its own checkout"); } finally { delete process.env.GIT_DIR; }
 
   spawnSync("git", ["-C", root, "switch", "-q", "-c", "feature"], { env: cleanEnv() });
   const landing = seen("landing", () => evaluateLandingGate({

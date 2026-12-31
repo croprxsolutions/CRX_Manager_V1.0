@@ -273,6 +273,7 @@ function trustedGitEnv() {
     if (process.env[name]) env[name] = process.env[name];
   }
   env.GIT_NO_REPLACE_OBJECTS = "1";
+  env.GIT_GRAFT_FILE = "/dev/null"; // history as it is stored; Git for Windows knows this name too
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
   env.GIT_TERMINAL_PROMPT = "0";

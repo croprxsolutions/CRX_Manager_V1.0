@@ -834,7 +834,7 @@ try {
   };
   const environmentBefore = Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null]));
   await withTemporaryEnvironment(hostileHookEnvironment, async () => {
-    assert.deepEqual(Object.entries(hermeticGitEnvironment()).filter(([key]) => key.toUpperCase().startsWith('GIT_')), [['GIT_NO_REPLACE_OBJECTS', '1']], 'only the scan sets Git variables');
+    assert.deepEqual(Object.entries(hermeticGitEnvironment()).filter(([key]) => key.toUpperCase().startsWith('GIT_')), [['GIT_NO_REPLACE_OBJECTS', '1'], ['GIT_GRAFT_FILE', '/dev/null'], ['GIT_ADVICE', '0']], 'only the scan sets Git variables');
     await checkPrivateArtifactContainment({ root: hookRangeRepo, ranges: [`${hookRangeBase}..${hookRangeHead}`] });
   });
   assert.deepEqual(Object.fromEntries(Object.keys(hostileHookEnvironment).map(key => [key, process.env[key] ?? null])), environmentBefore);

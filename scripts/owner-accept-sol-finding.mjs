@@ -63,6 +63,8 @@ function die(msg) {
   process.exit(1);
 }
 
+// Every Git command below reads objects and their history as they are stored.
+Object.assign(process.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" });
 const checkout = process.cwd();
 const stateDir = stateDirOf(checkout);
 const git = (args) => String(execFileSync("git", args, { cwd: checkout, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] })).trim();

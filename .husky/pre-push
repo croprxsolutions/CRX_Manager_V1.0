@@ -5,8 +5,10 @@ if [ -f .husky/pre-push ] && { [ "$0" -ef .husky/pre-push ]; [ $? -eq 1 ]; }; th
   exec sh .husky/pre-push "$@"
 fi
 
-# Every check below reads Git objects as they are stored.
+# Every check below reads Git objects and their history as they are stored (GIT_ADVICE=0: no Git tip on each command).
 export GIT_NO_REPLACE_OBJECTS=1
+export GIT_GRAFT_FILE=/dev/null
+export GIT_ADVICE=0
 
 echo "🛡️ Pre-push safety check..."
 echo ""

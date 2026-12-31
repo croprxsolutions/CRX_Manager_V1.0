@@ -70,6 +70,24 @@ describe('"This is Rep A\'s job"', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('Tab from the question itself goes to its first button, Shift+Tab to its last', async () => {
+    render(<Page jobs={['j-1']} />);
+    await screen.findByRole('status');
+    press('Save');
+    // What a tap on the text focuses.
+    const panel = dialog()!.querySelector<HTMLElement>('[data-modal-panel]')!;
+    const buttons = [...panel.querySelectorAll('button')];
+    await waitFor(() => expect(buttons[0]).toHaveFocus());
+    panel.focus();
+    fireEvent.keyDown(panel, { key: 'Tab', shiftKey: true });
+    expect(buttons.at(-1)).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    expect(buttons[0]).toHaveFocus();
+    panel.focus();
+    fireEvent.keyDown(panel, { key: 'Tab' });
+    expect(buttons[0]).toHaveFocus();
+  });
+
   it("says nothing on the rep's own job", async () => {
     read.mockResolvedValue(theirs([]));
     render(<Page jobs={['j-1']} />);

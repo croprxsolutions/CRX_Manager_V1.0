@@ -19,7 +19,9 @@ function keepTab(event: KeyboardEvent<HTMLDivElement>) {
   event.stopPropagation();
   const buttons = [...event.currentTarget.querySelectorAll('button')];
   const at = buttons.findIndex((button) => button === document.activeElement);
-  buttons[(at + (event.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
+  // From the text itself (a tap on it puts the focus there): back goes to the last button, forward to the first.
+  if (at < 0) buttons[event.shiftKey ? buttons.length - 1 : 0]?.focus();
+  else buttons[(at + (event.shiftKey ? buttons.length - 1 : 1)) % buttons.length].focus();
 }
 
 /** The strip that says whose job or tank this is, and the question `ask` raises. Nothing when it is the rep's own. */

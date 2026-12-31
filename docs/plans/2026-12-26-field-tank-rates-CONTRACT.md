@@ -52,7 +52,8 @@ Either order works. A page loaded before the update ignores the new list. The ne
 Two Opus database reviews on `2e6e3662ab`: 0 BLOCKER, 0 HIGH, 4 MED, 13 LOW. They also read "This is Rep A's job", which is in the same PR and has no migration.
 
 - **Fixed:** the line that a rate may be over the label says so when another job on the tank is still open; rates read "as entered now" until the job is
-  closed; Close and Finish are asked about each time they are opened; a leftover is asked about per saved mix; a question nobody can answer any more
+  closed; Close and Finish count each opening as a new try, so an earlier unasked try never silences the question (after
+  "Go ahead" nothing on that job asks again while the page is open); a leftover is asked about per saved mix; a question nobody can answer any more
   counts as "Go back"; the migration refuses by name outside one transaction; the older undo of field 2.5 waits for this one's; the smoke reads the
   mix as sprayed.
 - **The maximum can be older or newer than the spraying** (MED, older): see "Timing of the maximum" above.
@@ -74,3 +75,7 @@ Luna on `19716ab6b4`: clean. Sol, advisory, on `f45b026450`: 0 BLOCKER, 0 HIGH, 
   walked in the browser with one pass. The walk's leftover test logins no longer affect the usage walk.
 - **Older:** the Delete Jobs dialog can be closed while it runs, and an edited Applied Info entry has no replay key: Mason's private findings list. A new
   tank edited after a lost reply keeps its key on purpose, so it can never count twice.
+
+Luna, whole branch, on `64dec8399d`: 0 BLOCKER, 0 HIGH, 0 MED, 2 LOW. The words above about Close and Finish were unclear: corrected. The walk's leftover
+test data: as above. Gemini on the pull request: Shift+Tab from the question's text went to the wrong button, fixed with a test; its other two points
+(dividing by zero, repeated ids) cannot happen, answered there.

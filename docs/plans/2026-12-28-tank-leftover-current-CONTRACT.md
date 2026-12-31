@@ -13,7 +13,7 @@
 
 ## Not changed
 
-Who may read a tank, record a leftover or correct a tank. How much a later tank took. That only the rig's latest tank can be newly marked carried. What closes a job. Stock, usage, billing and every saved row. The leftover follows a correction in the same cases as today. The applicator phone keeps its own rule.
+Who may read a tank, record a leftover or correct a tank. How much a later tank took. That only the rig's latest tank can be newly marked carried. What closes a job. Stock, usage, billing and every saved row. The leftover follows a correction in the same cases as today. The phone's rule changes in the same PR: `2026-12-29-phone-old-finish-CONTRACT.md`.
 
 ## Database
 
@@ -46,3 +46,12 @@ Two Opus database reviews on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 2 MED, 11 LOW (six
 - **The undo's last check compares less than the migration's** (LOW): the proof's case U2 compares owner and grants.
 
 Luna on `38ebe3f30c`: 0 BLOCKER, 0 HIGH, 2 MED, 1 LOW (one MED is about the phone). Access is not checked again after waiting for a busy tank (MED, older): as above, on Mason's private findings list. The browser walk leaves its invented job in the local test database (LOW): as the other walks do; each run uses new names.
+
+Sol, advisory, on `9a5cda9b22`: 0 BLOCKER, 0 HIGH, 12 MED, 6 LOW. Those about the phone are in its own contract.
+
+- **Fixed:** this contract said the phone keeps its own rule (18).
+- **A leftover with more than 15 digits could not be typed back exactly** (11): gallons are typed, with a few decimals at most.
+- **"Corrected" is also said after an addition** (14): nothing can be added to a mixed tank since 2026-12-06 (`FIELD_LOAD_ADD_BLOCKED`).
+- **The undo could cross a later migration applied in the same second** (12), **and its last check compares less than the migration's** (15): undos are run
+  by hand, one at a time; the proof's case U2 compares owner and grants.
+- **The browser walk leaves its invented job in the local test database** (17): as above.

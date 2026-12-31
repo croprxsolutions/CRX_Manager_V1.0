@@ -54,3 +54,14 @@ One Opus security review on `12734cbfbe`: 0 BLOCKER, 0 HIGH, 0 MED, 6 LOW.
 - **Full storage and two tabs open** can lose the note that an entry was sent again (rule 10). Accepted: the same-day check catches a double entry.
 
 Luna on `38ebe3f30c`: 0 BLOCKER, 0 HIGH, 2 MED, 1 LOW. One is about the phone: with full storage and the same field open in two tabs, sending from one can clear what the other kept (MED). Accepted with the full-storage case above: a stored entry must be exactly what was sent, or nothing.
+
+Sol, advisory, on `9a5cda9b22`: 0 BLOCKER, 0 HIGH, 12 MED, 6 LOW. Eleven are about the phone:
+
+- **Fixed, with a test:** a first try refused late never clears an entry that was sent again (1), as rule 10 says; some refusals still did.
+- **The same field open in two tabs** (2, 3, 4, 5): accepted above. The office's same-day check catches a double entry.
+- **A kept entry whose job has left the phone's list** (6): as above, on Mason's private findings list. **An app update within the day** (8): as above.
+- **An entry a day old can come back as an ordinary draft** if the app went to the background while it was being sent (7): saved entries are listed on
+  the same screen and the same-day check covers the rest.
+- **A kept copy altered in the phone's storage** (9): the database refuses it. **Earlier gallons that change by less than the warning shows** (10): the
+  number confirmed is the number shown. **Another time zone** (13): the exact moment is what is sent; the words follow the phone, as everywhere.
+- **The test of refusals reads one named helper** (16): a new helper would be added to it with the migration that adds it.

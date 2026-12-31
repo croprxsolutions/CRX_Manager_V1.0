@@ -240,9 +240,10 @@ export function useWorkEntrySave({ place, draftKey, onSaved, onSavingChange }: W
     } catch (error) {
       const kept = isSignInEnded(error) && !inMemory.has(place) ? ' The entry is kept on this phone.' : '';
       const reason = applicatorErrorMessage(error, '');
-      // Any refusal settles a first try. Once it was sent again, only one that shows no try was saved does.
-      const resent = again || heldIn(place)?.resent === true;
-      if (provesNotSaved(error) || (!resent && !isUncertainApplicatorSaveError(error))) settle(place, save.key, false);
+      // Any refusal settles a first try, unless it comes after the entry was sent again: that try has its own answer. A
+      // refused resend settles it only when the refusal shows that no try was saved.
+      const overtaken = !again && heldIn(place)?.resent === true;
+      if (again ? provesNotSaved(error) : !overtaken && !isUncertainApplicatorSaveError(error)) settle(place, save.key, false);
       setFailed({ key: save.key, form: save.form, error, reason: reason ? reason + kept : null });
       toast('warning', reason ? reason + kept : 'The save did not finish. It may or may not have saved: check Saved work entries after the list reloads before entering it again.');
     } finally {

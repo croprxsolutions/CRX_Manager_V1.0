@@ -1776,10 +1776,14 @@ describe('ApplicatorPhone', () => {
     });
 
     // Astra r3 finding 1.
-    it('does not take a late refusal as the answer once another tab sent it again', async () => {
+    it.each([
+      ['a sign-in that ended', { code: 'PGRST301', message: 'JWT expired' }],
+      // Sol MED 1: the resend may still be saved, so its key must stay.
+      ['one that shows this try was not saved', { code: 'P0001', message: 'FIELD_PASS_CREW_INVALID: pick an active crew member' }],
+    ])('does not take a late refusal as the answer once another tab sent it again: %s', async (_name, refusal) => {
       const { answer } = await sendAndWait();
       await otherTabWrites(slotKey, JSON.stringify({ ...slot()!, resent: true }));
-      await act(async () => { answer.reject({ code: 'PGRST301', message: 'JWT expired' }); });
+      await act(async () => { answer.reject(refusal); });
       expect(slot()?.key).toBe(sends()[0][1]);
       expect(screen.getByText(NOTICE)).toBeInTheDocument();
     });

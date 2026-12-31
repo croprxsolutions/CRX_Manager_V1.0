@@ -351,3 +351,15 @@ Sol read it next (advisory, 2 HIGH, 10 MED, 3 LOW):
 - **Accepted (#4681):** a page newer than the database files the start day until the database change has run (the database goes
   first); the proof reads harvest dates of the job's own season; a computer clock set back during an unanswered completion; a field
   filed at under 0.005 acres prints as 0 in the proof; the local browser tests leave invented jobs in their own test database.
+
+Sol's second read (advisory, 3 HIGH, 11 MED, 2 LOW):
+
+- **Fixed:** the harvest warning did not follow a corrected pass until the page was opened again.
+- **Not created here:** a spray record keeps the season of its job when it was sprayed on the other side of a season change. Dev does
+  the same today for a job started on such a day (`20270429140000`, `v_job.season` beside the actual date). On #4681.
+- **Settled by Mason (2026-12-30) and by the notice piece:** a field whose payer changed after spraying. The bill goes to whoever was set
+  up as payer when the job was done; the farms-and-days piece makes the notice follow the payers of the day of each pass.
+- **With the billing screens piece:** the job page takes over "nothing was sprayed" after a finished correction, so the notice
+  button returns without a reload.
+- **Declined:** a weather reading taken in the minute around midnight; more than 15 digits in the acres shown beside a box; the scope
+  of a local test's cleanup. The other points repeat the list above.

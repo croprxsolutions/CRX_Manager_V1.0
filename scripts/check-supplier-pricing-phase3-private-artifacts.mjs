@@ -2547,4 +2547,5 @@ async function runCommand() {
 if (!isMainThread && workerData?.role === SCAN_SHARD_ROLE) {
   scanGitObjectEntriesInThread(workerData.entries, workerData.root, new ScanBudget()).then(reasons => parentPort.postMessage([...reasons]));
 }
-if (isMainThread && process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) runCommand();
+// Node names this module by its real path, so the command it was given is compared by its real path too.
+if (isMainThread && process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) runCommand();

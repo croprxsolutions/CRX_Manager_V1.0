@@ -1674,7 +1674,7 @@ git() { return 0; }
       return { root, args: ['--github-event', '--root', root], env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event } };
     },
   };
-  const runChecker = ({ root, args, env = {}, input = '' }) => spawnSync(process.execPath, [`scripts/${checkerName}`, ...args], { cwd: root, encoding: 'utf8', input, env: sanitizedFixtureGitEnv(env) });
+  const runChecker = ({ root, args, env = {}, input = '', script = `scripts/${checkerName}` }) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', input, env: sanitizedFixtureGitEnv(env) });
   const candidates = {
     clean: { write: () => {}, status: 0, output: /^PHASE3_PRIVATE_ARTIFACT_CONTAINMENT_PASS checked_paths=\d+ [^\n]*\n$/ },
     packet: { write: root => writeFileSync(path.join(root, 'planted.txt'), JSON.stringify({ format: POST_STAGE_A_SNAPSHOT_FORMAT })), status: 1, output: /^private Phase 3C artifact containment failure: [^\n]*planted\.txt \(private JSON format marker[^\n]*\n$/ },
@@ -1687,12 +1687,16 @@ git() { return 0; }
       git(root, ['add', '.']); git(root, ['commit', '--quiet', '-m', 'install synthetic containment checker']); const base = git(root, ['rev-parse', 'HEAD']).trim();
       for (let index = 0; index < bulkFiles; index += 1) writeFileSync(path.join(root, `ordinary-${index}.txt`), threadedContent(index));
       write(root); git(root, ['add', '.']);
-      const check = (mode, head) => {
-        const result = runChecker(commandModes[mode](root, base, head));
+      const check = (mode, head, overrides = {}) => {
+        const result = runChecker({ ...commandModes[mode](root, base, head), ...overrides });
         assert.equal(result.status, status, `${size} ${kind} ${mode} must exit ${status}: ${result.stdout}${result.stderr}`);
         assert.match(`${result.stdout}${result.stderr}`, output, `${size} ${kind} ${mode} must say why`);
       };
       check('pre-commit'); // reads what is staged, so it runs before the commit
+      if (size === 'small') { // the same answer by either name of the folder
+        const alias = `${root}-alias`; symlinkSync(root, alias, 'junction');
+        check('pre-commit', undefined, { root: alias }); check('pre-commit', undefined, { root: alias, script: path.join(alias, 'scripts', checkerName) });
+      }
       git(root, ['commit', '--quiet', '-m', 'synthetic candidate']); const head = git(root, ['rev-parse', 'HEAD']).trim();
       check('pre-push', head); check('push event', head);
     }

@@ -48,6 +48,12 @@ describe('previewAmountText', () => {
     expect(ws.loads.map((load) => previewAmountText(ws, 0, load))).toEqual(printed);
     expect(printed).toEqual(['0.0133', '0.0042']);
   });
+  it('STOCK: refuses what the printed worksheet refuses on an older total with more than 4 decimals', () => {
+    // 0.00395 would show as 0.004, 1.3% more than the job's own total.
+    const { ws, result } = weigh([{ id: 'l1', product_id: 'p1', quantity: 0.00395, unit: 'gal' }], {}, { acres: 5, capacity: 100 });
+    expect(result.loads[0].cells[0].amountCell).toMatch(/too small to print accurately/);
+    expect(previewAmountText(ws, 0, ws.loads[0])).toBe('Too small per load');
+  });
   it('shows an amount the worksheet prints', () => {
     expect(texts(100.07)).toEqual(['50', '50', '0.07']);
   });

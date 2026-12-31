@@ -419,6 +419,19 @@ describe('small amounts totalled in gallons', () => {
     expect(plan.loads.map((load) => load.products[0].amount)).toEqual([0.0052, 0.0052, 0.005, 0.0049]);
     expect(plan.loads.map((load) => previewAmountText(plan, 0, load))).toEqual(['0.0052', '0.0052', '0.005', '0.0049']);
   });
+  it('STOCK: an earlier load cut short is evened out too, also when the last load has no acres', () => {
+    // Four loads of 0.00505 round up to 0.0051, so the fourth was left 0.0049. Two at 0.0050 and two at 0.0051 fit.
+    const plan = computeLoaderWorksheet({ total_acres: 40.1, carrier_rate_gpa: 1, tank_capacity: 10.025, perLoadAcresOverride: [10.025, 10.025, 10.025, 10.025],
+      products: [{ product_name: 'Tiny', total_quantity: 0.0202, unit: 'Gal' }] });
+    const uneven = computeLoaderWorksheet({ total_acres: 40.1, carrier_rate_gpa: 1, tank_capacity: 10, perLoadAcresOverride: [10.025, 10.025, 10.025, 10.025, 0],
+      products: [{ product_name: 'Tiny', total_quantity: 0.0202, unit: 'Gal' }] });
+    for (const split of [plan, uneven]) {
+      const given = split.loads.slice(0, 4).map((load) => load.products[0].amount);
+      expect([...given].sort()).toEqual([0.005, 0.005, 0.0051, 0.0051]);
+      expect(previewAmountText(split, 0, split.loads[0])).toMatch(/^0\.005/);
+    }
+    expect(uneven.loads[4].products[0].amount).toBe(0);
+  });
   it('leaves an ordinary split alone', () => {
     expect(amounts(101)).toEqual([50, 50, 1]);
   });

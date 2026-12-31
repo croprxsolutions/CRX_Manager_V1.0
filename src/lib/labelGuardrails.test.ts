@@ -119,6 +119,15 @@ describe('compareToMaxRate', () => {
     expect(compareToMaxRate(5, 'oz', 2, 'OUNCE/acre').status).toBe('over');
     expect(compareToMaxRate(1, 'gallons', 2, 'gal/acre').status).toBe('within');
   });
+  it('MONEY: checks a rate in every per-acre spelling the calculator accepts', () => {
+    for (const unit of ['fl oz-per-acre', 'FL OZ - per - ac', 'fl oz per a', 'fl. oz-per-acres']) {
+      expect(compareToMaxRate(32, unit, 16, 'fl oz/ac', 'liquid').status, unit).toBe('over');
+      expect(compareToMaxRate(1, 'pt/ac', 15, unit, 'liquid').status, unit).toBe('over');
+    }
+    expect(compareToMaxRate(3, 'Unit-per-acre', 2, 'unit/ac', 'seed').status).toBe('over');
+    // Only one per-acre ending is dropped: what is left is not a rate per acre.
+    expect(compareToMaxRate(5, 'oz/cwt-per-acre', 2, 'oz/ac', 'liquid').status).toBe('cannot_compare');
+  });
   it('returns no_rate when no rate is entered', () => {
     expect(compareToMaxRate(null, 'oz', 2, 'oz').status).toBe('no_rate');
     expect(compareToMaxRate(0, 'oz', 2, 'oz').status).toBe('no_rate');

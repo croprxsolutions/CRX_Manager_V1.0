@@ -15,6 +15,7 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - Picking the line's own product again, or emptying the product box, keeps the line as it is. Only a blank price is filled.
 - With many small tank loads, rounding goes to the loads it moves the least, so a normal amount is not refused as too small. The screen and the printed sheet now give the same answer at the 1% limit.
 - Replacing a product with one that has no usual rate leaves the total blank, so the job is not saved until an amount is typed. A line with no amount would stop the invoice.
+- A seed or each product no longer names the unit of a rate typed without one, and a catalog rate of 0 counts as no usual rate. Both leave the total blank until a person answers.
 - A total typed before the product, in a unit the product cannot be counted in, is cleared with a message.
 - An older line kept to more than 4 decimals still saves while its numbers are untouched.
 - When a changed unit switches a cost that equals the catalog's to the catalog cost, a message says so.
@@ -23,5 +24,9 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - A job is not saved, started or completed while a recipe or crop program is still loading into it.
 - A discontinued product stays on its line when its box is tabbed past, and the job is not saved until that product's details are read.
 - The master mix sheet no longer combines two typed totals because their rounded rates match, and it refuses an amount too small to split even when weights could not be read.
+- The label-rate check reads every per-acre spelling the calculator reads, such as "fl oz-per-acre", so an over-label rate in one is no longer missed.
+- An older line whose gallons the invoice would round to nothing is refused on the job.
+- Save as Recipe refuses a unit with a hidden character. After leaving and reopening the job, a retry within 10 minutes still finds a recipe a lost reply saved. A recipe the database refused for its contents can be corrected and saved under the same name.
+- The loader worksheet evens out a load that rounding cut short wherever it falls, and the on-page preview refuses what the printed sheet refuses. A job whose tiny saved total is over half a percent from its rate loads on its own on the master mix sheet.
 
 No migration. Saved lines are not rewritten: a line saved per ounce opens and saves unchanged. Contract: `docs/plans/2026-12-22-spray-job-line-pricing-CONTRACT.md`. Decision: `docs/manual/decision-log.d/2026-12-22-job-lines-exact-stock-unit-price.md`.

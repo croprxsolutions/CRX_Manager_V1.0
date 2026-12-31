@@ -159,12 +159,13 @@ async function loadRecipe() {
     [{ path: '/jobs/:id', element: <JobDetail /> }],
     { initialEntries: ['/jobs/job-1?tab=chemicals'] },
   );
-  render(<RouterProvider router={router} />);
+  const view = render(<RouterProvider router={router} />);
   await screen.findByRole('button', { name: /Select Recipe/ });
   await pageSettled();
   fireEvent.click(screen.getByRole('button', { name: /Select Recipe/ }));
   fireEvent.change(await screen.findByLabelText('Select recipe'), { target: { value: 'recipe-1' } });
   fireEvent.click(screen.getByRole('button', { name: /Load Recipe/ }));
+  return view;
 }
 
 async function openChemicalLine() {
@@ -191,6 +192,7 @@ function priceInput() {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   vi.clearAllMocks();
   authRole.current = 'sales_rep';
   customerByIdReads = 0;
@@ -485,6 +487,19 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(screen.queryByText(/cannot be saved/)).toBeNull();
   });
 
+  it('MONEY: a replacement whose catalog rate is stored as 0 cannot be saved with nothing on it', async () => {
+    serveTables(TIER_1, OUNCES, [{ ...PLAIN, rate_per_acre: 0, rate_unit: 'fl oz' }], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    await pickProduct(/Plain Adjuvant/);
+    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    expect(box('Rate/ac').value).toBe('');
+    expect(box('Total Applied').value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
+    expect(screen.getByText(/cannot be saved/).parentElement).toHaveTextContent(/its quantity is blank/);
+  });
+
   it('STOCK: a typed total that a new product cannot be counted in is cleared with a message, never quietly', async () => {
     const SEED = { ...OUNCES, id: 'prod-seed', product_name: 'Seed Corn', product_form: 'seed', unit_size: 'Unit', inventory_unit: 'Unit', rate_per_acre: null, rate_unit: null };
     serveTables(TIER_1, OUNCES, [SEED], JOB_80);
@@ -583,6 +598,23 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.change(rateUnit(), { target: { value: pint } });
     expect(box('Rate/ac').value).toBe('2');
     expect(box('Total Applied').value).toBe('20');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+  });
+
+  it('MONEY: a seed product does not name the unit of a rate typed without one either', async () => {
+    // 2 meant as pounds an acre, read as 2 bags an acre on 80 acres, would save and bill 160 bags.
+    const SEED = { ...OUNCES, id: 'prod-seed', product_name: 'Seed Corn', product_form: 'seed', unit_size: 'Bag', inventory_unit: 'Bag', rate_per_acre: null, rate_unit: null };
+    serveTables(TIER_1, OUNCES, [SEED], JOB_80);
+    await openChemicalLine();
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    await pickProduct(/Seed Corn/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(box('Rate/ac').value).toBe('2');
+    expect(rateUnit().value).toBe('');
+    expect(box('Total Applied').value).toBe('');
+    expect(screen.getByText(/rate of 2 has no unit/)).toBeInTheDocument();
+    fireEvent.change(rateUnit(), { target: { value: 'Bag' } });
+    expect(box('Total Applied').value).toBe('160');
     expect(screen.queryByText(/cannot be saved/)).toBeNull();
   });
 
@@ -727,6 +759,51 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const [first, retry, changed] = keys();
     expect(retry).toBe(first);
     expect(changed).not.toBe(first);
+  });
+
+  /** Loads the total-only recipe and returns a way to save it again as "Copy", with each request's key. */
+  const copyRecipe = async (...errors: object[]) => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    const replies = [...errors];
+    mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: null, error: fn === 'save_blend_recipe' ? replies.shift() ?? { message: 'reply lost' } : null }));
+    const view = await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    const keys = () => mockRpc.mock.calls.filter(([name]) => name === 'save_blend_recipe').map(([, args]) => (args as { p_idempotency_key: string }).p_idempotency_key);
+    const save = async (choice = /10 Gal on every job/) => {
+      const sent = keys().length;
+      mockToast.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /Save as Recipe/ }));
+      fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
+      choose(choice);
+      fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: /^Cancel$/ }));
+      return keys().length > sent;
+    };
+    return { view, keys, save };
+  };
+
+  it('a refusal of the recipe itself after a lost reply frees its name, and a refused role does not', async () => {
+    const { save } = await copyRecipe({ message: 'reply lost' }, { code: 'P0001', message: 'INSUFFICIENT_ROLE' }, { code: '22003', message: 'numeric field overflow' });
+    await save();
+    await save();
+    expect(await save(/16 fl oz per acre/)).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/may have gone through/));
+    await save();
+    expect(await save(/16 fl oz per acre/)).toBe(true);
+  });
+
+  it('saving the same recipe again after leaving and reopening the job reuses the lost request', async () => {
+    const first = await copyRecipe();
+    await first.save();
+    const [key] = first.keys();
+    first.view.unmount();
+    mockRpc.mockClear();
+    const again = await copyRecipe();
+    await again.save();
+    expect(again.keys()).toEqual([key]);
   });
 
   it('the recipe dialog stays as it is while its save is on the way', async () => {

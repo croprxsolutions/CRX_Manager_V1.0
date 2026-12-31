@@ -736,6 +736,15 @@ function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pric
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
+/**
+ * True when the database refused the recipe's contents. It looks up the retry key before it reads them, so no
+ * earlier try with that key saved. A refused sign-in or role comes before the lookup and proves nothing.
+ */
+function recipeWasNeverSaved(error: unknown): boolean {
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return /^2[23]/.test(String(code)) || String(message).startsWith('ITEM_INVALID');
+}
+
 /** A typed total the first product picked cannot be counted in is cleared, never re-labelled; this says so. */
 function clearedTotalNotice(before: ChemRow, after: ChemRow): string | null {
   if (isBlankOrZeroAmount(before.quantity.trim()) || before.driver !== 'qty' || after.quantity !== '') return null;
@@ -2391,8 +2400,9 @@ export default function JobDetail() {
   const [showSaveRecipeModal, setShowSaveRecipeModal] = useState(false);
   const [newRecipeName, setNewRecipeName] = useState('');
   const [savingRecipe, setSavingRecipe] = useState(false);
-  const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '');
-  const unconfirmedRecipeRef = useRef(new Map<string, string>()); // recipe name to the save it may hold
+  // Kept for a few minutes past this page too, so a retry after leaving and coming back finds the recipe a lost reply saved (#4665).
+  const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '', '', true);
+  const unconfirmedRecipeRef = useRef(new Map<string, { scope: string; key: string }>()); // recipe name to the save it may hold
 
   // A stable string of every editable form field — the unit of dirty comparison.
   const formSnapshot = useCallback(() => JSON.stringify({
@@ -4719,13 +4729,14 @@ export default function JobDetail() {
     // recipe, also from a reopened dialog, and a changed choice is a new request.
     const saveScope = fingerprintIntentPayload([newRecipeName.trim(), items]);
     const unconfirmed = unconfirmedRecipeRef.current.get(newRecipeName.trim());
-    if (unconfirmed && unconfirmed !== saveScope) {
+    if (unconfirmed && unconfirmed.scope !== saveScope) {
       toast('error', `The last save of "${newRecipeName.trim()}" may have gone through, and this version is different. Give it another name, or put it back as it was and save again.`);
       return;
     }
     setSavingRecipe(true);
+    // An unconfirmed save keeps its own key for the whole visit, however long the stored one lasts.
+    const idemKey = unconfirmed?.key ?? saveRecipeIdem.getKeyFor(saveScope);
     try {
-      const idemKey = saveRecipeIdem.getKeyFor(saveScope);
       const { data, error } = await supabase.rpc('save_blend_recipe', {
         p_recipe_id: null as unknown as string,
         p_name: newRecipeName.trim(),
@@ -4749,8 +4760,9 @@ export default function JobDetail() {
       setNewRecipeName('');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_blend_recipe' } });
-      // Anything but a clear refusal may have saved the recipe.
-      if (!isDefinitiveRpcRejection(err)) unconfirmedRecipeRef.current.set(newRecipeName.trim(), saveScope);
+      // Anything but a clear refusal may have saved the recipe. A refusal of the contents proves no try did.
+      if (!isDefinitiveRpcRejection(err)) unconfirmedRecipeRef.current.set(newRecipeName.trim(), { scope: saveScope, key: idemKey });
+      else if (recipeWasNeverSaved(err)) unconfirmedRecipeRef.current.delete(newRecipeName.trim());
       toast('error', sanitizeError(err));
     }
     setSavingRecipe(false);
@@ -5066,14 +5078,19 @@ export default function JobDetail() {
         // The catalog's rate comes with the unit it is written in, whatever unit the line had, and
         // never replaces a total already typed.
         const keepsTotal = updated[i].driver === 'qty' || (updated[i].driver !== 'rate' && parseFloat(updated[i].quantity) > 0);
-        if (p.rate_per_acre != null && !updated[i].rate_per_acre && !keepsTotal) {
-          Object.assign(updated[i], { rate_per_acre: p.rate_per_acre.toString(), rate_unit: p.rate_unit || '', driver: 'rate' });
+        // A catalog rate of 0 is no usual rate: filled in, it would save a line with nothing on it.
+        if (Number(p.rate_per_acre) > 0 && !updated[i].rate_per_acre && !keepsTotal) {
+          Object.assign(updated[i], { rate_per_acre: String(p.rate_per_acre), rate_unit: p.rate_unit || '', driver: 'rate' });
         }
-        // Seed and each products are only ever rated in their stock unit; a rate typed in another unit clears.
-        if (p.product_form === 'seed' || p.product_form === 'each') updated[i] = applyChemUnitEdit(updated[i], 'rate_unit', p.inventory_unit || '', acres, p.product_form);
-        // A rate typed with no unit stays without one, and the line is refused until it is picked: 2 meant
-        // as pt/ac but read as fl oz/ac would bill and spray a sixteenth of the dose.
-        else if (p.rate_unit && !updated[i].rate_unit && (updated[i].driver !== 'rate' || isBlankOrZeroAmount(updated[i].rate_per_acre.trim()))) updated[i].rate_unit = p.rate_unit;
+        // A rate with no unit stays without one, and the line is refused until it is picked: 2 meant as
+        // pt/ac but read as fl oz/ac would bill and spray a sixteenth of the dose, and 2 meant as pounds of
+        // seed but read as units would bill 2 units an acre.
+        const rateHasNoUnit = updated[i].driver === 'rate' && !updated[i].rate_unit.trim() && !isBlankOrZeroAmount(updated[i].rate_per_acre.trim());
+        if (!rateHasNoUnit) {
+          // Seed and each products are only ever rated in their stock unit; a rate typed in another unit clears.
+          if (p.product_form === 'seed' || p.product_form === 'each') updated[i] = applyChemUnitEdit(updated[i], 'rate_unit', p.inventory_unit || '', acres, p.product_form);
+          else if (p.rate_unit && !updated[i].rate_unit) updated[i].rate_unit = p.rate_unit;
+        }
         // The line is counted, costed and priced in the product's STOCK unit at its exact catalog
         // price (Mason, 2026-12-22), and the rate is converted into it. A total typed before the
         // product was picked is converted, never re-labelled.

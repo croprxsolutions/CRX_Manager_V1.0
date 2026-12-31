@@ -43,7 +43,9 @@ export function invoiceRoundingDefect(
 ): string | null {
   const quantity = gridDecimal(row.quantity);
   const sizes = chemUnitSizes(row.unit, stockUnit, form) ?? (form ? null : chemUnitSizes(row.unit, stockUnit, 'liquid')); // as the database reads a missing form
-  if (!sizes || sizes.from === sizes.to || !isPositive(quantity)) return null;
+  if (!sizes || !isPositive(quantity)) return null;
+  // Already in the stock unit, only a line saved earlier with more decimals than the invoice keeps can round here.
+  if (sizes.from === sizes.to && quantity.scale <= 4) return null;
   const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
   if (Number(sold) === 0) return `its quantity is under 0.0001 ${stockUnit}, too small for the invoice to record`;
   const price = Number(row.price_per_unit_cents);

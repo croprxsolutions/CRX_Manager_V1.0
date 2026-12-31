@@ -1364,6 +1364,13 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(ok('gallons', 'Gal', 'liquid')).toBe(true);
       expect(stockUnitDefect('Grams', { inventory_unit: 'Grams' }, 'dry')).toMatch(/cannot read its product's Inventory Unit, Grams/);
     });
+    it('MONEY: refuses a saved line already in the stock unit that the invoice rounds to nothing', () => {
+      const gallons = (quantity: string, price = '20000') => invoiceRoundingDefect({ unit: 'Gal', quantity, price_per_unit_cents: price }, 'Gal', 'liquid');
+      expect(zeroAmountDefect('20000', '0.00004')).toBeNull(); // 0.8 cents as saved
+      expect(gallons('0.00004')).toMatch(/under 0\.0001 Gal/);
+      expect(gallons('0.00014', '4000')).toMatch(/bills it as 0\.0001 Gal, which comes to \$0\.00/);
+      expect(gallons('5.123456')).toBeNull();
+    });
     it('leaves alone what the invoice can bill, and what other checks own', () => {
       expect(ounces('0.5', '4')).toBeNull();
       expect(ounces('2560', '21')).toBeNull();

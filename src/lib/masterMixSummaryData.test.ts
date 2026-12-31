@@ -321,15 +321,21 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(out.load_groups.map((g) => g.worksheet.loads[0].products[0].amount)).toEqual([0.4063, 0.4141]);
   });
 
-  it('jobs at one rate combine: made from a quote with 2-decimal totals, a tiny one, or on long acreage', () => {
+  it('jobs at one rate combine: made from a quote with 2-decimal totals, a small one, or on long acreage', () => {
     const groups = (...jobs: ReturnType<typeof gallonJob>[]) => buildMasterMixSummaryData(jobs).load_groups.length;
     expect(groups(gallonJob('A', 33, 22, 5.67), gallonJob('B', 50, 22, 8.59))).toBe(1);
-    expect(groups(gallonJob('A', 1, 0.25, 0.002, 'fl oz/ac', 'rate'), gallonJob('B', 100, 0.25, 0.1953, 'fl oz/ac', 'rate'))).toBe(1);
+    expect(groups(gallonJob('A', 6, 0.25, 0.0117, 'fl oz/ac', 'rate'), gallonJob('B', 100, 0.25, 0.1953, 'fl oz/ac', 'rate'))).toBe(1);
     expect(groups(gallonJob('A', 33.33333, 20, 666.6666, 'gal/ac', 'rate'), gallonJob('B', 80, 20, 1600, 'gal/ac', 'rate'))).toBe(1);
     // Only a 2-decimal total can be a quote's: these two really differ by 1.8%.
     expect(groups(gallonJob('A', 4, 16, 0.4955), gallonJob('B', 4, 16, 0.5045))).toBe(2);
     // A total typed by the office is still compared as the total it is.
     expect(groups(gallonJob('A', 33, 22, 5.67, 'fl oz/ac', 'qty'), gallonJob('B', 50, 22, 8.59, 'fl oz/ac', 'qty'))).toBe(2);
+  });
+
+  it('STOCK: a job whose saved total is over half a percent from its rate loads on its own', () => {
+    // 1 fl oz/ac on 0.1 ac is saved as 0.0008 gal. Sharing a tank with 9.9 ac it would get 0.00078.
+    const out = buildMasterMixSummaryData([gallonJob('A', 0.1, 1, 0.0008, 'fl oz/ac', 'rate'), gallonJob('B', 9.9, 1, 0.0773, 'fl oz/ac', 'rate')]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A'], ['B']]);
   });
 
   it('STOCK: two typed totals that differ only past the ninth digit per acre stay apart', () => {

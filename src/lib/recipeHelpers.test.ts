@@ -238,6 +238,12 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid', undefined, '80')).toMatch(/price is blank/);
     expect(recipeItemDefect({ ...row, rate_per_acre: '0', price_per_unit_cents: '0' }, 'liquid', undefined, '80')).toMatch(/rate is 0/);
   });
+  it('refuses a unit with a hidden character, which the next job could not be saved with', () => {
+    const hidden = String.fromCharCode(0x2060);
+    for (const line of [{ ...row, unit: `Gal${hidden}` }, { ...row, rate_unit: `fl oz${hidden}/ac` }, { ...row, unit: `Gal${hidden}`, price_per_unit_cents: '0' }]) {
+      expect(recipeItemDefect(line, 'liquid', { inventory_unit: 'Gal' }, '80')).toMatch(/character this system cannot read/);
+    }
+  });
   it('refuses a unit the product could never be invoiced in', () => {
     const mg = { ...row, unit: 'MG', rate_unit: 'MG/ac' };
     expect(recipeItemDefect(mg, 'dry', { inventory_unit: 'Lb' }, '80')).toMatch(/cannot be converted to Lb/);

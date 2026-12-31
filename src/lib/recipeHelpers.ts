@@ -18,7 +18,7 @@
 import { invoiceRoundingDefect, stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { catalogPriceText } from './customerReprice';
-import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, productStockUnit } from './chemCalculator';
+import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, productStockUnit, unitHasCharacterSaveJobRefuses } from './chemCalculator';
 import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */
@@ -172,6 +172,13 @@ function recipeAmountDefect(rate: string, quantity: number, unit: string): strin
     : null;
 }
 
+function recipeUnitDefect(row: { unit: string; rate_unit: string }): string | null {
+  if (!row.unit.trim()) return 'its Unit is blank';
+  // Save Job refuses these on a priced line, and the next job made from the recipe would inherit them.
+  return [row.unit, row.rate_unit].some(unitHasCharacterSaveJobRefuses)
+    ? 'its Unit or Rate Unit has a character this system cannot read. Pick both again' : null;
+}
+
 /**
  * Why a job line cannot be saved into a recipe, or null. A recipe is reused on other jobs, so it never
  * stores a number the job itself could not save, or one whose unit is unknown.
@@ -183,7 +190,8 @@ export function recipeItemDefect(
   acres?: string | null,
 ): string | null {
   if (!row.product_id) return null;
-  if (!row.unit.trim()) return 'its Unit is blank';
+  const unitDefect = recipeUnitDefect(row);
+  if (unitDefect) return unitDefect;
   const amounts = [['rate', row.rate_per_acre], ['quantity', row.quantity]] as const;
   const bad = amounts.find(([, text]) => text.trim() !== '' && !(isExactDecimalText(text) && Number(text) >= 0));
   if (bad) return `its ${bad[0]} is not a plain number`;

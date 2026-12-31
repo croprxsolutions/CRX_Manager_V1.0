@@ -278,10 +278,10 @@ function concentrationKey(p: ApplicatorSheetData['products'][number], acres: num
   if (sizes == null || p.rate_per_acre == null || fromRate == null) return fromTotal;
   const off = Math.abs(fromRate * acres - total);
   // The job's acres are rounded to 4 decimals too. A line with no known side may come from a quote, whose total
-  // keeps 2 decimals, or its rate may be worked out from a tiny total, so it must also be within the 1% a load may be off.
+  // keeps 2 decimals. Any total must also be within half of the 1% a load may be off, so that no two jobs sharing
+  // a tank are over 1% apart: at 1 fl oz/ac, 0.1 ac saves 0.0008 gal, 2.4% more than its rate gives.
   const fromQuote = p.driver == null && Math.abs(total * 100 - Math.round(total * 100)) < 1e-6;
-  const explained = off <= (fromQuote ? 0.0050001 : 0.0001001) + fromRate * 0.00005
-    && (p.driver === 'rate' || off <= total * 0.01);
+  const explained = off <= (fromQuote ? 0.0050001 : 0.0001001) + fromRate * 0.00005 && off <= total * 0.0049;
   return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to) : fromTotal;
 }
 

@@ -8,6 +8,7 @@ vi.mock('../../lib/sprayRecordFigures', async (orig) => ({ ...(await orig<typeof
 
 import JobAmountTotals, { SprayedLineAmount } from './JobAmountTotals';
 import { useSprayedAmounts } from './useSprayedAmounts';
+import type { JobStockPathRead } from '../../lib/jobSourcedFrom';
 import { calculateJobChemicalTotals, type JobChemicalPayloadSource } from '../../lib/jobChemicalPayload';
 
 const LINE: JobChemicalPayloadSource = {
@@ -17,10 +18,12 @@ const LINE: JobChemicalPayloadSource = {
 const figures = (planned: number | null, sprayed: number) =>
   ({ fieldAcres: new Map([['f1', sprayed]]), plannedAcres: planned, sprayedAcres: sprayed });
 
-function Page({ finished = true, viewer = 'admin', rows = [LINE], refreshKey = 0 }: {
-  finished?: boolean; viewer?: 'admin' | 'rep' | 'crew'; rows?: JobChemicalPayloadSource[]; refreshKey?: number;
+const AT_COMPLETION: JobStockPathRead = { available: true, path: 'at_completion' };
+
+function Page({ finished = true, stockPath = AT_COMPLETION, viewer = 'admin', rows = [LINE], refreshKey = 0 }: {
+  finished?: boolean; stockPath?: JobStockPathRead; viewer?: 'admin' | 'rep' | 'crew'; rows?: JobChemicalPayloadSource[]; refreshKey?: number;
 }) {
-  const amounts = useSprayedAmounts({ jobId: 'job-1', finished, office: viewer !== 'crew', refreshKey });
+  const amounts = useSprayedAmounts({ jobId: 'job-1', finished, office: viewer !== 'crew', stockPath, refreshKey });
   return (
     <>
       {rows.map((row, i) => <SprayedLineAmount key={i} amounts={amounts} quantity={row.quantity} unit={row.unit} />)}
@@ -98,10 +101,20 @@ describe('when the sprayed amount is not known', () => {
   });
 
   it('names a finished field-work job\'s totals as the plan, and does not scale them', async () => {
-    readSprayedFigures.mockResolvedValue({ ...figures(null, 60), batch: {} });
-    render(<Page />);
+    render(<Page stockPath={{ available: true, path: 'batch' }} />);
     await waitFor(() => expect(screen.getByText('These are the planned amounts, not what was sprayed.')).toBeInTheDocument());
     expect(screen.getByText('Planned Total Price: $601.88')).toBeInTheDocument();
     expect(text()).not.toMatch(/Sprayed:|Sprayed Total/);
+    expect(readSprayedFigures).not.toHaveBeenCalled();
+  });
+
+  it('says the figures are the plan when the kind of job could not be read either', async () => {
+    readSprayedFigures.mockResolvedValue(null);
+    const view = render(<Page stockPath={{ available: false, path: null, loading: true }} />);
+    await waitFor(() => expect(readSprayedFigures).toHaveBeenCalled());
+    expect(screen.getByText(/Reading what was sprayed/)).toBeInTheDocument();
+    view.rerender(<Page stockPath={{ available: false, path: null }} />);
+    expect(await screen.findByText(/What was sprayed could not be read/)).toBeInTheDocument();
+    expect(screen.getByText('Planned Total Price: $601.88')).toBeInTheDocument();
   });
 });

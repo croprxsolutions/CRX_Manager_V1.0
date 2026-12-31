@@ -2285,7 +2285,7 @@ export default function JobDetail() {
     }
     let cancelled = false;
     const stillOnThisJob = captureRouteEpoch();
-    setJobStockPathRead({ jobKey: id, read: { available: false, path: null } });
+    setJobStockPathRead({ jobKey: id, read: { available: false, path: null, loading: true } });
     void loadJobStockPath(id).then((read) => {
       if (!cancelled && stillOnThisJob()) setJobStockPathRead({ jobKey: id, read });
     });
@@ -2299,7 +2299,7 @@ export default function JobDetail() {
     }
     let cancelled = false;
     const stillOnThisJob = captureRouteEpoch();
-    setCrewStockPathRead({ jobKey: id, read: { available: false, path: null } });
+    setCrewStockPathRead({ jobKey: id, read: { available: false, path: null, loading: true } });
     void loadCrewJobStockPath(id).then((read) => {
       if (!cancelled && stillOnThisJob()) setCrewStockPathRead({ jobKey: id, read });
     });
@@ -2798,8 +2798,13 @@ export default function JobDetail() {
     [shareRows]
   );
   const isMultiOwner = distinctBilledCustomers.size > 1;
+  // How this job takes stock, as this person's own read says (the office from the jobs row, crew from get_field_job_work).
+  const startStockPath: JobStockPathRead = !isCrew ? jobStockPath
+    : (crewStockPathRead && crewStockPathRead.jobKey === id ? crewStockPathRead.read : { available: false, path: null });
+  // Before field sourcing every job took stock at completion.
+  const startsAtCompletion = !FIELD_SOURCED_FROM_DB_READY || (startStockPath.available && startStockPath.path === 'at_completion');
   // A field-work job is billed another way, which can leave an owner's empty share off, so it has no such limit.
-  const ownerAcres = useMemo(() => (jobStockPath.path === 'batch' ? [] : billedOwnerAcres(fieldRows, shareRows)), [fieldRows, shareRows, jobStockPath.path]);
+  const ownerAcres = useMemo(() => (startsAtCompletion ? billedOwnerAcres(fieldRows, shareRows) : []), [fieldRows, shareRows, startsAtCompletion]);
 
   // Single dirty engine: when no baseline is set yet, ADOPT the current form as the
   // clean baseline (but only once the load has settled, so we don't adopt a half-
@@ -3437,7 +3442,7 @@ export default function JobDetail() {
   const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(billedChemRows);
   // Display only: the save keeps storing the planned totals above.
   const sprayedAmounts = useSprayedAmounts({ jobId: isNew ? undefined : id, finished: status === 'completed' || status === 'invoiced',
-    office: !isCrew, refreshKey: baselineSettleTick });
+    office: !isCrew, stockPath: startStockPath, refreshKey: baselineSettleTick });
   const totalAppliedLabel = sprayedAmounts.kind === 'plan' ? 'Total Applied' : 'Planned Total';
   const costCalculatedOnSave = billedChemRows.some((row) => row.cost_from_catalog && !row.customer_supplied);
 
@@ -5253,10 +5258,6 @@ export default function JobDetail() {
   // at-completion job (the office from the jobs row, crew through get_field_job_work): while that read loads or fails,
   // neither shows, so no one fills the Complete form for a batch job only to have it refused. A scheduled batch job
   // shows where it starts instead.
-  const startStockPath: JobStockPathRead = !isCrew ? jobStockPath
-    : (crewStockPathRead && crewStockPathRead.jobKey === id ? crewStockPathRead.read : { available: false, path: null });
-  // Before field sourcing every job took stock at completion.
-  const startsAtCompletion = !FIELD_SOURCED_FROM_DB_READY || (startStockPath.available && startStockPath.path === 'at_completion');
   const fieldActionAllowedHere = !isNew && !isDeleted && (isEditable || isAssignedApplicator || hasActiveDispatch);
   const canStart = fieldActionAllowedHere && status === 'scheduled' && startsAtCompletion;
   const batchStartHint = fieldActionAllowedHere && status === 'scheduled' && startStockPath.available && startStockPath.path === 'batch';

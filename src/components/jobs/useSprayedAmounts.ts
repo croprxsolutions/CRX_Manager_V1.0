@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Sentry } from '../../lib/sentry';
+import type { JobStockPathRead } from '../../lib/jobSourcedFrom';
 import { readSprayedFigures, SprayReportUnavailableError, type SprayedFigures } from '../../lib/sprayRecordFigures';
 
 /**
@@ -16,7 +17,6 @@ export type SprayedAmounts =
 interface Read { key: string; amounts: SprayedAmounts }
 
 function amountsFrom(figures: SprayedFigures | null): SprayedAmounts {
-  if (figures?.batch) return { kind: 'planned_only' };
   // The same test as sprayedQuantity: without both totals, or with equal ones, the plan is what was sprayed.
   if (!figures || figures.fieldAcres.size === 0 || !figures.plannedAcres || figures.plannedAcres < 0
     || Math.abs(figures.sprayedAcres - figures.plannedAcres) < 1e-9) return { kind: 'plan' }; // summed acres carry binary noise
@@ -24,15 +24,15 @@ function amountsFrom(figures: SprayedFigures | null): SprayedAmounts {
 }
 
 /** Reads what a finished job sprayed, for display only. `refreshKey` changes each time the job is read again, and an older answer is dropped then. */
-export function useSprayedAmounts({ jobId, finished, office, refreshKey }: {
-  jobId: string | undefined; finished: boolean; office: boolean; refreshKey: number;
+export function useSprayedAmounts({ jobId, finished, office, stockPath, refreshKey }: {
+  jobId: string | undefined; finished: boolean; office: boolean; stockPath: JobStockPathRead; refreshKey: number;
 }): SprayedAmounts {
   const [read, setRead] = useState<Read | null>(null);
-  const key = jobId && finished ? `${jobId}|${office}|${refreshKey}` : null;
+  const key = jobId && finished && stockPath.path !== 'batch' ? `${jobId}|${office}|${refreshKey}` : null;
   useEffect(() => {
     if (!key || !jobId) return undefined;
     let current = true;
-    readSprayedFigures(jobId, { office, finished: true })
+    readSprayedFigures(jobId, { office, finished: true, includeBatch: false })
       .then((figures) => { if (current) setRead({ key, amounts: amountsFrom(figures) }); })
       .catch((error: unknown) => {
         if (!(error instanceof SprayReportUnavailableError)) Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_job_sprayed_amounts' } });
@@ -40,6 +40,10 @@ export function useSprayedAmounts({ jobId, finished, office, refreshKey }: {
       });
     return () => { current = false; };
   }, [key, jobId, office]);
+  if (finished && stockPath.path === 'batch') return { kind: 'planned_only' };
   if (!key) return { kind: 'plan' };
-  return read?.key === key ? read.amounts : { kind: 'reading' };
+  if (read?.key !== key) return { kind: 'reading' };
+  // Until the job is known not to be field work, "nothing to add" is not known either.
+  if (read.amounts.kind === 'plan' && !stockPath.available) return { kind: stockPath.loading ? 'reading' : 'unknown' };
+  return read.amounts;
 }

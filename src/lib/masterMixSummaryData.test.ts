@@ -576,6 +576,13 @@ describe('buildMasterMixSummaryData — DM-2 product weights (sheet 4.3)', () =>
     expect(loads[0].totalLb).toBeNull();
   });
 
+  it('weighs older totals as saved, the same amounts the row adds up', () => {
+    const out = buildMasterMixSummaryData(Array.from({ length: 10 }, (_, i) =>
+      job(`j${i}`, { products: [liquid({ product_id: 'p1', product_name: 'Alpha', unit: 'Gal', total_quantity: 0.0395 / 10 })] })), [], weights);
+    // Ten lots of 0.00395 Gal at 10 lb per Gal; rounded first, they would weigh 0.400 lb.
+    expect(out.rows[0]).toMatchObject({ total_quantity: 0.0395, weight_text: '0.395 lb' });
+  });
+
   it('gives each load its product weight through the loader helper', () => {
     const out = buildMasterMixSummaryData([
       job('j1', { fields: [field({ acres: 10 })], products: [liquid({ product_id: 'p1', product_name: 'Alpha', unit: 'gal', total_quantity: 3 })] }, capacity),

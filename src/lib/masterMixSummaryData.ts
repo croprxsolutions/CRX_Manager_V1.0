@@ -49,8 +49,9 @@ import type { ProductForm, ProductWeight, WeightUnitFactors } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
 import { fmtNum } from './applicatorSheetData';
 import { toGallonOrLbEquivalent } from './chemCalculator';
-import { isOverOnePercent,
+import {
   computeLoaderWorksheet,
+  isOverOnePercent,
   type LoaderProductInput,
   type LoaderWorksheet,
 } from './loaderWorksheet';
@@ -240,10 +241,11 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
   if ('unavailable' in weights) return weights.unavailable;
   const weighed = lines.map((p) => {
     const basis = currentBasis(p.product_id, weights);
+    const quantity = p.total_applied == null ? null : loadTotal(p); // the same amount the row's total adds
     return {
-      quantity: p.total_applied,
+      quantity,
       weight: basis
-        ? lineWeightLb({ name: p.product_name, quantity: p.total_applied, unit: p.total_unit, form: p.product_form, weight: basis }, weights.units)
+        ? lineWeightLb({ name: p.product_name, quantity, unit: p.total_unit, form: p.product_form, weight: basis }, weights.units)
         : { refused: true as const, reason: `${p.product_name}: weights unavailable` },
     };
   });

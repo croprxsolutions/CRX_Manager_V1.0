@@ -69,7 +69,7 @@ The migration first, then the screen. To undo, with `scripts/smoke/field-tank-co
 
 1. Run the file with its last line COMMIT changed to ROLLBACK. It names the tanks below and changes nothing.
 2. On the tablet, make one row of each pair it says may be.
-3. Put the earlier screen back.
+3. Put the earlier screen back, and have every open mixer page reloaded or closed. A page still open keeps the newer screen, and a product it adds could be filed as the grower's own.
 4. Run the file as it is.
 
 No data depends on the migration. The earlier code refuses a correction that sends two rows of one product it cannot tell apart. The undo names those pairs by the earlier code's own tests, each row with its amount, unit, warehouse, job, supplier and rate, in two lists: rows in one unit that differ in nothing stock or billing counts may be made one row before the screen goes back; rows from another warehouse, planned line or supplier, at another rate, in two units, or in a unit stock cannot count must never be.
@@ -84,3 +84,18 @@ No data depends on the migration. The earlier code refuses a correction that sen
 ## Settled for Luna
 
 - **Plan not read again at Save (Sol r1 MED 7, Sol r2 MED 6 to 10): accepted.** Reading it again made new faults and still left a gap. See "Accepted gap".
+
+## Moved onto Dev, 2026-12-31: findings and answers
+
+Two Opus database reviews on `3b5f71389a`: 0 BLOCKER, 0 HIGH. No migration in `Dev` replaces either function, and every reader of a tank's rows adds
+them up, so two rows that read the same count once each.
+
+- **After an undo, a mixer page still open could file CRX product as the grower's** (MED). The undo now says to have every open mixer page reloaded or
+  closed first. Going forward this cannot happen: the newer screen opens no correction without the row ids.
+- **Undoing field 2.5 first would break pass saves** (MED). Fixed with the finished-job fixes (`20270504200000`).
+- **Each row's stock amount is worked out again with today's product settings on every correction** (LOW, older). On Mason's private findings list,
+  to settle before field stock is switched on. So "keeps every saved row" means its line, supplier, warehouse and rate.
+- **Notes on a tank never clear** (LOW, older). On the same list.
+- **Accepted** (LOW): a correction may draw more from a closed warehouse the row is already in; CRX stock added beside the grower's own shows on the
+  job page as "Not on the plan", not on the tank; a warehouse closed in the same moment is still accepted; an unrelated later migration stops
+  the undo until it is undone too. If adding to a mixed tank is ever allowed again, `add_to_field_load` must raise one row, not both of two that read the same.

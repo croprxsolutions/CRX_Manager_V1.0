@@ -1,9 +1,11 @@
 -- Reverse of 20270504210000_tank_correction_keeps_saved_rows.sql.
 -- Puts back the two bodies it replaced (copied unchanged from 20270413210000_field_loads_and_stock.sql; md5 checked below).
 -- ORDER: 1. run this file with its last line COMMIT changed to ROLLBACK: it names the tanks under KEPT and changes nothing;
--- 2. on the tablet, make one row of the pairs it says may be; 3. put the earlier screen back; 4. run this file as it is.
+-- 2. on the tablet, make one row of the pairs it says may be; 3. put the earlier screen back AND have every open
+-- mixer page reloaded or closed; 4. run this file as it is.
 -- THE TABLET SCREEN GOES BACK BEFORE STEP 4. The earlier body does not read which saved row a corrected row continues, so a second row
 -- of a product would be matched to the first by its name again.
+-- A page still open from before keeps the newer screen: a product it adds could be filed as the grower's own and take no stock.
 -- NEWEST FIRST: it is refused while the ledger (supabase_migrations.schema_migrations) holds any later migration. Undo that one
 -- first. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
 -- KEPT: every tank, correction and stock row as saved meanwhile. A tank corrected meanwhile may hold one product on two rows the

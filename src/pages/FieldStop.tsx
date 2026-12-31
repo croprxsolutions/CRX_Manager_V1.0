@@ -29,6 +29,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { digestIntentPayload, getIdempotencyBindingRejection } from '../lib/idempotency';
 import { hasSignal, NO_SIGNAL_MESSAGE } from '../lib/connectivity';
+import { isUnnamedProductLine } from '../lib/crewProducts';
 import { countOrdinaryPhotos, hasPaperTicketPhoto, hasLeftAtSitePhoto, MAX_ORDINARY_DELIVERY_PHOTOS, MAX_PAPER_TICKET_PHOTOS, MAX_LEFT_AT_SITE_PHOTOS, PAPER_TICKET_PHOTO_CAPTION, LEFT_AT_SITE_PHOTO_CAPTION, isValidPaperDeliveredOn, paperDeliveredAt, completedAtForKey } from '../lib/paperTicket';
 import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, uploadSignatureImage } from '../lib/deliveryEvidence';
 import type { DeliveryCompletionEvidence, DeliveryIssueType, ReceiptRecipient } from '../types';
@@ -60,6 +61,17 @@ interface StopItem {
   order_item_id: string | null;
   product_id: string | null;
   product: { product_name: string | null } | null;
+}
+
+/** The stop's lines, or the error and none: a line whose product was not read cannot be checked against the load. */
+async function readStopItems(deliveryId: string): Promise<{ loaded: StopItem[]; itemErr: unknown }> {
+  const { data, error } = await supabase
+    .from('delivery_items')
+    .select('id, quantity, order_item_id, product_id, product:products_crew(product_name)')
+    .eq('delivery_id', deliveryId);
+  const loaded = (data || []) as unknown as StopItem[];
+  const itemErr = error ?? (loaded.some(isUnnamedProductLine) ? new Error('a delivery line product could not be read') : null);
+  return { loaded: itemErr ? [] : loaded, itemErr };
 }
 
 interface StopPhoto {
@@ -304,10 +316,7 @@ export default function FieldStop() {
       return;
     }
 
-    const { data: itemData, error: itemErr } = await supabase
-      .from('delivery_items')
-      .select('id, quantity, order_item_id, product_id, product:products(product_name)')
-      .eq('delivery_id', id);
+    const { loaded, itemErr } = await readStopItems(id);
     if (isStale()) return;
     // Don't let a failed items query masquerade as "No items on this delivery".
     setItemsError(!!itemErr);
@@ -315,7 +324,6 @@ export default function FieldStop() {
       Sentry.captureException(itemErr, { tags: { source: 'fetch', page: 'field-stop-items' } });
       toast('error', 'Could not load delivery items — refresh before completing');
     }
-    const loaded = ((itemData || []) as unknown as StopItem[]);
     setItems(loaded);
     const initQtys: Record<string, number> = {};
     loaded.forEach((it) => { initQtys[it.id] = keptQuantity(keepQtys, it.id, it.quantity); });
@@ -847,7 +855,8 @@ export default function FieldStop() {
               <p className="px-4 py-3 text-sm text-secondary">Tap Start Delivery when you arrive.</p>
             )}
           </div>
-          <PinnedAction className={DESKTOP_INLINE} onClick={handleArrive} disabled={confirming || !isOnline}>
+          {itemsError && <p role="alert" className="mt-3 text-center text-sm text-amber-800">Could not load items — refresh before starting.</p>}
+          <PinnedAction className={DESKTOP_INLINE} onClick={handleArrive} disabled={confirming || !isOnline || itemsError}>
             <PlayCircle className="w-6 h-6" aria-hidden="true" />
             {confirming ? 'Starting…' : "I'm Here — Start Delivery"}
           </PinnedAction>

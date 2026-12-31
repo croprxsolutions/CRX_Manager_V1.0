@@ -154,7 +154,7 @@ A run that does not update `docs/audits/gauntlet/live-foundation-gauntlet-index.
 
 1. the section's **Status** and **Last reviewed** date, and link the new report;
 2. the **Next Section** line at the bottom;
-3. `live-foundation-gauntlet-summary.md` — add any new finding to the Ranked Fix Queue, and mark resolved rows RESOLVED with the evidence that closed them.
+3. `live-foundation-gauntlet-summary.md` — add each new finding to Mason's private findings list (`ship.md` Step 6), not to the Ranked Fix Queue, and mark resolved rows RESOLVED with the evidence that closed them.
 
 If a finding turns out to be already fixed, mark it resolved with the migration or PR that closed it — do not silently drop the row.
 

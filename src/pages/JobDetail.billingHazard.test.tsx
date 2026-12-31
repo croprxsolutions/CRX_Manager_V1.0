@@ -103,6 +103,8 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // again the next time someone calls mockRpc.mockResolvedValue.
 // Found by the Codex GitHub App review of 26edc763 (P1), 2026-09-05.
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
+// Same reason: a test's mockRpc answer of payer rows is not a list of plan links, and crashes this panel when it is read first.
+vi.mock('../components/jobs/PayerProgramLinks', () => ({ default: () => null }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
   useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }),
@@ -314,7 +316,7 @@ function mountWith(
       };
       return query;
     }
-    if (table === 'products') return buildGatedByIdProductsChain([product], gate);
+    if (table === 'products' || table === 'products_crew') return buildGatedByIdProductsChain([product], gate);
     if (table === 'unit_conversions') return buildChain({ data: UNIT_CONVERSIONS, error: null });
     if (table === 'profile_public_view') {
       return buildChain({ data: licenseFixture ? [licenseFixture.applicator] : [], error: null });
@@ -365,7 +367,7 @@ function buildProductsChain(rows: unknown[]): Record<string, unknown> {
 function mountWithInactiveProduct(chem: Record<string, unknown>) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return buildChain({ data: makeJob(chem), error: null });
-    if (table === 'products') return buildProductsChain([{ ...DRY_PRODUCT, is_active: false }]);
+    if (table === 'products' || table === 'products_crew') return buildProductsChain([{ ...DRY_PRODUCT, is_active: false }]);
     return buildChain({ data: [], error: null });
   });
   return render(
@@ -1080,7 +1082,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
           error: null,
         });
       }
-      if (table === 'products') return buildChain({ data: [DRY_PRODUCT], error: null });
+      if (table === 'products' || table === 'products_crew') return buildChain({ data: [DRY_PRODUCT], error: null });
       return buildChain({ data: [], error: null });
     });
     render(
@@ -1175,7 +1177,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
           error: null,
         });
       }
-      if (table === 'products') return buildChain({ data: [DRY_PRODUCT], error: null });
+      if (table === 'products' || table === 'products_crew') return buildChain({ data: [DRY_PRODUCT], error: null });
       return buildChain({ data: [], error: null });
     });
     render(
@@ -1216,7 +1218,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
           error: null,
         });
       }
-      if (table === 'products') return buildChain({ data: [DRY_PRODUCT], error: null });
+      if (table === 'products' || table === 'products_crew') return buildChain({ data: [DRY_PRODUCT], error: null });
       return buildChain({ data: [], error: null });
     });
     render(
@@ -1263,7 +1265,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
           error: null,
         });
       }
-      if (table === 'products') return buildChain({ data: [DRY_PRODUCT], error: null });
+      if (table === 'products' || table === 'products_crew') return buildChain({ data: [DRY_PRODUCT], error: null });
       return buildChain({ data: [], error: null });
     });
     render(

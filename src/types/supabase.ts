@@ -3544,6 +3544,13 @@ export type Database = {
             foreignKeyName: "delivery_items_product_id_fkey"
             columns: ["product_id"]
             isOneToOne: false
+            referencedRelation: "products_crew"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "delivery_items_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
             referencedRelation: "view_unmigrated_products"
             referencedColumns: ["id"]
           },
@@ -3784,6 +3791,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "delivery_remainders_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products_crew"
             referencedColumns: ["id"]
           },
           {
@@ -7118,6 +7132,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_chemicals_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products_crew"
             referencedColumns: ["id"]
           },
           {
@@ -15842,6 +15863,13 @@ export type Database = {
             foreignKeyName: "job_chemicals_product_id_fkey"
             columns: ["product_id"]
             isOneToOne: false
+            referencedRelation: "products_crew"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_chemicals_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
             referencedRelation: "view_unmigrated_products"
             referencedColumns: ["id"]
           },
@@ -16036,6 +16064,47 @@ export type Database = {
             columns: ["vehicle_id"]
             isOneToOne: false
             referencedRelation: "vehicles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      products_crew: {
+        Row: {
+          category: string | null
+          container_size: number | null
+          container_type: string | null
+          container_unit: string | null
+          epa_registration: string | null
+          id: string
+          inventory_unit: string | null
+          is_active: boolean
+          is_full_tote_only: boolean
+          is_rup: boolean
+          manufacturer: string | null
+          max_label_rate: number | null
+          max_label_rate_unit: string | null
+          packaging_variant: string | null
+          phi_days: number | null
+          phi_not_applicable: boolean
+          product_family_id: string | null
+          product_form: string
+          product_name: string
+          rate_per_acre: number | null
+          rate_unit: string | null
+          rei_hours: number | null
+          rei_not_applicable: boolean
+          return_policy: string
+          signal_word: string | null
+          sku: string | null
+          suggested_rate: string | null
+          unit_size: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "products_product_family_id_fkey"
+            columns: ["product_family_id"]
+            isOneToOne: false
+            referencedRelation: "product_families"
             referencedColumns: ["id"]
           },
         ]

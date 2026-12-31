@@ -4,12 +4,14 @@
 // src/types/supabase.ts is regenerated from staging.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '../ui/Toast';
+import { readStored, removeStored, writeStored } from '../../hooks/useIdempotencyKey';
 import { markedRecordNumber } from '../../lib/beingCorrected';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { generateIdempotencyKey } from '../../lib/idempotency';
+import { generateIdempotencyKey, getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../../lib/idempotency';
+import { fetchAllRowsForIds, LIST_CHANGED_WHILE_LOADING } from '../../lib/pagedRead';
 import { tankCode } from '../field-app/tankCode';
-import { fieldWorkErrorMessage, type FieldJobWork } from './fieldWorkReviewModel';
-import { readFieldWorkDetails, reportFailedRead, type FieldWorkDetails } from './fieldWorkDetails';
+import { fieldWorkErrorMessage, finishBlockers, type FieldJobWork } from './fieldWorkReviewModel';
+import { distinctLabels, READ_BATCH, readFieldWorkDetails, reportFailedRead, type FieldWorkDetails } from './fieldWorkDetails';
 import { when, type FieldJobUsage } from './fieldJobUsageModel';
 
 export type Ok = { success?: boolean };
@@ -29,23 +31,36 @@ export interface UsageReading {
   lots: LotsToEnter[] | null;
 }
 
+interface FiledRecordRow {
+  id: string; record_number: string; being_corrected: boolean; product_data: { product_id: string | null; product_name: string }[] | null;
+}
+
 /** Records a finished correction listed for lot review that still exist and still have a product without a lot. The list does
  *  not say which products had lots, so one that never had any is named too: better than dropping one that did. */
 async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
-  const corrections = await supabaseUntyped.from('field_job_corrections').select('lots_to_review').eq('job_id', jobId);
+  const corrections = await supabaseUntyped.from('field_job_corrections').select('lots_to_review', { count: 'exact' }).eq('job_id', jobId);
   if (corrections.error) throw corrections.error;
-  const ids = [...new Set(((corrections.data ?? []) as { lots_to_review: { application_record_id: string }[] | null }[])
-    .flatMap((row) => (row.lots_to_review ?? []).map((record) => record.application_record_id)))];
-  if (ids.length === 0) return [];
-  const [records, lots] = await Promise.all([
-    supabaseUntyped.from('application_records').select('id, record_number, being_corrected, product_data').in('id', ids),
-    supabaseUntyped.from('application_record_lots').select('application_record_id, product_id').in('application_record_id', ids),
-  ]);
-  if (records.error) throw records.error;
-  if (lots.error) throw lots.error;
-  const entered = new Set(((lots.data ?? []) as { application_record_id: string; product_id: string }[]).map((row) => `${row.application_record_id}:${row.product_id}`));
+  const listed = (corrections.data ?? []) as { lots_to_review: { application_record_id: string }[] | null }[];
+  // One job is corrected a few times, so one read holds them all; a reply that was cut short must not pass for the whole list.
+  if (listed.length !== corrections.count) throw new Error(LIST_CHANGED_WHILE_LOADING);
+  const ids = [...new Set(listed.flatMap((row) => (row.lots_to_review ?? []).map((record) => record.application_record_id)))];
+  const records: FiledRecordRow[] = [];
+  const entered = new Set<string>();
+  for (let at = 0; at < ids.length; at += READ_BATCH) {
+    const batch = ids.slice(at, at + READ_BATCH);
+    const [filed, lots] = await Promise.all([
+      fetchAllRowsForIds<FiledRecordRow, string>(batch, (chunk, from, to) => supabaseUntyped.from('application_records')
+        .select('id, record_number, being_corrected, product_data', { count: 'exact' }).in('id', chunk).order('id').range(from, to)),
+      fetchAllRowsForIds<{ id: string; application_record_id: string; product_id: string }, string>(batch, (chunk, from, to) => supabaseUntyped.from('application_record_lots')
+        .select('id, application_record_id, product_id', { count: 'exact' }).in('application_record_id', chunk).order('id').range(from, to)),
+    ]);
+    if (filed.error) throw filed.error;
+    if (lots.error) throw lots.error;
+    records.push(...filed.data ?? []);
+    for (const row of lots.data ?? []) entered.add(`${row.application_record_id}:${row.product_id}`);
+  }
   // A line without a catalog product cannot carry a lot; the lot editor leaves it out as well.
-  return ((records.data ?? []) as { id: string; record_number: string; being_corrected: boolean; product_data: { product_id: string | null; product_name: string }[] | null }[])
+  return records
     .map(({ id, product_data, ...record }) => ({
       // Lots wait while a later correction is open, so its records carry the mark here too.
       id, record_number: markedRecordNumber(record),
@@ -90,8 +105,34 @@ function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null)
   });
 }
 
-/** Records that stand alone: only their own success settles them, so their retry keys outlive other saves and leaving the job. */
+function finishReasons(work: FieldJobWork, details: FieldWorkDetails | null): string[] {
+  const labels = distinctLabels(work.fields.map((f) => ({ id: f.field_id, name: f.field_name })), details?.fieldTags ?? new Map());
+  return finishBlockers(work, (field) => labels.get(field.field_id) ?? field.field_name);
+}
+
+/** The retry key of a pass being added already saved an earlier version of it, whose reply never arrived. */
+const savedEarlier = (rpc: string, error: unknown) => rpc === 'save_field_work_pass'
+  && (getIdempotencyBindingRejection(error) === 'intent' || /^FIELD_WORK_IDEMPOTENCY_REUSED(?::|$)/.test(String((error as { message?: unknown } | null)?.message)));
+
+function failureText(rpc: string, error: unknown): string {
+  // The pass save before 20270504200000 does not know "keep", and refuses it.
+  if (/^FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array/.test(String((error as { message?: unknown } | null)?.message))) {
+    return 'Changing a pass is not available: the database needs its update first. This try changed nothing.';
+  }
+  if (savedEarlier(rpc, error)) return 'This pass was saved the first time you pressed Save. Check it in the list. If this is another pass, press Save again.';
+  // No answer is not a refusal. The key is kept, so the same pass sent again returns the first result.
+  if (rpc === 'save_field_work_pass' && !isDefinitiveRpcRejection(error)) {
+    return 'No answer came back, so the pass may already be saved. Check the list. Pressing Save again cannot save it twice.';
+  }
+  return fieldWorkErrorMessage(error);
+}
+
+/** Records that stand alone: only their own success settles them, so their retry keys outlive other saves, leaving the job and,
+ *  in this browser tab, a page reload (for the 10 minutes useIdempotencyKey keeps one). */
 const STANDS_ALONE = new Set(['save_field_job_label_note', 'confirm_field_job_zero_price']);
+/** Scope of a pass being added. It stands alone too: nothing else says whether an add without an answer was saved. */
+export const addPassScope = (jobId: string) => ['save_field_work_pass', jobId, 'new'];
+const standsAlone = (rpc: string, scope: unknown[]) => STANDS_ALONE.has(rpc) || (rpc === 'save_field_work_pass' && scope[2] === 'new');
 const standaloneKeys = new Map<string, string>();
 
 /** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
@@ -136,7 +177,7 @@ export function useFieldWork(jobId: string, actorId: string) {
         readUsage(jobId).catch((thrown: unknown) => { reportFailedRead('readUsage', thrown); failed = fieldWorkErrorMessage(thrown); return null; }),
       ]);
       if (mine !== latestLoad.current) return null;
-      const fresh = { ...read, close_blockers: [...read.close_blockers, ...waterOnlyBlockers(read, more)] };
+      const fresh = { ...read, close_blockers: [...read.close_blockers, ...waterOnlyBlockers(read, more), ...finishReasons(read, more)] };
       setDetails(more);
       setReading(usage);
       currentUsage.current = usage?.usage ?? null;
@@ -157,27 +198,36 @@ export function useFieldWork(jobId: string, actorId: string) {
   useEffect(() => { void load(); }, [load]);
 
   const send: Send = async (rpc, call, scope, done) => {
-    const alone = STANDS_ALONE.has(rpc);
+    const alone = standsAlone(rpc, scope);
     const store = alone ? standaloneKeys : keys.current;
     const id = JSON.stringify(alone ? [actorId, ...scope] : scope);
-    let key = store.get(id);
+    let key = store.get(id) ?? (alone ? readStored(id).key : null);
     if (!key) {
       key = generateIdempotencyKey(String(scope[0]), actorId);
-      store.set(id, key);
+      if (alone) writeStored(id, key, Date.now());
     }
+    store.set(id, key);
+    // Only this request's own key: a late reply must not take away the key of a newer one.
+    const settled = () => {
+      if (store.get(id) === key) store.delete(id);
+      if (alone && readStored(id).key === key) removeStored(id);
+    };
     setBusy(true);
     let succeeded = false;
+    let landedEarlier = false;
     try {
       if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
       // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
-      store.delete(id);
+      settled();
       keys.current.clear();
       succeeded = true;
       toast('success', done);
     } catch (error) {
-      toast('error', fieldWorkErrorMessage(error));
+      landedEarlier = savedEarlier(rpc, error);
+      toast('error', failureText(rpc, error));
     } finally {
-      await load();
+      // The key of a pass that landed earlier goes only once the list was read and can show that pass.
+      if (await load() && landedEarlier) settled();
       setBusy(false);
     }
     return succeeded;

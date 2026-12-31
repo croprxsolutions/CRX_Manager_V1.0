@@ -153,6 +153,8 @@ export interface ApplicatorSheetProduct {
   driver?: string | null;
   /** Total applied across the whole job = rate × total acres (or a hand-entered total). */
   total_applied: number | null;
+  /** The total before it was rounded to 4 decimals for the sheet; set only when that changed it. */
+  total_unrounded?: number | null;
   /**
    * Measure unit of total_applied (e.g. "GAL" / "LB") — labels the Total Applied
    * magnitude and drives the gallon/lb conversion. This is the job's `unit`, NOT
@@ -400,6 +402,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
       rate_unit: p.rate_unit,
       ...(p.driver ? { driver: p.driver } : {}),
       total_applied: roundedTotal,
+      ...(total !== roundedTotal ? { total_unrounded: total } : {}),
       total_unit: totalUnit,
       total_is_saved: isPositive(p.total_quantity) && isPositive(roundedTotal) && Boolean(p.unit?.trim())
         && totalAcres > 0,

@@ -53,22 +53,26 @@ interface TankMismatchFlagsProps {
   actorId: string;
   isAdmin: boolean;
   vehicles: JobVehicle[];
+  /** Changes after the office changes or adds a pass, so the list is read again. */
+  workVersion?: number;
 }
 
-export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }: TankMismatchFlagsProps) {
+export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, workVersion = 0 }: TankMismatchFlagsProps) {
   const { toast } = useToast();
   const [flags, setFlags] = useState<TankFlag[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<TankFlag | null>(null);
   const [accepting, setAccepting] = useState(false);
+  const [loading, setLoading] = useState(false);
   // One retry key per (tank, state the admin saw): the hook keeps each scope's key until resetKey, so reopening the
   // same flag after an unclear failure replays it, and a changed tank (new state_hash) gets a fresh key.
   const acceptKey = useIdempotencyKey('accept_field_tank_mismatch', actorId, confirming ? `${confirming.load_id}:${confirming.state_hash}` : '');
 
   // Only the newest read may set the list, so a slow earlier reply cannot undo a later one.
   const latestLoad = useRef(0);
-  const load = useCallback(async (onFailure: (message: string) => void = setLoadError) => {
+  const load = useCallback(async () => {
     const mine = ++latestLoad.current;
+    setLoading(true);
     try {
       const { data, error } = await supabaseUntyped.rpc('get_field_job_tank_flags', { p_job_id: jobId });
       if (mine !== latestLoad.current) return;
@@ -78,13 +82,17 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
       setFlags(notBatch ? [] : assertRpcResult<TankFlag[] | null>(data, 'get_field_job_tank_flags') ?? []);
       setLoadError(null);
     } catch (thrown) {
-      if (mine === latestLoad.current) onFailure(tankFlagErrorMessage(thrown));
+      if (mine === latestLoad.current) setLoadError(tankFlagErrorMessage(thrown));
+    } finally {
+      if (mine === latestLoad.current) setLoading(false);
     }
   }, [jobId]);
 
   useEffect(() => {
+    // An open acceptance shows the numbers being replaced.
+    setConfirming(null);
     void load();
-  }, [load]);
+  }, [load, workVersion]);
 
   const accept = async () => {
     if (!confirming) return;
@@ -109,7 +117,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
       setConfirming(null);
       // Reload either way: a changed tank shows its new numbers and needs a fresh look before accepting.
       // Buttons stay disabled until the fresh list is in, so a stale row cannot be accepted twice.
-      await load((message) => toast('error', `Tank flags could not reload: ${message}`));
+      await load();
       setAccepting(false);
     }
   };
@@ -117,10 +125,14 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
   const tankLabel = (flag: TankFlag) => `${vehicles.find((v) => v.id === flag.vehicle_id)?.vehicle_name ?? 'Tank'}${flag.confirmed_at ? ` · mixed ${when(flag.confirmed_at)}` : ''}`;
 
   if (loadError) {
-    return <p role="alert" className="text-sm text-red-700 py-2">Tank flags could not load: {loadError}</p>;
+    return (
+      <p role="alert" className="text-sm text-red-700 py-2">
+        Tank flags could not load: {loadError}{' '}
+        <button type="button" className="underline" disabled={loading} onClick={() => { void load(); }}>Try again</button>
+      </p>
+    );
   }
   if (flags.length === 0) return null;
-
 
   return (
     <div className="space-y-3">
@@ -148,7 +160,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
               {' '}used {gallons(flag.used_gallons)}, sprayed {gallons(flag.sprayed_gallons)}.
             </p>
             {isAdmin && !flag.accepted && (
-              <Button size="sm" variant="secondary" className="mt-2" disabled={accepting} aria-label={`Accept mismatch for ${tankLabel(flag)}`} onClick={() => setConfirming(flag)}>
+              <Button size="sm" variant="secondary" className="mt-2" disabled={accepting || loading} aria-label={`Accept mismatch for ${tankLabel(flag)}`} onClick={() => setConfirming(flag)}>
                 <Check className="w-4 h-4 mr-1" aria-hidden="true" />
                 Accept mismatch
               </Button>

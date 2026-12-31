@@ -8,7 +8,7 @@
 // pushed ref is a branch or tag delete (no commits leave the machine), else "push". CI builds every PR either way
 // (2026-11-03 retro: three scripts/docs pushes spent ~13 minutes rebuilding the app).
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const APP_FILES = new Set(['index.html', 'vite.config.ts', 'package.json', 'package-lock.json', '.nvmrc', 'vercel.json']);
@@ -108,26 +108,26 @@ function changedPaths(refLines) {
   return paths;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv.includes('--all-deletes')) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand && process.argv.includes('--all-deletes')) {
   let verdict = 'push';
   try { if (allDeletes(readFileSync(0, 'utf8'))) verdict = 'deletes'; } catch { /* keep push */ }
   console.log(verdict);
-} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv.includes('--edge-tests')) {
+} else if (isCommand && process.argv.includes('--edge-tests')) {
   // One test file per line; empty means nothing to run. Unknown changed files run every source-reading
-  // test; only an unlistable test tree prints nothing (CI still runs everything).
-  try {
-    const refs = readFileSync(0, 'utf8');
-    if (refs.trim()) {
-      let paths = null;
-      try { paths = changedPaths(refs); } catch { /* unknown: run them all */ }
-      console.log(edgeSourceTests(paths, vitestFiles()).join('\n'));
-    }
-  } catch { /* nothing to run */ }
-} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv.includes('--freshness-files')) {
+  // test; an unlistable test tree fails, and the hook stops the push.
+  const refs = readFileSync(0, 'utf8');
+  if (refs.trim()) {
+    let paths = null;
+    try { paths = changedPaths(refs); } catch { /* unknown: run them all */ }
+    console.log(edgeSourceTests(paths, vitestFiles()).join('\n'));
+  }
+} else if (isCommand && process.argv.includes('--freshness-files')) {
   // The pushed migration files, one per line, for check-doc-drift --freshness-only. Prints nothing
   // when unknown, which that check treats as "enforce" (fail closed).
   try { console.log(changedPaths(readFileSync(0, 'utf8')).filter((f) => needsFreshnessCheck([f])).join('\n')); } catch { /* unknown */ }
-} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+} else if (isCommand) {
   const mode = ['--map', '--pins', '--freshness', '--registry'].find((flag) => process.argv.includes(flag));
   const check = Boolean(mode);
   const needs = { '--map': needsMapCheck, '--pins': needsPinCheck, '--freshness': needsFreshnessCheck, '--registry': needsRegistryCheck }[mode] ?? needsAppBuild;

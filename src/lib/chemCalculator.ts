@@ -232,8 +232,11 @@ function afterLineUnitEdit<T extends ChemCalcRow>(
   if (wasBlank) return row.driver === 'qty' ? solveRateForUnit(row, acres, form) : row;
   const before = gridDecimal(row.quantity);
   const converted = sizes ? exactRatioText(before, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '' : '';
-  // An amount too small for the new unit goes blank, never 0: a saved 0 would lose it without a word.
-  const quantity = before?.coefficient !== 0n && Number(converted) === 0 ? '' : converted;
+  // An amount too small for the new unit goes blank, never 0: a saved 0 would lose it without a word. So does one
+  // with more than 4 decimals that the new unit would round, because the save would have refused it as typed.
+  const rounded = before && sizes && (before.coefficient * BigInt(sizes.from) * 10000n) % (BigInt(sizes.to) * 10n ** BigInt(before.scale)) !== 0n;
+  const lost = Number(converted) === 0 || (rounded && exactDecimalPlaces(before) > 4);
+  const quantity = before?.coefficient !== 0n && lost ? '' : converted;
   if (row.driver !== 'qty') return { ...row, quantity };
   return quantity === ''
     ? { ...row, quantity, rate_per_acre: '', driver: undefined }
@@ -298,9 +301,7 @@ export function recomputeChemRowForAcres<T extends ChemCalcRow>(
 }
 
 /** Digits after the decimal point that count ('1.50' has 1). */
-function decimalPlaces(text: string): number {
-  return exactDecimalPlaces(gridDecimal(text));
-}
+const decimalPlaces = (text: string): number => exactDecimalPlaces(gridDecimal(text));
 function exactDecimalPlaces(value: ExactDecimal | null): number {
   if (!value) return 0;
   let { coefficient, scale } = value;

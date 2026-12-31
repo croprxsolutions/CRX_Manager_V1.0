@@ -1,4 +1,4 @@
-Use "run the known-issues loop" or "start this mission" to validate a CRX mission document and execute only the agreed scope.
+Use "run the known-issues loop" or "start this mission" to validate a CRX mission document and execute only the agreed scope. The known-issues loop itself is OFF: say so and stop.
 
 Standard launcher for any mission loop — the one way to start "run the X loop" or "read docs/loops/Y.md and execute it". Mason's recorded loop-harness spec applies here (memory: `feedback_capture-loop-harness-spec`): every loop confirms **Driver, Granularity, Worktree, Definition of done, Delivery gate** before any code runs — **no ad-hoc variants**. This command turns that spec into a checked launch sequence instead of something to remember.
 

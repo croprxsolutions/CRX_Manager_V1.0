@@ -7,9 +7,9 @@
 // 100,000 for the full history). It also piped `echo` into `grep -q` under
 // `pipefail`, so on a large file a match could be read as "no match" depending
 // on timing. Usage: --idempotency-only runs only the idempotency checks.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 // Tables that do NOT have an updated_at column.
 const TABLES_WITHOUT_UPDATED_AT = [
@@ -111,4 +111,6 @@ function main() {
   process.stdout.write(`${report.join('\n')}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) main();

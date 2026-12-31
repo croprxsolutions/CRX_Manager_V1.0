@@ -68,7 +68,7 @@ describe('useBrandCancellations product EPA lookup', () => {
     const { result } = renderCheck([line(PRODUCT.id), line('product-missing')]);
 
     await waitFor(() => expect(result.current.check).toBe('incomplete'));
-    expect(mockFrom).toHaveBeenCalledWith('products');
+    expect(mockFrom).toHaveBeenCalledWith('products_crew');
     expect(readProducts).toHaveBeenCalledWith('id', [PRODUCT.id, 'product-missing']);
     expect(result.current.productNumbers.has('product-missing')).toBe(false);
     expect(result.current.cancelled.size).toBe(0);

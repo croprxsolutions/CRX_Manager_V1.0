@@ -55,6 +55,28 @@ assert.equal(followUpsProblem(pr("no section", "TahaKhanAbdalli")), null);
 assert.deepEqual(followUpLines("## Follow-ups\n- #1 a\n## Next\n- not this"), ["#1 a"]);
 assert.equal(followUpLines("nothing"), null);
 
+// Mason's private findings list is a home (Max, 2026-12-31); denying or merely planning it is not.
+assert.equal(followUpsProblem(pr("## Follow-ups\n- tighten the X check, on Mason's private findings list")), null);
+assert.equal(followUpsProblem(pr("## Follow-ups\n- On Mason’s private findings list: tighten the X check")), null);
+for (const good of [
+  "tighten the X check on Mason's private findings list",
+  "tighten the X check [on Mason's private findings list]",
+  "the not-null check is on Mason's private findings list",
+  "not tested yet, on Mason's private findings list",
+]) assert.equal(followUpsProblem(pr(`## Follow-ups\n- ${good}`)), null, good);
+for (const bad of [
+  "not on Mason's private findings list yet",
+  "not yet on Mason's private findings list",
+  "not actually on Mason's private findings list",
+  "this isn't on Mason's private findings list",
+  "never put on Mason's private findings list",
+  "should be on Mason's private findings list",
+  "I'll put it on Mason's private findings list",
+  "not filed yet — on Mason's private findings list",
+  "yet to be added, on Mason's private findings list",
+  "add to a list later",
+]) assert.match(followUpsProblem(pr(`## Follow-ups\n- ${bad}`)), /name no issue/, bad);
+
 // A dated known-issues.d file is a home (new known issues get no KI number, 2026-11-22).
 assert.equal(followUpsProblem(pr("## Follow-ups\n- docs/manual/known-issues.d/2026-11-22-receipt-retry-gap.md retry gap")), null);
 assert.equal(followUpsProblem(pr("## Follow-ups\n- `docs/manual/known-issues.d/2026-11-22-mason’s-gap.md`")), null);

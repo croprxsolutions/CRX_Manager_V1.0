@@ -245,7 +245,7 @@ async function sheetSafety(products: ApplicatorSheetData['products']): Promise<A
   const labels = new Map<string, ProductSafetyRow>();
   if (ids.length > 0) {
     try {
-      const { data, error } = await supabase.from('products').select('id, epa_registration, signal_word, rei_hours, phi_days').in('id', ids);
+      const { data, error } = await supabase.from('products_crew').select('id, epa_registration, signal_word, rei_hours, phi_days').in('id', ids);
       if (error || !data) return null;
       (data as ProductSafetyRow[]).forEach((row) => labels.set(row.id, row));
     } catch {

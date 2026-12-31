@@ -12,7 +12,7 @@
 // it checks that a required column is NAMED, not that its value is non-NULL (VALUES (NULL) / (DEFAULT)); a default
 // expression that evaluates to NULL (other than a literal NULL) counts as a default; quoted identifiers are compared
 // case-insensitively (the schema has no mixed-case quoted names); INSERTs inside EXECUTE strings are not read.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -210,4 +210,6 @@ function main() {
   console.log(`PASS: ${chains.length} live smoke chains name every column a migration made required.`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) main();

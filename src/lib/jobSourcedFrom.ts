@@ -55,6 +55,8 @@ export type JobStockPath = 'at_completion' | 'batch';
 export interface JobStockPathRead {
   available: boolean;
   path: JobStockPath | null;
+  /** Set while the read is still out, so a screen can tell "not yet" from "could not be read". */
+  loading?: true;
 }
 
 export function jobStockPathForSourcing(

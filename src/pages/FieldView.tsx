@@ -116,6 +116,7 @@ import {
 import type { Field, Profile } from '../types';
 import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
+import { noPlannedAcresWarning } from '../lib/noPlannedAcres';
 import { withMapReadDeadline } from '../lib/mapReadDeadline';
 import SavedCopyBanner from '../components/route/SavedCopyBanner';
 import CrewCustomerContact, { type CrewCustomerContactInfo } from '../components/jobs/CrewCustomerContact';
@@ -139,6 +140,7 @@ interface CardDetail {
     unit: string | null;
     rate_per_acre: number | null;
     rate_unit: string | null;
+    customer_supplied: boolean | null;
     rei_hours: number | null;
     phi_days: number | null;
   }[];
@@ -191,6 +193,16 @@ function readCompletion(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldA
     fields.push({ field_id: location.field_id, acres_applied: acres });
   }
   return { fields };
+}
+
+/** The confirm box's words: what completing does, after a warning when the bill cannot follow the acres sprayed. */
+function completeConfirm(card: CompletionCard | null, detail: CardDetail | undefined, fieldAcres: CompleteForm['fieldAcres'], isOnline: boolean) {
+  const does = isOnline
+    ? 'Inventory will be deducted and an application record created.'
+    : "You're offline — this will save now and sync (deduct inventory / create the record) when you reconnect.";
+  const sprayed = card ? readCompletion(card, fieldAcres, false).fields?.reduce((sum, f) => sum + f.acres_applied, 0) ?? 0 : 0;
+  const warning = card && noPlannedAcresWarning(card, detail?.chemicals, sprayed);
+  return warning ? { variant: 'warning', message: `${warning} ${does}` } as const : { variant: 'info', message: does } as const;
 }
 
 function shouldQueueCompletion(error: unknown, replyStatus: number | undefined): boolean {
@@ -646,7 +658,7 @@ export default function FieldView() {
 
       // Chemicals (job_chemicals) — rate/quantity + REI/PHI only, NO pricing on this
       // screen (owner decision, U12). Readable via job_chemicals_select_location_dispatchee.
-      const columns = 'id, quantity, unit, rate_per_acre, rate_unit, sort_order, product:products(product_name, rei_hours, phi_days)';
+      const columns = 'id, quantity, unit, rate_per_acre, rate_unit, customer_supplied, sort_order, product:products_crew(product_name, rei_hours, phi_days)';
       const chemQuery = office ? supabase.from('job_chemicals').select(columns) : supabase.from('job_chemicals_crew').select(columns);
       const chemRes = await chemQuery
         .eq('job_id', card.job_id)
@@ -662,13 +674,14 @@ export default function FieldView() {
           crop: jf.crop,
           acres_to_treat: jf.acres_to_treat,
         })),
-        chemicals: ((chemRes.data || []) as Array<{ id: string; quantity: number | null; unit: string | null; rate_per_acre: number | null; rate_unit: string | null; product?: { product_name?: string; rei_hours?: number | null; phi_days?: number | null } }>).map((jc) => ({
+        chemicals: ((chemRes.data || []) as Array<{ id: string; quantity: number | null; unit: string | null; rate_per_acre: number | null; rate_unit: string | null; customer_supplied: boolean | null; product?: { product_name?: string; rei_hours?: number | null; phi_days?: number | null } }>).map((jc) => ({
           id: jc.id,
           product_name: jc.product?.product_name ?? null,
           quantity: jc.quantity,
           unit: jc.unit,
           rate_per_acre: jc.rate_per_acre,
           rate_unit: jc.rate_unit,
+          customer_supplied: jc.customer_supplied,
           rei_hours: jc.product?.rei_hours ?? null,
           phi_days: jc.product?.phi_days ?? null,
         })),
@@ -1305,13 +1318,8 @@ export default function FieldView() {
         onClose={() => setCompleteConfirmFor(null)}
         onConfirm={handleComplete}
         title="Complete this job?"
-        message={
-          isOnline
-            ? 'Inventory will be deducted and an application record created.'
-            : "You're offline — this will save now and sync (deduct inventory / create the record) when you reconnect."
-        }
+        {...completeConfirm(completeConfirmFor, completeConfirmFor ? details[cardDetailCacheKey(completeConfirmFor)] : undefined, completeForm.fieldAcres, isOnline)}
         confirmLabel="Complete"
-        variant="info"
         loading={completing}
       />
     </div>

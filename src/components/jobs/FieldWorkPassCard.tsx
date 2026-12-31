@@ -32,19 +32,35 @@ interface PassActionsProps {
   /** Putting a removed pass back; on a closed job the database limits it to the same people as Remove. */
   canRestore: boolean; comparison: LookAlikes | null; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
+  /** Set while a correction is open and this person may change the pass. */
+  onEdit?: () => void;
 }
 
-export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink }: PassActionsProps) {
+export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink, onEdit }: PassActionsProps) {
   const removed = pass.review_decision === 'removed';
+  // A look-alike that waits can still be corrected: a wrong day may be all that makes it look alike.
+  const edit = onEdit && fieldKnown && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>;
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (comparison?.state === 'missing') {
-    return <p className="mt-2 text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>;
+    return (
+      <div className="mt-2 space-y-2">
+        <p className="text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>
+        {edit}
+      </div>
+    );
   }
   // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
   if (!fieldKnown) {
     return <p className="mt-2 text-sm text-nav-dark">This field has the same name as another. Refresh to tell them apart before changing this pass.</p>;
   }
-  if (comparison?.state === 'held') return <p className="mt-2 text-sm text-nav-dark">{heldText(number, comparison.overlong)}</p>;
+  if (comparison?.state === 'held') {
+    return (
+      <div className="mt-2 space-y-2">
+        <p className="text-sm text-nav-dark">{heldText(number, comparison.overlong)}</p>
+        {edit}
+      </div>
+    );
+  }
   // Close refuses this pass while it counts, so Keep would settle nothing; Remove is its only useful decision.
   if (comparison?.state === 'removeOnly') {
     return (
@@ -54,22 +70,28 @@ export function PassActions({ pass, number, label, busy, canRemove, canRestore, 
           {' '}If it is real spraying, do not remove it, even when another pass is the repeat: leave them and {REPORT_IT}.
           {!canRemove && ' Only an admin, the job\'s creator or whoever entered this pass can remove it.'}
         </p>
-        {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}
+        <div className="flex flex-wrap gap-2">
+          {edit}
+          {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}
+        </div>
       </div>
     );
   }
   // Everything offered on a removed pass puts it back, so the database's limit on that hides it all.
   if (removed && !canRestore) return null;
-  return <DecisionButtons pass={pass} label={label} busy={busy} canRemove={canRemove} onReview={onReview} onRemove={onRemove} onLink={onLink} />;
+  return <DecisionButtons pass={pass} label={label} busy={busy} canRemove={canRemove} onReview={onReview} onRemove={onRemove} onLink={onLink} onEdit={onEdit} />;
 }
 
-function DecisionButtons({ pass, label, busy, canRemove, onReview, onRemove, onLink }: Pick<PassActionsProps,
-  'pass' | 'label' | 'busy' | 'canRemove' | 'onReview' | 'onRemove' | 'onLink'>) {
+function DecisionButtons({ pass, label, busy, canRemove, onReview, onRemove, onLink, onEdit }: Pick<PassActionsProps,
+  'pass' | 'label' | 'busy' | 'canRemove' | 'onReview' | 'onRemove' | 'onLink' | 'onEdit'>) {
   const removed = pass.review_decision === 'removed';
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {pass.duplicate && (
         <Button size="sm" variant="secondary" disabled={busy} aria-label={`Keep pass ${label}`} onClick={() => onReview('kept', 'Pass kept.')}>Keep</Button>
+      )}
+      {!removed && onEdit && (
+        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>
       )}
       {!removed && canRemove && (
         <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>

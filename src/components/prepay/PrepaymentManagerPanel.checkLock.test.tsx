@@ -77,7 +77,7 @@ describe('Prepay Manager: Prepayment Manager check amounts (M9)', () => {
       p_credit_id: 'k1', p_notes: 'call before Friday',
     })));
     // MED 19: a locked amount is not sent at all, so a balance that moved since the modal opened is never written back.
-    expect(H.rpc.mock.calls.at(-1)?.[1]).toHaveProperty('p_new_balance_cents', undefined);
+    expect(H.rpc.mock.calls.at(-1)?.[1]).not.toHaveProperty('p_new_balance_cents');
   });
 
   it("locks a payment's overpayment credit too: balance read-only, sent unchanged, and no delete (Sol PR final H1)", async () => {
@@ -95,7 +95,7 @@ describe('Prepay Manager: Prepayment Manager check amounts (M9)', () => {
       p_credit_id: 'k1', p_notes: 'paid twice',
     })));
     // MED 19: a locked amount is not sent at all, so a balance that moved since the modal opened is never written back.
-    expect(H.rpc.mock.calls.at(-1)?.[1]).toHaveProperty('p_new_balance_cents', undefined);
+    expect(H.rpc.mock.calls.at(-1)?.[1]).not.toHaveProperty('p_new_balance_cents');
   });
 
   it('totals the whole check from all its parts even when the credits list stopped before a part (Sol PR final H6)', async () => {
@@ -143,8 +143,9 @@ describe('Prepay Manager: Prepayment Manager check amounts (M9)', () => {
     expect(screen.queryByLabelText('Balance ($)')).not.toBeInTheDocument();
     expect(screen.getByTestId('locked-check-balance')).toHaveTextContent('$300.00');
     expect(screen.getByText(/An opening balance's amount can't be edited/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'from the old books' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('edit_prepay_credit', expect.objectContaining({ p_credit_id: 'o1' })));
-    expect(H.rpc.mock.calls.at(-1)?.[1]).toHaveProperty('p_new_balance_cents', undefined);
+    expect(H.rpc.mock.calls.at(-1)?.[1]).not.toHaveProperty('p_new_balance_cents');
   });
 });

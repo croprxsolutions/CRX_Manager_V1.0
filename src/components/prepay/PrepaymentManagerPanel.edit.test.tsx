@@ -1,0 +1,211 @@
+/**
+ * PrepaymentManagerPanel.edit.test.tsx: editing a prepay credit never puts back a balance that was used since the form opened
+ * (#4309). Contract: docs/plans/2026-12-31-prepay-credit-edit-CONTRACT.md. The fake database stores what it is sent, as
+ * edit_prepay_credit does: nothing sent keeps the stored value.
+ */
+import { useEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
+
+type Row = Record<string, unknown>;
+type Reply = { data: unknown; error: unknown };
+
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, readFails: false, toast: vi.fn(), rpc: vi.fn() }));
+
+vi.mock('../../lib/db', async () => ({
+  ...await vi.importActual<typeof import('../../lib/db')>('../../lib/db'),
+  supabase: {
+    from: (table: string) => {
+      // Copies, as a real read gives: a later change in the database is not on the screen.
+      const query = buildInMemoryQuery(structuredClone(H.tables[table] ?? []));
+      if (H.readFails && table === 'prepay_credits') query.maybeSingle = vi.fn(async () => ({ data: null, error: { message: 'connection reset' } }));
+      return query;
+    },
+    rpc: H.rpc,
+  },
+}));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', profile: { id: 'user-1', role: 'admin' } }) }));
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+vi.mock('../../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+
+import PrepaymentManagerPanel from './PrepaymentManagerPanel';
+
+const LOST: Reply = { data: null, error: { message: 'TypeError: Failed to fetch' } };
+const credit = (id: string, customer: string, extra: Row = {}) => ({
+  id, customer_id: customer, original_amount_cents: 50000, balance_cents: 50000, reference_number: `REF-${id}`, bucket_label: null, notes: 'old note',
+  payment_method: 'manual', source_type: 'manual', source_reference: null, allocation_set_id: null, created_at: '2026-10-01', ...extra,
+});
+const stored = () => H.tables.prepay_credits[0];
+const edits = () => H.rpc.mock.calls.filter(([name]) => name === 'edit_prepay_credit').map(([, args]) => args as Row);
+const said = () => H.toast.mock.calls.map(([, text]) => String(text)).join('\n');
+const saveNow = (args: Row) => {
+  const row = stored();
+  if (args.p_new_balance_cents !== undefined) row.balance_cents = args.p_new_balance_cents;
+  if (args.p_reference_number !== undefined) row.reference_number = args.p_reference_number;
+  if (args.p_notes !== undefined) row.notes = args.p_notes;
+  return { data: { success: true }, error: null };
+};
+
+/** What happens to each edit in turn; after that every edit is saved. */
+let next: Array<(args: Row) => Reply | Promise<Reply>>;
+let go: ReturnType<typeof useNavigate>;
+function Address() {
+  const navigate = useNavigate();
+  useEffect(() => { go = navigate; }, [navigate]);
+  return null;
+}
+async function openEdit(farm = 'Alpha Farm') {
+  render(<MemoryRouter><Address /><PrepaymentManagerPanel /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(farm) }));
+  fireEvent.click(await screen.findByTitle('Edit credit'));
+}
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const save = () => fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  H.readFails = false;
+  next = [];
+  H.tables = {
+    customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }, { id: 'c2', farm_name: 'Beta Farm', is_active: true, prepay_balance_cents: 50000 }],
+    invoices: [],
+    prepay_credits: [credit('k1', 'c1'), credit('k2', 'c2')],
+  };
+  H.rpc.mockImplementation(async (name: string, args: Row) => (name === 'edit_prepay_credit' ? (next.shift() ?? saveNow)(args) : { data: [], error: null }));
+});
+afterEach(cleanup);
+
+describe('Edit Prepay Credit', () => {
+  it('saving only a note leaves the balance, and a reference changed elsewhere, as they are now', async () => {
+    await openEdit();
+    stored().balance_cents = 20000; // prepay was applied while the form was open
+    stored().reference_number = 'NEW-REF';
+    type('Notes', 'call Friday');
+    type('Balance ($)', '500');
+    save();
+    await closed();
+    expect(stored()).toMatchObject({ balance_cents: 20000, reference_number: 'NEW-REF', notes: 'call Friday' });
+    expect(edits()[0]).not.toHaveProperty('p_new_balance_cents');
+  });
+
+  it('stores a changed balance when nothing else happened', async () => {
+    await openEdit();
+    type('Balance ($)', '450');
+    save();
+    await closed();
+    expect(stored().balance_cents).toBe(45000);
+  });
+
+  it('refuses a changed balance when the stored one moved, shows it and keeps the note typed', async () => {
+    await openEdit();
+    stored().balance_cents = 20000;
+    type('Balance ($)', '450');
+    type('Notes', 'call Friday');
+    save();
+    await waitFor(() => expect(said()).toContain('the balance is now $200.00, not $500.00'));
+    expect(edits()).toHaveLength(0);
+    expect(within(screen.getByRole('dialog')).getByText('$200.00')).toBeInTheDocument();
+    expect(screen.getByLabelText('Balance ($)')).toHaveValue('200.00');
+    expect(screen.getByLabelText('Notes')).toHaveValue('call Friday');
+    // The amount the form opened with is a real change now.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    type('Balance ($)', '500');
+    save();
+    await closed();
+    expect(edits()[0]).toMatchObject({ p_new_balance_cents: 50000, p_notes: 'call Friday' });
+  });
+
+  it('sends nothing when the stored balance cannot be read or the credit is gone', async () => {
+    await openEdit();
+    type('Balance ($)', '450');
+    H.readFails = true;
+    save();
+    await waitFor(() => expect(said()).toContain('could not be read'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    H.readFails = false;
+    H.tables.prepay_credits = [];
+    save();
+    await waitFor(() => expect(said()).toContain('no longer exists'));
+    expect(edits()).toHaveLength(0);
+  });
+
+  it('repeats the same request after a lost reply that was saved', async () => {
+    next = [(args) => { saveNow(args); return LOST; }];
+    await openEdit();
+    type('Balance ($)', '450');
+    save();
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    save();
+    await closed();
+    expect(edits()[1]).toEqual(edits()[0]);
+    expect(stored().balance_cents).toBe(45000);
+  });
+
+  it('does not repeat a request that never arrived once prepay was applied', async () => {
+    next = [() => LOST];
+    await openEdit();
+    type('Balance ($)', '450');
+    save();
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    stored().balance_cents = 20000;
+    save();
+    await waitFor(() => expect(said()).toContain('the balance is now $200.00'));
+    expect(edits()).toHaveLength(1);
+    expect(stored().balance_cents).toBe(20000);
+  });
+
+  it('gives a changed request its own key', async () => {
+    next = [() => LOST];
+    await openEdit();
+    type('Notes', 'one');
+    save();
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save Changes/ })).toBeEnabled());
+    type('Notes', 'two');
+    save();
+    await closed();
+    expect(edits()[1].p_idempotency_key).not.toBe(edits()[0].p_idempotency_key);
+  });
+
+  it('says so when a field cannot be cleared, and when nothing was changed', async () => {
+    await openEdit();
+    save();
+    expect(said()).toContain('Nothing was changed.');
+    type('Notes', '');
+    save();
+    expect(said()).toContain('The note was not cleared');
+    expect(edits()).toHaveLength(0);
+    type('Reference #', 'NEW-REF');
+    save();
+    await closed();
+    expect(edits()).toHaveLength(1);
+    expect(stored()).toMatchObject({ reference_number: 'NEW-REF', notes: 'old note' });
+  });
+
+  it('is one save, locked while it runs, and its late reply does not replace another customer', async () => {
+    let answer!: () => void;
+    next = [(args) => new Promise<Reply>((resolve) => { answer = () => resolve(saveNow(args)); })];
+    await openEdit();
+    type('Notes', 'call Friday');
+    act(() => { save(); save(); });
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    for (const label of ['Balance ($)', 'Reference #', 'Notes']) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => { await go('/?customer=c2'); });
+    fireEvent.click(await screen.findByRole('button', { name: /Beta Farm/, hidden: true }));
+    expect(await screen.findByText('REF-k2')).toBeInTheDocument();
+    await act(async () => { answer(); await new Promise((r) => setTimeout(r, 50)); });
+    await closed();
+    expect(edits()).toHaveLength(1);
+    expect(screen.getByText('REF-k2')).toBeInTheDocument();
+    expect(screen.queryByText('REF-k1')).not.toBeInTheDocument();
+  });
+});

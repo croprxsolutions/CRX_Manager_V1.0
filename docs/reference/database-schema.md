@@ -32,7 +32,8 @@ The timestamp `product_parent_members.cmp_verify_after` records when a size join
 - `field_billing_defaults` - Per-field billing splits (field_id, customer_id, split_pct). Pending migration `20270314160000`: base-table SELECT becomes admin/sales rep only; applicators read `field_billing_defaults_crew`.
 - `field_polygons` - Multi-polygon support per field (field_id, polygon_geojson jsonb, label, acres, sort_order). Sibling to `fields.parent_field_id` grouping; migration 20260334900000 (Field Management V3)
 - `vehicles` - Ground/air application equipment (vehicle_name, vehicle_type: ground/air, category, capacity_gallons, capacity_unit, registration, status: active/inactive/maintenance)
-- `application_services` - Named application services with per-acre pricing (name, vehicle_id, default_rate_per_acre_cents, cost_per_acre_cents, is_active). Services like "Hagie Y-Drop Nitrogen" or "Rogator Application". **`cost_per_acre_cents` is admin-only at the column-grant level** (migration `20260729015706`): `authenticated` holds SELECT/INSERT/UPDATE on the other nine columns only, so an ordinary table read never returns cost and `select('*')` on this table fails outright. Admins read it through `admin_get_application_service_costs` and save the whole row — name, rate, cost, vehicle, sort order, active flag — through `admin_save_application_service` (migration `20260729035923`), which writes everything in one transaction so a create can never commit the row without its cost. The old `admin_set_application_service_cost` is retired by migration `20261103090000`. RLS is untouched — every active profile still reads the row, because drivers need the service name and customer-facing rate. Adding a column to this table means adding it to that grant, or `authenticated` will not see it.
+- `application_services_crew` - Read-only view of `application_services` for field work (id, name, is_active, sort_order; every service, any active profile). Pending migration `20270504150000`; the Jobs list and the crew job page read it.
+- `application_services` - Named application services with per-acre pricing (name, vehicle_id, default_rate_per_acre_cents, cost_per_acre_cents, is_active). Services like "Hagie Y-Drop Nitrogen" or "Rogator Application". **`cost_per_acre_cents` is admin-only at the column-grant level** (migration `20260729015706`): `authenticated` holds SELECT/INSERT/UPDATE on nine other columns and SELECT and REFERENCES, not INSERT or UPDATE, on `bills_customer` and `outside_vendor_id`, so an ordinary table read never returns cost and `select('*')` on this table fails outright. Admins read it through `admin_get_application_service_costs` and save the whole row — name, rate, cost, vehicle, sort order, active flag — through `admin_save_application_service` (migration `20260729035923`), which writes everything in one transaction so a create can never commit the row without its cost. The old `admin_set_application_service_cost` is retired by migration `20261103090000`. Every active profile reads the row until pending migration `20270504160000` limits it to admin, Office and sales reps (Mason, 2026-12-25); field crews then read names from `application_services_crew`. Adding a column to this table means adding it to that grant, or `authenticated` will not see it.
 - `customer_application_rates` - Per-customer rate overrides for application services (~5% of customers). UNIQUE(customer_id, application_service_id, season)
 
 ## Quotes & Orders
@@ -468,7 +469,7 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | prepay_applications | Admin / Sales Rep | Admin | - | - (no DELETE policy) |
 | financial_audit_log | Admin | Admin / own actor_user_id | - | - |
 | blend_recipes | Admin / Sales Rep / Applicator | Admin / own created_by | Admin / own created_by | Admin |
-| blend_recipe_items | All authenticated | Admin / Recipe creator | Admin / Recipe creator | Admin / Recipe creator |
+| blend_recipe_items | All authenticated (Admin / Office / Sales Rep after pending `20270504160000`) | Admin / Recipe creator | Admin / Recipe creator | Admin / Recipe creator |
 | blend_ticket_to_order_items | Admin / Sales Rep | - (no INSERT policy) | - | - (no DELETE policy) |
 | blend_ticket_fields | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501220000`; any Sales Rep until applied) | Same | Same |
 | warehouses | All authenticated | Admin | Admin | Admin |
@@ -478,8 +479,8 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | field_obstacles | Admin / Sales Rep / Applicator | Admin / Sales Rep (own created_by) | Admin / Sales Rep | Admin / Sales Rep |
 | job_loader_worksheets | Job-visible (Admin / Sales Rep / assigned Applicator / dispatched) | Admin / Sales Rep (own created_by) | Admin / Sales Rep | Admin / Sales Rep |
 | field_billing_defaults | Admin / Sales Rep / Applicator (`field_billing_defaults_crew` only after pending `20270314160000`) | Admin / Sales Rep | Admin / Sales Rep | Admin / Sales Rep |
-| returns | Admin / Sales Rep / requester | - (RPC only, since `20260715203911`) | Admin / requester | Admin |
-| return_items | Admin / Sales Rep / return requester | - (RPC only, since `20260715203911`) | - (RPC only) | - (RPC only) |
+| returns | Admin / Sales Rep / requester (Admin / Sales Rep after pending `20270504160000`) | - (RPC only, since `20260715203911`) | Admin / requester | Admin |
+| return_items | Admin / Sales Rep / return requester (Admin / Sales Rep after pending `20270504160000`) | - (RPC only, since `20260715203911`) | - (RPC only) | - (RPC only) |
 | applicator_licenses | All authenticated | Admin / Sales Rep | Admin / Sales Rep | Admin |
 | rebate_programs | Admin / Sales Rep | Admin | Admin | Admin |
 | rebate_claims | Admin / Sales Rep | RPC only (Admin / Sales Rep) | RPC only (Admin) | Admin |

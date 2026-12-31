@@ -428,7 +428,7 @@ function fetchJobDetailRecord(jobId: string, office: boolean) {
         job_fields(*, field:fields(field_name)),
         job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
         applied_info:job_applied_info(*),
-        application_service:application_services(name)
+        application_service:application_services_crew(name)
       `);
   return query.eq('id', jobId).single();
 }

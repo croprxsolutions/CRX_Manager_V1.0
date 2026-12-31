@@ -510,7 +510,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       expect(screen.getByText('Application Service')).toBeInTheDocument();
       expect(screen.queryByText(/per-acre machine fee|Price ¢\/unit/i)).toBeNull();
       const crewJob = jobSelects.find((select) => select.table === 'jobs_crew');
-      expect(crewJob?.columns).toMatch(/application_service:application_services\(name\)/);
+      expect(crewJob?.columns).toMatch(/application_service:application_services_crew\(name\)/);
       expect(mockFrom).not.toHaveBeenCalledWith('application_services');
     } finally {
       authRole.current = 'admin';

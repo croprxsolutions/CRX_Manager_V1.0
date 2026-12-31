@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270505010000_opening_balance_office_only.sql (Mason, 2026-12-08, question 9).
+ * Real-schema proof for 20270504090000_opening_balance_office_only.sql (Mason, 2026-12-08, question 9).
  * Contract: docs/plans/2026-12-30-opening-balance-office-only-CONTRACT.md, section 4.
  *
  * undo-paths/harness.mjs replays every earlier migration into a disposable database (network none). Each case signs in
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { applyAsOneMessage, asUser, attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
-const STEM = '20270505010000_opening_balance_office_only';
+const STEM = '20270504090000_opening_balance_office_only';
 const FILE = path.join(ROOT, 'supabase/migrations', `${STEM}.sql`);
 const REVERSE = path.join(ROOT, 'scripts/smoke/opening-balance-office-only-reverse.sql');
 const REUSE = process.env.OBO_REUSE === '1';

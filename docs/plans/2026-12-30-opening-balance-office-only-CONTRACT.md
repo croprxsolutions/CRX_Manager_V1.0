@@ -13,7 +13,8 @@ decision was found (Slack, decision log, vault, PR comments).
 memo or write-off, applied or taken back. A sales rep cannot, even on an own customer.
 
 **Not changed:** who may *view* the opening invoice (open question 1); the rep's statement and AR scope (own customers only); how an
-opening balance is recorded; a rep's payments on every other invoice.
+opening balance is recorded; a rep's payments on every other invoice; a rep applying an opening *credit* (money the customer has with
+us, kept as prepay) to a normal invoice.
 
 **Every way to settle an invoice** (live `pg_proc`, every function that updates the four settled columns):
 
@@ -23,13 +24,13 @@ opening balance is recorded; a rep's payments on every other invoice.
 | `apply_prepay_to_invoice` (and its batch forms) | admin, Office; the single form also takes a sales rep | rep refused on an opening balance |
 | `apply_credit_memo_to_invoice` | admin, sales rep (own invoices) | rep refused on an opening balance |
 | `reverse_credit_memo_application` | admin, sales rep (own invoices) | rep refused on an opening balance |
-| `void_payment`, `record_returned_check`, write-off and its reversal, void | admin (some Office) | unchanged |
+| `void_payment`, `record_returned_check`, write-off and its reversal, void | admin | unchanged |
 | Direct `UPDATE` of the columns | none granted to app roles | still covered by the guard |
 
 **Design:** one `BEFORE UPDATE` row trigger on `invoices`, firing only when `invoice_type = 'opening_balance'` and `paid_amount_cents`,
 `prepay_applied_cents`, `credit_applied_cents` or `write_off_cents` changes. It refuses with `OPENING_BALANCE_OFFICE_ONLY` unless the
-caller is an active admin or Office user. A call with no signed-in user (database owner, scheduled job) passes, as with the other
-opening-balance guards: every path above requires a signed-in user first. One trigger covers all paths, present and future, and no
+caller is an active admin or Office user. A call with no signed-in user (database owner, scheduled job) passes:
+every path above requires a signed-in user first. One trigger covers all paths, present and future, and no
 payment function body is replaced.
 
 **Screens:** Record Payments keeps the opening balance visible to a rep (the server compares the full open-invoice list) but shows

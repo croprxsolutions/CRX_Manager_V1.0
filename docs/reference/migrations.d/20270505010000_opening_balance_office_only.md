@@ -1,3 +1,0 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270505010000_opening_balance_office_only.sql` (SQL sha256: `08bf4d0146b35a0dc752b68e6611f7cfb61de4fce409192ce59acf6eabfddc7b`). Adds one trigger, `guard_opening_balance_settlement`, on `invoices`: on an opening balance, only an active admin or Office user can change the paid, prepay-applied, credit-applied or written-off amount. No function body, grant, policy or row changes.
-
-Live on 2026-12-30 had 0 opening-balance invoices, so nothing already recorded is affected. Contract: `docs/plans/2026-12-30-opening-balance-office-only-CONTRACT.md`. Proof: `node scripts/smoke/prove-opening-balance-office-only-real-schema.mjs` (local database only). Undo: `scripts/smoke/opening-balance-office-only-reverse.sql`.

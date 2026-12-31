@@ -1,6 +1,6 @@
 -- Migration: only an admin or Office settles an opening balance
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270505010000_opening_balance_office_only.md
+-- Record: docs/reference/migrations.d/20270504090000_opening_balance_office_only.md
 -- Contract: docs/plans/2026-12-30-opening-balance-office-only-CONTRACT.md
 --
 -- WHY: Mason, 2026-12-08 14:23Z (question 9): payments on an opening balance are taken by an admin or Office only. This
@@ -9,7 +9,8 @@
 --   written-off amount (applied or taken back) is refused unless the signed-in user is an active admin or Office user.
 --   It covers every function that settles an invoice, so none of their bodies change.
 -- NOT CHANGED: who can open the invoice, statement and AR scope, how an opening balance is recorded, every other invoice
---   type, grants, data. A write with no signed-in user (the database owner) passes, as in the other opening-balance guards.
+--   type, grants, data. A write with no signed-in user (the database owner) passes: every
+--   settling function already refuses a caller who is not signed in.
 -- ROLLBACK: a reviewed forward migration running scripts/smoke/opening-balance-office-only-reverse.sql.
 SET LOCAL lock_timeout = '2s';
 
@@ -23,7 +24,7 @@ BEGIN
      OR (SELECT transaction_id FROM pg_temp.opening_balance_office_only_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_PREFLIGHT: apply this file as one transaction';
   END IF;
-  IF to_regprocedure('public._guard_opening_balance_settlement_20270505()') IS NOT NULL THEN
+  IF to_regprocedure('public._guard_opening_balance_settlement_20270504()') IS NOT NULL THEN
     RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_PREFLIGHT: already applied';
   END IF;
   IF to_regprocedure('public._guard_opening_balance_invoice_20270416()') IS NULL
@@ -33,7 +34,7 @@ BEGIN
 END;
 $preflight$;
 
-CREATE FUNCTION public._guard_opening_balance_settlement_20270505()
+CREATE FUNCTION public._guard_opening_balance_settlement_20270504()
  RETURNS trigger
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
@@ -46,8 +47,8 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
-ALTER FUNCTION public._guard_opening_balance_settlement_20270505() OWNER TO postgres;
-REVOKE ALL ON FUNCTION public._guard_opening_balance_settlement_20270505() FROM PUBLIC, anon, authenticated, service_role;
+ALTER FUNCTION public._guard_opening_balance_settlement_20270504() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._guard_opening_balance_settlement_20270504() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE TRIGGER guard_opening_balance_settlement
   BEFORE UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents, write_off_cents ON public.invoices
@@ -57,18 +58,23 @@ CREATE TRIGGER guard_opening_balance_settlement
              OR OLD.prepay_applied_cents IS DISTINCT FROM NEW.prepay_applied_cents
              OR OLD.credit_applied_cents IS DISTINCT FROM NEW.credit_applied_cents
              OR OLD.write_off_cents IS DISTINCT FROM NEW.write_off_cents))
-  EXECUTE FUNCTION public._guard_opening_balance_settlement_20270505();
+  EXECUTE FUNCTION public._guard_opening_balance_settlement_20270504();
 
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger
                   WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'guard_opening_balance_settlement'
                     AND tgenabled = 'O' AND NOT tgisinternal
-                    AND tgfoid = 'public._guard_opening_balance_settlement_20270505()'::regprocedure) THEN
-    RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_POSTFLIGHT: the trigger is missing or off';
+                    AND tgtype = 19 AND tgqual IS NOT NULL  -- BEFORE UPDATE, each row, only when one of the four changes
+                    AND (SELECT string_agg(a.attname, ',' ORDER BY a.attname) FROM pg_attribute a
+                          WHERE a.attrelid = tgrelid AND a.attnum = ANY (tgattr::int2[]))
+                        = 'credit_applied_cents,paid_amount_cents,prepay_applied_cents,write_off_cents'
+                    AND tgfoid = 'public._guard_opening_balance_settlement_20270504()'::regprocedure) THEN
+    RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_POSTFLIGHT: the trigger is missing, off or not the expected one';
   END IF;
-  IF has_function_privilege('anon', 'public._guard_opening_balance_settlement_20270505()', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public._guard_opening_balance_settlement_20270505()', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public._guard_opening_balance_settlement_20270504()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public._guard_opening_balance_settlement_20270504()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public._guard_opening_balance_settlement_20270504()', 'EXECUTE') THEN
     RAISE EXCEPTION 'OPENING_BALANCE_OFFICE_ONLY_POSTFLIGHT: the guard must not be callable by app roles';
   END IF;
 END;

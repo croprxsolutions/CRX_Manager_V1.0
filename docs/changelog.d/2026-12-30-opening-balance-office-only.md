@@ -4,4 +4,4 @@
 - Record Payments: a rep sees the opening balance without an amount box, Auto-Allocate skips it, and a notice says to send that payment to the office and that money left over becomes prepay.
 - Invoice Detail: Apply Credit is no longer offered to a rep on an opening balance.
 - Unchanged: the own rep can still open the invoice; statements stay limited to own customers.
-- Migration `20270505010000_opening_balance_office_only.sql` (not applied live).
+- Migration `20270504090000_opening_balance_office_only.sql` (not applied live).

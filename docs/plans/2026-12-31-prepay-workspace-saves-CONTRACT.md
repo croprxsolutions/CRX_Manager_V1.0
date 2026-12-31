@@ -44,12 +44,13 @@ prepay screen problems next", "finish the prepay fix here".
 
 ## 3. Delivery
 
-One screen PR into `Dev`. Rolling it back restores today's behavior; a kept batch is then ignored.
+One screen PR into `Dev`. Rolling it back restores today's behavior; a kept batch is then ignored, so before a
+rollback staff finish the saves that still ask for it.
 
 ## 4. Proof cases
 
 1. When customer A's save answers after B was opened, then B's credits, invoices and staged lines are unchanged. (Fails today.)
-2. When a batch is saved but its reply is lost and the person changes tab or reloads, then Finish sends the same key and lines and prepay moves once. (Today: a new key.)
+2. When a batch is saved but its reply is lost and the person changes tab or reloads, then Finish sees that it is recorded, sends nothing, and prepay moved once. (Today: a new key.)
 3. When the batch never reached the database, then finishing it applies it once.
 4. When a save is running, then the customer list, Apply, Reset and Save are disabled, also after the page is reopened.
 5. When the first send is refused, then nothing is kept and the lines stay staged. When a repeat is refused for its role, it is kept; for an amount, it is dropped and the balances are reloaded.
@@ -85,4 +86,7 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 43 findings on the first design, whic
   full browser store during a refusal, the discount warning's amount, the card's wording. Accepted: the same person applying the same amount to the same invoice from another
   computer in between reads as this batch (the message says what was found, and nothing is applied); a repeat still in transit after another was refused, and a wrong clock together with a
   void after 24 hours (each needs several rare events at once); a browser copy damaged into a valid shape; the shared clear button's late reload, which is the same on every screen.
+- **Sol advisory at faa693fd55** (same day): 0 BLOCKER, 0 HIGH. Fixed: a first refusal that arrives after another tab finished the same save, a save in another tab while this one's check
+  fails, the reload advice before anything is kept, the discount warning on a partly paid invoice, old notes of dropped batches, two proof wordings and a race in the walkthrough. Refuted:
+  "Office cannot save" (the walkthrough saves as Office). Accepted, besides the ones above: an old tab copy hiding a newer unconfirmed save after a void, and a hung save still locking the page for the next person in the same tab.
 - **Not changed here:** 19 (Reset and stage again, as today); 23, 24 (database checks: recorded in #4796); 25 (nothing links to an invoice page).

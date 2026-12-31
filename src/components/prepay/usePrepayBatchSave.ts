@@ -13,6 +13,7 @@ import {
   UNCERTAIN_MUTATION_RETRY_EXPIRED,
   useUncertainMutationIntent,
 } from '../../hooks/useUncertainMutationIntent';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { earlyPayMissedText } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
@@ -57,9 +58,14 @@ export function isReadableBatch(batch: PrepayBatch | null | undefined): batch is
 
 // A batch dropped after a refusal that proved nothing was saved, or cleared by hand: the person was told to enter it again, so a
 // tab that was open all along and still shows it must never send it.
-const droppedName = (key: string) => `crx:prepay-dropped:${key}`;
+const DROPPED = 'crx:prepay-dropped:';
+const droppedName = (key: string) => `${DROPPED}${key}`;
 const wasDropped = (key: string) => localStorage.getItem(droppedName(key)) !== null;
 export function noteDroppedBatch(key: string): boolean {
+  // No tab can send a batch after a day, so older notes are not needed.
+  for (const name of Object.keys(localStorage).filter((n) => n.startsWith(DROPPED))) {
+    if (Date.now() - Date.parse(localStorage.getItem(name) ?? '') > 7 * 24 * 60 * 60 * 1000) localStorage.removeItem(name);
+  }
   try { localStorage.setItem(droppedName(key), new Date().toISOString()); return true; } catch { return false; }
 }
 
@@ -121,15 +127,16 @@ async function warnMissedDiscounts(expected: Map<string, { offerCents: number; n
   if (expected.size === 0) return;
   const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [...expected.keys()].slice(0, 500) });
   if (error) return;
-  // Only while exactly the discount is still owed: a batch finished later may have been paid down or off since.
+  // Never more than is still owed: a batch finished later may have been paid down or off since.
   const { data: invoices } = await supabase.from('invoices').select('id, balance_cents').in('id', [...expected.keys()].slice(0, 500));
   const owed = new Map((invoices ?? []).map((i) => [i.id, i.balance_cents]));
   let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
   try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
   for (const r of Array.isArray(rows) ? rows : []) {
     const want = expected.get(r.invoice_id);
-    const text = want ? earlyPayMissedText(r, want.offerCents) : null;
-    if (want && text && owed.get(r.invoice_id) === want.offerCents) warn(`${want.number}: ${text}`);
+    const left = Math.min(want?.offerCents ?? 0, owed.get(r.invoice_id) ?? 0);
+    const text = left > 0 ? earlyPayMissedText(r, left) : null;
+    if (want && text) warn(`${want.number}: ${text}`);
   }
 }
 
@@ -151,7 +158,9 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   const userId = profile?.id || '';
   const { toast } = useToast();
   const saveRunning = usePrepaySaveRunning();
-  const [saving, setSaving] = useState(false);
+  // 'checking' until this browser holds the batch: before that a reload loses the staged lines.
+  const [phase, setPhase] = useState<'idle' | 'checking' | 'sent'>('idle');
+  const saving = phase !== 'idle';
   const batch: KeptPrepayBatch = useUncertainMutationIntent<PrepayBatch>({
     operation: 'batch_apply_prepayments',
     userId,
@@ -183,6 +192,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   // A save made by another view or tab started or settled: lines staged here were checked against balances it may have
   // changed, and may be the same work. Start again from what the database holds.
   const recordSeen = `${batch.isIntentLocked}|${batch.reviewedRequest?.requireFreshAfter ?? ''}`;
+  const latestRecord = useLatestRef(recordSeen);
   const seen = useRef({ record: recordSeen, running: saveRunning, own: false });
   useEffect(() => {
     const before = seen.current;
@@ -226,6 +236,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   /** Keeps the batch in this browser. Null when nothing may be sent; the reason has been shown. */
   const prepare = async (request: NewPrepayBatch | PrepayBatch, repeat: boolean): Promise<{ sent: PrepayBatch; key: string } | null> => {
     let whole: PrepayBatch;
+    const recordAtStart = latestRecord.current;
     try {
       if (repeat && await alreadySettled(request as PrepayBatch)) {
         onSettled();
@@ -235,6 +246,8 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
     } catch (error: unknown) {
       report(error, 'check');
       say('error', `Nothing was sent, because the prepay already recorded could not be checked. ${sanitizeError(error)}`);
+      // Another tab saved while this one was checking: the lines staged here may be the same work.
+      if (latestRecord.current !== recordAtStart) onSettled();
       return null;
     }
     try {
@@ -260,11 +273,12 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   const sendBatch = async (request: NewPrepayBatch | PrepayBatch) => {
     if (runningSave) return;
     const repeat = batch.isIntentLocked;
-    setSaving(true);
+    setPhase('checking');
     setRunningSave(true);
     try {
       const ready = await prepare(request, repeat);
       if (!ready) return;
+      setPhase('sent');
       const { sent, key } = ready;
       let result: { applied_count: number; total_applied_cents: number };
       try {
@@ -289,7 +303,7 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
       warnDiscounts(sent);
       onSettled();
     } finally {
-      setSaving(false);
+      setPhase('idle');
       setRunningSave(false);
     }
   };
@@ -300,17 +314,27 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
    * Releases a batch the database refused with nothing saved. Marked first, so no tab can send it once the person may enter it
    * again.
    */
-  const drop = async (error: unknown, sent: PrepayBatch, key: string, advice: string) => {
-    const marked = noteDroppedBatch(key);
+  const drop = async (error: unknown, sent: PrepayBatch, key: string, advice: string, marked = noteDroppedBatch(key)) => {
     await settle();
     say('error', RETIRED.test(String((error as { message?: unknown }).message))
       ? `This save for ${batchOwner(sent)} was cleared earlier. Check the invoices before you enter it again.`
       : `${sanitizeError(error)} Nothing was applied for ${batchOwner(sent)}.${advice}${marked ? '' : ' Close any other CRX tab first.'}`);
   };
 
-  /** Only this send used the key, so any certain refusal proves nothing was saved: the lines stay staged to correct. */
+  /** A certain refusal saved nothing, so the lines stay staged to correct, unless another tab finished this very save meanwhile. */
   const settleFirstFailure = async (error: unknown, sent: PrepayBatch, key: string) => {
-    if (isDefinitiveRpcRejection(error)) return drop(error, sent, key, '');
+    if (isDefinitiveRpcRejection(error)) {
+      // Marked before looking, so from here on no other tab sends it.
+      const marked = noteDroppedBatch(key);
+      const finishedElsewhere = await readPrepayRecords(sent).then((records) => isRecorded(sent, records, userId), () => null);
+      if (finishedElsewhere === false) return drop(error, sent, key, '', marked);
+      await settle();
+      say('warning', finishedElsewhere
+        ? `The prepay save for ${batchOwner(sent)} was finished in another tab. The balances shown are current.`
+        : `${sanitizeError(error)} Check the invoices of ${batchOwner(sent)} before you enter it again.`);
+      onSettled();
+      return;
+    }
     const outcome = await batch.classifyFailure(error);
     say('warning', outcome === 'resolved' ? `Another tab settled the prepay save for ${batchOwner(sent)}. The balances shown are current.` : stillUnconfirmed(sent));
     onSettled();
@@ -323,5 +347,5 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
     onSettled();
   };
 
-  return { batch, saving, saveRunning, blocked: saveRunning || batch.isIntentLocked, sendBatch };
+  return { batch, saving, checking: phase === 'checking' && !batch.isIntentLocked, saveRunning, blocked: saveRunning || batch.isIntentLocked, sendBatch };
 }

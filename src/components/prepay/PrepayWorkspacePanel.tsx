@@ -293,7 +293,7 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
     void fetchData();
   };
 
-  const { batch, saving, saveRunning, blocked, sendBatch } = usePrepayBatchSave({ customerId: selectedCustomerId, onSettled: showCurrentBalances, onSettledElsewhere });
+  const { batch, saving, checking, saveRunning, blocked, sendBatch } = usePrepayBatchSave({ customerId: selectedCustomerId, onSettled: showCurrentBalances, onSettledElsewhere });
 
   // Calculate pending amounts per bucket and per invoice
   const pendingByBucket = (bucketId: string) =>
@@ -344,7 +344,7 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
 
   return (
     <div className="space-y-4">
-      <UnconfirmedPrepayBatch batch={batch} saveRunning={saveRunning} ownSave={saving} onFinish={(request) => { void sendBatch(request); }} onOpenCustomer={onOpenCustomer} />
+      <UnconfirmedPrepayBatch batch={batch} saveRunning={saveRunning} ownSave={saving} checking={checking} onFinish={(request) => { void sendBatch(request); }} onOpenCustomer={onOpenCustomer} />
 
       {selectedCustomerId && !loading && loadFailed && (
         <Card>

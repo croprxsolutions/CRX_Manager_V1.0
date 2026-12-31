@@ -59,9 +59,11 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
       keys.push(route.request().postDataJSON().p_idempotency_key);
       if (mode === 'normal') return route.continue();
       if (mode === 'lose the request') return route.abort('connectionreset');
+      // Ready before the database commits, so a release can never come too early.
+      const held = new Promise<void>((done) => { release = done; });
       const response = await route.fetch();
       if (mode === 'lose the reply') return route.abort('connectionreset');
-      await new Promise<void>((done) => { release = done; });
+      await held;
       return route.fulfill({ response });
     });
 

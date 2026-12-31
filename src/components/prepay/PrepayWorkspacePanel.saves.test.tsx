@@ -14,12 +14,23 @@ import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 type Row = Record<string, unknown>;
 type Reply = { data: unknown; error: unknown };
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, toast: vi.fn(), rpc: vi.fn(), user: 'user-1', session: 'user-1' as string | null }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, toast: vi.fn(), rpc: vi.fn(), user: 'user-1', session: 'user-1' as string | null,
+  /** Holds back the read of the recorded prepay; it fails when this resolves to true. */
+  readGate: null as Promise<boolean> | null }));
 
 vi.mock('../../lib/db', async () => ({
   ...await vi.importActual<typeof import('../../lib/db')>('../../lib/db'),
   supabase: {
-    from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []),
+    from: (table: string) => {
+      const query = buildInMemoryQuery(H.tables[table] ?? []);
+      const gate = table === 'prepay_applications' ? H.readGate : null;
+      if (gate) {
+        const answer = query.then as (resolve: (value: unknown) => unknown) => unknown;
+        query.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          gate.then((fails) => (fails ? { data: null, count: null, error: { message: 'connection reset' } } : new Promise((done) => { answer(done); }))).then(resolve, reject);
+      }
+      return query;
+    },
     rpc: H.rpc,
   },
 }));
@@ -77,6 +88,7 @@ beforeEach(() => {
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', new IDBFactory());
   H.user = 'user-1';
+  H.readGate = null;
   H.session = 'user-1';
   replies = [];
   H.tables = {
@@ -140,12 +152,28 @@ describe('a save belongs to its customer', () => {
     expect(said()).not.toContain('Alpha Farm');
   });
 
+  it('does not advise a reload as safe before the save is kept', async () => {
+    open();
+    await stage();
+    let read!: (fails: boolean) => void;
+    H.readGate = new Promise((done) => { read = done; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    save();
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+    expect(screen.getByText(/Nothing has been sent yet/)).toBeInTheDocument();
+    vi.useRealTimers();
+    H.readGate = null;
+    read(false);
+    await waitFor(() => expect(said()).toContain('Applied $10.00'));
+  });
+
   it('says how to get on when no answer comes', async () => {
     const answer = held();
     open();
     await stage();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     save();
+    await waitFor(() => expect(batches()).toHaveLength(1));
     await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
     expect(screen.getByText(/reload the page/)).toBeInTheDocument();
     vi.useRealTimers();
@@ -335,7 +363,21 @@ describe('another tab', () => {
     expect(batches()).toHaveLength(1);
   });
 
-  it.each(['at once', 'only when Save is pressed'])('clears lines staged here when the other tab saves and this one hears of it %s', async (heard) => {
+  it('does not leave lines ready to send when another tab finished the save before its refusal arrived', async () => {
+    const answer = held();
+    open();
+    await stage();
+    save();
+    await waitFor(() => expect(batches()).toHaveLength(1));
+    H.tables.prepay_applications.push({ id: 'theirs', prepay_credit_id: 'k1', invoice_id: 'i1', applied_amount_cents: 1000, applied_by: 'user-1' });
+    await answer(refused('Cannot apply: the date falls in closed accounting period'));
+    await waitFor(() => expect(said()).toContain('was finished in another tab'));
+    expect(said()).not.toContain('Nothing was applied');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: /Save Allocations/ })).not.toBeInTheDocument();
+  });
+
+  it.each(['at once', 'only when Save is pressed', 'while its own check hangs and then fails'])('clears lines staged here when the other tab saves and this one hears of it %s', async (heard) => {
     // The other tab's finished save, as this browser stores it.
     const other = open();
     await stage();
@@ -352,8 +394,19 @@ describe('another tab', () => {
     open();
     await stage();
     localStorage.setItem(key, record);
-    if (heard === 'at once') act(() => { window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); });
-    else {
+    const hear = () => act(() => { window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); });
+    if (heard === 'at once') hear();
+    else if (heard.startsWith('while')) {
+      localStorage.removeItem(key);
+      let read!: (fails: boolean) => void;
+      H.readGate = new Promise((done) => { read = done; });
+      save();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled());
+      localStorage.setItem(key, record);
+      hear();
+      read(true);
+      await waitFor(() => expect(said()).toContain('could not be checked'));
+    } else {
       save();
       await waitFor(() => expect(said()).toContain('Nothing was sent: another tab'));
     }
@@ -452,7 +505,7 @@ describe('a save that never went through', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('INV-1:')));
   });
 
-  it.each([0, 300])('does not say the discount is still owed on an invoice paid down since (%s cents left)', async (left) => {
+  it.each([[0, null], [300, 'INV-1: Early-pay discount not taken; $3.00 still owed']])('says no more than is still owed on an invoice paid down since (%s cents left)', async (left, warning) => {
     H.tables.invoices[0].discount_earned_cents = 500;
     const offer = { invoice_id: 'i1', offer_cents: 500, discount_date: '2099-01-01', taken_cents: 0, blocked: null };
     H.rpc.mockImplementation((name: string) => Promise.resolve(name === 'batch_apply_prepayments' ? replies.shift() ?? SAVED : { data: [offer], error: null }));
@@ -467,6 +520,7 @@ describe('a save that never went through', () => {
     fireEvent.click(button);
     await waitFor(() => expect(said()).toContain('Applied $10.00'));
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('INV-1:'));
+    const warned = H.toast.mock.calls.filter(([, text]) => String(text).startsWith('INV-1:')).map(([, text]) => text);
+    expect(warned).toEqual(warning ? [warning] : []);
   });
 });

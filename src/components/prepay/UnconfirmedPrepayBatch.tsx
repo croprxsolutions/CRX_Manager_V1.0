@@ -6,7 +6,7 @@ import { formatCents as fmt } from '../../lib/money';
 import { batchOwner, isReadableBatch, noteDroppedBatch, type KeptPrepayBatch, type PrepayBatch } from './usePrepayBatchSave';
 
 /** A connection can stay open without ever answering: say how to get on, once a save is clearly slow. */
-function SavingNotice({ delayMs }: { delayMs: number }) {
+function SavingNotice({ delayMs, kept }: { delayMs: number; kept: boolean }) {
   const [shown, setShown] = useState(delayMs === 0);
   useEffect(() => {
     const timer = window.setTimeout(() => setShown(true), delayMs);
@@ -16,21 +16,24 @@ function SavingNotice({ delayMs }: { delayMs: number }) {
   return (
     <Card>
       <p role="status" className="text-sm text-nav-dark">
-        A prepay save is still being saved. This page updates when it ends. If this stays for more than a minute, reload the page.
+        {kept
+          ? 'A prepay save is still being saved. This page updates when it ends. If this stays for more than a minute, reload the page.'
+          : 'Still checking the prepay already recorded. Nothing has been sent yet. Reloading the page clears the staged lines.'}
       </p>
     </Card>
   );
 }
 
 /** The save whose reply was lost, or the one still running: what it holds and the one way on. */
-export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, onFinish, onOpenCustomer }: {
+export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, checking, onFinish, onOpenCustomer }: {
   batch: KeptPrepayBatch;
   saveRunning: boolean;
   ownSave: boolean;
+  checking: boolean;
   onFinish: (request: PrepayBatch) => void;
   onOpenCustomer: (id: string) => void;
 }) {
-  if (saveRunning) return <SavingNotice delayMs={ownSave ? 15_000 : 0} />;
+  if (saveRunning) return <SavingNotice delayMs={ownSave ? 15_000 : 0} kept={!checking} />;
   if (!batch.isIntentLocked) return null;
   const other = batch.foreignRequest?.intent;
   const request = isReadableBatch(batch.unresolvedIntent) ? batch.unresolvedIntent : null;

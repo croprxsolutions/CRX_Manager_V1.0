@@ -4,6 +4,7 @@
 // resolve the parent checkout despite its cwd and CLAUDE_PROJECT_DIR.
 
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 
 const LOCAL_ENV_FALLBACK = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -51,4 +52,33 @@ export function scratchHookEnvironment(projectDir, inheritedEnv = process.env) {
 
   env.CLAUDE_PROJECT_DIR = projectDir;
   return env;
+}
+
+// Runs `run` while Git logs every command it starts, and returns each command with
+// the settings it really received. `inherited` stands in for the caller's shell.
+export function gitCommandsSeen(run, { logFile, settings, inherited = {} }) {
+  const changed = {
+    ...Object.fromEntries(settings.map((name) => [name, undefined])),
+    ...inherited,
+    GIT_TRACE2_EVENT: logFile,
+    GIT_TRACE2_ENV_VARS: settings.join(","),
+  };
+  const before = Object.fromEntries(Object.keys(changed).map((name) => [name, process.env[name]]));
+  const setAll = (values) => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  let result;
+  setAll(changed);
+  try { result = run(); } finally { setAll(before); }
+  const commands = new Map();
+  for (const line of existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n") : []) {
+    if (!line) continue;
+    const event = JSON.parse(line);
+    if (event.event === "start") commands.set(event.sid, { args: event.argv.slice(1), received: {} });
+    if (event.event === "def_param" && settings.includes(event.param)) commands.get(event.sid).received[event.param] = event.value;
+  }
+  return { result, commands: [...commands.values()] };
 }

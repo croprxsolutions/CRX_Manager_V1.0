@@ -114,7 +114,8 @@ const projectDir = path.resolve(
   payload?.cwd || payload?.tool_input?.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd(),
 );
 function git(args, cwd) {
-  const env = { ...process.env };
+  // Read Git objects and their history as they are stored.
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
   return execFileSync("git", args, {
     cwd,

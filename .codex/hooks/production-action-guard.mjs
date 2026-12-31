@@ -366,7 +366,8 @@ export function isClearlyReadOnlySql(sql) {
 }
 
 function defaultRunGit(args, cwd) {
-  const env = { ...process.env };
+  // Read Git objects and their history as they are stored. No Git tips: a refusal quotes Git's error text.
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
   return execFileSync("git", args, {
     cwd,

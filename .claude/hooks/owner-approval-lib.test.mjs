@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "./git-test-env.mjs";
 import {
   OWNER_APPROVAL_MAX_AGE_MS,
   OWNER_APPROVAL_VIA,
@@ -1227,6 +1228,27 @@ ok(path.resolve(OWNER_TRUST_ROOT, ".claude", "hooks") === HERE, "the files are r
   }
   for (const rel of OWNER_TRUST_FILES) ok(existsSync(path.join(OWNER_TRUST_ROOT, ...rel.split("/"))), `${rel} exists in this checkout`);
   ok(!OWNER_TRUST_FILES.some((rel) => /hello|owner-approval-key/.test(rel)), "no Windows Hello file is still part of the approval");
+
+  // The real reader, in a scratch repository, and the setting its Git command gets.
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete process.env[key];
+  const root = tempDir("crx-owner-stored-");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.hooksPath=", "-C", root, ...args], { encoding: "utf8" });
+    assert.equal(run.status, 0, `git ${args.join(" ")}: ${run.stderr}`);
+    return run.stdout.trim();
+  };
+  const readReal = (head) => () => assertOwnerTrustFilesReviewed({ head, root, files: ["lib.mjs"] });
+  git("init", "-q");
+  writeFileSync(path.join(root, "lib.mjs"), "export const x = 1;\n", "utf8");
+  git("add", "-A");
+  git("commit", "-q", "-m", "reviewed");
+  const reviewed = git("rev-parse", "HEAD");
+  const { commands } = gitCommandsSeen(readReal(reviewed), { logFile: path.join(root, ".git", "commands.log"), settings: ["GIT_NO_REPLACE_OBJECTS"] });
+  assert.deepEqual(commands.map(({ args, received }) => [args[0], received.GIT_NO_REPLACE_OBJECTS]), [["show", "1"]], "the reviewed file passes, read with the setting"); pass++;
+  writeFileSync(path.join(root, "lib.mjs"), "export const x = 2;\n", "utf8");
+  assert.throws(readReal(reviewed), /differ from the reviewed commit/, "an edited file is refused"); pass++;
+  rmSync(root, { recursive: true, force: true });
 }
 
 console.log(`owner-approval-lib: ${pass} assertions passed`);

@@ -873,6 +873,7 @@ export function evaluateMigrationApply({
       const queueRoot = resolvedQueueRoot || projectDir;
       const gitOut = (args) => execFileSync("git", args, {
         cwd: queueRoot,
+        env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }, // read Git objects as they are stored
         encoding: "utf8",
         // Well inside the tightest harness budget (Codex hooks allow 5s, Claude
         // 15s). A hook killed mid-flight emits NOTHING, and a PreToolUse hook that

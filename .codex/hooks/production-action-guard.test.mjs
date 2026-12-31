@@ -11,6 +11,7 @@ import { pushSourceRefs } from "../../.claude/hooks/codex-push-lib.mjs";
 import { renderSweepQuery } from "../../.claude/hooks/live-testdata-lib.mjs";
 import { buildSweepQuery } from "../../scripts/db-invariant-sweeps/allowlist-match.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
+import { gitCommandsSeen } from "../../.claude/hooks/git-test-env.mjs";
 import { claimOrRefuse } from "../../.claude/hooks/pr-claim-lib.mjs";
 import { skipStateDirs } from "../../.claude/hooks/coderabbit-skip-lib.mjs";
 import { recordTahaLaneOverride } from "../../.claude/hooks/taha-lane-lib.mjs";
@@ -4648,6 +4649,20 @@ try {
     assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin --delete old-branch" }, repoDir: fresh.repo }).blocked, false, "deleting a branch needs no review");
     recordReviewReceipt({ dir: receiptDirFor(path.join(fresh.repo, ".git")), kind: "luna", head: unreviewed, verdict: "findings" });
     assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:feature/test" }, repoDir: fresh.repo }).blocked, false, "after Luna runs on the commit, the push goes");
+  }
+  // Every Git command the guard judges with gets its settings, whatever the shell had.
+  {
+    const stored = makeRepo("supabase/migrations/20260101000000_stored.sql", "select 1;\n");
+    const seen = gitCommandsSeen(() => evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:main" }, repoDir: stored.repo }), {
+      logFile: path.join(stored.repo, ".git", "commands.log"),
+      settings: ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_ADVICE"],
+      inherited: { GIT_GRAFT_FILE: "from-the-shell" },
+    });
+    assert.match(seen.result.reason, /changes 1 risky file/, "the logged push is refused as before");
+    assert.ok(seen.commands.some(({ args }) => args[0] === "diff"), "the log holds the guard's diff");
+    for (const { args, received } of seen.commands) {
+      assert.deepEqual(received, { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" }, `settings of git ${args.join(" ")}`);
+    }
   }
   console.log("OK - production action guard checks passed.");
 } finally {

@@ -44,7 +44,7 @@ export async function fetchCurrentWeather(lat: number, lng: number): Promise<Cap
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
       `&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m` +
       `&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) }); // a stalled lookup must not hold up the form
     if (!res.ok) return null;
     const json = (await res.json()) as {
       current?: { temperature_2m?: number; relative_humidity_2m?: number; wind_speed_10m?: number; wind_direction_10m?: number };

@@ -103,6 +103,8 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // again the next time someone calls mockRpc.mockResolvedValue.
 // Found by the Codex GitHub App review of 26edc763 (P1), 2026-09-05.
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
+// Same reason: a test's mockRpc answer of payer rows is not a list of plan links, and crashes this panel when it is read first.
+vi.mock('../components/jobs/PayerProgramLinks', () => ({ default: () => null }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
   useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }),

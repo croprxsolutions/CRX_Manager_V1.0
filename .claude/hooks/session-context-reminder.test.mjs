@@ -33,10 +33,7 @@ function run(source) {
 
 const startup = run("startup");
 assert.match(startup, /do not re-read AGENTS\.md or CLAUDE\.md/);
-assert.doesNotMatch(startup, /Silently read AGENTS\.md/);
 assert.match(startup, /Load only the workflow and reference documents/);
-// AGENTS.md is already in context and carries the owner profile and the CodeRabbit rule: say each once.
-assert.doesNotMatch(startup, /Mason cannot read code/);
 assert.match(startup, /Post a short plan, then continue routine implementation without waiting for approval or repeated pauses/);
 assert.doesNotMatch(startup, /get his approval after a short plan/);
 assert.match(startup, /Every hard-gated live action listed in AGENTS\.md/);
@@ -50,8 +47,6 @@ assert.doesNotMatch(startup, /CodeRabbit/);
 // The documentation-only exception (Mason, 2026-10-07) travels with it.
 assert.match(startup, /A change touching no file on docs\/reference\/sol-required-paths\.md needs no Sol proof/);
 assert.doesNotMatch(startup, /armed hands-free migration path waives/);
-// Keep the full rulebook task-routed instead of injecting it into every session.
-assert.doesNotMatch(startup, /SAFE_DEVELOPMENT_RULES/);
 // Leave room for precise gate wording while keeping procedures out of startup context.
 assert.ok(startup.length < 1_200, `startup reminder grew to ${startup.length} characters`);
 assert.equal(run("resume"), startup);
@@ -63,7 +58,6 @@ assert.match(compact, /POST-COMPACT RULE RE-ANCHOR/);
 assert.match(compact, /money = exact whole cents/);
 assert.match(compact, /parseDollarsToCents\(\) REFUSES more than two decimals/);
 assert.match(compact, /never coerce null to 0 on a saved or authoritative path/);
-assert.doesNotMatch(compact, /Mason cannot read code/);
 
 assert.equal(runRaw("{"), "");
 

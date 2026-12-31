@@ -39,7 +39,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` (handoff, resume, second opinion, closeout) and relevant `docs/reference/agent-guardrails.md` sections |
 | Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
-| Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
+| Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, GitHub issues (`gh issue list --search`) + `docs/manual/KNOWN_ISSUES.md`; `docs/manual/CURRENT_STATE.md` |
 | Research, app history or asking Mason to decide | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
 | Mason asks how the system or agent process works | `docs/manual/OWNER_PLAYBOOK.md` |
 
@@ -72,7 +72,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
-- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its GitHub issue, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

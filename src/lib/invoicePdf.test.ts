@@ -995,13 +995,6 @@ describe('invoice PDF money is unchanged by the quote-style layout', () => {
     await generateInvoicePdf(moneyFixtures[name]);
     expect(LABELLED[name].map(([label]) => [label, valueAfter(label)])).toEqual(LABELLED[name]);
   });
-
-  it('the added amounts are subtotals of the same lines', () => {
-    expect(24740 + 26850 + 15070).toBe(66660); // Products $666.60
-    expect(73483 + 68701).toBe(142184); // Delivery total $1,421.84
-    expect(66660 + 4500 - 2000 + 4323).toBe(73483); // the rows add up to the invoice total
-    expect(111000 + 72000 + 96000).toBe(279000); // field application Subtotal $2,790.00
-  });
 });
 
 describe('invoice PDF in the quote style', () => {
@@ -1347,7 +1340,6 @@ describe('review #1873, Sol round', () => {
     }));
     expect(texts()).toContain('Price per acre: $0.04');
   });
-
 });
 
 // ── M10: Old Print gets the same Chem Man additions; one file holds every payer's invoice ─────

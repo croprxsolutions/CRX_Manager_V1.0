@@ -25,6 +25,7 @@ import FieldJobTankLog from './FieldJobTankLog';
 import FieldPassEditor from './FieldPassEditor';
 import FieldJobLabelRates from './FieldJobLabelRates';
 import { CorrectionHistory, OpenCorrection, StartCorrection } from './FieldJobCorrection';
+import { useAskedFieldWork } from './useAskedFieldWork';
 import { replyOf, useFieldWork, type Ok, type Send, type UsageReading } from './useFieldWork';
 
 interface Person { id: string; full_name?: string | null; role?: string | null }
@@ -407,12 +408,13 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   if (error) return <p role="alert" className="text-sm text-red-700">Planned and actual product could not load: {error} Press Refresh to try again.</p>;
   if (!reading || work.status === 'cancelled') return null;
   const { usage, lots } = reading;
+  const passNumber = (id: string) => work.passes.findIndex((p) => p.record_id === id) + 1;
   return (
     <>
       <FieldJobUsagePanel usage={usage} names={names} closed={rights.closed} canDecide={rights.decide} busy={busy} send={send} />
       {/* Once work is linked to a tank only an admin may correct it. */}
-      <FieldJobTankLog reading={reading} rigName={rigName} canCorrect={isAdmin && rights.editPasses} />
-      <FieldJobLabelRates usage={usage} passNumber={(id) => work.passes.findIndex((p) => p.record_id === id) + 1} canNote={rights.note} busy={busy} send={send} />
+      <FieldJobTankLog reading={reading} rigName={rigName} passNumber={passNumber} canCorrect={isAdmin && rights.editPasses} />
+      <FieldJobLabelRates usage={usage} passNumber={passNumber} canNote={rights.note} busy={busy} send={send} />
       <CorrectionHistory usage={usage} lots={lots} />
       {rights.startCorrection && <StartCorrection usage={usage} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />}
     </>
@@ -426,7 +428,7 @@ function PassForm({ pending, work, ...rest }: Omit<ComponentProps<typeof FieldPa
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed, onPassesRead, onPassSaved }: FieldWorkReviewProps) {
   const { toast } = useToast();
-  const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
+  const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send, askFirst } = useAskedFieldWork(useFieldWork(jobId, actorId));
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   useEffect(() => { if (work) onPassesRead?.(); }, [work, onPassesRead]);
@@ -447,6 +449,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {
+    await askFirst('close_field_job');
     setBusy(true);
     const fresh = await load();
     setBusy(false);
@@ -479,6 +482,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   };
   /** Finish has the same gap as close: read again, and hand back what the confirmation is shown for. */
   const recheckCorrection = async () => {
+    await askFirst('finish_field_job_correction');
     setBusy(true);
     const fresh = await load();
     setBusy(false);

@@ -9,6 +9,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { assertRpcResult, supabaseUntyped } from '../lib/db';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import OtherRepNotice from '../components/jobs/OtherRepNotice';
+import { useOtherRepWarning } from '../hooks/useOtherRepWarning';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
@@ -93,6 +95,12 @@ function useScreen() {
 }
 type Ticket = ReturnType<ReturnType<typeof useScreen>['start']>;
 
+/** The jobs on the tank on screen, being mixed or already saved. */
+function jobIdsOf(view: View): string[] {
+  if (view.kind === 'list') return [];
+  return (view.kind === 'mix' ? view.jobs : view.load.jobs).map((job) => job.job_id);
+}
+
 /** Only a real id from the link may be looked up or become part of the way back. */
 const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
 
@@ -103,6 +111,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const { screen, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
   const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped } = useTankChanges(profileId, { start: screen.start, setSaving, refresh });
   const { view } = screen;
+  const otherRep = useOtherRepWarning(jobIdsOf(view));
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
@@ -169,6 +178,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           )}
         </>
       )}
+      {choices && <OtherRepNotice warning={otherRep} tank />}
       {choices && view.kind === 'mix' && (
         <MixerLoadForm
           key={view.loadId}
@@ -184,7 +194,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           warehouses={choices.warehouses}
           saving={saving}
           onCancel={() => screen.go({ kind: 'list' })}
-          onConfirm={(request) => void confirm(request)}
+          onConfirm={(request) => otherRep.ask(() => void confirm(request), `confirm:${request.loadId}`)}
         />
       )}
       {choices && view.kind === 'load' && (
@@ -197,12 +207,12 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           leftoverMayBeOld={leftoverMayBeOld(view.load, jobs) && leftoverSavedFor !== view.load.current_revision_id}
           backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
           onBack={() => back(view.load.load_id)}
-          onStartCorrection={(open) => void startCorrection(view.load, open)}
-          onCorrect={(mine, inputs) => void correct(view.load, mine, inputs)}
+          onStartCorrection={(open) => otherRep.ask(() => void startCorrection(view.load, open))}
+          onCorrect={(mine, inputs) => otherRep.ask(() => void correct(view.load, mine, inputs), `correct:${scopeOf(view.load)}`)}
           onCancelCorrection={(mine) => void cancelCorrection(view.load, mine)}
           typed={typed[view.load.load_id]}
           onDismissTyped={() => dismissTyped(view.load.load_id)}
-          onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
+          onLeftover={(disposition, gallons) => otherRep.ask(() => void leftover(view.load, disposition, gallons), `leftover:${view.load.load_id}`)}
         />
       )}
       <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={() => closeSavedTanks(false)} onChecked={() => closeSavedTanks(true)} />

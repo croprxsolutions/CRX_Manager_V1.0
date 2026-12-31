@@ -1,12 +1,13 @@
 // Passes sprayed over a product's label maximum, the ones that could not be compared, and the office's optional notes.
-// A warning: neither close nor Finish correction waits for a note.
+// A warning: neither close nor Finish correction waits for a note. Also the passes that would be over if a tank that was not
+// accounted for all went on; those are not over as recorded, so they take no note.
 import { useState } from 'react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { quantity, when, type FieldJobUsage, type LabelOver } from './fieldJobUsageModel';
+import { labelIfWholeText, overOnlyIfWhole, perAcre, quantity, when, type FieldJobUsage, type LabelOver } from './fieldJobUsageModel';
 import { replyOf, type Ok, type Send } from './useFieldWork';
 
 const byProduct = <T extends { product_id: string }>(rows: T[]) => {
@@ -14,8 +15,6 @@ const byProduct = <T extends { product_id: string }>(rows: T[]) => {
   for (const row of rows) groups.set(row.product_id, [...(groups.get(row.product_id) ?? []), row]);
   return [...groups.values()];
 };
-/** A label rate is always per acre; some products save the unit as "pt/ac", others as plain "gal". */
-const perAcre = (value: number | null, unit: string | null, decimals?: number) => `${quantity(value, unit, decimals)}${/\/|per\b/i.test(unit ?? '') ? '' : ' per acre'}`;
 /** A rate just over the maximum must not read as equal to it: then both show the 10 decimals the database compares. */
 const overText = (rows: LabelOver[], passNumber: (recordId: string) => number) => {
   const { max_rate: max, max_rate_unit: unit } = rows[0];
@@ -53,10 +52,11 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
   // Rates that moved while the note was open withdraw it: the note would cover something else.
   const live = noting ? usage.label_over.find((row) => row.product_id === noting.product && row.state === noting.state) : undefined;
   const over = byProduct(usage.label_over);
+  const ifWhole = byProduct(overOnlyIfWhole(usage));
   const unchecked = byProduct(usage.label_unchecked);
   // A note stays on show after the rate it explained was corrected.
   const oldNotes = usage.label_notes.filter((note) => !usage.label_over.some((row) => row.product_id === note.product_id));
-  if (over.length === 0 && unchecked.length === 0 && oldNotes.length === 0) return null;
+  if (over.length === 0 && ifWhole.length === 0 && unchecked.length === 0 && oldNotes.length === 0) return null;
   const save = (row: LabelOver, note: string) => {
     void send('save_field_job_label_note', async (key) => { const r = await supabaseUntyped.rpc('save_field_job_label_note',
       { p_job_id: usage.job_id, p_product_id: row.product_id, p_state: row.state, p_note: note, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'save_field_job_label_note'); },
@@ -83,6 +83,12 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
               <Button size="sm" variant="secondary" className="mt-2 min-h-11" disabled={busy} aria-label={`Add a label note for ${rows[0].product_name}`}
                 onClick={() => setNoting({ product: rows[0].product_id, state: rows[0].state })}>Add note</Button>
             )}
+          </li>
+        ))}
+        {ifWhole.map((rows) => (
+          <li key={`whole:${rows[0].product_id}`} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-nav-dark">
+            <p className="font-medium">{rows[0].product_name}: may be over the label maximum on {passes(rows.length)}</p>
+            <p className="mt-1">{labelIfWholeText(usage, rows, passNumber)}</p>
           </li>
         ))}
         {unchecked.map((rows) => (

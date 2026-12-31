@@ -6,14 +6,14 @@ import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import { LEFTOVER_LABELS } from '../field-app/mixerLoadDraft';
 import { tankCode } from '../field-app/tankCode';
-import { quantity, tankFlagText, when, type UsageFlag, type UsageTank } from './fieldJobUsageModel';
+import { quantity, tankFlagText, tankRateText, when, type UsageFlag, type UsageTank } from './fieldJobUsageModel';
 import { acres } from './fieldWorkReviewModel';
 import type { UsageReading } from './useFieldWork';
 
 const gallons = (value: number | null) => `${Number(value ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} gal`;
 
-function TankCard({ tank, flags, rig, product, fixTo }: {
-  tank: UsageTank; flags: UsageFlag[]; rig: string | null; product: (id: string) => { name: string; unit: string | null }; fixTo: string | null;
+function TankCard({ tank, flags, rates, rig, product, fixTo }: {
+  tank: UsageTank; flags: UsageFlag[]; rates: { key: string; text: string }[]; rig: string | null; product: (id: string) => { name: string; unit: string | null }; fixTo: string | null;
 }) {
   const used = tank.contents.map((c) => {
     const { name, unit } = product(c.product_id);
@@ -27,6 +27,12 @@ function TankCard({ tank, flags, rig, product, fixTo }: {
         {flags.length > 0 && <Badge variant="warning" normalCase>Needs a look</Badge>}
       </div>
       {flags.map((flag) => <p key={flag.code} className="mt-1 text-nav-dark">{tankFlagText(flag)}</p>)}
+      {rates.length > 0 && (
+        <>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-nav-dark">{rates.map((rate) => <li key={rate.key}>{rate.text}</li>)}</ul>
+          <p className="mt-1 text-nav-dark">Check the gallons per acre.</p>
+        </>
+      )}
       <p className="mt-1 text-secondary">
         {gallons(tank.finished_gallons)} mixed{tank.mixed_by_name ? ` by ${tank.mixed_by_name}` : ''}{carried > 0 ? `, ${gallons(carried)} carried in` : ''}.
         {' '}Leftover: {tank.leftover_disposition ? `${LEFTOVER_LABELS[tank.leftover_disposition]}${Number(tank.leftover_gallons) > 0 ? `, ${gallons(tank.leftover_gallons)}` : ''}` : 'not recorded'}.
@@ -38,8 +44,8 @@ function TankCard({ tank, flags, rig, product, fixTo }: {
   );
 }
 
-export default function FieldJobTankLog({ reading, rigName, canCorrect }: {
-  reading: UsageReading; rigName: (id: string | null) => string | null;
+export default function FieldJobTankLog({ reading, rigName, passNumber, canCorrect }: {
+  reading: UsageReading; rigName: (id: string | null) => string | null; passNumber: (recordId: string) => number;
   /** The person may correct a tank now; the database checks again. */
   canCorrect: boolean;
 }) {
@@ -47,6 +53,10 @@ export default function FieldJobTankLog({ reading, rigName, canCorrect }: {
   const { usage, otherProducts } = reading;
   if (usage.tanks.length === 0) return null;
   const flagsOf = (tank: UsageTank) => usage.flags.filter((flag) => flag.load_id === tank.load_id);
+  const ratesOf = (tank: UsageTank) => (usage.tank_rates ?? []).filter((rate) => rate.load_id === tank.load_id)
+    .map((rate) => ({ rate, pass: passNumber(rate.record_id) }))
+    .sort((a, b) => a.rate.product_name.localeCompare(b.rate.product_name) || a.pass - b.pass)
+    .map(({ rate, pass }) => ({ key: `${rate.record_id}:${rate.product_id}`, text: tankRateText(usage, rate, pass) }));
   const flagged = usage.tanks.filter((tank) => flagsOf(tank).length > 0);
   const shown = all ? [...flagged, ...usage.tanks.filter((tank) => !flagged.includes(tank))] : flagged;
   const listed = new Map(usage.products.map((p) => [p.product_id, { name: p.product_name, unit: p.unit }]));
@@ -68,7 +78,7 @@ export default function FieldJobTankLog({ reading, rigName, canCorrect }: {
       {shown.length > 0 && (
         <ul className="space-y-2">
           {shown.map((tank) => (
-            <TankCard key={tank.load_id} tank={tank} flags={flagsOf(tank)} rig={rigName(tank.vehicle_id)} product={product}
+            <TankCard key={tank.load_id} tank={tank} flags={flagsOf(tank)} rates={ratesOf(tank)} rig={rigName(tank.vehicle_id)} product={product}
               fixTo={canCorrect ? `/mixer?load=${tank.load_id}&job=${usage.job_id}` : null} />
           ))}
         </ul>

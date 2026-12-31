@@ -57,6 +57,7 @@ import JobBatchAssignModal from '../components/jobs/JobBatchAssignModal';
 import PrintedStampRetryNotice, { type UnstampedReport } from '../components/jobs/PrintedStampRetryNotice';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import JobMassEditModal from '../components/jobs/JobMassEditModal';
+import { OtherRepJobsLine } from '../components/jobs/OtherRepNotice';
 import ListSettingsModal from '../components/jobs/ListSettingsModal';
 import {
   JOBS_LIST_KEY,
@@ -2306,7 +2307,9 @@ export default function Jobs() {
         entityName="job"
         onConfirm={handleDelete}
         loading={deleting}
-      />
+      >
+        <OtherRepJobsLine jobIds={selectedRows.filter((j) => deletableStatuses.includes(j.status)).map((j) => j.id)} />
+      </BulkDeleteConfirmModal>
 
       {/* Field-app parity #4: tag catalog manager + bulk tag editor. */}
       <JobTagsManager

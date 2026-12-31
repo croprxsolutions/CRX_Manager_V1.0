@@ -45,6 +45,20 @@ export interface LabelOver {
   record_id: string; product_id: string; product_name: string; rate: number; max_rate: number; max_rate_unit: string | null; state: string; covered: boolean;
 }
 
+/**
+ * One pass and product sprayed from a tank flagged TANK_UNACCOUNTED (20270504220000): what the spray record counts, and what it would be
+ * if the whole tank, less its leftover, went on the acres sprayed. For the office to look into; nothing is filed or billed from it.
+ */
+export interface TankRate {
+  load_id: string; record_id: string; product_id: string; product_name: string;
+  /** The record's rate for the pass over every tank it used, and the part it counts from this tank. */
+  record_rate: number; tank_rate: number; whole_tank_rate: number; rate_unit: string | null;
+  /** The last two in the label maximum's unit; null without a maximum or when the units cannot be compared. */
+  label_rate: number | null; label_whole_tank_rate: number | null; max_rate: number | null; max_rate_unit: string | null;
+  /** The pass is not over the label maximum as recorded, but would be at the higher rate. */
+  over_only_if_whole: boolean;
+}
+
 export interface ReadyReason {
   code: string; product_id?: string | null; product_name?: string | null; why?: string[];
   service_name?: string | null; field_id?: string | null; field_name?: string | null;
@@ -58,6 +72,8 @@ export interface FieldJobUsage {
   flags: UsageFlag[];
   label_notes: { id: string; product_id: string; note: string; created_by_name: string | null; created_at: string }[];
   label_over: LabelOver[];
+  /** Missing when the database is older than this screen: then only the tank's own message shows. */
+  tank_rates?: TankRate[];
   label_unchecked: { record_id: string; product_id: string; product_name: string; max_rate: number; max_rate_unit: string | null }[];
   corrections: UsageCorrection[];
   open_correction_id: string | null;
@@ -73,6 +89,10 @@ export function quantity(value: number | null | undefined, unit: string | null |
     : number.toLocaleString('en-US', { maximumFractionDigits: decimals });
   return unit ? `${text} ${unit}` : text;
 }
+
+/** A rate is always per acre; some products save the unit as "pt/ac", others as plain "gal". */
+export const perAcre = (value: number | null, unit: string | null, decimals?: number) =>
+  `${quantity(value, unit, decimals)}${/\/|per\b/i.test(unit ?? '') ? '' : ' per acre'}`;
 
 export const when = (timestamp: string) => new Date(timestamp).toLocaleString('en-US', {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE,
@@ -130,6 +150,49 @@ export function tankFlagText({ code, percent }: UsageFlag): string {
     case 'SHARED_TANK_OPEN': return 'Another job on this tank is still open, so the amounts here can still change.';
     default: return `Check this tank (${code.toLowerCase().replaceAll('_', ' ')}).`;
   }
+}
+
+const wholeTank = (usage: FieldJobUsage, loadId: string) =>
+  (Number(usage.tanks.find((tank) => tank.load_id === loadId)?.leftover_gallons ?? 0) > 0 ? 'everything but the leftover' : 'the whole tank');
+
+const passName = (number: number) => (number > 0 ? `pass ${number}` : 'a pass not on this screen yet (press Refresh)');
+
+/** "Weedout, pass 1: the spray record says 0.13 gal per acre. If the whole tank went on its acres it was 0.2." */
+export function tankRateText(usage: FieldJobUsage, r: TankRate, passNumber: number): string {
+  const unit = r.rate_unit;
+  // Two very small rates that would read the same show more decimals.
+  const digits = quantity(r.tank_rate, unit) === quantity(r.whole_tank_rate, unit) ? 10 : undefined;
+  const same = quantity(r.record_rate, unit, digits) === quantity(r.tank_rate, unit, digits);
+  // While a correction is open the filed record still holds the old numbers; these are the pass as it is now.
+  const source = usage.open_correction_id === null ? 'the spray record says' : 'as entered now, the pass comes to';
+  // A pass that used another tank too: the record has one rate for the pass, so say which part of it is this tank's.
+  const says = `${r.product_name}, ${passName(passNumber)}: ${source} ${perAcre(r.record_rate, unit, digits)}${same ? '' : ` over all its tanks, with ${perAcre(r.tank_rate, unit, digits)} from this one`}.`;
+  const higher = `If ${wholeTank(usage, r.load_id)} went on its acres it was ${quantity(r.whole_tank_rate, null, digits)}.`;
+  if (!r.over_only_if_whole) return `${says} ${higher}`;
+  // The rate is repeated when the label uses another unit, or when both numbers would read the same.
+  const equal = quantity(r.label_whole_tank_rate, null) === quantity(r.max_rate, null);
+  const plain = unit === r.max_rate_unit && !equal;
+  const decimals = equal ? 10 : undefined;
+  return `${says} ${higher} That would be ${plain ? '' : `${perAcre(r.label_whole_tank_rate, r.max_rate_unit, decimals)}, `}over the label maximum of ${perAcre(r.max_rate, r.max_rate_unit, decimals)}.`;
+}
+
+/** One product's passes that only the higher rate puts over the label maximum: each pass once, at its highest. */
+export function labelIfWholeText(usage: FieldJobUsage, rows: TankRate[], passNumber: (recordId: string) => number): string {
+  const { max_rate: max, max_rate_unit: unit } = rows[0];
+  const decimals = rows.some((r) => [max, r.label_rate].some((x) => quantity(x, unit) === quantity(r.label_whole_tank_rate, unit))) ? 10 : undefined;
+  const passes = rows.map((r) => `${passName(passNumber(r.record_id))} at ${perAcre(r.label_rate, unit, decimals)}, or ${quantity(r.label_whole_tank_rate, null, decimals)} if ${wholeTank(usage, r.load_id)} went on its acres`);
+  return `Label maximum ${perAcre(max, unit, decimals)}. From the tank not accounted for: ${passes.join('; ')}. Check the gallons per acre.`;
+}
+
+/** The passes only the higher rate puts over the label, by product; of two such tanks in one pass, the higher one. */
+export function overOnlyIfWhole(usage: FieldJobUsage): TankRate[] {
+  const highest = new Map<string, TankRate>();
+  for (const r of usage.tank_rates ?? []) {
+    const key = `${r.record_id}:${r.product_id}`;
+    const known = highest.get(key);
+    if (r.over_only_if_whole && (!known || Number(r.label_whole_tank_rate) > Number(known.label_whole_tank_rate))) highest.set(key, r);
+  }
+  return [...highest.values()];
 }
 
 /** The typed amount's problem, or null. The database takes zero or more with at most 4 decimals. */

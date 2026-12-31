@@ -144,6 +144,10 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByText(`${main.weedName}: over the label maximum on 1 pass`)).toBeVisible();
     await expect(panel.getByText(/^Label maximum 0\.1 gal per acre\. Sprayed: pass 1 at 0\.13 gal per acre\.$/)).toBeVisible();
     await expect(panel.getByText('35% of this tank was neither sprayed nor recorded as left over.')).toBeVisible();
+    // The tank ran dry but the acres do not use it up: the rate the record counts, and what it was if it all went on (a warning).
+    await expect(panel.getByText(`${main.weedName}, pass 1: the spray record says 0.13 gal per acre. If the whole tank went on its acres it was 0.2.`)).toBeVisible();
+    await expect(panel.getByText(`${main.wetName}, pass 1: the spray record says 0.0325 gal per acre. If the whole tank went on its acres it was 0.05.`)).toBeVisible();
+    await expect(panel.getByText('Check the gallons per acre.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Close job' })).toBeEnabled();
     await shoot(page, panel, out, '01-admin-before-close');
     await noSidewaysScroll(page, 'open job');

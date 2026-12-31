@@ -65,3 +65,11 @@ Sol, advisory, on `9a5cda9b22`: 0 BLOCKER, 0 HIGH, 12 MED, 6 LOW. Eleven are abo
 - **A kept copy altered in the phone's storage** (9): the database refuses it. **Earlier gallons that change by less than the warning shows** (10): the
   number confirmed is the number shown. **Another time zone** (13): the exact moment is what is sent; the words follow the phone, as everywhere.
 - **The test of refusals reads one named helper** (16): a new helper would be added to it with the migration that adds it.
+
+Luna, second round, on `f6d306b22c`: 0 BLOCKER, 0 HIGH, 3 MED, 1 LOW. No code change.
+
+- **An app update within the day** (1): as above.
+- **The reason for a refusal is not kept through a reload** (2): the entry stays locked and safe, and sending it again is refused with the same reason.
+- **A phone clock that jumps ahead by a day** (3) ends the wait early: accepted. The warning says to check Saved work entries first, and the same-day check
+  catches a double entry.
+- **The browser test leaves its invented rows** in the local test database (4): as for the other local walks.

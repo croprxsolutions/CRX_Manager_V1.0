@@ -59,6 +59,7 @@ assert.equal(followUpLines("nothing"), null);
 assert.equal(followUpsProblem(pr("## Follow-ups\n- tighten the X check, on Mason's private findings list")), null);
 assert.equal(followUpsProblem(pr("## Follow-ups\n- On Mason’s private findings list: tighten the X check")), null);
 assert.match(followUpsProblem(pr("## Follow-ups\n- not on Mason's private findings list yet")), /name no issue/);
+assert.match(followUpsProblem(pr("## Follow-ups\n- not actually on Mason's private findings list yet")), /name no issue/);
 assert.match(followUpsProblem(pr("## Follow-ups\n- add to a list later")), /name no issue/);
 
 // A dated known-issues.d file is a home (new known issues get no KI number, 2026-11-22).

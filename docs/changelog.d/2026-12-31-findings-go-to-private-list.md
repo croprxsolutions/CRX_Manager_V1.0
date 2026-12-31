@@ -3,3 +3,5 @@
 - At Max's request, the [project board](https://github.com/orgs/croprxsolutions/projects/1) is the only place for active bugs and tasks. Agents create no board tasks and no issues; they add findings to Mason's private list, which Mason sends to Max weekly ([decision](../manual/decision-log.d/2026-12-23-open-work-lives-in-github-issues.md)).
 - The known-issues worker loop is off, and `npm run known-issues-queue` only says so.
 - Guard messages that told agents to write a `known-issues.d` file now name the list. What any guard blocks is unchanged. The Follow-ups parser also accepts the list as a home.
+
+- Review fixes: the Follow-ups parser no longer counts a line that says an item is not on the list, and one older "each with its issue" instruction now says "each with its home".

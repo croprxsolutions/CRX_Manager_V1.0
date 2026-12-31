@@ -6,3 +6,4 @@
 
 - Review fixes: the Follow-ups parser no longer counts a line that says an item is not on the list, and one older "each with its issue" instruction now says "each with its home".
 - Second review fixes: the two reviewer charters now send unchanged-code findings to the private list, and the stop reminder says where a new bug goes.
+- The close-out also checks that an older known-issues.d home exists.

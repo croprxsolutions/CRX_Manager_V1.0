@@ -31,7 +31,7 @@ correct.
 | Action | Who (unchanged; the database checks again) | Closed | Invoiced | No correction open |
 |---|---|---|---|---|
 | Correct a tank | Admin once work is linked | Stock moves by the difference; the recorded leftover follows | Same; admin only | Refused, naming the job to correct |
-| Edit a pass: acres per tank, gallons per acre, start, finish, weather at both ends, acres left | Those who may edit that pass today; admin once invoiced | Saved; the record is filed again at Finish | Same; the invoice does not change | No button; refused |
+| Edit a pass: acres per tank, gallons per acre, start, finish, weather at both ends, acres left | Those who may edit that pass today, except a former applicator who works in the office now and did not enter it (see "Sol, advisory"); admin once invoiced | Saved; the record is filed again at Finish | Same; the invoice does not change | No button; refused |
 | Add a missed pass: a field and a tank already on the job, applicator, acres, gallons per acre, times, crew, weather at both ends, acres left, restricted-use answers, note | Any office user; admin once invoiced | New record at Finish | Same | No button; refused |
 
 - **Money.** No invoice changes. On an invoiced job the captured prices stay and a different amount shows as "Usage
@@ -138,7 +138,8 @@ the bodies pinned here.
 Fixed, each with a test that fails without it:
 
 - **A former applicator who works in the office now** could edit their old pass on another rep's job by a direct request. Editing now takes an admin,
-  the job's creator or whoever entered the pass, as Remove does and as the page shows. The crew's own applicator is not affected. Cases R10 and E16.
+  the job's creator or whoever entered the pass, as Remove does and as the page shows. The crew's own applicator is not affected. A pass the person
+  entered themselves (from the phone, before their role changed) stays theirs to edit, as it is theirs to remove. Cases R10, R11, E16 and E17.
 - **A tank corrected while the form is open:** the form now says so, and shows it before the next save.
 - **A retired restricted-use question:** its answer is no longer sent once the question is gone from the form.
 - **A late reply** no longer takes away the retry key of a newer missed pass.
@@ -149,6 +150,7 @@ Fixed, each with a test that fails without it:
 
 Left as they are:
 
+- **The refusal's words** still say the pass's "named applicator can edit it". One person reads that wrongly: a former applicator now in the office.
 - **Finish can still refuse an acres closure older than a pass edit.** The page lists what Finish is sure to refuse; this one shows in the database's
   words. A later piece narrows the rule itself (see "Acres left").
 - **A browser that stores nothing** keeps the retry key only while the page is open.
@@ -156,3 +158,11 @@ Left as they are:
   ("Lost reply, add").
 - **More than 1,000 crew members or applicators** would cut the list of people short.
 - **A tablet correction whose reply is a gateway's own text** shows that text. The tank correction piece that follows gives it the safe-retry words.
+
+### Last round, on `3267f080c0`: Luna 2 MED, one Opus database review 5 LOW
+
+- **Fixed or written down** (Opus): the narrower right is named in the table above, the migration's record and `rpc-functions.md`; a pass the person
+  entered stays theirs; cases R11 and E17 added; the refusal's words stay (above). The one-transaction check stops a runner that stops at its first
+  error, as the Dev database job does; one that carries on after errors is not a way to run migrations here.
+- **"10:30" without AM or PM is refused** (Luna). On purpose: from 1:00 to 12:59 it could be either half of the day, and the form asks which.
+- **More than 1,000 crew members or applicators** (Luna, again): left, as above.

@@ -262,12 +262,18 @@ function formerApplicator() {
   const role = (to) => psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='${to}' WHERE id='${person}'; COMMIT;`);
   role('sales_rep');
   const asRep = tryEdit(person, theirs, person);
+  const asRepToCrew = tryEdit(person, theirs, APP);
+  // The same pass as if they had entered it themselves.
+  const enteredBy = (who) => psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.job_applied_records SET created_by='${who}' WHERE id='${theirs}'; COMMIT;`);
+  enteredBy(person);
+  const asRepOwn = tryEdit(person, theirs, person);
+  enteredBy(ADMIN);
   role('driver');
   const toCrew = tryEdit(ADMIN, theirs, APP);
   const edit = tryEdit(ADMIN, theirs, person, { commit: true });
   finish(ADMIN, j.job, correction);
   const acres = edit === 'ok' ? 4 : 5;
-  return { asRep, edit: `${edit}, ${filed() === filedAs(acres) ? `filed ${acres} ac under the same number, person and name` : `FILED ${was} -> ${filed()}`}`,
+  return { asRep, asRepToCrew, asRepOwn, edit: `${edit}, ${filed() === filedAs(acres) ? `filed ${acres} ac under the same number, person and name` : `FILED ${was} -> ${filed()}`}`,
     refusals: Object.entries({ ...refusals, 'their pass given to a crew applicator': toCrew }).map(([what, answer]) => `${what}: ${answer}`).join(' | ') };
 }
 const FORMER_REFUSALS = 'a new pass: FIELD_PASS_APPLICATOR_INVALID | their pass given to another former applicator: FIELD_PASS_APPLICATOR_INVALID'
@@ -415,6 +421,7 @@ function prove() {
   const formerBefore = formerApplicator();
   check('R9', "an office edit of a pass whose applicator's role has changed since is refused", 'FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number, person and name', formerBefore.edit);
   check('R10', 'the named applicator, a sales rep now, is refused on a pass and job of others', 'FIELD_PASS_APPLICATOR_INVALID', formerBefore.asRep);
+  check('R11', 'but may give that pass to a crew applicator, and may not edit one they entered and are named on', 'ok/FIELD_PASS_APPLICATOR_INVALID', `${formerBefore.asRepToCrew}/${formerBefore.asRepOwn}`);
   const phoneBefore = phoneSave();
   const named = val("SELECT member_id::text FROM public.job_applied_record_crew WHERE member_id IS NOT NULL LIMIT 1;");
   check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
@@ -495,6 +502,7 @@ function prove() {
   const formerAfter = formerApplicator();
   check('E14', "an office edit keeps the pass's own applicator after that person's role changed", 'ok, filed 4 ac under the same number, person and name', formerAfter.edit);
   check('E16', 'and they themselves, a sales rep now, are still refused: an office edit is for an admin, the creator or whoever entered the pass', 'FIELD_PASS_EDITOR', formerAfter.asRep);
+  check('E17', 'nor may they give it to a crew applicator; a pass they entered themselves they may edit, as they may remove it', 'FIELD_PASS_EDITOR/ok', `${formerAfter.asRepToCrew}/${formerAfter.asRepOwn}`);
   check('E15', 'and nothing else about them changed: the same answers as before', `${formerBefore.refusals} || ${FORMER_REFUSALS}`, `${formerAfter.refusals} || ${formerAfter.refusals}`);
 
   const after = readAs(L1);

@@ -13,6 +13,8 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.crew_product_view_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'REVERSE_FAIL: run this file as one transaction';
   END IF;
+  -- The lock step 2 takes first, so the read rule cannot change after this check.
+  LOCK TABLE public.products IN SHARE ROW EXCLUSIVE MODE;
   -- With products already limited to office roles, removing the view would leave crews with no product names at all.
   IF to_regclass('public.products_crew') IS NULL
      OR (SELECT qual FROM pg_catalog.pg_policies

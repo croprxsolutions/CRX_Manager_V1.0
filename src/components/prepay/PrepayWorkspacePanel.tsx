@@ -211,7 +211,7 @@ export default function PrepayWorkspacePanel() {
       <CustomerPrepayPanels
         key={JSON.stringify([profile?.id, selectedCustomerId, visit])}
         selectedCustomerId={selectedCustomerId}
-        customerName={customers.find((c) => c.id === selectedCustomerId)?.farm_name ?? 'this customer'}
+        customerName={customers.find((c) => c.id === selectedCustomerId)?.farm_name ?? ''}
         onOpenCustomer={setSelectedCustomerId}
         onSettledElsewhere={refreshView}
       />
@@ -335,7 +335,7 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
   };
 
   const handleReset = () => {
-    if (saveRunning) return;
+    if (blocked) return;
     setPendingAllocations([]);
     toast('info', 'All pending allocations cleared');
   };
@@ -435,7 +435,7 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
                 {' '}totaling <strong className="text-crx-green">{fmt(totalPending)}</strong>
               </div>
               <div className="flex gap-2">
-                <Button variant="ghost" icon={<RotateCcw className="w-4 h-4" />} onClick={handleReset} disabled={saveRunning} showChevron={false}>
+                <Button variant="ghost" icon={<RotateCcw className="w-4 h-4" />} onClick={handleReset} disabled={blocked} showChevron={false}>
                   Reset
                 </Button>
                 <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={blocked}>

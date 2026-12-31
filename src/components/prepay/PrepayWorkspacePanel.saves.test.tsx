@@ -3,6 +3,7 @@
  * lost is finished with the same key instead of being entered again (#4309, #4796).
  * Contract: docs/plans/2026-12-31-prepay-workspace-saves-CONTRACT.md. The real retry hook runs on fake-indexeddb.
  */
+import { readdirSync, readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -219,6 +220,39 @@ describe('a save whose reply was lost', () => {
 });
 
 describe('another tab', () => {
+  it('never sends a save that another tab saw refused, after it was entered again there', async () => {
+    // This tab loses a reply and is reloaded.
+    replies.push(LOST);
+    const before = open();
+    await stage();
+    save();
+    await finish();
+    before.unmount();
+    const ours = Object.keys(sessionStorage).map((k) => [k, sessionStorage.getItem(k)!] as const);
+    // The other tab: the repeat is refused, the work is entered again and saved, and a later save is refused.
+    sessionStorage.clear();
+    const other = open();
+    replies.push(refused('Can only apply prepay to posted/overdue invoices (current status: draft)'), SAVED, refused('Amount exceeds invoice balance ($5.00)'));
+    fireEvent.click(await finish());
+    await waitFor(() => expect(said()).toContain('enter it again'));
+    for (const count of [3, 4]) {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled());
+      await stage();
+      save();
+      await waitFor(() => expect(batches()).toHaveLength(count));
+    }
+    await waitFor(() => expect(said()).toContain('Amount exceeds invoice balance'));
+    other.unmount();
+    // Back in this tab.
+    sessionStorage.clear();
+    ours.forEach(([k, v]) => sessionStorage.setItem(k, v));
+    open();
+    fireEvent.click(await finish());
+    await waitFor(() => expect(said()).toContain('was refused in another tab'));
+    expect(batches()).toHaveLength(4);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument());
+  });
+
   it.each(['at once', 'only when Save is pressed'])('clears lines staged here when the other tab saves and this one hears of it %s', async (heard) => {
     // The other tab's finished save, as this browser stores it.
     const other = open();
@@ -246,13 +280,58 @@ describe('another tab', () => {
   });
 });
 
+describe('the record this browser keeps', () => {
+  const change = (edit: (intent: Row) => void) => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith('crx:uncertain-mutation:v4:'))!;
+    const record = JSON.parse(localStorage.getItem(key)!);
+    edit(record.intent);
+    localStorage.setItem(key, JSON.stringify(record));
+    sessionStorage.clear();
+  };
+  async function lose() {
+    replies.push(LOST);
+    const page = open();
+    await stage();
+    save();
+    await finish();
+    page.unmount();
+  }
+
+  it('is reported, not sent, when its lines cannot be read', async () => {
+    await lose();
+    change((intent) => { delete intent.lines; });
+    open();
+    expect(await screen.findByText(/cannot be read/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument();
+  });
+
+  it("never calls its customer 'this customer' on another customer's page", async () => {
+    H.tables.customers = [];
+    await lose();
+    open('c2');
+    expect(await screen.findByRole('button', { name: 'Open the customer on INV-1' })).toBeInTheDocument();
+  });
+});
+
+// The messages that release a kept batch are the database's own words: a reworded one would keep it for a day.
+it('the refusals that release a kept save are still what the database says', () => {
+  const dir = 'supabase/migrations';
+  const latest = (needle: string) => readFileSync(`${dir}/${readdirSync(dir).filter((f) => f.endsWith('.sql')).sort().filter((f) => readFileSync(`${dir}/${f}`, 'utf8').includes(needle)).at(-1)}`, 'utf8');
+  const single = latest('CREATE OR REPLACE FUNCTION public._apply_prepay_to_invoice_replay_impl_20261015');
+  for (const text of ['CUSTOMER_MISMATCH', 'Invoice not found', 'Prepay credit not found', 'Can only apply prepay', 'Application amount must', 'Amount exceeds prepay balance', 'Amount exceeds invoice balance']) {
+    expect(single).toContain(`RAISE EXCEPTION '${text}`);
+  }
+  expect(latest('CREATE OR REPLACE FUNCTION public._guard_idempotency_key_insert')).toContain("'IDEMPOTENCY_REQUEST_RETIRED:");
+  expect(latest('CREATE OR REPLACE FUNCTION public.check_period_open')).toContain('falls in closed accounting period');
+});
+
 describe('a save that never went through', () => {
   it('keeps the lines staged after a refusal, and the next save is new', async () => {
     replies.push(refused('Amount exceeds invoice balance ($5.00)'));
     open();
     await stage();
     save();
-    await waitFor(() => expect(said()).toContain('Amount exceeds invoice balance'));
+    await waitFor(() => expect(said()).toContain('Nothing was applied for Alpha Farm'));
     await waitFor(() => expect(screen.getByRole('button', { name: /Save Allocations/ })).toBeEnabled());
     expect(screen.queryByRole('button', { name: 'Finish this save' })).not.toBeInTheDocument();
     save();

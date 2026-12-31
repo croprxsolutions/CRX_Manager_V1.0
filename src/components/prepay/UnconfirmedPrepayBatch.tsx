@@ -2,7 +2,7 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { formatCents as fmt } from '../../lib/money';
-import type { KeptPrepayBatch, PrepayBatch } from './usePrepayBatchSave';
+import { batchOwner, isReadableBatch, type KeptPrepayBatch, type PrepayBatch } from './usePrepayBatchSave';
 
 /** The save whose reply was lost, or the one still running: what it holds and the one way on. */
 export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, onFinish, onOpenCustomer }: {
@@ -24,13 +24,13 @@ export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, on
   }
   if (!batch.isIntentLocked) return null;
   const other = batch.foreignRequest?.intent;
-  const request = batch.unresolvedIntent;
+  const request = isReadableBatch(batch.unresolvedIntent) ? batch.unresolvedIntent : null;
   return (
     <Card>
       <div role="alert" className="space-y-3 text-sm text-nav-dark">
         {request ? (
           <>
-            <p className="font-semibold">A prepay save for {request.customerName} was not confirmed</p>
+            <p className="font-semibold">A prepay save for {batchOwner(request)} was not confirmed</p>
             <ul className="space-y-1">
               {request.lines.map((line, i) => <li key={i}>{line.invoiceNumber}: {fmt(line.amount_cents)}</li>)}
             </ul>
@@ -46,10 +46,10 @@ export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, on
               </>
             )}
           </>
-        ) : other?.customerId ? (
+        ) : isReadableBatch(other) ? (
           <>
-            <p>A prepay save for {other.customerName} was not confirmed. Finish it before applying more prepay.</p>
-            <Button variant="secondary" onClick={() => onOpenCustomer(other.customerId)}>Open {other.customerName}</Button>
+            <p>A prepay save for {batchOwner(other)} was not confirmed. Finish it before applying more prepay.</p>
+            <Button variant="secondary" onClick={() => onOpenCustomer(other.customerId)}>Open {batchOwner(other)}</Button>
           </>
         ) : (
           <p>

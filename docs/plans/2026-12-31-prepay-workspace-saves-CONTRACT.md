@@ -9,6 +9,7 @@ prepay screen problems next", "finish the prepay fix here".
 - **Lost reply:** a batch whose reply was lost is finished with the same request, after a tab change, a reload, or in another tab of the same
   browser. It is never sent as a new one by accident.
 - **During a save:** the customer list, Apply, Reset and Save are locked, so nothing staged is dropped and Reset cannot look like a cancel.
+  Another tab can still change customer, so that it can reach the one whose save is unconfirmed; it cannot stage or save.
 - **Who:** unchanged. Admin and Office use the workspace; `batch_apply_prepayments` enforces it, the amounts and each line's customer.
 - **Reuses, builds nothing new:** `useUncertainMutationIntent` with `ClearExpiredIntentButton`, as vendor payments, receiving, stock adjustments
   and new orders do. Screen only: `PrepayWorkspacePanel.tsx`, split into the save, the Apply window and the
@@ -31,7 +32,8 @@ prepay screen problems next", "finish the prepay fix here".
 - **After 23 hours** Finish is off (the database keeps a result for 24). "I checked the records, clear this" asks the database: it clears
   only a batch that was saved, or that two checks 15 minutes apart by the database's clock did not find, and retires the key so a late copy is refused.
 - **Two tabs:** when another tab starts or settles a prepay save, lines staged here are dropped and the balances reloaded: they may be the same work.
-  A tab that still holds a batch another tab settled is told so; closing that tab ends it.
+  A tab that still holds a batch another tab settled is told so; closing that tab ends it. A batch dropped after a refusal is never sent by any tab
+  of this browser again: the person was told to enter it anew.
 - **Unreadable entry:** nothing is sent or cleared; the screen says to check the invoices and report it. Same as the other screens.
 - **Leaving during a save:** the view that replaces it shows that the save is still running, and reloads itself when it ends. The closing message names the customer.
 - **Other person or browser:** as today. The database checks balances under locks.

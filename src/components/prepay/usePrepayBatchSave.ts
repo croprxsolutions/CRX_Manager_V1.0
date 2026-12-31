@@ -27,11 +27,35 @@ export interface PendingAllocation {
 /** One batch as it is sent, kept in this browser until its outcome is known (#4796). */
 export interface PrepayBatch {
   customerId: string;
+  /** Empty when the customer list did not name them. */
   customerName: string;
   /** Sent in this order: the database treats a reordered batch as a different one. */
   lines: Array<PendingAllocation & { invoiceNumber: string }>;
   /** Invoices this batch pays down to exactly their open early-pay offer. */
   discounts: Array<{ invoiceId: string; offerCents: number; number: string }>;
+}
+
+/** Whose batch it is, never "this customer": another customer's page may be the one that says it. */
+export const batchOwner = (batch: PrepayBatch) => batch.customerName || `the customer on ${batch.lines[0]?.invoiceNumber ?? 'an earlier invoice'}`;
+
+/** The browser's copy may have been written by another version of the app, or damaged. */
+export function isReadableBatch(batch: PrepayBatch | null | undefined): batch is PrepayBatch {
+  return !!batch && typeof batch.customerId === 'string' && batch.customerId !== '' && typeof batch.customerName === 'string'
+    && Array.isArray(batch.discounts) && Array.isArray(batch.lines) && batch.lines.length > 0
+    && batch.lines.every((line) => typeof line?.invoiceNumber === 'string' && Number.isSafeInteger(line.amount_cents));
+}
+
+// Keys of batches dropped after a refusal that proved nothing was saved. The person was told to enter those again, so a tab
+// that was open all along and still shows one must never send it. The latest 50 are far more than one day's refusals.
+const droppedName = (userId: string) => `crx:prepay-dropped:${userId}`;
+function droppedKeys(userId: string): string[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(droppedName(userId)) ?? '[]');
+    return Array.isArray(kept) ? kept.filter((key): key is string => typeof key === 'string') : [];
+  } catch { return []; }
+}
+function noteDropped(userId: string, key: string): void {
+  localStorage.setItem(droppedName(userId), JSON.stringify([...droppedKeys(userId), key].slice(-50)));
 }
 
 // A save outlives the view that started it: every view of the workspace in this tab stays locked until the reply is in.
@@ -92,12 +116,13 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
   onSettledElsewhere: () => void;
 }) {
   const { profile } = useAuth();
+  const userId = profile?.id || '';
   const { toast } = useToast();
   const saveRunning = usePrepaySaveRunning();
   const [saving, setSaving] = useState(false);
   const batch: KeptPrepayBatch = useUncertainMutationIntent<PrepayBatch>({
     operation: 'batch_apply_prepayments',
-    userId: profile?.id || '',
+    userId,
     surface: 'prepay-workspace',
     scope: customerId,
     getIntentIdentity: (intent) => intent.lines,
@@ -122,6 +147,13 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
     setSaving(true);
     setRunningSave(true);
     try {
+      const keptKey = repeat ? batch.getAttemptIdempotencyKey() : null;
+      if (keptKey && droppedKeys(userId).includes(keptKey)) {
+        await batch.resolveIntent();
+        toast('warning', `Nothing was sent: this save for ${batchOwner(request)} was refused in another tab, and may have been entered again since. Check its invoices first.`);
+        onSettled();
+        return;
+      }
       let sent: PrepayBatch;
       let key: string;
       try {
@@ -142,17 +174,17 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
             invoice_id: a.invoice_id,
             amount_cents: a.amount_cents,
           })) as Json,
-          p_performed_by: profile?.id as string,
+          p_performed_by: userId,
           p_idempotency_key: key,
         });
         if (error) throw error;
         result = assertRpcResult<{ applied_count: number; total_applied_cents: number }>(data, 'batch_apply_prepayments');
       } catch (error: unknown) {
         report(error, 'send');
-        await settleFailure(error, sent, repeat);
+        await settleFailure(error, sent, key, repeat);
         return;
       }
-      toast('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s) for ${sent.customerName}`);
+      toast('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s) for ${batchOwner(sent)}`);
       try {
         await batch.resolveIntent();
       } catch (error: unknown) {
@@ -167,25 +199,27 @@ export function usePrepayBatchSave({ customerId, onSettled, onSettledElsewhere }
     }
   };
 
-  const settleFailure = async (error: unknown, sent: PrepayBatch, repeat: boolean) => {
+  const settleFailure = async (error: unknown, sent: PrepayBatch, key: string, repeat: boolean) => {
     // Only the first send can be judged by any refusal: before a repeat, an earlier send may have been saved.
     const mayStillBeSaved = repeat && !refusedAfterLookup(error);
     const outcome = mayStillBeSaved ? 'uncertain' : await batch.classifyFailure(error);
+    const owner = batchOwner(sent);
+    const heldElsewhere = outcome === 'definitive' && batch.getPendingIdempotencyKey() !== null;
+    if (outcome === 'definitive' && !heldElsewhere) noteDropped(userId, key);
     if (outcome === 'resolved') {
-      toast('success', `The prepay save for ${sent.customerName} was already confirmed in another tab.`);
+      toast('success', `The prepay save for ${owner} was already confirmed in another tab.`);
       onSettled();
     } else if (outcome === 'uncertain') {
-      toast('warning', `${mayStillBeSaved ? `${sanitizeError(error)} ` : ''}The prepay save for ${sent.customerName} is not confirmed yet. Use "Finish this save"; do not enter it again.`);
+      toast('warning', `${mayStillBeSaved ? `${sanitizeError(error)} ` : ''}The prepay save for ${owner} is not confirmed yet. Use "Finish this save"; do not enter it again.`);
       onSettled();
-    } else if (!repeat) {
-      toast('error', sanitizeError(error));
     } else if (RETIRED.test(String((error as { message?: unknown }).message))) {
-      toast('error', `This save for ${sent.customerName} was cleared earlier. Check the invoices before you enter it again.`);
+      toast('error', `This save for ${owner} was cleared earlier. Check the invoices before you enter it again.`);
       onSettled();
     } else {
-      toast('error', `${sanitizeError(error)} Nothing was applied for ${sent.customerName}.${batch.getPendingIdempotencyKey()
-        ? ' Another tab still holds this save: close it, then finish the save here.' : ' Check the balances and enter it again.'}`);
-      onSettled();
+      toast('error', `${sanitizeError(error)} Nothing was applied for ${owner}.${heldElsewhere
+        ? ' Another tab still holds this save: close it, then finish the save here.' : repeat ? ' Check the balances and enter it again.' : ''}`);
+      // After a first refusal the lines stay staged to correct.
+      if (repeat || heldElsewhere) onSettled();
     }
   };
 

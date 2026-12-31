@@ -3,7 +3,7 @@
 // Mason's agents comment on his PRs instead. Reads git's pre-push lines on stdin:
 //   <local ref> <local sha> <remote ref> <remote sha>
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const TAHA_LOGIN = 'tahakhanabdalli';
@@ -37,7 +37,9 @@ function openTahaPrBranches() {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   let email = '';
   try { email = execFileSync('git', ['config', 'user.email'], { encoding: 'utf8' }).trim(); } catch { /* no email set */ }
   if (pusherIsTaha(email)) process.exit(0);

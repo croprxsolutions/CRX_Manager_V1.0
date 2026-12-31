@@ -32,7 +32,7 @@ function BillsCell({ product: p, waitingText }: { product: UsageProduct; waiting
       {p.decision?.current && <p className="text-secondary">{decisionText(p.decision)}</p>}
       {p.decision && !p.decision.current && p.flagged && <p className="text-nav-dark">The amounts changed after the last choice. Choose again.</p>}
       {Number(p.billable) > 0 && !p.has_price && (
-        <p className={p.zero_price_confirmed ? 'text-secondary' : 'text-nav-dark'}>{p.zero_price_confirmed ? 'Confirmed free of charge' : 'No price on this job'}</p>
+        <p className={p.zero_price_confirmed ? 'text-secondary' : 'text-nav-dark'}>{p.zero_price_confirmed ? 'No charge' : 'No price on this job'}</p>
       )}
     </div>
   );

@@ -136,7 +136,8 @@ export function readyReasonText({ code, product_name, why, service_name, field_n
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
     case 'SERVICE_RATE_NEEDED': return `${service_name ?? 'The application'}: its rate per acre has to be set.`;
     case 'FIELD_PAYER_MISSING': return `${field_name || 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
-    case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown. Check its rate and its tanks.`;
+    case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check its rate and its tanks.`;
+    case 'NOTHING_TO_BILL': return 'Nothing to bill: everything on this job is $0.';
     default: return `Not ready (${code.toLowerCase().replaceAll('_', ' ')}).`;
   }
 }

@@ -72,9 +72,19 @@ describe('fieldJobUsageModel', () => {
     expect(readyReasonText({ code: 'FIELD_PAYER_MISSING', field_id: 'F1', field_name: 'North 40' })).toBe('North 40: nobody is set to pay for it. Set who pays on the field.');
   });
 
+  it('says when a job has nothing to bill', () => {
+    expect(readyReasonText({ code: 'NOTHING_TO_BILL' })).toBe('Nothing to bill: everything on this job is $0.');
+  });
+
   it('takes the amounts the database takes', () => {
     for (const good of ['0', '12', '12.5', '.25', '0.1234', ' 7 ']) expect(typedQuantityProblem(good)).toBeNull();
     for (const bad of ['', '-1', '1.23456', '1,000', '1e3', 'abc', '.', '5.']) expect(typedQuantityProblem(bad)).not.toBeNull();
+  });
+
+  it('says no charge for a product that bills at $0, whoever made it free', () => {
+    panel(usage({ products: [product({ flagged: false, billable: 10, has_price: false, zero_price_confirmed: true })] }));
+    expect(screen.getAllByText('No charge').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /free of charge/ })).toBeNull();
   });
 
   it('lists only the products a correction moved', () => {

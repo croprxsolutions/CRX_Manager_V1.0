@@ -22,7 +22,7 @@ Read at `origin/Dev` f1bbe173a2 (2026-12-31); production read-only the same day.
 - **Retry:** the same key and request returns the first result only after the role and owner checks pass on the current rows. A result
   the inner function found before the wait still counts if its key was purged during it. A key used with another request is refused, as today.
 - **Refusal:** the call rolls back: no application, balance, audit or retry row.
-- **Existing rows:** production has 0 prepay applications. Nothing is rewritten.
+- **Existing rows:** production has 0 invoices and 0 prepay applications (2026-12-31). Nothing is rewritten.
 - **Not changed:** amounts, status, customer and period checks, audit, signature, owner, `search_path`, grants, and who may undo.
 
 ## 3. Delivery
@@ -47,7 +47,7 @@ Astra `gpt-6.3-astra` high, 2026-12-31, on the draft: 91 points.
 - **Fixed in the design:** 13, 88 (batch caller who loses the Office role); 19 (the early return moved); 24 (result kept across the wait);
   16 (the message names Office); 9, 89 (only the ownership test is shared; Office stays).
 - **Answered by Mason:** 1, 59, 91. The own-name reading, 4 and 7, is his rule for credit memos.
-- **Settled by reading live and the code:** 5 (both columns reference `profiles`); 10, 18, 55 (one writer, no app grants); 11 (both are
+- **Settled by reading live and the code:** 5 (`salesman_id` references `profiles`; `created_by` has no such link, and the app's functions fill it with the signed-in user, the id compared here); 10, 18, 55 (one writer, no app grants); 11 (both are
   switched off); 12, 85 (the batch has no exception handler, so one refusal rolls back all of it); 17, 71, 72 (preflight pins the exact body); 58.
 - **Covered by proof cases:** 29, 38, 54, 73, 75, 78, 81, 82, 84, 85.
 - **As today, not part of this change:** 2, 3 (any open invoice of the customer may use its prepay); 14, 20 to 22 (the shared retry helpers);

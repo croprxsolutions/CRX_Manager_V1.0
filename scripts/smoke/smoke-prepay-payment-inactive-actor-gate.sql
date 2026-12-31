@@ -12,6 +12,7 @@
 DO $smoke$
 DECLARE
   v_admin      uuid;
+  v_rep        uuid;
   v_suffix     text := substr(md5(random()::text), 1, 8);
   v_customer   uuid;
   v_invoice    uuid;
@@ -69,6 +70,33 @@ BEGIN
   IF v_prepay_id IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: prepay credit fixture missing';
   END IF;
+
+  -- ===== A sales rep applies prepay only to an invoice under their own name (20270504170000) =====
+  SELECT id INTO v_rep
+  FROM public.profiles
+  WHERE role = 'sales_rep' AND is_active = true
+  ORDER BY created_at
+  LIMIT 1;
+  IF v_rep IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: active sales rep required';
+  END IF;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM public.apply_prepay_to_invoice(v_prepay_id, v_invoice, 100, v_rep, 'smk-h1-rep-no-' || v_suffix);
+    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep applied prepay to an invoice that is not under their own name';
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err NOT LIKE 'INVOICE_SCOPE_DENIED:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for a rep on an invoice that is not theirs: %', v_err;
+    END IF;
+  END;
+  UPDATE public.invoices SET salesman_id = v_rep WHERE id = v_invoice;
+  PERFORM public.apply_prepay_to_invoice(v_prepay_id, v_invoice, 100, v_rep, 'smk-h1-rep-yes-' || v_suffix);
+  IF (SELECT prepay_applied_cents FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM 100 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not apply prepay to their own invoice';
+  END IF;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
 
   -- ---- deactivate the actor; they remain authenticated (valid JWT) ----
   UPDATE public.profiles SET is_active = false WHERE id = v_admin;

@@ -64,6 +64,13 @@ const everything = `(SELECT md5(string_agg(i::text, '' ORDER BY i.id)) FROM publ
   || (SELECT count(*) FROM public.prepay_applications) || '/' || (SELECT count(*) FROM public.financial_audit_log)
   || '/' || (SELECT count(*) FROM public.idempotency_keys)`;
 
+/** The money and retry rows alone: the waiting cases change an invoice's owner or a profile on purpose. */
+const moneyRows = `(SELECT md5(string_agg(concat_ws(',', i.id, i.balance_cents, i.prepay_applied_cents, i.status), '' ORDER BY i.id)) FROM public.invoices i)
+  || (SELECT md5(string_agg(c::text, '' ORDER BY c.id)) FROM public.prepay_credits c)
+  || (SELECT md5(string_agg(k::text, '' ORDER BY k.id)) FROM public.customers k)
+  || (SELECT count(*) FROM public.prepay_applications) || '/' || (SELECT count(*) FROM public.financial_audit_log WHERE operation_type = 'prepay_applied')
+  || '/' || (SELECT count(*) FROM public.idempotency_keys)`;
+
 /** `applied` or the SQL error; rolled back. */
 const applied = (uid, call) => attempt(uid, `${asUser(`PERFORM ${call};`)} v := 'applied';`).replace(/^ok\|/, '');
 /** The refusal code of a call that must raise, and proof that it changed nothing. */
@@ -97,9 +104,9 @@ function seedFixtures() {
   // The fixtures must be what their names say: no trigger may have filled or moved an owner.
   check('fixtures keep the owners they were given', scalar(`SELECT string_agg(COALESCE(right(created_by::text, 2), '-') || COALESCE(right(salesman_id::text, 2), '-'), ' ' ORDER BY id)
     FROM public.invoices WHERE id IN ('${INV.typedNotSold}', '${INV.typedNoRep}', '${INV.adminNoRep}', '${INV.raceBatch}');`), 'a2b5 a2- a1- b9b9');
-  check('the salesperson and creator columns hold user ids', scalar(`SELECT string_agg(a.attname || '>' || c.confrelid::regclass, ' ' ORDER BY a.attname)
+  check('the salesperson column holds a user id', scalar(`SELECT string_agg(a.attname || '>' || c.confrelid::regclass, ' ' ORDER BY a.attname)
     FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
-    WHERE c.conrelid = 'public.invoices'::regclass AND c.contype = 'f' AND a.attname IN ('salesman_id', 'created_by');`), 'created_by>profiles salesman_id>profiles');
+    WHERE c.conrelid = 'public.invoices'::regclass AND c.contype = 'f' AND a.attname = 'salesman_id';`), 'salesman_id>profiles');
 }
 
 function catalog(label, expectedMd5) {
@@ -240,19 +247,22 @@ async function proveRaces() {
   setProfile(REP_B, 'is_active = true');
   psql(`UPDATE public.invoices SET salesman_id = '${REP_A}' WHERE id = '${INV.raceMove}';`);
 
+  const moved0 = scalar(`SELECT ${moneyRows};`);
   const moved = await race('po-move', {
     held: `UPDATE public.invoices SET salesman_id = '${REP_B}' WHERE id = '${INV.raceMove}';`, caller: REP_A, call: apply(INV.raceMove, 100, `po-move-${tag}`),
   });
-  check('P6 the invoice goes to another rep during the wait', `${moved.second} | ${scalar(`SELECT ${ledger(INV.raceMove)};`)}`, 'INVOICE_SCOPE_DENIED | 0,0');
+  check('P6 the invoice goes to another rep during the wait', `${moved.second}, ${scalar(`SELECT ${moneyRows};`) === moved0 ? 'nothing changed' : 'CHANGED SOMETHING'}`, no('INVOICE_SCOPE_DENIED'));
+  const demoted0 = scalar(`SELECT ${moneyRows};`);
   const demoted = await race('po-role', {
     held: lockRow(INV.raceRole), caller: OFFICE_2, call: apply(INV.raceRole, 100, `po-role-${tag}`), between: becomes(OFFICE_2, `role = 'sales_rep'`, 'sales_rep,true'),
   });
-  check('P6 an Office user becomes a sales rep during the wait', `${demoted.second} | ${scalar(`SELECT ${ledger(INV.raceRole)};`)}`, 'INVOICE_SCOPE_DENIED | 0,0');
+  check('P6 an Office user becomes a sales rep during the wait', `${demoted.second}, ${scalar(`SELECT ${moneyRows};`) === demoted0 ? 'nothing changed' : 'CHANGED SOMETHING'}`, no('INVOICE_SCOPE_DENIED'));
   setProfile(OFFICE_2, `role = 'office'`);
+  const batched0 = scalar(`SELECT ${moneyRows};`);
   const batched = await race('po-batch', {
     held: lockRow(INV.raceBatch), caller: OFFICE_2, call: batch([[INV.raceBatch, 100]], `po-batch-${tag}`), between: becomes(OFFICE_2, `role = 'sales_rep'`, 'sales_rep,true'),
   });
-  check('P6 the same during a batch on an invoice under their own name', `${batched.second} | ${scalar(`SELECT ${ledger(INV.raceBatch)};`)}`, 'INSUFFICIENT_ROLE | 0,0');
+  check('P6 the same during a batch on an invoice under their own name', `${batched.second}, ${scalar(`SELECT ${moneyRows};`) === batched0 ? 'nothing changed' : 'CHANGED SOMETHING'}`, no('INSUFFICIENT_ROLE'));
   setProfile(OFFICE_2, `role = 'office'`);
   // The first line of a batch is done and the second waits: a role change now has to wait for the batch.
   const [own0, other0] = [INV.raceMove, INV.raceBatch].map((inv) => Number(scalar(`SELECT ${ledger(inv)};`).split(',')[0]));
@@ -265,11 +275,12 @@ async function proveRaces() {
   });
   check('P6 a role change during the second line of a batch waits, and both lines are saved', `${JSON.parse(second.second).applied_count} | ${
     Number(scalar(`SELECT ${ledger(INV.raceMove)};`).split(',')[0]) - own0},${Number(scalar(`SELECT ${ledger(INV.raceBatch)};`).split(',')[0]) - other0}`, '2 | 1,1');
+  const off0 = scalar(`SELECT ${moneyRows};`);
   const off = await race('po-off', {
     held: lockRow(INV.raceOff), caller: REP_B, call: apply(INV.raceOff, 100, `po-off-${tag}`), between: becomes(REP_B, 'is_active = false', 'sales_rep,false'),
   });
   setProfile(REP_B, 'is_active = true');
-  check('P6 a rep is deactivated during the wait', `${off.second} | ${scalar(`SELECT ${ledger(INV.raceOff)};`)}`, 'INSUFFICIENT_ROLE | 0,0');
+  check('P6 a rep is deactivated during the wait', `${off.second}, ${scalar(`SELECT ${moneyRows};`) === off0 ? 'nothing changed' : 'CHANGED SOMETHING'}`, no('INSUFFICIENT_ROLE'));
 
   // The saved result is found, then purged by another connection while the retry waits on the invoice.
   const expiring = apply(INV.raceExpire, 100, `po-expire-${tag}`);

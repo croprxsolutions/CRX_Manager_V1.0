@@ -1187,7 +1187,7 @@
     },
     "apply_prepay_to_invoice": {
       "chain": "smoke-prepay-payment-inactive-actor-gate.sql",
-      "description": "H1 role-gate regression: apply_prepay_to_invoice rejects a deactivated but still-authenticated actor. Self-contained fixtures and terminal rollback.",
+      "description": "H1 role-gate regression: apply_prepay_to_invoice rejects a deactivated but still-authenticated actor, and a sales rep on an invoice that is not under their own name (20270504170000). Self-contained fixtures and terminal rollback.",
       "covers": [
         "apply_prepay_to_invoice"
       ],

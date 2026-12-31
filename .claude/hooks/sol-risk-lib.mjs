@@ -140,7 +140,7 @@ export function solRiskOnGitHub(args) {
 // guards give staging every gate main has. The Sol proof stays bound to
 // origin/main (write-codex-push-proof.mjs), so a merge into staging needs staging
 // to already contain the main that Sol reviewed against.
-// `dev` is GitHub's `Dev` (the guards lowercase the base): field work, refused in agentMergeProblem below.
+// `dev` is GitHub's `Dev` (the guards lowercase the base): field work, gated like staging except its release checks (Mason, 2026-12-27).
 export const GATED_MERGE_BASES = Object.freeze(["main", "staging", "dev"]);
 
 // Staging-first: feature work, migrations included, merges into staging, and the
@@ -279,9 +279,6 @@ export function agentMergeProblem(base, headRef) {
   if (base === "main") {
     return "an agent never merges into main: only the weekly release PR (release/next) and hotfix/<name> PRs go there, " +
       "and Taha or Mason merges them. Feature PRs, migrations included, target staging (ship.md › Staging)";
-  }
-  if (base === "dev") {
-    return "Dev holds field work kept out of staging, and who lands it there is not settled yet: Mason, Max or Taha merges it by hand, never an agent";
   }
   if (base === "staging" && headRef === "Dev") {
     return "moving Dev into staging puts all of its field work in the next release: Mason, Max or Taha merges it by hand, never an agent";

@@ -135,6 +135,7 @@ describe('the rate if the whole tank went on', () => {
   it('does not quote the filed record while a correction is open, and says when a pass is not on screen yet', () => {
     const correcting = usage({ open_correction_id: 'C1' });
     expect(tankRateText(correcting, tankRate({ over_only_if_whole: false }), 1)).toBe('Weedout, pass 1: as entered now, the pass comes to 0.13 gal per acre. If the whole tank went on its acres it was 0.2.');
+    expect(tankRateText(usage({ status: 'in_progress' }), tankRate(), 1)).toContain('pass 1: as entered now, the pass comes to 0.13');
     expect(tankRateText(usage(), tankRate(), 0)).toContain('Weedout, a pass not on this screen yet (press Refresh): the spray record says');
   });
 
@@ -151,6 +152,9 @@ describe('the rate if the whole tank went on', () => {
     expect(labelIfWholeText(value, overOnlyIfWhole(value), (id) => Number(id.slice(1))))
       .toBe('Label maximum 0.15 gal per acre. From the tank not accounted for: pass 1 at 0.14 gal per acre, or 0.3 if the whole tank went on its acres; pass 2 at 0.13 gal per acre, or 0.2 if the whole tank went on its acres. Check the gallons per acre.');
     expect(overOnlyIfWhole(usage())).toEqual([]);
+    const shared = usage({ flags: [{ code: 'SHARED_TANK_OPEN', load_id: 'bbbbbb22', product_id: null, percent: null }] });
+    expect(labelIfWholeText(shared, [tankRate()], () => 1)).toMatch(/Another job on this tank is still open, so this can still change\. Check the gallons per acre\.$/);
+    expect(labelIfWholeText(shared, [tankRate({ load_id: 'cccccc33' })], () => 1)).not.toContain('Another job');
   });
 });
 

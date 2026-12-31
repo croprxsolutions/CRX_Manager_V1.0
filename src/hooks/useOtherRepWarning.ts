@@ -34,6 +34,13 @@ export function useOtherRepWarning(jobIds: string[]) {
   const shown = jobIds.join();
   useLayoutEffect(() => () => setPending(null), [shown]);
 
+  // Nor can it stay once nothing says whose job it is any more: it could not be shown or answered. Counts as "Go back".
+  useLayoutEffect(() => {
+    if (others || !pending) return;
+    setPending(null);
+    pending.declined?.();
+  }, [others, pending]);
+
   /** `attempt` names a save that may be sent again: once let through, a retry of it is never stopped to ask. */
   function ask(action: () => void, attempt?: string, declined?: () => void) {
     const passed = attempt !== undefined && goneAhead.current.has(attempt);
@@ -58,7 +65,7 @@ export function useOtherRepWarning(jobIds: string[]) {
     pending?.declined?.();
   }
 
-  return { others, asking: pending !== null, ask, goAhead, goBack };
+  return { others, asking: pending !== null && others !== null, ask, goAhead, goBack };
 }
 
 /** The job page's warning, for a panel inside it, so both ask once between them. Null outside a page that has one. */

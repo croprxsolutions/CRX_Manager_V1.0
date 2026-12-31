@@ -163,8 +163,9 @@ export function tankRateText(usage: FieldJobUsage, r: TankRate, passNumber: numb
   // Two very small rates that would read the same show more decimals.
   const digits = quantity(r.tank_rate, unit) === quantity(r.whole_tank_rate, unit) ? 10 : undefined;
   const same = quantity(r.record_rate, unit, digits) === quantity(r.tank_rate, unit, digits);
-  // While a correction is open the filed record still holds the old numbers; these are the pass as it is now.
-  const source = usage.open_correction_id === null ? 'the spray record says' : 'as entered now, the pass comes to';
+  // Before the job is closed nothing is filed, and while a correction is open the filed record still holds the old numbers.
+  const filed = usage.open_correction_id === null && (usage.status === 'completed' || usage.status === 'invoiced');
+  const source = filed ? 'the spray record says' : 'as entered now, the pass comes to';
   // A pass that used another tank too: the record has one rate for the pass, so say which part of it is this tank's.
   const says = `${r.product_name}, ${passName(passNumber)}: ${source} ${perAcre(r.record_rate, unit, digits)}${same ? '' : ` over all its tanks, with ${perAcre(r.tank_rate, unit, digits)} from this one`}.`;
   const higher = `If ${wholeTank(usage, r.load_id)} went on its acres it was ${quantity(r.whole_tank_rate, null, digits)}.`;
@@ -181,7 +182,8 @@ export function labelIfWholeText(usage: FieldJobUsage, rows: TankRate[], passNum
   const { max_rate: max, max_rate_unit: unit } = rows[0];
   const decimals = rows.some((r) => [max, r.label_rate].some((x) => quantity(x, unit) === quantity(r.label_whole_tank_rate, unit))) ? 10 : undefined;
   const passes = rows.map((r) => `${passName(passNumber(r.record_id))} at ${perAcre(r.label_rate, unit, decimals)}, or ${quantity(r.label_whole_tank_rate, null, decimals)} if ${wholeTank(usage, r.load_id)} went on its acres`);
-  return `Label maximum ${perAcre(max, unit, decimals)}. From the tank not accounted for: ${passes.join('; ')}. Check the gallons per acre.`;
+  const shared = rows.some((r) => usage.flags.some((flag) => flag.code === 'SHARED_TANK_OPEN' && flag.load_id === r.load_id));
+  return `Label maximum ${perAcre(max, unit, decimals)}. From the tank not accounted for: ${passes.join('; ')}. ${shared ? 'Another job on this tank is still open, so this can still change. ' : ''}Check the gallons per acre.`;
 }
 
 /** The passes only the higher rate puts over the label, by product; of two such tanks in one pass, the higher one. */

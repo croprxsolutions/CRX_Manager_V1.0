@@ -12,4 +12,4 @@ Code: `otherRepJobs` in `src/lib/myRecords.ts`, `src/lib/jobOwners.ts`, `src/hoo
 
 Proof: unit tests for the owner rule, the read, the warning, the job page, the work review and the mixer. Local browser proof `other-rep-job-warning.spec.ts`: signed in as one rep on another's jobs, against the local database, with every save read back.
 
-Not covered: accepting a tank mismatch, tags, notices, dispatch and invoices do not ask; the job page strip is still in view there. The other rep is not told about a change.
+Not covered: Assign to several jobs at once on the Job Schedule does not say whose jobs they are. Accepting a tank mismatch, tags, notices, dispatch and invoices do not ask; the job page strip is still in view there. The other rep is not told about a change.

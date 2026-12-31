@@ -3106,6 +3106,7 @@
     },
     "get_field_job_usage": {
       "chain": "smoke-field-tank-rates.sql",
+      "container_prover": "prove-field-tank-rates-real-schema.mjs",
       "description": "REQUIRES 20270504220000. On a field job with a tank that was not accounted for, the office's usage reader shows, only for that tank, the rate the spray record counts and the higher one with the whole tank; no login can execute the private helper, and anon and service_role cannot execute the reader. Every rate, the label comparison, and that filed records, bills, holds and stock do not change run in scripts/smoke/prove-field-tank-rates-real-schema.mjs. Terminal rollback.",
       "covers": [
         "get_field_job_usage"

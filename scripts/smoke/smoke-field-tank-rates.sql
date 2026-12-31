@@ -46,7 +46,7 @@ BEGIN
      SELECT 1 FROM jsonb_array_elements(public._field_job_flags(j.id)) x JOIN public.field_loads l ON l.id = (x ->> 'load_id')::uuid
        JOIN public.job_applied_record_segments s ON s.load_id = l.id AND s.applied_acres > 0 JOIN public.job_applied_record_fields f ON f.id = s.record_field_id
        JOIN public.job_applied_records r ON r.id = f.application_record_id AND r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed'
-       JOIN public.field_load_inputs i ON i.revision_id = l.current_revision_id AND i.input_amount > 0
+       JOIN public.field_load_inputs i ON i.revision_id = public._field_work_effective_revision(s.sprayed_revision_id) AND i.input_amount > 0
       WHERE x ->> 'code' = 'TANK_UNACCOUNTED' AND EXISTS (SELECT 1 FROM jsonb_array_elements(public._field_work_pass_products(r.id)) e
               WHERE e ->> 'product_id' = i.product_id::text AND e ->> 'rate_per_acre' IS NOT NULL))
    ORDER BY j.created_at DESC LIMIT 1;

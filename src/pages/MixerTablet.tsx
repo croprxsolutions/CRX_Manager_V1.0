@@ -212,7 +212,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           onCancelCorrection={(mine) => void cancelCorrection(view.load, mine)}
           typed={typed[view.load.load_id]}
           onDismissTyped={() => dismissTyped(view.load.load_id)}
-          onLeftover={(disposition, gallons) => otherRep.ask(() => void leftover(view.load, disposition, gallons), `leftover:${view.load.load_id}`)}
+          onLeftover={(disposition, gallons) => otherRep.ask(() => void leftover(view.load, disposition, gallons), `leftover:${scopeOf(view.load)}`)}
         />
       )}
       <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={() => closeSavedTanks(false)} onChecked={() => closeSavedTanks(true)} />

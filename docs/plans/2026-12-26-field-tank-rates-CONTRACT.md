@@ -13,7 +13,9 @@ The app cannot know where the other 140 gallons went, so it changes nothing. On 
 - **Which tanks:** the ones the job already flags "neither sprayed nor recorded as left over" (`TANK_UNACCOUNTED`): more than 5% of the gallons held, leftover recorded, every pass on it with gallons per acre. The list is taken from `_field_job_flags`, not worked out again.
 - **Higher rate** = the rate from this tank × (gallons held − leftover) ÷ (gallons all passes of all jobs sprayed from it). Gallons held include mix carried in. 0.13 × 400 ÷ 260 = 0.20.
 - **Tank by tank.** A pass may use two tanks of which one is flagged. Only that tank's part is raised. The record has one rate for the pass, so then the tank gives both: the record's, and what it counts from this tank. The Label rates list names the rate as the tank's, never as the record's.
-- **While a correction is open** the filed record still holds the old numbers, so the screen says "as entered now, the pass comes to", not "the spray record says".
+- **Another job on the tank still open:** its passes can still change the sum, so the Label rates line says so.
+- **Timing of the maximum.** It is the one `_field_job_label_check` keeps or reads, so "would be over" shares that check's known limit when the catalog changes later (already noted under label rates, for before field stock is switched on).
+- **Before the job is closed, and while a correction is open,** the filed record does not hold these numbers, so the screen says "as entered now, the pass comes to", not "the spray record says".
 - **Label:** the maximum the label check uses (`_field_job_label_check`: the one kept on the job, else the product's). "Would be over" shows only when the pass is not over as recorded on any of its tanks. When both rates are over, the label list already says so. No maximum, or units that cannot be compared: the rates show without a label sentence.
 - **Exactly the maximum is not over** (rates are rounded to 10 decimals first, as in the label check, so the two agree), and a gap of exactly 5% is not flagged, as today.
 - **A product whose dose the record cannot work out** has no line. Closing already names that problem.

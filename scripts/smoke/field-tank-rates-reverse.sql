@@ -2,7 +2,8 @@
 -- Puts back get_field_job_usage as 20270502010000 wrote it (md5 checked below) and drops the private helper.
 -- The screen may stay or go back, before or after: without tank_rates it shows the tank's own message, as before.
 -- NEWEST FIRST: it is refused while the ledger (supabase_migrations.schema_migrations) holds any later migration. Undo that one
--- first. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
+-- first. That counts by time applied too, so an unrelated migration that reached this database afterwards also holds it back;
+-- then the way back is a new migration. This file takes out its own row, so the migration can be applied again and the undo of an earlier one can go on.
 -- KEPT: everything. The migration stored nothing.
 -- Run as the migration owner (postgres). The file is its own transaction.
 

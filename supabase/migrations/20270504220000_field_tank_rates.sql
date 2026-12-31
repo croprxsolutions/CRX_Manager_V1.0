@@ -22,7 +22,8 @@ CREATE TEMP TABLE _field_tank_rates_tx ON COMMIT DROP AS SELECT pg_current_xact_
 
 DO $preflight$
 BEGIN
-  IF (SELECT transaction_id FROM _field_tank_rates_tx) <> pg_current_xact_id() THEN
+  -- Run statement by statement, the marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp._field_tank_rates_tx') IS NULL THEN
     RAISE EXCEPTION 'FIELD_TANK_RATES_PREFLIGHT: run this file as one transaction';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc o WHERE o.pronamespace = 'public'::regnamespace AND o.proname = '_field_job_tank_rates') THEN

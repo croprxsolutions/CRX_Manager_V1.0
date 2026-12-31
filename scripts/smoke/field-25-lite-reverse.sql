@@ -29,6 +29,9 @@ BEGIN
   IF to_regprocedure('public.preview_field_job_invoices(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: the billing preview (20270504080000) uses these functions. Run field-billing-preview-reverse.sql first.';
   END IF;
+  IF to_regprocedure('public._field_job_tank_rates(uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_25_REVERSE: the tank rates (20270504220000) use these functions. Run field-tank-rates-reverse.sql first.';
+  END IF;
   -- Sol r2: replace only the 2.5 bodies this file reverses; a later migration that changed one of them must be
   -- reversed or reconciled first, or this would silently erase its fix.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_assert_access(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '163e02bdf991a29bcc05a5c788c5ded8'

@@ -199,6 +199,22 @@ it('Close job asks before its first reading, and not between its last check and 
   expect(question()).toBeNull();
 });
 
+it('Close job let through before the owner is known asks the next time it is opened', async () => {
+  work = { ...work, status: 'in_progress' };
+  usage = { ...usage, status: 'in_progress' };
+  let answer = (_: unknown) => {};
+  read.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  await openJob(false);
+  await press('Close job');
+  await screen.findByText('Close this job?');
+  await press('Cancel');
+  await act(async () => answer({ jobIds: ['J1'], names: ['Rep A'] }));
+  await screen.findByText("This is Rep A's job.");
+  await press('Close job');
+  expect(question()).not.toBeNull();
+  expect(sent()).toHaveLength(0);
+});
+
 it.each([
   ["the rep's own job", async () => ({ jobIds: [], names: [] })],
   ['a job whose owner could not be read', async () => { throw new Error('timeout'); }],

@@ -1079,6 +1079,17 @@ describe('unitHasCharacterSaveJobRefuses (mirror of save_job, KI-16)', () => {
   });
 });
 
+describe('a total with more than 4 decimals and a new line unit', () => {
+  const typed = (quantity: string, unit: string) => ({ rate_per_acre: '', rate_unit: '', quantity, unit, driver: 'qty' as const });
+  it('MONEY: is cleared when the new unit would round it, never quietly made valid', () => {
+    expect(applyChemUnitEdit(typed('1.00015', 'qt'), 'unit', 'Gal', '40', 'liquid')).toMatchObject({ quantity: '', driver: undefined });
+  });
+  it('is kept when the new unit holds it exactly, and 4 decimals or fewer still convert', () => {
+    expect(applyChemUnitEdit(typed('0.00395', 'Gal'), 'unit', 'fl oz', '40', 'liquid').quantity).toBe('0.5056');
+    expect(applyChemUnitEdit(typed('1.00020', 'qt'), 'unit', 'Gal', '40', 'liquid').quantity).toBe('0.2501');
+  });
+});
+
 describe('chemCalculator — job lines counted in the stock unit (contract 2026-12-22)', () => {
   it('only says a total was counted in the rate unit when it is rate × acres in that unit', () => {
     const line = (quantity: string, acres: number) => chemLineBillingHazard({ quantity, rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Gal' }, acres, 'liquid');

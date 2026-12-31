@@ -20,6 +20,7 @@ import { notifyApplicatorDispatched, notifyApplicatorRescheduled, notifyApplicat
 import { supabase, assertRpcResult, assertTransferDataPresent, assertTransferResultForJob, hasRpcCode, isTransferInvoiceResultInvalid, RpcErrorCodes, sanitizeError, transferInvoiceErrorMessage } from '../lib/db';
 import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { useUnconfirmedRecipeSaves } from '../hooks/useUnconfirmedRecipeSaves';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
@@ -43,7 +44,7 @@ import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/bille
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
 import { readCrewJobsUnchanged } from '../lib/crewJobSnapshot';
-import { newJobLoaderPrint } from '../lib/newJobLoaderPrint';
+import { formRowTotal, newJobLoaderPrint } from '../lib/newJobLoaderPrint';
 import { computeLoaderWorksheet, isGallonCapacityUnit } from '../lib/loaderWorksheet';
 import { stampJobPrinted } from '../lib/printStamp';
 import {
@@ -60,7 +61,7 @@ import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dat
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { chemHazardText } from '../lib/chemHazardText';
-import { invoiceRoundingDefect, stockUnitDefect } from '../lib/stockUnitDefect';
+import { billedOwnerAcres, invoiceRoundingDefect, ownersCannotSplit, stockUnitDefect } from '../lib/stockUnitDefect';
 import { compareMixToMaxRates, normalizeRateUnit, overLabelRateText, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
 import type { ProductForm } from '../types';
@@ -135,6 +136,7 @@ import { loaderNumberError } from '../components/jobs/jobMassEdit';
 import { editJobs, editJobsErrorMessage, summarizeEditJobs, type EditJobsChanges } from '../lib/editJobs';
 import JobAttachments from '../components/jobs/JobAttachments';
 import { LegacyLoaderWorksheet } from '../components/jobs/LegacyLoaderWorksheet';
+import OwnerSplitNotice from '../components/jobs/OwnerSplitNotice';
 import { LoaderWorksheetsPanel } from '../components/jobs/LoaderWorksheetsPanel';
 import { loaderPanelProducts } from '../components/jobs/loaderPanelWeights';
 import type { LoaderWorksheetDisplayMode } from '../lib/loaderWorksheets';
@@ -2402,7 +2404,7 @@ export default function JobDetail() {
   const [savingRecipe, setSavingRecipe] = useState(false);
   // Kept for a few minutes past this page too, so a retry after leaving and coming back finds the recipe a lost reply saved (#4665).
   const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '', '', true);
-  const unconfirmedRecipeRef = useRef(new Map<string, { scope: string; key: string }>()); // recipe name to the save it may hold
+  const unconfirmedRecipes = useUnconfirmedRecipeSaves(profile?.id || ''); // recipe name to the save it may hold
 
   // A stable string of every editable form field — the unit of dirty comparison.
   const formSnapshot = useCallback(() => JSON.stringify({
@@ -2733,6 +2735,7 @@ export default function JobDetail() {
     [shareRows]
   );
   const isMultiOwner = distinctBilledCustomers.size > 1;
+  const ownerAcres = useMemo(() => billedOwnerAcres(fieldRows, shareRows), [fieldRows, shareRows]);
 
   // Single dirty engine: when no baseline is set yet, ADOPT the current form as the
   // clean baseline (but only once the load has settled, so we don't adopt a half-
@@ -3417,7 +3420,7 @@ export default function JobDetail() {
       .filter((c) => c.product_id)
       .map((c) => ({
         product_name: c.product_name || 'Product',
-        total_quantity: parseFloat(c.quantity) || null,
+        total_quantity: formRowTotal(c.product_name, c.quantity),
         unit: c.unit || null,
       })),
   });
@@ -4727,15 +4730,18 @@ export default function JobDetail() {
     if (items.length === 0) { toast('error', 'Add at least one chemical with a product first.'); return; }
     // One key per name and content, kept until a save is confirmed: a retry after a lost reply returns the saved
     // recipe, also from a reopened dialog, and a changed choice is a new request.
-    const saveScope = fingerprintIntentPayload([newRecipeName.trim(), items]);
-    const unconfirmed = unconfirmedRecipeRef.current.get(newRecipeName.trim());
+    const recipeName = newRecipeName.trim();
+    const saveScope = fingerprintIntentPayload([recipeName, items]);
+    const unconfirmed = unconfirmedRecipes.find(recipeName);
     if (unconfirmed && unconfirmed.scope !== saveScope) {
-      toast('error', `The last save of "${newRecipeName.trim()}" may have gone through, and this version is different. Give it another name, or put it back as it was and save again.`);
+      toast('error', `The last save of "${recipeName}" may have gone through, and this version is different. Give it another name, or put it back as it was and save again.`);
       return;
     }
     setSavingRecipe(true);
     // An unconfirmed save keeps its own key for the whole visit, however long the stored one lasts.
     const idemKey = unconfirmed?.key ?? saveRecipeIdem.getKeyFor(saveScope);
+    // Before the request goes out, so a page reloaded while it is on its way still knows the name may be taken.
+    if (!unconfirmed) unconfirmedRecipes.remember(recipeName, { scope: saveScope, key: idemKey });
     try {
       const { data, error } = await supabase.rpc('save_blend_recipe', {
         p_recipe_id: null as unknown as string,
@@ -4747,7 +4753,7 @@ export default function JobDetail() {
       if (error) throw error;
       const result = assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
       saveRecipeIdem.resetKeyFor(saveScope);
-      unconfirmedRecipeRef.current.delete(newRecipeName.trim());
+      unconfirmedRecipes.forget(recipeName);
       logActivity({ event: 'recipe_created', description: `Recipe "${newRecipeName.trim()}" saved from job ${jobNumber}`, performedBy: profile.id });
       toast('success', `Recipe "${newRecipeName.trim()}" saved`);
       // Refresh the picker so the new recipe is selectable, and mark it last-used.
@@ -4761,8 +4767,7 @@ export default function JobDetail() {
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_blend_recipe' } });
       // Anything but a clear refusal may have saved the recipe. A refusal of the contents proves no try did.
-      if (!isDefinitiveRpcRejection(err)) unconfirmedRecipeRef.current.set(newRecipeName.trim(), { scope: saveScope, key: idemKey });
-      else if (recipeWasNeverSaved(err)) unconfirmedRecipeRef.current.delete(newRecipeName.trim());
+      if (isDefinitiveRpcRejection(err) && (!unconfirmed || recipeWasNeverSaved(err))) unconfirmedRecipes.forget(recipeName);
       toast('error', sanitizeError(err));
     }
     setSavingRecipe(false);
@@ -5053,6 +5058,9 @@ export default function JobDetail() {
     if (key === 'rate_unit' || key === 'unit') {
       const before = updated[i];
       updated[i] = applyChemUnitEdit(before, key, value, acres, productFormFor(before.product_id));
+      if (key === 'unit' && value && before.driver !== 'rate' && !isBlankOrZeroAmount(before.quantity.trim()) && updated[i].quantity === '') {
+        toast('info', `The total of ${before.quantity} ${before.unit} cannot be kept in ${value}, so it was cleared. Type the total in ${value}.`);
+      }
       if (key === 'rate_unit' && before.driver !== 'qty' && before.rate_per_acre.trim() !== '' && updated[i].rate_per_acre === '') {
         toast('info', `The Rate Unit changed from ${before.rate_unit} to ${value || 'blank'}, so the rate was cleared. Type the rate per acre in the new unit.`);
       }
@@ -5827,6 +5835,9 @@ export default function JobDetail() {
                   Use Last Recipe
                 </Button>
               )}
+              {canEdit && loadingRecipe && !showRecipeModal && (
+                <Button size="sm" variant="secondary" onClick={cancelChemLoad}>Cancel Loading</Button>
+              )}
               {canEdit && (
                 <Button icon={<BookmarkPlus className="w-4 h-4" />} size="sm" variant="secondary"
                   disabled={chemRowsToRecipeItems(chemRows).length === 0 || loadingRecipe || loadingProgram}
@@ -5878,6 +5889,7 @@ export default function JobDetail() {
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
                     <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} />
+                    <OwnerSplitNotice owners={ownerAcres.length} show={canEditUnlessStarting && !rowDefect && ownersCannotSplit(billedChemRows[i], previewStockUnit, previewForm, ownerAcres)} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">
                         <label className="block text-xs font-medium text-secondary mb-1">Chemical</label>
@@ -6584,7 +6596,7 @@ export default function JobDetail() {
       <Modal open={showRecipeModal} onClose={cancelChemLoad} title="Select Recipe">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
-            Load a saved tank-mix recipe's products (with rates and units) into this job. The lines stay editable — review them and Save the job to keep them.
+            Load a saved tank-mix recipe's products (with rates and prices) into this job. A recipe does not store what unit a rate is in, so pick the Rate Unit on each line that has a rate. The lines stay editable — review them and Save the job to keep them.
           </p>
           <div>
             <label className="block text-xs font-medium text-secondary mb-1">Recipe</label>
@@ -6661,7 +6673,7 @@ export default function JobDetail() {
       <Modal open={showSaveRecipeModal} onClose={() => { if (!savingRecipe) setShowSaveRecipeModal(false); }} title="Save as Recipe">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
-            Save this job's chemical lines as a reusable recipe. Products, rates, units and prices are stored so you can load them into another job in one click.
+            Save this job's chemical lines as a reusable recipe. Products, rates, totals with their units, and prices are stored. A rate's own unit is not, so you pick the Rate Unit again when you load the recipe.
           </p>
           <div>
             <label className="block text-xs font-medium text-secondary mb-1">New Recipe Name *</label>

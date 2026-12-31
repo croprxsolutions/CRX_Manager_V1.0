@@ -5,6 +5,7 @@ import {
   type RawSheetField,
   type RawSheetProduct,
 } from './applicatorSheetData';
+import { previewAmountText } from './loaderWeights';
 import {
   buildMasterMixSummaryData,
   type MasterMixJobInput,
@@ -336,6 +337,22 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     // 1 fl oz/ac on 0.1 ac is saved as 0.0008 gal. Sharing a tank with 9.9 ac it would get 0.00078.
     const out = buildMasterMixSummaryData([gallonJob('A', 0.1, 1, 0.0008, 'fl oz/ac', 'rate'), gallonJob('B', 9.9, 1, 0.0773, 'fl oz/ac', 'rate')]);
     expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A'], ['B']]);
+  });
+
+  it('STOCK: two jobs whose saved totals are off their rate by the same share still load on their own', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 0.1, 1, 0.0008, 'fl oz/ac', 'rate'), gallonJob('B', 0.2, 1, 0.0016, 'fl oz/ac', 'rate')]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A'], ['B']]);
+    // The office typed these totals, so the same amount per acre is the same mix.
+    const typed = buildMasterMixSummaryData([gallonJob('A', 0.1, 1, 0.0008, 'fl oz/ac', 'qty'), gallonJob('B', 0.2, 1, 0.0016, 'fl oz/ac', 'qty')]);
+    expect(typed.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
+  it('STOCK: an older total with more than 4 decimals reaches the loads as it was saved', () => {
+    const [group] = buildMasterMixSummaryData([gallonJob('A', 5, 0.1011, 0.00395, 'fl oz/ac', 'qty')]).load_groups;
+    // Printed, the load would read 0.004: 1.27% over, which the job's own worksheet refuses.
+    expect(previewAmountText(group.worksheet, 0, group.worksheet.loads[0])).toBe('Too small per load');
+    const [normal] = buildMasterMixSummaryData([gallonJob('A', 5, 12.8, 0.50004, 'fl oz/ac', 'qty')]).load_groups;
+    expect(previewAmountText(normal.worksheet, 0, normal.worksheet.loads[0])).toBe('0.5');
   });
 
   it('STOCK: two typed totals that differ only past the ninth digit per acre stay apart', () => {

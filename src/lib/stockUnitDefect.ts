@@ -28,6 +28,20 @@ export function stockUnitDefect(
   return `its Unit is ${unit}, which cannot be converted to ${stock}, the unit it is sold in, so it could not be invoiced. Set the Unit to ${stock}`;
 }
 
+interface InvoiceLineText { unit?: string | null; quantity: string; price_per_unit_cents?: string }
+
+/** The line as the invoice counts it: its amount in the stock unit at 4 decimals and its price there in whole cents, or null. */
+function invoicedLine(row: InvoiceLineText, stockUnit: string | null | undefined, form?: ProductForm | null) {
+  const quantity = gridDecimal(row.quantity);
+  const sizes = chemUnitSizes(row.unit, stockUnit, form) ?? (form ? null : chemUnitSizes(row.unit, stockUnit, 'liquid')); // as the database reads a missing form
+  if (!sizes || !isPositive(quantity)) return null;
+  const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
+  const price = Number(row.price_per_unit_cents);
+  const from = BigInt(sizes.from);
+  const soldPrice = Number.isSafeInteger(price) && price > 0 ? (2n * BigInt(price) * BigInt(sizes.to) + from) / (2n * from) : null;
+  return { quantity, sizes, sold, price, soldPrice };
+}
+
 /**
  * The invoice first turns the amount into the stock unit at 4 decimals and the price into whole cents per
  * stock unit (_job_transfer_line_price), then refuses a line that comes to no quantity or to $0.00, or that
@@ -37,21 +51,17 @@ export function stockUnitDefect(
  * so here would show a rep the cost, so only the invoice checks it.
  */
 export function invoiceRoundingDefect(
-  row: { unit?: string | null; quantity: string; price_per_unit_cents?: string },
+  row: InvoiceLineText,
   stockUnit: string | null | undefined,
   form?: ProductForm | null,
 ): string | null {
-  const quantity = gridDecimal(row.quantity);
-  const sizes = chemUnitSizes(row.unit, stockUnit, form) ?? (form ? null : chemUnitSizes(row.unit, stockUnit, 'liquid')); // as the database reads a missing form
-  if (!sizes || !isPositive(quantity)) return null;
+  const line = invoicedLine(row, stockUnit, form);
+  if (!line) return null;
+  const { quantity, sizes, sold, price, soldPrice } = line;
   // Already in the stock unit, only a line saved earlier with more decimals than the invoice keeps can round here.
   if (sizes.from === sizes.to && quantity.scale <= 4) return null;
-  const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
   if (Number(sold) === 0) return `its quantity is under 0.0001 ${stockUnit}, too small for the invoice to record`;
-  const price = Number(row.price_per_unit_cents);
-  if (!Number.isSafeInteger(price) || price <= 0) return null;
-  const from = BigInt(sizes.from);
-  const soldPrice = (2n * BigInt(price) * BigInt(sizes.to) + from) / (2n * from);
+  if (soldPrice == null) return null;
   if (soldPrice === 0n || zeroAmountDefect(soldPrice.toString(), sold)) {
     return `the invoice bills it as ${sold} ${stockUnit}, which comes to $0.00, and it cannot bill that`;
   }
@@ -63,4 +73,41 @@ export function invoiceRoundingDefect(
   return (moved < 0n ? -moved : moved) > 50n * one
     ? `the invoice bills it per ${stockUnit} in whole cents, which would change this line by more than $0.50. Set the Unit to ${stockUnit} and price it per ${stockUnit}`
     : null;
+}
+
+/** Each customer's billable acres: every field's acres times that customer's share of it. */
+export function billedOwnerAcres(
+  fields: readonly { field_id: string; acres_to_treat: string }[],
+  shares: readonly { field_id: string; customer_id: string; split_pct: string }[],
+): number[] {
+  const acresOf = new Map(fields.map((field) => [field.field_id, Number(field.acres_to_treat)]));
+  const owners = new Map<string, number>();
+  for (const share of shares) {
+    const billed = (acresOf.get(share.field_id) ?? 0) * Number(share.split_pct) / 100;
+    if (share.customer_id && billed > 0) owners.set(share.customer_id, (owners.get(share.customer_id) ?? 0) + billed);
+  }
+  return [...owners.values()];
+}
+
+/**
+ * True when the invoice could not split this line between the job's owners. It gives each owner a share of the
+ * amount in steps of 0.0001 by acres (largest remainder, _job_transfer_split_qty), then at least one cent, and
+ * refuses the whole job when an owner would get no amount or no cent: $0.01 cannot be split between two.
+ */
+export function ownersCannotSplit(
+  row: InvoiceLineText & { customer_supplied?: boolean }, stockUnit: string | null | undefined,
+  form: ProductForm | null, ownerAcres: readonly number[],
+): boolean {
+  if (row.customer_supplied || ownerAcres.length < 2) return false;
+  const line = invoicedLine(row, stockUnit, form);
+  if (!line?.soldPrice || Number(line.sold) === 0) return false;
+  const steps = Math.round(Number(line.sold) * 10000);
+  const total = ownerAcres.reduce((sum, acres) => sum + acres, 0);
+  const shares = ownerAcres.map((acres) => (steps * acres) / total);
+  const whole = shares.map((share) => Math.floor(share + 1e-9));
+  const left = steps - whole.reduce((sum, amount) => sum + amount, 0);
+  const next = shares.map((_, index) => index).sort((a, b) => (shares[b] - whole[b]) - (shares[a] - whole[a])).slice(0, Math.max(0, left));
+  if (whole.some((amount, index) => amount === 0 && !next.includes(index))) return true;
+  const billed = centsTimesQuantity(Number(line.soldPrice), line.sold);
+  return billed > 0 && billed < ownerAcres.length;
 }

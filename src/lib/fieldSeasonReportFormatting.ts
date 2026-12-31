@@ -18,7 +18,6 @@ export const acresText = (acres: number) => acres.toLocaleString('en-US', { mini
 export const totalAcresText = (rows: { acres: number }[]) => acresText(sumMillionths(rows) / MILLION);
 /** Unrounded for a spreadsheet, so the lines add up to the total. */
 export const exactAcres = (acres: number) => String(millionths(acres) / MILLION);
-export const exactTotalAcres = (rows: { acres: number }[]) => String(sumMillionths(rows) / MILLION);
 
 export function serviceText(row: ServiceOf): string {
   if (row.application_service_id === null) return 'No service picked';
@@ -124,8 +123,9 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },
   // Filled only under the lines, so adding up a column never mixes lines with totals or with acres that were not counted.
   { key: 'total', header: 'Total acres', text: () => '', csvOnly: true },
-  { key: 'missing', header: 'Acres not counted', text: () => '', csvOnly: true },
+  { key: 'waiting', header: 'Acres not counted', text: () => '', csvOnly: true },
   { key: 'maybe', header: 'Acres that may already be counted', text: () => '', csvOnly: true },
+  { key: 'replaced', header: 'Crew acres the office filed as fewer', text: () => '', csvOnly: true },
   { key: 'repeat', header: 'May repeat another pass', text: () => '', csvOnly: true },
   { key: 'completed', header: 'Complete Job acres in totals beside it', text: () => '', csvOnly: true },
 ];

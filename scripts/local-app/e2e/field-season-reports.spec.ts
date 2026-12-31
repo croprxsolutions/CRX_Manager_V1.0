@@ -45,7 +45,7 @@ function makeData() {
   const admin = person('TEST');
   const crew = person('APPLICATOR');
   const id = Object.fromEntries(['farm', 'neighbor', 'north', 'south', 'west', 'east', 'herbicide', 'adjuvant', 'rig', 'ground', 'job', 'crewId', 'line1', 'line2', 'line3',
-    'load', 'spareLoad', 'air', 'vendor', 'airJob', 'airPass', 'addedPass', 'doneJob', 'doneRecord', 'twice1', 'twice2', 'ticket', 'ticketRecord'].map((k) => [k, randomUUID()]));
+    'load', 'spareLoad', 'air', 'vendor', 'airJob', 'airPass', 'addedPass', 'doneJob', 'doneRecord', 'twice1', 'twice2', 'overLogged', 'ticket', 'ticketRecord'].map((k) => [k, randomUUID()]));
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.farm}','${farm}',true,1),('${id.neighbor}','${neighbor}',true,1);
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.north}','${id.farm}','North ${tag}',40,true,'IA'),
@@ -68,14 +68,15 @@ function makeData() {
       ('${id.doneJob}','DONE-${tag}','${id.farm}',current_date,'completed',25,${SEASON},'${id.ground}',NULL,true);
     INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${id.airJob}','${id.west}',80,0),('${id.doneJob}','${id.north}',25,0),('${id.doneJob}','${id.south}',12,1);
     INSERT INTO public.job_applied_records(id,job_id,application_date) VALUES ('${id.airPass}','${id.airJob}',current_date),('${id.addedPass}','${id.airJob}',current_date),
-      ('${id.twice1}','${id.doneJob}',current_date),('${id.twice2}','${id.doneJob}',current_date);
+      ('${id.twice1}','${id.doneJob}',current_date),('${id.twice2}','${id.doneJob}',current_date),('${id.overLogged}','${id.doneJob}',current_date);
     INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres,extra_field) VALUES ('${id.airPass}','${id.west}',80,false),
-      ('${id.addedPass}','${id.east}',10,true),('${id.twice1}','${id.south}',12,false),('${id.twice2}','${id.south}',12,false);
+      ('${id.addedPass}','${id.east}',10,true),('${id.twice1}','${id.south}',12,false),('${id.twice2}','${id.south}',12,false),('${id.overLogged}','${id.north}',30,false);
     INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,customer_id,ticket_date,job_id) VALUES ('${id.ticket}','T-${tag}','${admin}','${id.farm}',current_date,'${id.doneJob}');
     INSERT INTO public.application_records(id,record_number,source_type,source_id,customer_id,application_date,total_acres,season) VALUES
       ('${id.doneRecord}','INVENTED-${tag}','job','${id.doneJob}','${id.farm}',current_date,25,${SEASON}),
       ('${id.ticketRecord}','TICKET-${tag}','blend_ticket','${id.ticket}','${id.farm}',current_date,6,${SEASON});
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order) VALUES ('${id.doneRecord}','${id.north}',25,0),('${id.ticketRecord}','${id.east}',6,0);
+    UPDATE public.application_records SET sprayed_revision = 1 WHERE id = '${id.doneRecord}';
     COMMIT;
     UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season,application_service_id)
@@ -182,6 +183,10 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · South ${tag} · 12/08/2026 · ${ground}30.50 ac`);
   await expect(waiting).toContainText('May repeat another pass24.00 ac');
   await expect(waiting).toContainText('Filed from a blend ticket6.00 ac');
+  // The crew logged 30 on North and the office finished the job with 25: the 25 count, the 30 are listed.
+  await expect(waiting).toContainText('30.00 acres logged by the crew are not used: the office finished those fields with fewer.');
+  await expect(waiting).toContainText('Office filed fewer acres30.00 ac');
+  await expect(waiting).toContainText('finished with 25.00 ac');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('From Complete Job, no crew entry');
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await noSidewaysScroll(page);
@@ -202,9 +207,10 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(page.getByRole('row').filter({ hasText: `GROUND-${tag}` }).filter({ hasText: `North ${tag}` })).toContainText('8.55 gal (1.5 gal of it customer supplied)');
   const all = await csv(page);
   test.info().annotations.push({ type: 'season-acres-csv', description: all.join('\n') });
-  expect(all).toHaveLength(16); // the header, 6 lines, 2 service totals, 2 growers and the added field, the report total, 2 passes and a ticket
+  expect(all).toHaveLength(17); // the header, 6 lines, 2 service totals, 2 growers and the added field, the report total, 2 passes, a ticket and the higher crew entry
   expect(sumOf(all, 'Acres')).toBeCloseTo(185.5, 6);
   expect(sumOf(all, 'Acres not counted')).toBeCloseTo(30, 6);
+  expect(sumOf(all, 'Crew acres the office filed as fewer')).toBeCloseTo(30, 6);
   expect(all.filter((line) => line.startsWith('"Not in totals: may repeat') && line.includes('"Yes"'))).toHaveLength(2);
   expect(all.filter((line) => line.includes(`"INVENTED-${tag}"`))).toHaveLength(1); // the Complete Job line's record number
   expect(all[15]).toContain(`"TICKET-${tag}"`); // the filed record number

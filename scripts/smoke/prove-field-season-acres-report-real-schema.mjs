@@ -181,6 +181,22 @@ function fixtures() {
   pass('mixed 2', 'J-MIXED', 'Mixed north', 15);
   record('R-MIXED', 'job', 'J-MIXED', [['Mixed south', 40], ['Mixed north', 0]]);
 
+  // The office finished fields with fewer acres than the crew logged (Mason, 2026-12-31: the office's acres count).
+  ['Office less', 'Office zero', 'Two days less', 'Office more', 'Office same', 'Less beside repeat', 'Not on record'].forEach((f) => field(f, 'Grower A'));
+  job('J-LESS', { service: null, fields: ['Office less', 'Office zero', 'Two days less', 'Office more', 'Office same', 'Less beside repeat', 'Not on record'] });
+  pass('less', 'J-LESS', 'Office less', 40);
+  pass('zero', 'J-LESS', 'Office zero', 41);
+  pass('days 1', 'J-LESS', 'Two days less', 42);
+  pass('days 2', 'J-LESS', 'Two days less', 43, { on: 14 });
+  pass('more', 'J-LESS', 'Office more', 10);
+  pass('same', 'J-LESS', 'Office same', '33.3333333333');
+  pass('beside 1', 'J-LESS', 'Less beside repeat', 20);
+  pass('beside 2', 'J-LESS', 'Less beside repeat', 21);
+  pass('beside 3', 'J-LESS', 'Less beside repeat', 22, { on: 14 });
+  pass('off record', 'J-LESS', 'Not on record', 7);
+  record('R-LESS', 'job', 'J-LESS', [['Office less', 30], ['Office zero', 0], ['Two days less', 50], ['Office more', 25], ['Office same', 33.3333333333], ['Less beside repeat', 5]]);
+  sql.push(`UPDATE public.application_records SET sprayed_revision = 1 WHERE id = '${u('R-LESS')}';`);
+
   // Who pays. Grower A's job; "Planned" is on it, the others the crew added, "Left the job" was taken off it.
   ['Planned', 'Added split', 'Added none', 'Left the job'].forEach((f) => field(f, 'Grower B'));
   setup('Planned', [['Grower B', 100]]);
@@ -367,6 +383,18 @@ const CASES = [
     ${asUser(`PERFORM public.start_job('${id('7001')}', '${USERS.admin}', 'sa-start');
       PERFORM public.complete_job('${id('7001')}', '{"field_acres":[{"field_id":"${u('Open 40')}","acres_applied":33}]}'::jsonb, '${USERS.admin}', 'sa-complete');`)}
     ${read()} ${counted('J-REAL')} ${expect('Open 40|Grower A|33')}` },
+  { name: '5d the office filed fewer acres than the crew logged: its 30, 0 and 50 count, and the crew entries are listed; more (25) and the same count as before; repeats stay repeats; a field not on the record keeps its crew acres',
+    body: `${read()} ${counted('J-LESS')} ${held('J-LESS')} ${expect('Less beside repeat|Grower A|5, Not on record|Grower A|7, Office less|Grower A|30, Office more|Grower A|15, Office more|Grower A|10, Office same|Grower A|33.333333, Two days less|Grower A|50 HELD Less beside repeat|20|possible_repeat+5, Less beside repeat|21|possible_repeat+5, Less beside repeat|22|office_filed_less+5, Office less|40|office_filed_less+30, Office zero|41|office_filed_less, Two days less|42|office_filed_less+50, Two days less|43|office_filed_less+50')}` },
+  { name: '5e the real Complete Job, crew logged 40 on day 10, finished with 30 sprayed on day 12: 30 on day 12, filed under its record', uid: USERS.admin, body: `
+    ${settle(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, stock_path, total_acres) VALUES ('${id('7002')}', 'J-REAL-LESS', '${u('Grower A')}', '2026-10-10', 2027, 'scheduled', 'at_completion', 100);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES ('${id('7002')}', '${u('Open 40')}', 100);
+      INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres, created_by) VALUES ('${id('7003')}', '${id('7002')}', '2026-10-10', 40, '${USERS.admin}');
+      INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES ('${id('7003')}', '${u('Open 40')}', 40);`)}
+    ${asUser(`PERFORM public.start_job('${id('7002')}', '${USERS.admin}', 'sa-start-less');
+      PERFORM public.complete_job('${id('7002')}', '{"sprayed_on":"2026-10-12","field_acres":[{"field_id":"${u('Open 40')}","acres_applied":30}]}'::jsonb, '${USERS.admin}', 'sa-complete-less');`)}
+    ${read()} ${counted('J-REAL-LESS')} ${held('J-REAL-LESS')}
+    SELECT v || ' ON ' || (e->>'application_date') || CASE WHEN e->>'record_number' IS NULL THEN ' unfiled' ELSE ' filed' END INTO v FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_number' = 'J-REAL-LESS';
+    ${expect('Open 40|Grower A|30 HELD Open 40|40|office_filed_less+30 ON 2026-10-12 filed')}` },
   { name: '6 an entry with no field is held when Complete Job counts the job (40 once, not 80)',
     body: `${read()} ${counted('J-NOFIELD')} ${held('J-NOFIELD')} ${expect('Unnamed 40|Grower A|40 HELD no field|40|no_field+40')}` },
   { name: '6b Complete Job acres the crew already used up are not offered for the rest: 100 + 100 and 35 are held with none',
@@ -399,13 +427,13 @@ const CASES = [
   // + no fields 33 + named 14 + 19 + mixed 40 + listed 80 + added 12 + 50 + 17 + 5 + imported 4 + 6 + 2 + 1 + shares 130.5 = 968.5. Air: 8 + 9 = 17. Hired: 33 by Flyer One, 21 + 10 by Flyer Two.
   // A: 30 + 80 + 50 + 3 + 170 + 40 + 100 + 60 + 22 + 33 + 19 + 40 + 80 + 33.333334 + 3.333334 + 12.3 + 33 = 808.966668. B: 12 + 30 + 6 + 1 + 33.333333
   // + 3.333333 + 8.2 + 8 + 21 = 122.866666. C: 20 + 33.333333 + 3.333333 = 56.666666. Nobody: 17 + 5 + 4 + 2 + 14 + 9 + 10 = 61.
-  // All four: 1049.5 = 968.5 + 17 + 33 + 31.
+  // All four: 1049.5 = 968.5 + 17 + 33 + 31. J-LESS has no service: 5 + 7 + 30 + 25 + 33.333333 + 50 = 150.333333 more for A (959.300001) and in all (1199.833333).
   { name: '10 totals: services = every counted line; growers + check-who-pays = the same number', body: `${read()}
-    SELECT string_agg((e->>'application_service_name') || COALESCE(' by ' || (e->>'outside_vendor_name'), '') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'application_service_name', e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
+    SELECT string_agg(COALESCE(e->>'application_service_name', 'None') || COALESCE(' by ' || (e->>'outside_vendor_name'), '') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'application_service_name', e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
     SELECT v || ' GROWERS ' || string_agg((e->>'grower_name') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'grower_name') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
     SELECT v || ' NOBODY ' || sum((e->>'acres')::numeric) || ' LINES ' || (SELECT trim_scale(sum((l->>'acres')::numeric)) FROM jsonb_array_elements(r->'rows') l) INTO v
       FROM jsonb_array_elements(r->'rows') e WHERE e->>'grower_id' IS NULL;
-    ${expect('Air=17, Ground=968.5, Hired by Flyer One=33, Hired by Flyer Two=31 GROWERS Grower A=808.966668, Grower B=122.866666, Grower C=56.666666 NOBODY 61 LINES 1049.5')}` },
+    ${expect('Air=17, Ground=968.5, Hired by Flyer One=33, Hired by Flyer Two=31, None=150.333333 GROWERS Grower A=959.300001, Grower B=122.866666, Grower C=56.666666 NOBODY 61 LINES 1199.833333')}` },
   { name: '10b one service, two outside companies: each has its own total and its own growers, 33 to A and 21 to B', body: `${read()}
     SELECT string_agg((e->>'outside_vendor_name') || ' ' || (e->>'acres') || ' = ' || COALESCE((SELECT string_agg((g->>'grower_name') || ' ' || (g->>'acres'), ' + ')
         FROM jsonb_array_elements(e->'totals_by_grower') g), 'none') || ' + unknown ' || COALESCE((SELECT string_agg(k->>'acres', ',') FROM jsonb_array_elements(e->'payer_not_known') k), '0'), ', '
@@ -418,7 +446,7 @@ const CASES = [
   { name: '10c a crew-added field nobody is known to pay for is in the report total and its own list, in no grower total', body: `${read()}
     SELECT string_agg((e->>'reason') || ' ' || (e->>'acres'), ', ' ORDER BY e->>'reason') || ' OF ' || (r->>'acres') INTO v FROM jsonb_array_elements(r->'payer_not_known') e;
     SELECT v || ' GROWERS WITHOUT ID ' || count(*) FILTER (WHERE e->>'grower_id' IS NULL OR e->>'grower_name' LIKE '%check who pays%') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
-    ${expect('Crew-added field: check who pays 33, Field not on the job: check who pays 19, No field recorded: check who pays 9 OF 1049.5 GROWERS WITHOUT ID 0')}` },
+    ${expect('Crew-added field: check who pays 33, Field not on the job: check who pays 19, No field recorded: check who pays 9 OF 1199.833333 GROWERS WITHOUT ID 0')}` },
   { name: '10d adding up the lines sent back gives every total sent back, for each service, outside company and payer', body: `${read()}
     WITH line AS (SELECT e->>'application_service_id' AS s, e->>'outside_vendor_id' AS o, e->>'grower_id' AS g, CASE WHEN e->>'grower_id' IS NULL THEN e->>'grower_name' END AS why, (e->>'acres')::numeric AS acres
         FROM jsonb_array_elements(r->'rows') e),
@@ -524,8 +552,8 @@ function proveUndo(file, earlier) {
     const now = Buffer.from(body, 'hex').toString('utf8');
     refused(`a changed ${name}`, `${now.replace("RAISE EXCEPTION 'SEASON_REQUIRED'", "RAISE EXCEPTION 'SEASON_NEEDED'")};`, `${now};`, `a function is not the body 20270504180000 wrote: public.${name}`);
   }
-  const later = '20270503070000_a_later_migration';
-  refused('while a later migration is listed', `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20270503070000', '${later}');`,
+  const later = '29990101000000_a_later_migration';
+  refused('while a later migration is listed', `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('29990101000000', '${later}');`,
     `DELETE FROM supabase_migrations.schema_migrations WHERE name = '${later}';`, `later migrations are applied: ${later}`);
   assert.deepEqual(state(), applied, 'the refusal cases must leave the applied state');
   const done = undo();

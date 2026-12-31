@@ -13,10 +13,12 @@ column, trigger, price or record changes.
 (`get_field_season_acres_report`, `get_field_blend_report`). No new function, no overload. Both return `jsonb`, so new
 keys need no new signature.
 
-**Who may see it: no change.** An active admin, or an active sales rep whose Job Schedule page is on
+**Who may see it: the same people.** An active admin, or an active sales rep whose Job Schedule page is on
 (`_field_report_office_caller`). Office, driver, applicator, an inactive profile and a signed-out visitor are refused.
 Blend ticket lines come from filed spray records (`application_records`), which these same people can already read; they
-show the record number, not the ticket.
+show the record number, not the ticket. One thing is new: a rep whose Fields & Maps page is off now sees who paid for a field the crew
+added, by its split on the spray day. Accepted: that rep already reads today's splits, and hiding it would give two people
+different totals for the same report.
 
 **Callers checked.** `src/`: the Season Reports page only (blend report today, season acres again with this change). No
 Edge Function, no other database function, no scheduled job calls either one.
@@ -50,9 +52,12 @@ the job's service, beside the acres it may repeat; the Record Book files it unde
 **1. What counts (`rows`).** Only jobs that are `completed` or `invoiced` with no open correction.
 - **Crew entry:** every pass on such a job, unless rule 2 holds it out.
 - **Complete Job:** for each field on the Complete Job record, the acres above what counted crew entries already show for
-  that field on that job. No crew entry: all of it. Crew entries for as much or more: none. So crew plus Complete Job is
-  never less than the sprayed acres saved when the job was finished, and a second real pass still counts. (A job finished
-  before sprayed acres were billed can still be invoiced on its planned acres; this report shows the sprayed ones.)
+  that field on that job. No crew entry: all of it. Crew entries for as much: none. So crew plus Complete Job is the acres the
+  field was finished with.
+- **The office's acres win (Mason, 2026-12-31).** When the record kept the sprayed acres (`sprayed_revision`) and a field on it
+  has fewer acres than its counted crew entries, also 0, the filed acres count and those entries are held as
+  `office_filed_less`. Crew logs 40, the office files 30: 30 count, like the spray record, stock and bill. A field that is not on
+  the record keeps its crew acres. A record from before sprayed acres were kept holds the plan, so there the crew's acres count.
 - A job has one Complete Job record: its status only moves forward (`20260620150000:37`), Complete Job needs `in_progress`
   (`20270429140000:963`), and only the database functions write these records (`20260714230100:90`). Create Invoice's
   refusal of two of them guards hand edits.
@@ -69,6 +74,7 @@ the job's service, beside the acres it may repeat; the Record Book files it unde
 | `being_corrected` | A correction is open on the closed job: all of that job's passes wait. |
 | `possible_repeat` | Finished job; the pass has no office decision and another live pass has the same job, field and day. The same rule the close check uses, so entries that name no field are not repeats of each other. A kept pass counts; the undecided one waits. It asks the acres as saved, before rounding, as that check does. |
 | `no_field` | Finished job; the entry names no field, and the job has Complete Job acres, so these may be the same ones. |
+| `office_filed_less` | Finished job; its record has fewer acres for the field than the crew's counted entries. The record's acres are in the totals. |
 
 **When the record does not prove the field, service or coverage, the report does not guess.** The acres are listed as not
 counted, with the plain reason, and never dropped. So a held pass says a fact, not a verdict: `completed_acres_in_totals` is
@@ -133,7 +139,10 @@ total that differs from them is not shown.
 - Acres per individual sprayer: not returned, and the page says totals are by service.
 - Changing the service on an open job moves its acres; those acres are now held out until the job closes.
 - A field with no saved split on the job follows Field Setup's split of today, as Create Invoice does.
-- More crew acres than Complete Job acres on a field are counted in full (two real passes), so they can be above the bill.
+- On field-work jobs the bill will follow its own payer rules, which can differ from this report: Field Setup's split on the spray
+  day for a planned field, and the grower a crew-added field was added under. Those jobs cannot be invoiced yet. The billing
+  piece settles it.
+- A crew entry keeps the day the crew logged; a Complete Job line has the day the office filed. The page says so.
 
 ## Delivery
 

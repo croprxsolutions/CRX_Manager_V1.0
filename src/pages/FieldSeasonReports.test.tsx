@@ -68,7 +68,7 @@ describe('season acres', () => {
       { date: 'Report total', total: '12.5' }, {},
       { date: expect.stringMatching(new RegExp(`^Season acres · Season ${computeSeason()} · Ground · Air Co · Figures read \\d`)) }, { date: 'How to read these numbers' },
     ]);
-    expect(columns).toHaveLength(14);
+    expect(columns).toHaveLength(15);
     expect(filename).toBe(`season_acres_season_${computeSeason()}_ground_air_co`);
 
     // The service stays picked in a season it has no acres in, and on the other tab and back.
@@ -101,7 +101,7 @@ describe('season acres', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     expect(exportToCSV.mock.calls[0][0].slice(0, 3)).toEqual([
       { date: 'Report total', total: '0' },
-      expect.objectContaining({ date: 'Not in totals: job not finished', job: 'JOB-9', missing: '25' }),
+      expect.objectContaining({ date: 'Not in totals: job not finished', job: 'JOB-9', waiting: '25' }),
       expect.objectContaining({ date: 'Not in totals: beside complete job acres', job: 'JOB-8', maybe: '60', completed: '55' }),
     ]);
   });

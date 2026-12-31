@@ -80,7 +80,7 @@ BEGIN
            f.field_id, COALESCE(f.extra_field, false) AS extra_field, f.extra_field_note AS note, r.review_decision,
            -- Acres are read to a millionth everywhere, so the lines sent back always add up to the totals sent back. Whether
            -- there were any is asked of the acres as saved, as the close check does.
-           round(saved.acres, 6) AS acres, saved.acres > 0 AS sprayed
+           round(saved.acres, 6) AS acres, saved.acres AS saved_acres, saved.acres > 0 AS sprayed
       FROM public.job_applied_records r
       JOIN season_job j ON j.id = r.job_id
       LEFT JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
@@ -89,7 +89,8 @@ BEGIN
   ), completion AS MATERIALIZED (
     -- What Complete Job saved: one record for a job, because a job is completed once (its status only moves forward). A crew
     -- pass's own spray record names its pass and is not one of these.
-    SELECT DISTINCT ON (ar.source_id) ar.id, ar.record_number, ar.source_id AS job_id, ar.application_date AS day, ar.total_acres
+    SELECT DISTINCT ON (ar.source_id) ar.id, ar.record_number, ar.source_id AS job_id, ar.application_date AS day, ar.total_acres,
+           ar.sprayed_revision IS NOT NULL AS sprayed_acres_filed
       FROM public.application_records ar
       JOIN season_job j ON j.id = ar.source_id AND j.finished
      WHERE ar.source_type = 'job' AND ar.job_applied_record_id IS NULL
@@ -104,6 +105,11 @@ BEGIN
       FROM completion cr
      WHERE cr.total_acres > 0
        AND NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = cr.id)
+  ), filed AS MATERIALIZED (
+    -- The acres each field was finished with, 0 included. A record from before sprayed acres were kept holds the plan: not here.
+    SELECT cr.job_id, arf.field_id, sum(arf.acres) AS acres
+      FROM completion cr JOIN public.application_record_fields arf ON arf.application_record_id = cr.id
+     WHERE cr.sprayed_acres_filed GROUP BY cr.job_id, arf.field_id
   ), pass AS MATERIALIZED (
     SELECT c.*, j.finished, j.being_corrected,
            -- the rule the close check uses: an undecided pass while another live pass has its job, field and day
@@ -112,15 +118,23 @@ BEGIN
            EXISTS (SELECT 1 FROM completed_field cf WHERE cf.job_id = c.job_id) AS has_completion
       FROM crew c JOIN season_job j ON j.id = c.job_id
      WHERE c.sprayed OR (c.record_field_id IS NOT NULL AND c.field_id IS NULL)  -- a note with no field stays listed
-  ), judged AS MATERIALIZED (
-    SELECT q.*, q.held_reason IS NULL AS counts FROM (SELECT p.*, CASE
+  ), sorted AS MATERIALIZED (
+    SELECT p.*, CASE
              WHEN NOT p.finished THEN 'job_open'
              WHEN p.being_corrected THEN 'being_corrected'
              WHEN p.may_repeat THEN 'possible_repeat'
              -- Complete Job counts this job's acres, so these may be the same ones
              WHEN p.field_id IS NULL AND p.sprayed AND p.has_completion THEN 'no_field'
-           END AS held_reason
-      FROM pass p) q
+           END AS first_reason
+      FROM pass p
+  ), judged AS MATERIALIZED (
+    -- Finished with fewer acres than its crew entries show: the filed acres count, as on the spray record, stock and bill (Mason,
+    -- 2026-12-31). The entries are listed instead of counted, so the Complete Job line below is the whole field.
+    SELECT q.*, q.held_reason IS NULL AS counts FROM (SELECT w.*,
+             COALESCE(w.first_reason, CASE WHEN w.crew_acres > w.filed_acres THEN 'office_filed_less' END) AS held_reason
+        FROM (SELECT s.*, fd.acres AS filed_acres,
+                     sum(s.saved_acres) FILTER (WHERE s.first_reason IS NULL) OVER (PARTITION BY s.job_id, s.field_id) AS crew_acres
+                FROM sorted s LEFT JOIN filed fd ON fd.job_id = s.job_id AND fd.field_id = s.field_id) w) q
   ), logged AS MATERIALIZED (
     SELECT g.job_id, g.field_id, sum(g.acres) AS acres FROM judged g WHERE g.counts GROUP BY g.job_id, g.field_id
   ), completed_left AS MATERIALIZED (
@@ -142,7 +156,7 @@ BEGIN
         FROM completed_left cl WHERE cl.acres_left > 0
     ) x
   ), share AS MATERIALIZED (
-    -- Who pays for each field on the job: the job's saved split, else Field Setup's, as Create Invoice bills it. A field with
+    -- Who pays for each field on the job: the job's saved split, else Field Setup's, as Create Invoice bills a job finished with Complete Job. A field with
     -- no split is the job's customer's here; Create Invoice stops until one is set.
     SELECT jf.job_id, jf.field_id, COALESCE(s.customer_id, j.customer_id) AS customer_id,
            COALESCE(s.split_pct, 100) AS weight, COALESCE(s.is_primary, true) AS is_primary

@@ -53,7 +53,8 @@ export interface HeldPass extends ServiceOf {
   field_name: string | null;
   note: string | null;
   acres: number;
-  reason: 'job_open' | 'being_corrected' | 'possible_repeat' | 'no_field';
+  /** office_filed_less: the job was finished with fewer acres for this field than the crew logged, and those count. */
+  reason: 'job_open' | 'being_corrected' | 'possible_repeat' | 'no_field' | 'office_filed_less';
   may_repeat: boolean;
   /** Complete Job acres in the totals for this field, or for the whole job when either names no field. They may be the same acres. */
   completed_acres_in_totals: number;
@@ -134,7 +135,7 @@ const isSeasonAcresRow = (r: Loose) =>
     && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean')
     && (p.mixed_sources === undefined || (p.mixed_sources === true && (p.customer_quantity === null || isAmount(p.customer_quantity)))));
 
-const HELD_REASONS = ['job_open', 'being_corrected', 'possible_repeat', 'no_field'];
+const HELD_REASONS = ['job_open', 'being_corrected', 'possible_repeat', 'no_field', 'office_filed_less'];
 const isHeldPass = (r: Loose) =>
   [r.record_id, r.job_id, r.job_number].every(isText) && isName(r.customer_name) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
   && [r.field_name, r.note].every(isTextOrNull) && HELD_REASONS.includes(r.reason as string)

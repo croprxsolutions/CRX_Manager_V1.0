@@ -6,8 +6,11 @@ import { acresText, exactAcres, fieldText, nameText, reportDate, serviceText, sh
 export interface LeftOutGroup {
   title: string;
   help: string;
-  /** True when acres already in the totals may be the same ones: nothing on the record says. */
-  maybeCounted: boolean;
+  /**
+   * waiting: in no total yet. maybe: acres already in the totals may be the same ones, and nothing on the record says. replaced: the
+   * office finished the job with fewer acres, and those are in the totals.
+   */
+  state: 'waiting' | 'maybe' | 'replaced';
   entries: (HeldPass | BlendOnlyAcres)[];
   lines: { text: string; acres: number }[];
 }
@@ -15,7 +18,8 @@ export interface LeftOutGroup {
 const passText = (p: HeldPass) => [
   p.job_number, nameText(p.customer_name), fieldText(p), reportDate(p.application_date), serviceText(p),
   p.may_repeat && 'may repeat another pass',
-  p.completed_acres_in_totals > 0 && `${acresText(p.completed_acres_in_totals)} ac from Complete Job in the totals beside it`,
+  p.reason === 'office_filed_less' ? `finished with ${acresText(p.completed_acres_in_totals)} ac`
+    : p.completed_acres_in_totals > 0 && `${acresText(p.completed_acres_in_totals)} ac from Complete Job in the totals beside it`,
 ].filter(Boolean).join(' · ');
 const passLines = (passes: HeldPass[]) => passes.map((p) => ({ text: passText(p), acres: p.acres }));
 
@@ -28,26 +32,30 @@ export function leftOutGroups(held: HeldPass[], blendOnly: BlendOnlyAcres[]): Le
   const passes = (reason: HeldPass['reason']) => held.filter((p) => p.reason === reason && p.completed_acres_in_totals === 0);
   const tickets = (reason: BlendOnlyAcres['reason']) => blendOnly.filter((t) => t.reason === reason);
   const [open, correcting, repeats, unnamed] = [passes('job_open'), passes('being_corrected'), passes('possible_repeat'), passes('no_field')];
-  const besideCompleteJob = held.filter((p) => p.completed_acres_in_totals > 0);
-  return [
-    { title: 'Job not finished', maybeCounted: false, entries: open, lines: passLines(open),
+  const filedLess = held.filter((p) => p.reason === 'office_filed_less');
+  const besideCompleteJob = held.filter((p) => p.completed_acres_in_totals > 0 && p.reason !== 'office_filed_less');
+  const groups: LeftOutGroup[] = [
+    { title: 'Job not finished', state: 'waiting', entries: open, lines: passLines(open),
       help: 'Logged on jobs the office has not finished yet. They count once the job is finished.' },
-    { title: 'Job being corrected', maybeCounted: false, entries: correcting, lines: passLines(correcting),
+    { title: 'Job being corrected', state: 'waiting', entries: correcting, lines: passLines(correcting),
       help: 'These jobs were reopened for a correction. They count again once the correction is finished.' },
-    { title: 'May repeat another pass', maybeCounted: false, entries: repeats, lines: passLines(repeats),
+    { title: 'May repeat another pass', state: 'waiting', entries: repeats, lines: passLines(repeats),
       help: 'Another pass has the same job, field and day, and the job was finished without anyone saying if both are real. Check these with the crew.' },
-    { title: 'No field named', maybeCounted: false, entries: unnamed, lines: passLines(unnamed),
+    { title: 'No field named', state: 'waiting', entries: unnamed, lines: passLines(unnamed),
       help: 'The job was finished with its acres by field, and these name none.' },
-    { title: 'Filed from a blend ticket', maybeCounted: false, entries: tickets('ticket_only'), lines: ticketLines(tickets('ticket_only')),
+    { title: 'Filed from a blend ticket', state: 'waiting', entries: tickets('ticket_only'), lines: ticketLines(tickets('ticket_only')),
       help: 'A ticket says what was mixed, not what was sprayed. Its acres are in no total.' },
-    { title: 'Beside Complete Job acres', maybeCounted: true, entries: besideCompleteJob, lines: passLines(besideCompleteJob),
+    { title: 'Beside Complete Job acres', state: 'maybe', entries: besideCompleteJob, lines: passLines(besideCompleteJob),
       help: 'The totals use the acres these jobs were finished with. These entries may be the same acres: they name no field, or may be repeats.' },
-    { title: 'Blend tickets that may match their job', maybeCounted: true, entries: tickets('may_be_job_acres'), lines: ticketLines(tickets('may_be_job_acres')),
+    { title: 'Blend tickets that may match their job', state: 'maybe', entries: tickets('may_be_job_acres'), lines: ticketLines(tickets('may_be_job_acres')),
       help: 'The job has acres in the totals. They or the ticket name no field, so these may be the same acres.' },
-  ].filter((group) => group.entries.length > 0);
+    { title: 'Office filed fewer acres', state: 'replaced', entries: filedLess, lines: passLines(filedLess),
+      help: 'The crew logged more acres on these fields than the job was finished with. The totals use the acres the job was finished with, like the spray record and the bill.' },
+  ];
+  return groups.filter((group) => group.entries.length > 0);
 }
 
-export const entriesOf = (groups: LeftOutGroup[], maybeCounted: boolean) => groups.filter((g) => g.maybeCounted === maybeCounted).flatMap((g) => g.entries);
+export const entriesOf = (groups: LeftOutGroup[], state: LeftOutGroup['state']) => groups.filter((g) => g.state === state).flatMap((g) => g.entries);
 
 /** One spreadsheet line per pass or ticket. Its exact acres have columns of their own, so no total picks them up. */
 export const leftOutCsv = (groups: LeftOutGroup[]): Record<string, string>[] => groups.flatMap((group) => group.entries.map((e) => {
@@ -59,7 +67,7 @@ export const leftOutCsv = (groups: LeftOutGroup[]): Record<string, string>[] => 
     field: `${fieldText(e)} · ${reportDate(e.application_date)}`,
     pass: 'record_number' in e ? e.record_number : shortId(e.record_id),
     service: serviceText(e),
-    [group.maybeCounted ? 'maybe' : 'missing']: exactAcres(e.acres),
+    [group.state]: exactAcres(e.acres),
     repeat: pass?.may_repeat ? 'Yes' : '',
     completed: pass && pass.completed_acres_in_totals > 0 ? exactAcres(pass.completed_acres_in_totals) : '',
   };

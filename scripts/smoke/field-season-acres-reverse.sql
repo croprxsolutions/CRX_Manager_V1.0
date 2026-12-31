@@ -3,7 +3,7 @@
 -- get_field_blend_report from 20270419180000, with the owner and grants they had. It reads and changes no table but the
 -- ledger: it takes the migration's own row out, so the migration can be applied again and the undo of an earlier one
 -- can go on. The Season acres tab refuses the old answer with "could not be loaded", so take that page back first.
--- Undo newest first: any later migration, then this file, then field-job-invoices-reverse.sql (20270503030000).
+-- Undo newest first: any later migration, then this file, then complete-job-takes-the-day-sprayed-reverse.sql (20270504140000).
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -25,7 +25,7 @@ BEGIN
   -- A body changed outside a migration would be lost.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('public.get_field_season_acres_report(integer,uuid)', '0c0da3041753f08d2648e00918acb598'),
+      ('public.get_field_season_acres_report(integer,uuid)', '61329726143d7cb8e649a46d193dd851'),
       ('public.get_field_blend_report(integer,date,date)', '91ecdceeac9465047b1796f98cf40bb2')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

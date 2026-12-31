@@ -14,7 +14,8 @@ import FieldReportFrame from './FieldReportFrame';
 const NOTES = [
   'Only finished jobs are in the totals. Acres on open jobs, jobs being corrected and possible repeats are listed under "Not in the totals" with the reason.',
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
-  'A line "From Complete Job" is acres the job was finished with that no crew entry shows.',
+  'A line "From Complete Job" is acres the job was finished with that no crew entry shows. It has the day the office filed; a crew entry keeps the day the crew logged.',
+  'When a job was finished with fewer acres on a field than the crew logged, the totals use the acres it was finished with.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres. The shares add up to the whole pass.',
   'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. When the split for that day is not known it says "check who pays": its acres are in the service and report totals and in no grower\'s total.',
   'A field on the job with no split counts for the job\'s customer. Create Invoice still asks for a split first.',
@@ -55,14 +56,16 @@ function TotalsList({ idPrefix, title, help, totals }: { idPrefix: string; title
 }
 
 function NotInTotals({ idPrefix, groups }: { idPrefix: string; groups: LeftOutGroup[] }) {
-  const missing = entriesOf(groups, false);
-  const maybe = entriesOf(groups, true);
+  const waiting = entriesOf(groups, 'waiting');
+  const maybe = entriesOf(groups, 'maybe');
+  const replaced = entriesOf(groups, 'replaced');
   return (
     <SectionCard id={`${idPrefix}acres-not-in-totals`} icon={<AlertTriangle className="h-5 w-5" />} title="Not in the totals">
       <div className="space-y-4 p-4 text-sm text-nav-dark sm:p-5">
         <div className="font-semibold">
-          {missing.length > 0 && <p>{totalAcresText(missing)} acres are waiting and are not in the totals.</p>}
+          {waiting.length > 0 && <p>{totalAcresText(waiting)} acres are waiting and are not in the totals.</p>}
           {maybe.length > 0 && <p>{totalAcresText(maybe)} acres may already be in the totals another way. The records do not say.</p>}
+          {replaced.length > 0 && <p>{totalAcresText(replaced)} acres logged by the crew are not used: the office finished those fields with fewer.</p>}
         </div>
         {groups.map((group) => (
           <div key={group.title}>

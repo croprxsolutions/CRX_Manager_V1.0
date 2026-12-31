@@ -41,7 +41,7 @@ const normalPaid = `(SELECT paid_amount_cents FROM public.invoices WHERE id = '$
 
 /** The four settled amounts and the balance, then the normal invoice's paid amount, after the call; or the refusal code and whether anything changed. */
 const run = (uid, stmt) => attempt(uid, `f0 := ${everything};
-  BEGIN ${asUser(stmt)} v := 'saved ' || ${settled} || ' / ' || ${normalPaid};
+  BEGIN ${asUser(stmt)} SET CONSTRAINTS ALL IMMEDIATE; v := 'saved ' || ${settled} || ' / ' || ${normalPaid};
   EXCEPTION WHEN OTHERS THEN v := split_part(SQLERRM, ':', 1) || CASE WHEN f0 = ${everything} THEN ', nothing changed' ELSE ', CHANGED' END; END;`).replace(/^ok\|/, '');
 
 const NO = 'OPENING_BALANCE_OFFICE_ONLY, nothing changed';

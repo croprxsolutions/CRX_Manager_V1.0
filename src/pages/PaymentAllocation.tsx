@@ -821,12 +821,24 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    if (oldDays !== null || laterInvoices.length > 0 || officeOnlyCents > 0 || payment.allocations.length === 0) {
-      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents });
+    // Not on a retry of a payment that may already be saved: sending that check to the office could record it twice.
+    const askOffice = saveUnresolvedRef.current ? 0 : officeOnlyCents;
+    if (oldDays !== null || laterInvoices.length > 0 || askOffice > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents: askOffice });
       return;
     }
 
     void executeSubmit(payment, attempt);
+  };
+
+  const handleConfirmed = ({ payment, officeOnlyCents: asked }: PaymentToConfirm) => {
+    // The opening-balance question left open past midnight: the checks above ran for the day before.
+    if (asked > 0 && !payment.dateChosen && payment.paymentDate !== todayInBusinessTz()) {
+      setPaymentToConfirm(null);
+      toast('warning', 'The day changed while this was open. Nothing was saved. Check the amounts and apply the payment again.');
+      return;
+    }
+    void executeSubmit(payment, submitAttemptRef.current);
   };
 
   // Under the date field and as a toast: the field can be scrolled away above a long invoice list.
@@ -1544,7 +1556,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       <ConfirmModal
         open={paymentToConfirm !== null}
         onClose={() => { submitAttemptRef.current += 1; setPaymentToConfirm(null); }}
-        onConfirm={() => { if (paymentToConfirm) void executeSubmit(paymentToConfirm.payment, submitAttemptRef.current); }}
+        onConfirm={() => { if (paymentToConfirm) handleConfirmed(paymentToConfirm); }}
         title={paymentToConfirm ? confirmTitle(paymentToConfirm) : ''}
         message={paymentToConfirm ? confirmMessage(paymentToConfirm) : ''}
         confirmLabel={paymentToConfirm ? confirmLabel(paymentToConfirm) : 'Continue'}

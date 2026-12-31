@@ -1171,6 +1171,39 @@ describe('Record Payments: faster entry', () => {
       expect(dialog).toHaveTextContent('Recording it adds $60.00 as prepay credit.');
     });
 
+    const rep80 = async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      return screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+    };
+    const sends = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
+
+    it('a retry of a payment that may already be saved is not sent to the office', async () => {
+      const dialog = await rep80();
+      mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      expect(await screen.findByText(/may already be saved/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      await waitFor(() => expect(sends()).toHaveLength(2));
+      expect(screen.queryByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).not.toBeInTheDocument();
+    });
+
+    it('a question left open past midnight saves nothing', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+        const dialog = await rep80();
+        vi.setSystemTime(new Date('2026-10-06T06:00:00Z'));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).not.toBeInTheDocument());
+        expect(sends()).toHaveLength(0);
+      } finally { vi.useRealTimers(); }
+    });
+
     it('a sales rep sees the rule even when no opening balance is listed (an earlier rep may hold it)', async () => {
       mockAuth.role = 'sales_rep';
       mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }

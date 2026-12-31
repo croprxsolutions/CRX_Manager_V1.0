@@ -190,6 +190,7 @@ try {
     assert.deepEqual(snapshot(true), step1);
     console.log('STEP 2 UNDONE: back to step 1 exactly');
   }
+  assert.match(run(`BEGIN;\nREVOKE SELECT (name) ON public.application_services FROM authenticated;\n${smoke('crew-service-view-reverse.sql')}\nROLLBACK;`, []).stderr, /REVERSE_FAIL: signed-in users cannot read service names/);
   applied(smoke('crew-service-view-reverse.sql'), 'step 1 reverse');
   forget(VIEW);
   assert.equal(scalar(`SELECT to_regclass('public.application_services_crew') IS NULL;`), 't');

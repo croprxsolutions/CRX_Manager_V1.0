@@ -52,11 +52,13 @@ const isFailure = (r: Reply) => r.status >= 400
 
 function scanCrew(who: string, replies: Reply[]) {
   const priced = 'application_services|blend_recipe_items|returns|return_items';
-  expect(replies.filter((r) => new RegExp(`/rest/v1/(${priced})$`).test(r.path) || new RegExp(`(^|[,(:\\s])(${priced})(!\\w+)?\\s*\\(`).test(r.select))
+  expect(replies.filter((r) => new RegExp(`/rest/v1/(${priced})$`).test(r.path) || new RegExp(`(^|[,(:\\s])(${priced})(!\\w+)*\\s*\\(`).test(r.select))
     .map((r) => `${who} ${r.path}?${r.select}`)).toEqual([]);
   expect(replies.filter(isFailure).map((r) => `${who} ${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
   // An amount counts where a value stands, so a random id that happens to hold its digits does not.
-  for (const text of [...AMOUNTS.map((n) => `[:,[]\\s*"?${n}\\b`), ...KEYS]) expect(replies.filter((r) => new RegExp(text).test(r.text)).map((r) => `${who} ${r.path}: ${text}`)).toEqual([]);
+  // Checked in cents and in dollars.
+  const amounts = AMOUNTS.flatMap((n) => [`${n}\\b`, `${n.slice(0, -2)}\\.${n.slice(-2)}\\b`]);
+  for (const text of [...amounts.map((n) => `[:,[]\\s*"?${n}`), ...KEYS]) expect(replies.filter((r) => new RegExp(text).test(r.text)).map((r) => `${who} ${r.path}: ${text}`)).toEqual([]);
 }
 
 // Each page must really open: a redirect or an error page would make the scan pass on nothing.

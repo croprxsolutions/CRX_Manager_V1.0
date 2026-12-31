@@ -27,6 +27,11 @@ BEGIN
         IS DISTINCT FROM '( SELECT is_active_profile() AS is_active_profile)' THEN
     RAISE EXCEPTION 'REVERSE_FAIL: application_services is not in the state 20270505000000 left it in';
   END IF;
+  -- The app before the view reads these columns from the table itself.
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['id', 'name', 'is_active', 'sort_order']) AS c(name)
+              WHERE NOT has_column_privilege('authenticated', 'public.application_services', c.name, 'SELECT')) THEN
+    RAISE EXCEPTION 'REVERSE_FAIL: signed-in users cannot read service names from application_services';
+  END IF;
 END
 $reverse_preflight$;
 

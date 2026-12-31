@@ -91,10 +91,13 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.job_field_shares FROM PUBLIC, 
 DO $column_revoke$
 DECLARE v_cols text; v_login regrole;
 BEGIN
-  -- Any other login that was given a write (a reporting login) loses it too.
-  FOR v_login IN SELECT DISTINCT a.grantee::regrole FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
-     WHERE c.oid = 'public.job_field_shares'::regclass AND a.grantee NOT IN (0, c.relowner)
-       AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE') LOOP
+  -- Any other login that was given a write (a reporting login), of the table or of one column, loses it too: a REVOKE on the table
+  -- takes the same right on its columns as well.
+  FOR v_login IN SELECT DISTINCT a.grantee::regrole
+      FROM (SELECT c.relowner, c.relacl AS acl FROM pg_class c WHERE c.oid = 'public.job_field_shares'::regclass
+            UNION ALL SELECT c.relowner, m.attacl FROM pg_class c JOIN pg_attribute m ON m.attrelid = c.oid WHERE c.oid = 'public.job_field_shares'::regclass) g
+      CROSS JOIN LATERAL aclexplode(g.acl) a
+     WHERE a.grantee NOT IN (0, g.relowner) AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE') LOOP
     EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.job_field_shares FROM %s', v_login);
   END LOOP;
   SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO v_cols
@@ -722,8 +725,11 @@ BEGIN
       RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: % can still % job_field_shares directly', r.role, r.priv;
     END IF;
   END LOOP;
-  IF EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = 'public.job_field_shares'::regclass
-       AND a.grantee <> c.relowner AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')) THEN
+  IF EXISTS (SELECT 1
+      FROM (SELECT c.relowner, c.relacl AS acl FROM pg_class c WHERE c.oid = 'public.job_field_shares'::regclass
+            UNION ALL SELECT c.relowner, m.attacl FROM pg_class c JOIN pg_attribute m ON m.attrelid = c.oid WHERE c.oid = 'public.job_field_shares'::regclass) g
+      CROSS JOIN LATERAL aclexplode(g.acl) a
+     WHERE a.grantee <> g.relowner AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: another login can still write job_field_shares directly';
   END IF;
   IF NOT has_table_privilege('authenticated', 'public.job_field_shares', 'SELECT')

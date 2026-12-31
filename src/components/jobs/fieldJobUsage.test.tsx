@@ -78,8 +78,10 @@ describe('fieldJobUsageModel', () => {
 
   it('says a question once when a product has it for the customer\'s supply and for ours', () => {
     const twice = { code: 'AMOUNT_NOT_SETTLED', product_id: 'P1', product_name: 'Weedout' };
-    panel(usage({ ready_reasons: [twice, twice] }));
+    const field = (field_id: string) => ({ code: 'FIELD_PAYER_MISSING', field_id, field_name: 'North 40' });
+    panel(usage({ ready_reasons: [twice, twice, field('F1'), field('F2')] }));
     expect(screen.getAllByText(/^Weedout: its amount is unknown/)).toHaveLength(1);
+    expect(screen.getAllByText(/^North 40: nobody is set to pay/)).toHaveLength(2);
   });
 
   it('takes the amounts the database takes', () => {

@@ -12,6 +12,8 @@
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- No migration can be recorded between the checks below and the commit.
+LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
 
 DO $reverse_preflight$
 DECLARE v_names text;
@@ -53,7 +55,7 @@ BEGIN
   -- A function put in by hand, so not in the ledger, that uses these would stop working, in any schema. Today's users are named by
   -- signature, so an overload of one of them counts too.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
-    FROM pg_proc p WHERE (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer)\M'
+    FROM pg_proc p WHERE (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~* '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer)\M'
      AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['_field_job_pass_payers(uuid,uuid)','_field_job_bill_basis(uuid)','_field_job_invoice_lines(uuid,uuid)',
        '_field_job_open_questions(uuid)','_field_job_ready_reasons(uuid)','_field_job_billing_answer(uuid)','_field_job_correction_result(uuid)',
        'choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)','preview_field_job_invoices(uuid)','get_field_job_usage(uuid)',

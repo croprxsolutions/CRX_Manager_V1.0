@@ -253,9 +253,10 @@ async function newCases(x) {
     const elsewhere = code(rpc(REP, `public.start_field_job_correction('${other.J.job}'::uuid,'price check',${q(key)})`));
     const retry = rpc(ADMIN, expr); const again = retry.startsWith('ok|') ? (JSON.stringify(JSON.parse(retry.slice(3))) === JSON.stringify(first) ? 'first result' : 'OTHER') : code(retry); dropReceipt(key);
     const otherBody = code(rpc(ADMIN, chooseExpr(J, preview(J).state, 'price', product, '800', 'phone price', key))); const otherPerson = code(rpc(REP, expr));
-    // A rate and a split choice: the late retry gives the whole first answer.
+    // A rate and a split choice, while another action's receipt holds the key as well: the late retry gives the whole first answer.
     const K = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: X, rate: 1, price: 1000 }], service: mkService(), shares: [{ field: 0, customer: P1, pct: 100 }] }); spray(K, [10]);
     const late = (kind, target, value, reason) => { const k = `late-${nid()}`; const e = chooseExpr(K, preview(K).state, kind, target, value, reason, k); const saved = call(ADMIN, e, kind); dropReceipt(k);
+      const o = oneProduct(); spray(o.J, [10]); assert.equal(code(rpc(REP, `public.start_field_job_correction('${o.J.job}'::uuid,'price check',${q(k)})`)), 'ok');
       const r = rpc(ADMIN, e); return r.startsWith('ok|') ? (JSON.stringify(JSON.parse(r.slice(3))) === JSON.stringify(saved) && saved.kind === kind && saved.target_id === target ? 'first result' : `OTHER ${r}`) : code(r); };
     const kinds = `rate ${late('service_rate', null, '700', 'season deal')}, split ${late('split', K.fields[0], 'job_split', null)}`;
     return `${kinds}, other action ${elsewhere}, retry ${again}, another choice ${otherBody}, another person ${otherPerson}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J.job}';`)} saved`;
@@ -305,7 +306,7 @@ async function newCases(x) {
     `${/not the reviewed body: public\._field_job_ready_reasons\(uuid\)$/.test(refusals[0]) ? 'body: public._field_job_ready_reasons(uuid)' : refusals[0]} | ${/job_field_shares: proof_writer\(\)$/.test(refusals[1]) ? 'writer: proof_writer()' : refusals[1]} | ${/write policies are not the recorded ones/.test(refusals[2]) ? 'policies differ' : refusals[2]}`);
 
   // As if new functions went to a reporting login by default, and that login had been given a write of the split (B13).
-  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro; GRANT INSERT, DELETE ON public.job_field_shares TO metabase_ro;');
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro; GRANT INSERT, DELETE, UPDATE (split_pct) ON public.job_field_shares TO metabase_ro;');
   const applied = applyMine();
   psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM metabase_ro;');
   assert.equal(applied.status, 0, `apply failed:\n${applied.stdout}\n${applied.stderr}`);
@@ -367,14 +368,14 @@ async function newCases(x) {
   same('B21b', 'And together with a changed stock unit', 'UNIT_CHANGED | UNIT_CHANGED => UNIT_CHANGED | UNIT_CHANGED,AMOUNT_NOT_SETTLED', `${before.unit.text} => ${after.unit.text}`);
   same('B23', 'A job whose whole total is $0 says nothing to bill, and asks for no catalog cost; beside a product that bills, the cost is still asked for',
     'COST_MISSING, ready list COST_MISSING, with a paid product COST_MISSING => NOTHING_TO_BILL, ready list NOTHING_TO_BILL, with a paid product COST_MISSING', `${before.cost.text} => ${after.cost.text}`);
-  same('B24', 'A price, rate or split choice\'s late retry gets its whole first result, for a price also while another action\'s receipt holds the key; any other use of the key as a choice is refused',
-    'rate first result, split first result, other action ok, retry IDEMPOTENCY_CROSS_OP_KEY_REUSE, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved => rate first result, split first result, other action ok, retry first result, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved',
+  same('B24', 'A price, rate or split choice\'s late retry gets its whole first result, also while another action\'s receipt holds the key; any other use of the key as a choice is refused',
+    'rate IDEMPOTENCY_CROSS_OP_KEY_REUSE, split IDEMPOTENCY_CROSS_OP_KEY_REUSE, other action ok, retry IDEMPOTENCY_CROSS_OP_KEY_REUSE, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved => rate first result, split first result, other action ok, retry first result, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved',
     `${before.choice} => ${after.choice}`);
   same('B21', 'A quantity too large to print is named together with the product\'s price question; an undecided one is still asked once',
     'DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices] => DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices],AMOUNT_NOT_SETTLED', `${before.huge.text} => ${after.huge.text}`);
   const helpers = ['_field_job_payer_options(uuid)', '_field_job_bill_basis(uuid)', '_field_job_split_bill(jsonb,uuid)', '_field_job_open_questions(uuid)', '_field_job_total_reasons(jsonb,jsonb)'];
   same('B13', 'No API role or reporting login may run the new private functions, and the reporting login\'s direct write of the split is gone', '0, f', `${val(`SELECT count(*) FROM unnest(ARRAY[${helpers.map((h) => `'public.${h}'`).join(',')}]) f(sig), unnest(ARRAY['anon','authenticated','service_role','metabase_ro']) r(role)
-    WHERE has_function_privilege(r.role, f.sig, 'EXECUTE');`)}, ${val("SELECT has_table_privilege('metabase_ro','public.job_field_shares','INSERT') OR has_table_privilege('metabase_ro','public.job_field_shares','DELETE');")}`);
+    WHERE has_function_privilege(r.role, f.sig, 'EXECUTE');`)}, ${val("SELECT has_table_privilege('metabase_ro','public.job_field_shares','INSERT') OR has_table_privilege('metabase_ro','public.job_field_shares','DELETE') OR has_any_column_privilege('metabase_ro','public.job_field_shares','UPDATE');")}`);
 
   // ---- The smoke chain (container only): not applied yet, then passing ----
   const smokeAfter = smoke();
@@ -399,7 +400,7 @@ async function newCases(x) {
       ...[['29990101000000', '29990101000000_later'], ['99990101000000', '20270401000000_applied_after']].map(([version, name]) =>
         undoRefusal(`INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${version}','${name}');`, `DELETE FROM supabase_migrations.schema_migrations WHERE version='${version}';`)),
       undoRefusal(`${chooseDef.replace('Sign in before choosing a price.', 'Sign in first.')};`, `${chooseDef};`),
-      undoRefusal("CREATE FUNCTION public.by_hand() RETURNS jsonb LANGUAGE sql AS 'SELECT public._field_job_ready_reasons(NULL)';", 'DROP FUNCTION public.by_hand();'),
+      undoRefusal("CREATE FUNCTION public.by_hand() RETURNS jsonb LANGUAGE sql AS 'SELECT public._FIELD_JOB_ready_reasons(NULL)';", 'DROP FUNCTION public.by_hand();'),
     ];
     same('B15a', 'The undo is refused while the ledger holds any later migration, by its name or by when it was applied, when one of these bodies is not the one this file wrote, or when a function that is in no migration uses them',
       '29990101000000_later | 20270401000000_applied_after | choose_field_job_billing | by_hand()',

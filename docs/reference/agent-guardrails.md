@@ -69,7 +69,7 @@
 > The live migration apply refuses the same way (`migration-landing-gate-lib.mjs`, Mason, 2026-11-08), since it runs before the merge.
 >
 > **Every PR names what it put off (Mason, 2026-11-09).** A PR description ends in a `## Follow-ups` section whose
-> lines are `None` or name an issue (`#123`) or known issue (`KI-12`). `/ship` Step 8 item 8 reads it to give Mason
+> lines are `None` or name an issue (`#123`), known issue (`KI-12`) or Mason's private findings list. `/ship` Step 8 item 8 reads it to give Mason
 > SAFE TO ARCHIVE or NOT YET. Since 2026-11-23 no merge gate refuses on it (79 refusals in one week, Mason); it is a
 > `/ship` habit, and `.claude/hooks/followups-lib.mjs` remains only as the section parser.
 >

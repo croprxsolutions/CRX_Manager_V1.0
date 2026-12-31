@@ -184,7 +184,7 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for full deployment instructions, environme
 - When a pull request is routed to full CI (any change beyond docs), CI blocks a merge on any ESLint warning, TypeScript error, failing unit test, or failed build
 - Git hooks: pre-commit runs fast checks on staged files; pre-push runs TypeScript and the production build (see the note under Commands)
 - **Deployed to Vercel** at [croprxsolutions.app](https://croprxsolutions.app) (live)
-- Current status, open problems, and dated counts: [docs/manual/CURRENT_STATE.md](./docs/manual/CURRENT_STATE.md) and [docs/manual/KNOWN_ISSUES.md](./docs/manual/KNOWN_ISSUES.md)
+- Current status and dated counts: [docs/manual/CURRENT_STATE.md](./docs/manual/CURRENT_STATE.md). Active bugs and tasks: the [project board](https://github.com/orgs/croprxsolutions/projects/1); [docs/manual/KNOWN_ISSUES.md](./docs/manual/KNOWN_ISSUES.md) is an archive.
 
 ## License
 

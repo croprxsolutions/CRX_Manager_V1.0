@@ -4223,7 +4223,7 @@ export function run(argv = process.argv.slice(2)) {
   const followUps = followUpSection(result.stdout, followUpTags);
   if (followUps) {
     process.stdout.write(
-      `\nSol listed problems this change did not create. They do not block; give each a GitHub issue and a ` +
+      `\nSol listed problems this change did not create. They do not block; add each to Mason's private findings list and a ` +
       `## Follow-ups line (ship.md):\n${followUps}\n\n`,
     );
   }

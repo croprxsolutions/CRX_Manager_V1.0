@@ -16,11 +16,12 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
 
 - **Every save first reads the stored credit** and brings the form up to it. A field left alone follows the stored value; a typed one stays; only what then differs is sent. An amount
   equal to the balance in cents is unchanged, however it was typed. So a note saved from an old form leaves alone a balance, reference or bucket changed since.
-- **A changed balance** is sent only while the stored one is still the form's, or is what an unanswered send of this same form stored. Otherwise nothing is sent: the form shows the stored
+- **A changed balance** is sent only while the stored one is still the form's. Otherwise nothing is sent: the form shows the stored
   balance, keeps the other fields typed, and asks for the balance again. Saving then without touching the balance saves only the other fields.
 - **Credit cannot be read, or is not found:** nothing is sent and the screen says so. No amount is shown as current.
-- **Lost reply:** the form keeps one retry key until an answer arrives, so of its sends only the first to land counts and a later one is refused. The next save's read shows whether it was
-  saved: then the key is dropped and nothing is sent twice. An answer the database marks as an earlier one is never reported as this save. A newly opened form is a new edit with a new key.
+- **Lost reply:** the form is held on that very save, says it may or may not be saved, and Save sends the same request under the same key: it counts once. A changed balance is repeated only
+  while the stored one is still the form's or already the one sent; otherwise nothing is sent, as above. A certain refusal frees the form and keeps the key, so a late first save cannot
+  overwrite a corrected one. Cancel leaves it; the list is read again, and a newly opened form is a new edit with a new key.
 - **During a save,** the check included: one save at a time, and the fields and the window are locked.
 - **Late reply:** the credits list is reloaded only while it still shows that customer.
 - **Emptying a field** is not supported by the database (it keeps the old value) and today still says "Updated". The screen now says it was not cleared.
@@ -39,8 +40,8 @@ One screen PR into `Dev`. Rolling it back restores today's behavior.
 2. When the balance is retyped to the same amount, then no balance is sent.
 3. When the balance is changed and nothing else happened, then the new balance is stored.
 4. When the balance is changed but the stored one moved, or cannot be read, then nothing is sent, the current balance is shown and the note typed is kept.
-5. When a save's reply is lost: when it was saved, then saving again sends nothing and says so; when it never arrived, then the same request is sent; when prepay was applied since, then nothing is
-   sent; when the same balance is then typed again, or the first values are put back, then that is really stored; when the lost save lands after a newer one, then it is refused.
+5. When a save's reply is lost, then the fields stay locked and saving again settles that same save once, whether it was saved or never arrived; when prepay was applied since, then nothing is
+   sent, and the same balance typed again is really stored; when the first save lands after a corrected one, then it is refused; when the form is opened again, then it is a new edit.
 6. When a save is running, then the fields, Cancel and the window's close are locked.
 7. When another customer's list was opened meanwhile, then it is not replaced. When Save is pressed twice at once, then one request is sent.
 8. Local copy, as an admin: cases 1, 3 and 4 with prepay really applied from a second page, reading the credit, customer and audit rows. Office is refused by the database.
@@ -57,5 +58,7 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 55 findings.
 - **Proof:** 42 to 47 are covered by cases 1 to 8 where the screen decides; the database's own refusals are unchanged and proven elsewhere.
 
 **Security review** (dd2c796e50): 0 BLOCKER, 1 HIGH, 2 MED, 6 LOW. The HIGH and both MEDs were about a save after a lost reply (an old answer taken for the new edit, a late send
-overwriting a newer one, the first values not put back) and changed the design to the read before every save and one key per open form. The LOWs are fixed or named above, except a
+overwriting a newer one, the first values not put back) and changed the design to a read before every save.
+Its second look (ed528226dc): 0 BLOCKER, 0 HIGH, 2 MED, 5 LOW, all from guessing afterwards whether a lost save had landed. The guess is gone: the form is held on the lost save instead.
+The first LOWs are fixed or named above, except a
 bucket that is no longer in Settings showing as "No bucket" in the form, which was there before (findings list).

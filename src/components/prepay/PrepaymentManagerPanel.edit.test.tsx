@@ -149,48 +149,30 @@ describe('Edit Prepay Credit', () => {
     expect(edits()).toHaveLength(0);
   });
 
-  it('sees that a save whose reply was lost was saved, and sends nothing again', async () => {
-    next = [savedButLost];
+  it.each([['saved', savedButLost], ['never arrived', () => LOST]])('holds the form on a save whose reply was lost, and settles it once (%s)', async (_what, first) => {
+    next = [first];
     await openEdit();
     type('Balance ($)', '450');
+    type('Notes', 'call Friday');
     await loseReply();
-    save();
-    await closed();
-    expect(edits()).toHaveLength(1);
-    expect(stored().balance_cents).toBe(45000);
-  });
-
-  it('repeats a save that never arrived under the same key', async () => {
-    next = [() => LOST];
-    await openEdit();
-    type('Balance ($)', '450');
-    await loseReply();
+    expect(screen.getByRole('status')).toHaveTextContent('it may or may not be saved');
+    for (const label of ['Balance ($)', 'Reference #', 'Notes']) expect(screen.getByLabelText(label)).toBeDisabled();
     save();
     await closed();
     expect(edits()[1]).toEqual(edits()[0]);
-    expect(stored().balance_cents).toBe(45000);
+    expect(stored()).toMatchObject({ balance_cents: 45000, notes: 'call Friday' });
   });
 
-  it('does not repeat a request that never arrived once prepay was applied', async () => {
-    next = [() => LOST];
+  it.each([['saved', savedButLost], ['never arrived', () => LOST]])('does not repeat a lost save once prepay was applied, and stores the same balance typed again (%s)', async (_what, first) => {
+    next = [first];
     await openEdit();
     type('Balance ($)', '450');
     await loseReply();
     stored().balance_cents = 20000;
     save();
-    await waitFor(() => expect(said()).toContain('the balance is now $200.00'));
+    await waitFor(() => expect(said()).toContain('the balance is now $200.00, not $500.00. The earlier try may have been saved.'));
     expect(edits()).toHaveLength(1);
     expect(stored().balance_cents).toBe(20000);
-  });
-
-  it('really stores the same balance typed again after a lost save and applied prepay', async () => {
-    next = [savedButLost];
-    await openEdit();
-    type('Balance ($)', '450');
-    await loseReply();
-    stored().balance_cents = 20000;
-    save();
-    await waitFor(() => expect(said()).toContain('the balance is now $200.00'));
     await ready();
     type('Balance ($)', '450');
     save();
@@ -198,41 +180,25 @@ describe('Edit Prepay Credit', () => {
     expect(stored().balance_cents).toBe(45000);
   });
 
-  it('puts the first values back after a save whose reply was lost', async () => {
+  it('does not store a lost balance a second time when it moved back since', async () => {
     next = [savedButLost];
     await openEdit();
     type('Balance ($)', '450');
-    type('Notes', 'call Friday');
     await loseReply();
-    type('Balance ($)', '500');
-    type('Notes', 'old note');
+    stored().balance_cents = 50000; // an application was reversed
     save();
     await closed();
-    expect(stored()).toMatchObject({ balance_cents: 50000, notes: 'old note' });
+    expect(stored().balance_cents).toBe(50000);
   });
 
-  it('stores a note changed back later, in the same form or a new one', async () => {
-    next = [savedButLost];
-    await openEdit();
-    type('Notes', 'A');
-    await loseReply();
-    type('Notes', 'B');
-    save();
-    await closed();
-    expect(stored().notes).toBe('B');
-    fireEvent.click(await screen.findByTitle('Edit credit'));
-    type('Notes', 'A');
-    save();
-    await closed();
-    expect(stored().notes).toBe('A');
-  });
-
-  it('refuses a lost save that arrives after a newer one', async () => {
+  it('frees the form after a certain refusal, and a late first save cannot overwrite the corrected one', async () => {
     let late!: Row;
-    next = [(args) => { late = args; return LOST; }];
+    next = [(args) => { late = args; return LOST; }, () => ({ data: null, error: { code: 'P0001', message: 'Accounting period is closed' } })];
     await openEdit();
     type('Balance ($)', '450');
     await loseReply();
+    await loseReply(2);
+    await waitFor(() => expect(screen.getByLabelText('Balance ($)')).toBeEnabled());
     type('Balance ($)', '460');
     save();
     await closed();
@@ -240,18 +206,21 @@ describe('Edit Prepay Credit', () => {
     expect(stored().balance_cents).toBe(46000);
   });
 
-  it('reads again when the answer belongs to an earlier send', async () => {
-    let late!: Row;
-    next = [(args) => { late = args; return LOST; }, (args) => { saveNow(late); stored().notes = 'theirs'; return saveNow(args); }];
+  it('starts a new edit when the form is opened again after a lost reply', async () => {
+    next = [savedButLost];
     await openEdit();
-    type('Notes', 'mine');
+    type('Notes', 'A');
     await loseReply();
-    await loseReply(2);
-    expect(said()).toContain('had already been saved');
-    expect(said()).not.toContain('Updated prepay credit');
-    save();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await closed();
-    expect(stored().notes).toBe('mine');
+    expect(await screen.findByText('REF-k1')).toBeInTheDocument();
+    for (const note of ['B', 'A']) {
+      fireEvent.click(await screen.findByTitle('Edit credit'));
+      type('Notes', note);
+      save();
+      await closed();
+      expect(stored().notes).toBe(note);
+    }
   });
 
   it('says so when a field cannot be cleared, and when nothing was changed', async () => {

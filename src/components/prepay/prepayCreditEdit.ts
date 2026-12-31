@@ -29,6 +29,12 @@ export interface CreditEditRequest {
   p_notes?: string;
 }
 
+/** A send whose answer never came: the form is held on it until it is settled. */
+export interface UnansweredEdit {
+  request: CreditEditRequest;
+  keptNote: string;
+}
+
 const FIELDS = [
   ['reference_number', 'p_reference_number', 'reference'],
   ['bucket_label', 'p_bucket_label', 'bucket'],
@@ -50,41 +56,38 @@ export async function readStoredCredit(id: string): Promise<EditableCredit> {
 }
 
 /**
- * Brings the form up to the stored credit. A field left alone follows the stored value; a typed one stays. `unanswered` holds
- * the sends of this form whose outcome is unknown: a stored value one of them sent is this person's own, so putting the old
- * value back is a change. `balanceCents` is the typed balance, null when the amount is locked.
+ * Brings the form up to the stored credit: a field left alone follows the stored value, a typed one stays, and only what then
+ * differs is sent. `balanceCents` is the typed balance, null when the amount is locked. `balanceMoved`: the balance was changed
+ * here and by someone else, so nothing may be sent.
  */
-export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, unanswered: CreditEditRequest[], stored: EditableCredit) {
+export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit) {
   const next = creditEditForm(stored);
   const request: CreditEditRequest = { p_credit_id: stored.id };
   const notCleared: string[] = [];
-  // Something an unanswered send wrote, or someone else since: its retry key would only repeat an old answer.
-  let changedSince = false;
   for (const [column, param, name] of FIELDS) {
-    const old = shown[column] ?? '';
-    const now = stored[column] ?? '';
-    const sent = unanswered.map((r) => r[param]).filter((value) => value !== undefined);
-    if (sent.length && now !== old) changedSince = true;
-    if (form[column] === old && !(now !== old && sent.includes(now))) continue;
+    if (form[column] === (shown[column] ?? '')) continue;
     next[column] = form[column];
-    if (form[column] === now) continue;
+    if (form[column] === (stored[column] ?? '')) continue;
     if (form[column]) request[param] = form[column];
     else notCleared.push(name);
   }
-
-  const sentBalances = unanswered.map((r) => r.p_new_balance_cents).filter((value) => value !== undefined);
-  const balanceNow = stored.balance_cents;
-  const balanceChanged = balanceNow !== shown.balance_cents;
-  if (sentBalances.length && balanceChanged) changedSince = true;
-  const ownBalance = balanceChanged && sentBalances.includes(balanceNow);
-  const typed = balanceCents !== null && (balanceCents !== shown.balance_cents || sentBalances.length > 0);
   let balanceMoved = false;
-  if (typed && balanceCents !== balanceNow) {
-    if (balanceChanged && !ownBalance) balanceMoved = true;
-    else {
+  if (balanceCents !== null && balanceCents !== shown.balance_cents && balanceCents !== stored.balance_cents) {
+    balanceMoved = stored.balance_cents !== shown.balance_cents;
+    if (!balanceMoved) {
       request.p_new_balance_cents = balanceCents;
       next.balance = form.balance;
     }
   }
-  return { form: next, request, notCleared, changedSince, balanceMoved, empty: Object.keys(request).length === 1 };
+  return {
+    form: next,
+    request,
+    balanceMoved,
+    empty: Object.keys(request).length === 1,
+    keptNote: notCleared.length ? `The ${notCleared.join(' and ')} was not cleared: it can be replaced, but not emptied.` : '',
+  };
 }
+
+/** An unanswered balance may be sent again only while the stored one is still the form's, or already the one it sent. */
+export const canRepeatEdit = (shown: EditableCredit, { p_new_balance_cents: sent }: CreditEditRequest, stored: EditableCredit) =>
+  sent === undefined || stored.balance_cents === shown.balance_cents || stored.balance_cents === sent;

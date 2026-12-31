@@ -116,7 +116,8 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
-  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' ORDER BY id LIMIT 1;`);
+  // Not a sales rep: another rep's job is asked about first, which other-rep-job-warning.spec.ts walks through.
+  const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' AND role IS DISTINCT FROM 'sales_rep' ORDER BY id LIMIT 1;`);
   expect(someoneElse).toMatch(/^[0-9a-f-]{36}$/);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {
@@ -144,6 +145,10 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByText(`${main.weedName}: over the label maximum on 1 pass`)).toBeVisible();
     await expect(panel.getByText(/^Label maximum 0\.1 gal per acre\. Sprayed: pass 1 at 0\.13 gal per acre\.$/)).toBeVisible();
     await expect(panel.getByText('35% of this tank was neither sprayed nor recorded as left over.')).toBeVisible();
+    // The tank ran dry but the acres do not use it up: the rate the record counts, and what it was if it all went on (a warning).
+    await expect(panel.getByText(`${main.weedName}, pass 1: as entered now, the pass comes to 0.13 gal per acre. If the whole tank went on its acres it was 0.2.`)).toBeVisible();
+    await expect(panel.getByText(`${main.wetName}, pass 1: as entered now, the pass comes to 0.0325 gal per acre. If the whole tank went on its acres it was 0.05.`)).toBeVisible();
+    await expect(panel.getByText('Check the gallons per acre.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Close job' })).toBeEnabled();
     await shoot(page, panel, out, '01-admin-before-close');
     await noSidewaysScroll(page, 'open job');

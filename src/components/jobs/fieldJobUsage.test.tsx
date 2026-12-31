@@ -10,7 +10,8 @@ import FieldJobTankLog from './FieldJobTankLog';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import { CorrectionHistory, StartCorrection } from './FieldJobCorrection';
 import {
-  billableChanges, differenceText, quantity, readyReasonText, typedQuantityProblem, usageRights, type FieldJobUsage, type UsageCorrection, type UsageProduct,
+  billableChanges, differenceText, labelIfWholeText, overOnlyIfWhole, quantity, readyReasonText, tankRateText, typedQuantityProblem, usageRights,
+  type FieldJobUsage, type TankRate, type UsageCorrection, type UsageProduct,
 } from './fieldJobUsageModel';
 import type { Send } from './useFieldWork';
 
@@ -25,6 +26,11 @@ const usage = (over: Partial<FieldJobUsage> = {}): FieldJobUsage => ({
 const correction = (over: Partial<UsageCorrection> = {}): UsageCorrection => ({
   id: 'C1', reason: 'Wrong field', had_invoice: false, opened_by_name: 'Olive Office', opened_at: '2026-12-02T15:00:00Z', closed_at: '2026-12-02T16:00:00Z',
   billable_before: [], billable_after: [], usage_changed: false, ...over,
+});
+/** Mason's example: 400 gal with 8 gal ran dry on 40 acres at 6.5 gal/ac, label maximum 0.15. */
+const tankRate = (over: Partial<TankRate> = {}): TankRate => ({
+  load_id: 'bbbbbb22', record_id: 'R1', product_id: 'P1', product_name: 'Weedout', record_rate: 0.13, tank_rate: 0.13, whole_tank_rate: 0.2, rate_unit: 'gal',
+  label_rate: 0.13, label_whole_tank_rate: 0.2, max_rate: 0.15, max_rate_unit: 'gal', over_only_if_whole: true, ...over,
 });
 /** Sends straight through, so a test sees exactly what the database would get. */
 const scopes: unknown[][] = [];
@@ -103,6 +109,59 @@ describe('fieldJobUsageModel', () => {
   });
 });
 
+describe('the rate if the whole tank went on', () => {
+  const text = (over: Partial<TankRate> = {}, leftover = 0) => tankRateText(usage({ tanks: [{
+    load_id: 'bbbbbb22', confirmed_at: '2026-12-01T14:00:00Z', vehicle_id: null, mixed_by_name: null, finished_gallons: 400, carried_in_gallons: 0,
+    leftover_gallons: leftover, leftover_disposition: leftover ? 'to_tote' : 'ran_dry', contents: [], acres_by_job: [] }] }), tankRate(over), 1);
+
+  it('says what the record says, the higher rate, and the label only when just that rate is over', () => {
+    expect(text()).toBe('Weedout, pass 1: the spray record says 0.13 gal per acre. If the whole tank went on its acres it was 0.2. That would be over the label maximum of 0.15 gal per acre.');
+    expect(text({ over_only_if_whole: false })).toBe('Weedout, pass 1: the spray record says 0.13 gal per acre. If the whole tank went on its acres it was 0.2.');
+    expect(text({ over_only_if_whole: false, label_rate: null, label_whole_tank_rate: null, max_rate: null, max_rate_unit: null, rate_unit: 'gal/ac' }, 100))
+      .toBe('Weedout, pass 1: the spray record says 0.13 gal/ac. If everything but the leftover went on its acres it was 0.2.');
+  });
+
+  it('gives the rate in the label unit when the record prints another one, and never two equal numbers', () => {
+    expect(text({ record_rate: 16.64, tank_rate: 16.64, whole_tank_rate: 25.6, rate_unit: 'fl oz' }))
+      .toBe('Weedout, pass 1: the spray record says 16.64 fl oz per acre. If the whole tank went on its acres it was 25.6. That would be 0.2 gal per acre, over the label maximum of 0.15 gal per acre.');
+    expect(text({ whole_tank_rate: 0.15000004, label_whole_tank_rate: 0.15000004 })).toContain('That would be 0.15000004 gal per acre, over the label maximum of 0.15 gal per acre.');
+  });
+
+  it('separates the record from this tank when the pass used another tank too', () => {
+    expect(text({ record_rate: 0.10833333 }))
+      .toContain('the spray record says 0.1083 gal per acre over all its tanks, with 0.13 gal per acre from this one. If the whole tank went on its acres it was 0.2.');
+  });
+
+  it('does not quote the filed record while a correction is open, and says when a pass is not on screen yet', () => {
+    const correcting = usage({ open_correction_id: 'C1' });
+    expect(tankRateText(correcting, tankRate({ over_only_if_whole: false }), 1)).toBe('Weedout, pass 1: as entered now, the pass comes to 0.13 gal per acre. If the whole tank went on its acres it was 0.2.');
+    expect(tankRateText(usage({ status: 'in_progress' }), tankRate(), 1)).toContain('pass 1: as entered now, the pass comes to 0.13');
+    expect(tankRateText(usage(), tankRate(), 0)).toContain('Weedout, a pass not on this screen yet (press Refresh): the spray record says');
+  });
+
+  it('tells two very small rates apart', () => {
+    const small = { record_rate: 0.000052, tank_rate: 0.000052, whole_tank_rate: 0.00008, label_rate: 0.000052, label_whole_tank_rate: 0.00008, max_rate: 0.00006 };
+    expect(text(small)).toBe('Weedout, pass 1: the spray record says 0.000052 gal per acre. If the whole tank went on its acres it was 0.00008. That would be 0.00008 gal per acre, over the label maximum of 0.00006 gal per acre.');
+    expect(labelIfWholeText(usage(), [tankRate(small)], () => 1)).toContain('pass 1 at 0.000052 gal per acre, or 0.00008 if');
+  });
+
+  it('lists a pass once for the label, at the higher of two tanks, and nothing from an older database', () => {
+    const rows = [tankRate(), tankRate({ load_id: 'cccccc33', label_rate: 0.14, label_whole_tank_rate: 0.3 }), tankRate({ record_id: 'R2' }), tankRate({ record_id: 'R3', over_only_if_whole: false })];
+    const value = usage({ tank_rates: rows });
+    expect(overOnlyIfWhole(value).map((r) => [r.record_id, r.load_id])).toEqual([['R1', 'cccccc33'], ['R2', 'bbbbbb22']]);
+    expect(labelIfWholeText(value, overOnlyIfWhole(value), (id) => Number(id.slice(1))))
+      .toBe('Label maximum 0.15 gal per acre. From the tank not accounted for: pass 1 at 0.14 gal per acre, or 0.3 if the whole tank went on its acres; pass 2 at 0.13 gal per acre, or 0.2 if the whole tank went on its acres. Check the gallons per acre.');
+    expect(overOnlyIfWhole(usage())).toEqual([]);
+    const shared = usage({ flags: [{ code: 'SHARED_TANK_OPEN', load_id: 'bbbbbb22', product_id: null, percent: null }] });
+    expect(labelIfWholeText(shared, [tankRate()], () => 1)).toMatch(/Another job on this tank is still open, so this can still change\. Check the gallons per acre\.$/);
+    expect(labelIfWholeText(shared, [tankRate({ load_id: 'cccccc33' })], () => 1)).not.toContain('Another job');
+    // The shared tank is the lower of the pass's two, so the list shows the other one: it is still said (Sol LOW 8).
+    const lower = usage({ flags: shared.flags, tank_rates: [tankRate(), tankRate({ load_id: 'cccccc33', label_whole_tank_rate: 0.3 })] });
+    expect(overOnlyIfWhole(lower).map((r) => r.load_id)).toEqual(['cccccc33']);
+    expect(labelIfWholeText(lower, overOnlyIfWhole(lower), () => 1)).toContain('Another job on this tank is still open');
+  });
+});
+
 describe('FieldJobUsagePanel', () => {
   it('sends the planned choice with the state on screen and no quantity', async () => {
     panel(usage());
@@ -176,17 +235,36 @@ describe('tanks, label rates and corrections', () => {
   const two = usage({ tanks: [tank('aaaaaa11'), tank('bbbbbb22')], flags: [{ code: 'TANK_UNACCOUNTED', load_id: 'bbbbbb22', product_id: null, percent: 12.5 }] });
 
   it('lists the tanks needing a look first, and the rest on request', () => {
-    render(<MemoryRouter><FieldJobTankLog reading={reading(two)} rigName={() => 'Rig 3'} canCorrect /></MemoryRouter>);
+    render(<MemoryRouter><FieldJobTankLog reading={reading(two)} rigName={() => 'Rig 3'} passNumber={() => 1} canCorrect /></MemoryRouter>);
     expect(screen.getByText('12.5% of this tank was neither sprayed nor recorded as left over.')).toBeInTheDocument();
     expect(screen.getByText('Used: Weedout 9 gal, Spreader 1 qt')).toBeInTheDocument();
     expect(screen.queryByText(/Tank AAAAAA/)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Correct Tank BBBBBB' })).toHaveAttribute('href', '/mixer?load=bbbbbb22&job=J1');
     fireEvent.click(screen.getByRole('button', { name: 'Show all tanks' }));
     expect(screen.getByText(/Tank AAAAAA/)).toBeInTheDocument();
+    // An older database sends no rates: the tank's own message stands alone.
+    expect(screen.queryByText('Check the gallons per acre.')).not.toBeInTheDocument();
+  });
+
+  it('shows the rates on the tank they are for, in pass order, with one line on what to do', () => {
+    const rates = [tankRate({ record_id: 'R2' }), tankRate()];
+    render(<MemoryRouter><FieldJobTankLog reading={reading({ ...two, tank_rates: rates })} rigName={() => null} passNumber={(id) => Number(id.slice(1))} canCorrect={false} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all tanks' }));
+    const card = screen.getByText(/Tank BBBBBB/).closest('li')!;
+    expect(within(card).getAllByRole('listitem').map((li) => li.textContent?.slice(0, 15))).toEqual(['Weedout, pass 1', 'Weedout, pass 2']);
+    expect(screen.getAllByText('Check the gallons per acre.')).toHaveLength(1);
+    expect(screen.getByText('1 needs a look. This does not stop closing or billing.')).toBeInTheDocument();
+  });
+
+  it('lists a pass only the higher rate puts over the label, and asks for no note', () => {
+    render(<FieldJobLabelRates usage={usage({ tank_rates: [tankRate()] })} passNumber={() => 1} canNote busy={false} send={send} />);
+    expect(screen.getByText('Weedout: may be over the label maximum on 1 pass')).toBeInTheDocument();
+    expect(screen.getByText('Label maximum 0.15 gal per acre. From the tank not accounted for: pass 1 at 0.13 gal per acre, or 0.2 if the whole tank went on its acres. Check the gallons per acre.')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('hides Correct this tank from someone the database refuses', () => {
-    render(<MemoryRouter><FieldJobTankLog reading={reading(two)} rigName={() => null} canCorrect={false} /></MemoryRouter>);
+    render(<MemoryRouter><FieldJobTankLog reading={reading(two)} rigName={() => null} passNumber={() => 1} canCorrect={false} /></MemoryRouter>);
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 

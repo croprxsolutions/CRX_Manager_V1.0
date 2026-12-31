@@ -1,4 +1,5 @@
 import { Trash2, XCircle, ToggleLeft } from 'lucide-react';
+import type { ReactNode } from 'react';
 import Modal, { ALERT_BUTTON } from './Modal';
 import Button from './Button';
 
@@ -11,6 +12,8 @@ interface BulkDeleteConfirmModalProps {
   actionWord?: 'delete' | 'deactivate' | 'cancel';
   onConfirm: () => void;
   loading?: boolean;
+  /** Extra lines under the message, such as whose records these are. */
+  children?: ReactNode;
 }
 
 const iconMap = {
@@ -37,6 +40,7 @@ export default function BulkDeleteConfirmModal({
   actionWord = 'delete',
   onConfirm,
   loading = false,
+  children,
 }: BulkDeleteConfirmModalProps) {
   const plural = entityNamePlural || `${entityName}s`;
   const label = count === 1 ? entityName : plural;
@@ -69,6 +73,7 @@ export default function BulkDeleteConfirmModal({
       <p>
         You are about to {actionWord} <strong>{count}</strong> {label}. This is recorded in the audit log.
       </p>
+      {children}
     </Modal>
   );
 }

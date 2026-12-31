@@ -460,7 +460,7 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | blend_ticket_products | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501220000`; any Sales Rep until applied) | Same | Same |
 | ingredient_map | All authenticated | Admin | Admin | Admin |
 | unit_conversions | All authenticated | Admin | Admin | - |
-| invoices | Admin / Own created_by / Assigned salesman | Admin / Sales Rep | Admin | Admin |
+| invoices | Admin / Office / the Sales Rep who created it or is its salesman (role check in local candidate `20270505040000`) | Admin / Sales Rep | Admin | Admin |
 | invoice_items | Any visible invoice (inherits `invoices` RLS) | Admin / Sales Rep | Admin | Admin |
 | allocation_sets | Admin / Sales Rep | - (RPC-only; no API write grant, `20261022040000`) | - (RPC-only) | - (RPC-only) |
 | order_line_allocations | Admin / Sales Rep | - (RPC-only; no API write grant, `20261022040000`) | - (RPC-only) | - (RPC-only) |
@@ -468,8 +468,8 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | prepay_credits | Admin / Sales Rep | Admin | Admin | Admin |
 | prepay_applications | Admin / Sales Rep | Admin | - | - (no DELETE policy) |
 | financial_audit_log | Admin | Admin / own actor_user_id | - | - |
-| blend_recipes | Admin / Sales Rep / Applicator | Admin / own created_by | Admin / own created_by | Admin |
-| blend_recipe_items | All authenticated (Admin / Office / Sales Rep after pending `20270504160000`) | Admin / Recipe creator | Admin / Recipe creator | Admin / Recipe creator |
+| blend_recipes | Admin / Sales Rep / Applicator | Admin / the creating Sales Rep (role check in local candidate `20270505050000`) | Same | Admin |
+| blend_recipe_items | All authenticated (Admin / Office / Sales Rep after pending `20270504160000`) | Admin / the recipe's creating Sales Rep (role check in local candidate `20270505050000`) | Same | Same |
 | blend_ticket_to_order_items | Admin / Sales Rep | - (no INSERT policy) | - | - (no DELETE policy) |
 | blend_ticket_fields | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501220000`; any Sales Rep until applied) | Same | Same |
 | warehouses | All authenticated | Admin | Admin | Admin |

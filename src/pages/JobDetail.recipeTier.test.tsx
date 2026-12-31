@@ -534,7 +534,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(box('Total Applied').value).toBe(''));
-    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide is counted in Gal, so the total of 1.00015 pt was cleared. Type the total in Gal.');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide is counted in Gal, so the total of 1.00015 pt was cleared. Type the total in Gal, with 4 decimals or fewer.');
     fireEvent.change(box('Total Applied'), { target: { value: '1.00015' } });
     fireEvent.change(unit, { target: { value: 'pt' } });
     expect(box('Total Applied').value).toBe('8.0012');
@@ -558,6 +558,27 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     one.unmount();
     await open([share('cust-inactive', 50), share('cust-active', 50)]);
     expect(screen.getByText(/Too small to split between 2 owners/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['', 'Gal', 'its Rate Unit is blank. Pick the unit the rate is measured in, such as fl oz or Gal.'],
+    ['fl oz', '', 'its Unit is blank. Pick the unit the total is counted in, such as Gal or Lb.'],
+    ['', '', 'its Unit and its Rate Unit are both blank. Pick the unit the total is counted in, such as Gal or Lb, and the unit the rate is measured in, such as fl oz or Gal.'],
+    ['/ac', 'Gal', 'its Rate Unit, /ac, names no unit. Pick the unit the rate is measured in, such as fl oz or Gal.'],
+  ])('MONEY: a priced line with rate unit "%s" and unit "%s" is refused in plain words', async (rate_unit, unit, reason) => {
+    const line = {
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 20, unit, rate_per_acre: null,
+      rate_unit, price_per_unit_cents: 2700, customer_supplied: false, sort_order: 0, driver: null,
+    };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+    await waitFor(() => expect(document.body.textContent).toContain(`This line cannot be saved because ${reason}`));
+    await pageSettled();
+    mockToast.mockClear();
+    fireEvent.change(box('REI (hrs)'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save( Job| Changes)?$/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining(reason.slice(0, -1))));
+    expect(mockRpc.mock.calls.map(([name]) => name)).not.toContain('save_job');
   });
 
   it('STOCK: re-picking the product after a unit change never guesses a rate, and a blank price is filled', async () => {
@@ -848,6 +869,25 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const again = await copyRecipe();
     expect(await again.save(/16 fl oz per acre/)).toBe(false);
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^The last save of "Copy" may have gone through/));
+  });
+
+  it('MONEY: a reopened recipe retried just before its 10 minutes end still reuses its request after them', async () => {
+    const first = await copyRecipe();
+    await first.save();
+    const [key] = first.keys();
+    first.view.unmount();
+    mockRpc.mockClear();
+    const again = await copyRecipe();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockImplementation(() => start + 9 * 60_000);
+      await again.save();
+      clock.mockImplementation(() => start + 11 * 60_000);
+      expect(await again.save(/16 fl oz per acre/)).toBe(false);
+      await again.save();
+    } finally { clock.mockRestore(); }
+    expect(again.keys()).toEqual([key, key]);
   });
 
   it('a recipe refused outright leaves its name free, also after the job is reopened', async () => {

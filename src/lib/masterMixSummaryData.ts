@@ -266,8 +266,8 @@ function perAcreFraction(amount: number, per: number): string {
 function loadTotal(p: ApplicatorSheetData['products'][number]): number {
   return p.total_unrounded ?? (p.total_applied as number);
 }
-/** 9 decimals: drops binary noise from a sum and keeps every stored digit. */
-const round9 = (x: number): number => Math.round(x * 1e9) / 1e9;
+/** A sum without its binary noise. 15 digits, so a total just under a rounding step is never moved over it. */
+const cleanSum = (x: number): number => Number(x.toPrecision(15));
 
 /**
  * Amount per acre in the total's own unit, precise enough that two different rates never look alike: 0.52 and
@@ -275,8 +275,8 @@ const round9 = (x: number): number => Math.round(x * 1e9) / 1e9;
  * again when only part of the job was sprayed, so the same rate on different acres would come out slightly
  * different; when the line's rate accounts for the total, the rate is used. Never when the office typed the
  * total: that rate was worked out from it, and two different totals can round to one rate. Compared as an exact
- * fraction, so no division can round two different amounts to the same text. When the rate does not account for the
- * total, the job loads on its own, also beside a job that is off by the same share.
+ * fraction, so no division can round two different amounts to the same text. When the total is
+ * over half a percent from its rate, the job loads on its own, also beside a job that is off by the same share.
  */
 function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number, jobId: string): string {
   const total = loadTotal(p);
@@ -289,7 +289,8 @@ function concentrationKey(p: ApplicatorSheetData['products'][number], acres: num
   // a tank are over 1% apart: at 1 fl oz/ac, 0.1 ac saves 0.0008 gal, 2.4% more than its rate gives.
   const fromQuote = p.driver == null && Math.abs(total * 100 - Math.round(total * 100)) < 1e-6;
   const explained = off <= (fromQuote ? 0.0050001 : 0.0001001) + fromRate * 0.00005 && off <= total * 0.0049;
-  return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to) : `own\u0000${jobId}`;
+  return explained ? perAcreFraction(p.rate_per_acre * sizes.from, sizes.to)
+    : off <= total * 0.0049 ? perAcreFraction(total, acres) : `own\u0000${jobId}`;
 }
 
 /**
@@ -542,9 +543,9 @@ function buildLoadGroups(jobs: MasterMixJobInput[], weights?: MasterMixWeights):
       const pk = lineKey(p, unit);
       const existing = g.products.get(pk);
       if (existing) {
-        existing.total_quantity = round9((existing.total_quantity ?? 0) + loadTotal(p));
+        existing.total_quantity = cleanSum((existing.total_quantity ?? 0) + loadTotal(p));
       } else {
-        g.products.set(pk, { _key: pk, product_name: p.product_name, total_quantity: round9(loadTotal(p)), unit: unit || null,
+        g.products.set(pk, { _key: pk, product_name: p.product_name, total_quantity: loadTotal(p), unit: unit || null,
           product_id: p.product_id ?? null, product_form: p.product_form, source_line_id: pk, epa: p.epa_registration });
       }
     }

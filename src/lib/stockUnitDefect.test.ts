@@ -24,7 +24,17 @@ describe('ownersCannotSplit', () => {
     expect(ownersCannotSplit(line('64', '2', 'fl oz'), 'Gal', 'liquid', [20, 20])).toBe(false);
   });
 
-  it('says nothing about a customer-supplied, unpriced or blank line', () => {
+  it('STOCK: a $0 line is refused too when an owner would get no amount', () => {
+    expect(ownersCannotSplit(line('0.0001', '0'), 'Gal', 'liquid', [20, 20])).toBe(true);
+  });
+
+  it('gives a tied last step to the earlier owner, as the invoice does', () => {
+    // 1.5 and 0.5 steps: the one step left goes to the first by customer id.
+    expect(ownersCannotSplit(line('0.0002', '500000'), 'Gal', 'liquid', [30, 10])).toBe(true);
+    expect(ownersCannotSplit(line('0.0002', '500000'), 'Gal', 'liquid', [10, 30])).toBe(false);
+  });
+
+  it('says nothing about a customer-supplied, $0 or blank line that can be split', () => {
     expect(ownersCannotSplit({ ...line('0.005', '100'), customer_supplied: true }, 'Gal', 'liquid', [20, 20])).toBe(false);
     expect(ownersCannotSplit(line('0.005', '0'), 'Gal', 'liquid', [20, 20])).toBe(false);
     expect(ownersCannotSplit(line('', '100'), 'Gal', 'liquid', [20, 20])).toBe(false);
@@ -37,5 +47,6 @@ describe('billedOwnerAcres', () => {
     const share = (field_id: string, customer_id: string, split_pct: string) => ({ field_id, customer_id, split_pct });
     expect(billedOwnerAcres(fields, [share('f1', 'a', '50'), share('f1', 'b', '50'), share('f2', 'a', '100'), share('f2', 'c', '0'), share('f3', 'd', '100')]))
       .toEqual([30, 20]);
+    expect(billedOwnerAcres(fields, [share('f1', 'b', '75'), share('f1', 'a', '25')])).toEqual([10, 30]);
   });
 });

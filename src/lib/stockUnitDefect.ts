@@ -75,7 +75,7 @@ export function invoiceRoundingDefect(
     : null;
 }
 
-/** Each customer's billable acres: every field's acres times that customer's share of it. */
+/** Each customer's billable acres: every field's acres times that customer's share of it. By customer id, as the invoice orders them. */
 export function billedOwnerAcres(
   fields: readonly { field_id: string; acres_to_treat: string }[],
   shares: readonly { field_id: string; customer_id: string; split_pct: string }[],
@@ -86,13 +86,14 @@ export function billedOwnerAcres(
     const billed = (acresOf.get(share.field_id) ?? 0) * Number(share.split_pct) / 100;
     if (share.customer_id && billed > 0) owners.set(share.customer_id, (owners.get(share.customer_id) ?? 0) + billed);
   }
-  return [...owners.values()];
+  return [...owners].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, acres]) => acres);
 }
 
 /**
  * True when the invoice could not split this line between the job's owners. It gives each owner a share of the
  * amount in steps of 0.0001 by acres (largest remainder, _job_transfer_split_qty), then at least one cent, and
- * refuses the whole job when an owner would get no amount or no cent: $0.01 cannot be split between two.
+ * refuses the whole job when an owner would get no amount, even at $0, or no cent: $0.01 cannot be split between two.
+ * Its 50 cent limit on each owner's share is left to the invoice; the line's own limit is checked above.
  */
 export function ownersCannotSplit(
   row: InvoiceLineText & { customer_supplied?: boolean }, stockUnit: string | null | undefined,
@@ -100,14 +101,15 @@ export function ownersCannotSplit(
 ): boolean {
   if (row.customer_supplied || ownerAcres.length < 2) return false;
   const line = invoicedLine(row, stockUnit, form);
-  if (!line?.soldPrice || Number(line.sold) === 0) return false;
+  if (!line || Number(line.sold) === 0) return false;
   const steps = Math.round(Number(line.sold) * 10000);
   const total = ownerAcres.reduce((sum, acres) => sum + acres, 0);
   const shares = ownerAcres.map((acres) => (steps * acres) / total);
   const whole = shares.map((share) => Math.floor(share + 1e-9));
   const left = steps - whole.reduce((sum, amount) => sum + amount, 0);
-  const next = shares.map((_, index) => index).sort((a, b) => (shares[b] - whole[b]) - (shares[a] - whole[a])).slice(0, Math.max(0, left));
+  const rest = shares.map((share, index) => Math.round((share - whole[index]) * 1e9)); // equal remainders tie, and the earlier owner wins
+  const next = shares.map((_, index) => index).sort((a, b) => rest[b] - rest[a] || a - b).slice(0, Math.max(0, left));
   if (whole.some((amount, index) => amount === 0 && !next.includes(index))) return true;
-  const billed = centsTimesQuantity(Number(line.soldPrice), line.sold);
+  const billed = centsTimesQuantity(Number(line.soldPrice ?? 0n), line.sold);
   return billed > 0 && billed < ownerAcres.length;
 }

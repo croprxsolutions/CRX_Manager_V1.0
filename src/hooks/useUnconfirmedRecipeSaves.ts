@@ -17,18 +17,24 @@ function readStored(slot: string): UnconfirmedRecipeSave | undefined {
 
 /**
  * Which recipe names may already hold a save, by name. Kept in this tab as long as the request key is (#4665), so a
- * different version cannot take the same name after the job is left and reopened either (#4787).
+ * different version cannot take the same name after the job is left and reopened either (#4787). Both are held per
+ * user, so one person's unanswered save is never answered for another.
  */
 export function useUnconfirmedRecipeSaves(userId: string) {
   const held = useRef(new Map<string, UnconfirmedRecipeSave>());
   const slot = useCallback((name: string) => PREFIX + JSON.stringify([userId, name]), [userId]);
-  const find = useCallback((name: string) => held.current.get(name) ?? readStored(slot(name)), [slot]);
+  const find = useCallback((name: string) => {
+    const save = held.current.get(slot(name)) ?? readStored(slot(name));
+    // Once this page has seen it, it lasts the whole visit: a later retry must not outlive the key it retries.
+    if (save) held.current.set(slot(name), save);
+    return save;
+  }, [slot]);
   const remember = useCallback((name: string, save: UnconfirmedRecipeSave) => {
-    held.current.set(name, save);
+    held.current.set(slot(name), save);
     try { window.sessionStorage.setItem(slot(name), `${save.scope}|${save.key}|${Date.now()}`); } catch { /* kept in memory */ }
   }, [slot]);
   const forget = useCallback((name: string) => {
-    held.current.delete(name);
+    held.current.delete(slot(name));
     try { window.sessionStorage.removeItem(slot(name)); } catch { /* nothing stored */ }
   }, [slot]);
   return useMemo(() => ({ find, remember, forget }), [find, remember, forget]);

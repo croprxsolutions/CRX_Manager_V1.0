@@ -60,7 +60,7 @@ import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
-import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
+import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard, type ChemUnitBlankSides } from '../lib/chemCalculator';
 import { chemHazardText } from '../lib/chemHazardText';
 import { billedOwnerAcres, invoiceRoundingDefect, stockUnitDefect } from '../lib/stockUnitDefect';
 import { compareMixToMaxRates, normalizeRateUnit, overLabelRateText, phiHarvestWarning } from '../lib/labelGuardrails';
@@ -142,6 +142,8 @@ import { editJobs, editJobsErrorMessage, summarizeEditJobs, type EditJobsChanges
 import JobAttachments from '../components/jobs/JobAttachments';
 import { LegacyLoaderWorksheet } from '../components/jobs/LegacyLoaderWorksheet';
 import OwnerSplitNotice from '../components/jobs/OwnerSplitNotice';
+import JobAmountTotals, { SprayedLineAmount } from '../components/jobs/JobAmountTotals';
+import { useSprayedAmounts } from '../components/jobs/useSprayedAmounts';
 import { LoaderWorksheetsPanel } from '../components/jobs/LoaderWorksheetsPanel';
 import { loaderPanelProducts } from '../components/jobs/loaderPanelWeights';
 import type { LoaderWorksheetDisplayMode } from '../lib/loaderWorksheets';
@@ -766,10 +768,23 @@ function recipeWasNeverSaved(error: unknown): boolean {
   return /^2[23]/.test(String(code)) || String(message).startsWith('ITEM_INVALID');
 }
 
+/** Which unit is missing and what to pick, as the end of "This line cannot be saved because …". */
+function blankUnitReason({ stockBlank, rateBlank }: ChemUnitBlankSides, row: Pick<ChemRow, 'unit' | 'rate_unit'>, isCrew: boolean): string {
+  // '/ac' on its own is not blank, but it names no unit either.
+  const missing = (name: string, value: string) => (value.trim() ? `its ${name}, ${value.trim()}, names no unit` : `its ${name} is blank`);
+  const pickTotal = 'the unit the total is counted in, such as Gal or Lb';
+  const pickRate = 'the unit the rate is measured in, such as fl oz or Gal';
+  const both = !row.unit.trim() && !row.rate_unit.trim() ? 'its Unit and its Rate Unit are both blank'
+    : `${missing('Unit', row.unit)} and ${missing('Rate Unit', row.rate_unit)}`;
+  const side = stockBlank && rateBlank ? both : stockBlank ? missing('Unit', row.unit) : missing('Rate Unit', row.rate_unit);
+  if (isCrew) return `${side}, so the total applied cannot be checked against the rate`;
+  return `${side}. Pick ${[stockBlank && pickTotal, rateBlank && pickRate].filter(Boolean).join(', and ')}`;
+}
+
 /** A typed total the first product picked cannot be counted in is cleared, never re-labelled; this says so. */
 function clearedTotalNotice(before: ChemRow, after: ChemRow): string | null {
   if (isBlankOrZeroAmount(before.quantity.trim()) || before.driver !== 'qty' || after.quantity !== '') return null;
-  return `${after.product_name || 'The product'} is counted in ${after.unit}, so the total of ${before.quantity} ${before.unit} was cleared. Type the total in ${after.unit}.`;
+  return `${after.product_name || 'The product'} is counted in ${after.unit}, so the total of ${before.quantity} ${before.unit} was cleared. Type the total in ${after.unit}${/\.\d{5}/.test(before.quantity) ? ', with 4 decimals or fewer' : ''}.`;
 }
 
 /** Says so when a new product drops the old one's customer-supplied tick or source, or has no usual rate to fill in, or null. */
@@ -2671,14 +2686,7 @@ export default function JobDetail() {
       if (blankSides && !rateNeedsUnit
           && parseFloat(c.quantity) !== 0
           && (isCrew || (!customerSuppliedForBilling && jobChemicalCarriesMoney(c)))) {
-        const side = blankSides.stockBlank && blankSides.rateBlank
-          ? 'its Unit and its rate unit are both blank'
-          : blankSides.stockBlank
-            ? 'its Unit is blank'
-            : 'its rate unit names no unit';
-        byIndex.set(i, isCrew
-          ? `${side}, so the total applied cannot be checked against the rate`
-          : `${side} while the line still carries a cost or price, so there is no way to know what the quantity would be billed per — pick the unit, or clear the cost and price if the line should not bill`);
+        byIndex.set(i, blankUnitReason(blankSides, c, isCrew));
         return;
       }
       // Gate on the money helper's OWN grammar, not on Number.isFinite. They are not the
@@ -3424,6 +3432,10 @@ export default function JobDetail() {
   // exactly 14.50, which the server rounds to 15c while Math.round(0.58 * 25) gives 14c.
   // centsTimesQuantity reproduces safe_cents_qty exactly (see money.ts).
   const { totalCostCents, totalPriceCents } = calculateJobChemicalTotals(billedChemRows);
+  // Display only: the save keeps storing the planned totals above.
+  const sprayedAmounts = useSprayedAmounts({ jobId: isNew ? undefined : id, finished: status === 'completed' || status === 'invoiced',
+    isBatchJob: (isCrew ? crewStockPathRead?.read.path : jobStockPath.path) === 'batch', office: !isCrew, refreshKey: baselineSettleTick });
+  const totalAppliedLabel = sprayedAmounts.kind === 'plan' ? 'Total Applied' : 'Planned Total';
   const costCalculatedOnSave = billedChemRows.some((row) => row.cost_from_catalog && !row.customer_supplied);
 
   // Loader worksheet (#10) — the spray tank is sized by SPRAY VOLUME, not by the
@@ -6007,9 +6019,10 @@ export default function JobDetail() {
 
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-6 md:col-span-2">
-                        <label className="block text-xs font-medium text-secondary mb-1">Total Applied</label>
+                        <label className="block text-xs font-medium text-secondary mb-1">{totalAppliedLabel}</label>
                         <input type="number" value={c.quantity} onChange={(e) => updateChemRow(i, 'quantity', e.target.value)}
                           disabled={!canEdit} step="0.0001" min="0" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <SprayedLineAmount amounts={sprayedAmounts} quantity={c.quantity} unit={c.unit} />
                       </div>
                       <div className="col-span-6 md:col-span-1">
                         {/* Measure unit of the total applied (e.g. GAL / LB) — drives the
@@ -6132,12 +6145,8 @@ export default function JobDetail() {
                   </div>
                 );
               })}
-              <div className="flex justify-between text-sm text-secondary pt-2">
-                {isAdmin ? <span>{costCalculatedOnSave
-                  ? 'Total cost is calculated on save.'
-                  : `Total Cost: $${(totalCostCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</span> : <span />}
-                {!isCrew && <span>Total Price: ${(totalPriceCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>}
-              </div>
+              <JobAmountTotals amounts={sprayedAmounts} rows={billedChemRows} planned={{ totalCostCents, totalPriceCents }}
+                isAdmin={isAdmin} isCrew={isCrew} costCalculatedOnSave={costCalculatedOnSave} />
             </div>
           )}
           </div>

@@ -10,7 +10,7 @@ import FieldJobTankLog from './FieldJobTankLog';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import { CorrectionHistory, StartCorrection } from './FieldJobCorrection';
 import {
-  billableChanges, differenceText, quantity, typedQuantityProblem, usageRights, type FieldJobUsage, type UsageCorrection, type UsageProduct,
+  billableChanges, differenceText, quantity, readyReasonText, typedQuantityProblem, usageRights, type FieldJobUsage, type UsageCorrection, type UsageProduct,
 } from './fieldJobUsageModel';
 import type { Send } from './useFieldWork';
 
@@ -56,6 +56,16 @@ describe('fieldJobUsageModel', () => {
     expect(differenceText(product({ planned: 0, actual: 0, difference_percent: null }))).toBe('None');
   });
 
+  it('says in words, by name, what each billing question is', () => {
+    const named = { product_id: 'P1', product_name: 'Weedout' };
+    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['quote', 'two_job_prices'] }))
+      .toBe('Weedout: its price has to be chosen, because the customer was quoted a different price; the job lists it at two prices.');
+    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['something_new'] })).toBe('Weedout: its price has to be chosen, because it is not settled.');
+    for (const code of ['UNIT_CHANGED', 'COST_MISSING', 'AMOUNT_NOT_SETTLED']) expect(readyReasonText({ code, ...named })).toMatch(/^Weedout: its /);
+    expect(readyReasonText({ code: 'SERVICE_RATE_NEEDED', service_name: 'Ground spray' })).toBe('Ground spray: its rate per acre has to be set.');
+    expect(readyReasonText({ code: 'FIELD_PAYER_MISSING', field_id: 'F1', field_name: 'North 40' })).toBe('North 40: nobody is set to pay for it. Set who pays on the field.');
+  });
+
   it('takes the amounts the database takes', () => {
     for (const good of ['0', '12', '12.5', '.25', '0.1234', ' 7 ']) expect(typedQuantityProblem(good)).toBeNull();
     for (const bad of ['', '-1', '1.23456', '1,000', '1e3', 'abc', '.', '5.']) expect(typedQuantityProblem(bad)).not.toBeNull();
@@ -67,6 +77,13 @@ describe('fieldJobUsageModel', () => {
       .toEqual(['B 2 gal → 3 gal', 'D not decided → 5 gal', 'C none → 4 gal']);
     expect(billableChanges(correction({ billable_before: [line('A', 10.00001)], billable_after: [line('A', 10.00004)] })))
       .toEqual(['A 10 gal, changed by under 0.0001']);
+    const free = (value?: boolean) => [{ ...line('A', 10), zero_price_confirmed: value }];
+    expect(billableChanges(correction({ billable_before: free(false), billable_after: free(true) }))).toEqual(['A 10 gal, now no charge']);
+    expect(billableChanges(correction({ billable_before: free(true), billable_after: free(false) }))).toEqual(['A 10 gal, its $0 price no longer applies']);
+    expect(billableChanges(correction({ billable_before: free(), billable_after: free(true) }))).toEqual([]);
+    expect(billableChanges(correction({ billable_before: free(false), billable_after: [{ ...line('A', 12), zero_price_confirmed: true }] }))).toEqual(['A 10 gal → 12 gal, now no charge']);
+    expect(billableChanges(correction({ billable_before: [], billable_after: free(true) }))).toEqual(['A none → 10 gal, now no charge']);
+    expect(billableChanges(correction({ billable_before: free(true), billable_after: [{ ...line('A', null), zero_price_confirmed: false }] }))).toEqual(['A 10 gal → not decided']);
   });
 
   it('gives each person what the database allows', () => {

@@ -703,25 +703,19 @@ function checkExpected(expected) {
 // Run the CLI only when this file IS the entry point. sync-agent-workflows.test.mjs
 // imports writeExpected to prove the CRLF-mirror repair, and importing a module
 // whose top level regenerates .agents/** would rewrite the real tree as a side
-// effect of running the test suite. Compare resolved paths rather than basenames:
-// .husky and CI invoke this as `node scripts/sync-agent-workflows.mjs --write`,
-// check-agent-workflows.mjs spawns it by absolute path, and both must still run.
+// effect of running the test suite. .husky and CI invoke this as
+// `node scripts/sync-agent-workflows.mjs --write`, check-agent-workflows.mjs
+// spawns it by absolute path, and both must run: a skipped --check exits 0
+// having checked nothing (that caller also requires the PASS line).
 //
-// Case-fold on Windows. `path.resolve` builds the entry path from process.cwd(),
-// whose drive letter casing comes from whatever launched the shell, while
-// fileURLToPath returns the casing in the module URL. A `C:` vs `c:` mismatch
-// would silently skip the CLI, and the caller in check-agent-workflows.mjs keyed
-// off the exit code alone - so a skipped --check would exit 0 and be reported as
-// "synced" while checking nothing. That caller now also requires the PASS line;
-// this comparison is the other half of closing that fail-silent path.
+// Node 24 says whether this file is the command; an older Node does not, so there
+// the real paths are compared, which also settles drive-letter casing on Windows.
 export function isEntryPoint(argvPath, moduleUrl) {
-  if (!argvPath) return false;
-  const normalize = (value) =>
-    process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
-  return normalize(argvPath) === normalize(fileURLToPath(moduleUrl));
+  return Boolean(argvPath && existsSync(argvPath) && realpathSync.native(fileURLToPath(moduleUrl)) === realpathSync.native(argvPath));
 }
 
-if (isEntryPoint(process.argv[1], import.meta.url)) {
+const isCommand = import.meta.main ?? isEntryPoint(process.argv[1], import.meta.url);
+if (isCommand) {
   const mode = process.argv[2] || "--check";
   const expected = buildExpected();
   if (mode === "--write") writeExpected(expected);

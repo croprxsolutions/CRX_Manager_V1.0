@@ -2,10 +2,9 @@
 // One path-aware PostToolUse process. Modules remain independent and keep their
 // existing contracts; irrelevant modules are not loaded for the event.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { runHookRouter } from "./hook-router-runtime.mjs";
 import { isGitPush } from "./codex-push-lib.mjs";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export function postToolModulesFor(payload, surface = process.env.CRX_AGENT_SURFACE || "claude") {
@@ -46,6 +45,8 @@ export async function main() {
   if (output) process.stdout.write(JSON.stringify(output));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   await main();
 }

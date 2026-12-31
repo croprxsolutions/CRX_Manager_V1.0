@@ -157,6 +157,9 @@ tar() { return 1; }
 node() {
   case "$*" in
     *--map) echo "$MAP" ;;
+    *--pins) if [ -n "$PINS_REPO" ]; then (cd "$PINS_REPO" && command node "$PINS_SCRIPT" --pins); else echo "$PINS"; fi ;;
+    *--freshness) echo "$FRESHNESS" ;;
+    *--registry) echo "$REGISTRY" ;;
     *private-artifacts.mjs*) check containment ;;
     "scripts/prepush-needs-build.mjs") [ "$APP" = no ] && echo skip; return 0 ;;
     *) return 0 ;;
@@ -172,20 +175,22 @@ npm() {
 }
 . .husky/pre-push`;
   // Every hook run has its own marks and log folders, so they all run at once, a few at a time.
-  const runHook = async ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip' } = {}) => {
+  const runHook = async ({ fail = 'none', app = 'yes', overlap = '4', map = 'skip', pins = 'skip', freshness = 'skip', registry = 'skip', pinsRepo = '', refs = 'refs/heads/x abc refs/heads/x def' } = {}) => {
     const marks = tempDir('crx-prepush-marks-');
     const logs = tempDir('crx-prepush-logs-');
     try {
       const run = await new Promise((resolve, reject) => {
         const child = spawn(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
-          env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map },
+          env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap, MAP: map,
+            PINS: pins, FRESHNESS: freshness, REGISTRY: registry, PINS_REPO: pinsRepo.replaceAll('\\', '/'),
+            PINS_SCRIPT: path.resolve('scripts/prepush-needs-build.mjs').replaceAll('\\', '/'), GIT_NO_REPLACE_OBJECTS: undefined },
         });
         let out = '';
         child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
         child.stderr.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
         child.on('error', reject);
         child.on('close', (status) => resolve({ status, out }));
-        child.stdin.end('refs/heads/x abc refs/heads/x def\n');
+        child.stdin.end(`${refs}\n`);
       });
       return { ...run, marks: readdirSync(marks), leftovers: readdirSync(logs) };
     } finally {
@@ -193,6 +198,17 @@ npm() {
       rmSync(logs, { recursive: true, force: true });
     }
   };
+  // The checks must judge the commit as it is stored, whatever this computer shows in its place.
+  const storedRepo = tempDir('crx-prepush-stored-');
+  const inStored = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: storedRepo, encoding: 'utf8' }).trim();
+  inStored('init', '-q');
+  inStored('commit', '-qm', 'base', '--allow-empty');
+  const storedBase = inStored('rev-parse', 'HEAD');
+  mkdirSync(path.join(storedRepo, 'supabase/migrations'), { recursive: true });
+  writeFileSync(path.join(storedRepo, 'supabase/migrations/20260102000000_made_up.sql'), 'select 1;\n');
+  inStored('add', '.'); inStored('commit', '-qm', 'migration');
+  const storedTip = inStored('rev-parse', 'HEAD');
+  inStored('replace', storedTip, storedBase);
   const messages = {
     containment: 'PRIVATE ARTIFACT CONTAINMENT FAILED', list: 'WHOLE-APP LIST TESTS FAILED', typecheck: 'TYPE CHECK FAILED',
     'code-health': 'CODE-HEALTH CHECK FAILED', build: 'BUILD FAILED',
@@ -204,6 +220,11 @@ npm() {
     early: { map: 'check', overlap: '1', fail: 'containment' },
     docs: { app: 'no', overlap: '1' },
     docsBadScan: { app: 'no', overlap: '1', fail: 'containment' },
+    blankMap: { app: 'no', overlap: '1', map: '' },
+    blankPins: { app: 'no', overlap: '1', pins: '' },
+    blankFreshness: { app: 'no', overlap: '1', freshness: '' },
+    blankRegistry: { app: 'no', overlap: '1', registry: '', fail: 'list' },
+    stored: { app: 'no', overlap: '1', pinsRepo: storedRepo, refs: `refs/heads/x ${storedTip} refs/heads/x ${storedBase}` },
   };
   const queue = Object.entries(cases);
   const results = {};
@@ -229,6 +250,14 @@ npm() {
   assert(early.out.includes('WORKFLOW MAP OUT OF DATE') && early.out.includes('containment broke') && early.out.includes(messages.containment),
     `an early stop must still show the scan's result: ${early.out}`);
   assert(!early.marks.includes('typecheck.start'), 'a failed quick check must stop before the slow app checks');
+  // Only the answer "skip" skips a check; the stubbed archive makes each check that runs fail.
+  for (const [name, message] of Object.entries({
+    blankMap: 'WORKFLOW MAP OUT OF DATE', blankPins: 'MIGRATION SQL SHA256 PIN WRONG', blankFreshness: 'LIVE-STATE DOC STAMP STALE',
+    blankRegistry: 'CONTRACT TESTS FAILED', stored: 'MIGRATION SQL SHA256 PIN WRONG',
+  })) {
+    assert.equal(results[name].status, 1, `${name} must run its check: ${results[name].out}`);
+    assert(results[name].out.includes(message), `${name} must run its check: ${results[name].out}`);
+  }
   // A push with no app files runs only the scan, and the scan must still block it.
   assert.equal(results.docs.status, 0, 'a clean docs push must pass');
   assert.equal(results.docsBadScan.status, 1, 'a failed scan must block a docs push');

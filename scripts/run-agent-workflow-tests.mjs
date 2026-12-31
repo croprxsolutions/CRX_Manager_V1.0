@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // `npm run test:agent-workflows`: runs the suites in package.json's `test:agent-workflows:suites` side by
 // side on a developer computer. CI reads the same list through scripts/run-correction-guards.mjs, one suite at a time.
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { guardCommands, runAll } from './run-correction-guards.mjs';
 
 // Other sessions share a developer computer, so not one per core. The suites build their own repositories and
@@ -16,7 +15,9 @@ export function suiteConcurrency(env = process.env, cores = os.availableParallel
   return env.CI ? 1 : Math.min(LOCAL_CONCURRENCY, cores);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const commands = guardCommands(scripts['test:agent-workflows']);
   const failures = await runAll(commands, { concurrency: suiteConcurrency() });

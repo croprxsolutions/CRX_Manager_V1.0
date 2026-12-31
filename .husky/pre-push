@@ -5,6 +5,9 @@ if [ -f .husky/pre-push ] && { [ "$0" -ef .husky/pre-push ]; [ $? -eq 1 ]; }; th
   exec sh .husky/pre-push "$@"
 fi
 
+# Every check below reads Git objects as they are stored.
+export GIT_NO_REPLACE_OBJECTS=1
+
 echo "🛡️ Pre-push safety check..."
 echo ""
 # git passes the pushed refs on stdin once; keep them for both checks below.
@@ -88,8 +91,8 @@ if [ -z "${1:-}" ]; then
 fi
 
 # The workflow map is generated from src/; CI fails a stale one (2026-11-04 retro, PR #1459).
-# --check never writes the tracked map.
-if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --map)" = "check" ]; then
+# --check never writes the tracked map. Here and below, only the answer "skip" skips a check.
+if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --map)" != "skip" ]; then
   echo ""
   echo "Checking the workflow map is up to date..."
   # Check the committed inputs, not the working tree, so unsaved edits cannot hide a stale map.
@@ -110,7 +113,7 @@ if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --map)
 fi
 
 # A record's SQL sha256 pin taken from a Windows CRLF copy failed 4 CI checks (PR #1579, 2026-11-06 retro).
-if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --pins)" = "check" ]; then
+if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --pins)" != "skip" ]; then
   echo ""
   echo "Checking migration records' SQL sha256 pins..."
   # Each pushed commit's own files, as for the map check above.
@@ -130,7 +133,7 @@ if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --pins
 fi
 
 # A migration dated today needs CURRENT_STATE and KNOWN_ISSUES stamps that new; CI failed it on PR #1652 (2026-11-08 retro).
-if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --freshness)" = "check" ]; then
+if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --freshness)" != "skip" ]; then
   echo ""
   echo "Checking the live-state docs' Last verified stamps..."
   FRESH_SHAS="$(printf '%s\n' "$PUSH_REFS" | awk 'NF >= 2 && $2 !~ /^0+$/ { print $2 }')"
@@ -153,7 +156,7 @@ fi
 # A schema registry refresh or an APPLIED LIVE record flip changes which migrations the contract
 # tests discover; it failed CI three times despite a written rule (PR #1606, 2026-11-07 retro).
 if [ "$(printf '%s
-' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --registry)" = "check" ]; then
+' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs --registry)" != "skip" ]; then
   echo ""
   echo "Running the contract tests the schema registry feeds..."
   # Vitest reads the checkout, so each pushed tip must match it on every input these tests read.

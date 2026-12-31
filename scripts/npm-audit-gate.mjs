@@ -6,7 +6,7 @@
 // removed after GitHub withdrew GHSA-fc5q-39xc-vjpf on 2026-11-18, #1943.)
 
 import { spawnSync } from 'node:child_process';
-import path from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 // An exception holds only while its package's newest published version (any dist-tag) is still
@@ -99,4 +99,6 @@ function main() {
   console.log('npm audit gate passed: no high/critical advisory outside the dated exceptions.');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) main();

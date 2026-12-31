@@ -70,6 +70,16 @@ try {
   assert.doesNotMatch(passedOut, /verify-deps|Verifying dependency integrity/);
   assert.match(passedOut, /STUB-RAN check-ledger-update\.mjs/);
 
+  // 3. The staged change is compared with HEAD as it is stored, whatever this computer shows in its place.
+  writeFileSync(path.join(scratch, "package.json"), '{ "name": "scratch", "version": "1.0.2" }\n');
+  ok("add", "package.json");
+  const shown = git("commit-tree", git("write-tree").stdout.trim(), "-m", "shown").stdout.trim();
+  ok("replace", "HEAD", shown);
+  const stored = git("commit", "--allow-empty", "-m", "bump again");
+  const storedOut = `${stored.stdout}\n${stored.stderr}`;
+  assert.notEqual(stored.status, 0, `the staged package.json must still be checked:\n${storedOut}`);
+  assert.match(storedOut, /installed=\(not installed\)/);
+
   console.log("precommit-deps-first: OK");
 } finally {
   rmSync(scratch, { recursive: true, force: true });

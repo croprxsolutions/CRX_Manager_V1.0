@@ -11,7 +11,7 @@ These are the detailed engineering rules behind the concise contract in `AGENTS.
 ### 1. Read the context first
 - Read `AGENTS.md`, then only the workflow and reference documents its routing table names for this task.
 - Read the source files you plan to change.
-- Search `docs/manual/DECISION_LOG.md` and `docs/manual/decision-log.d/` by keyword before reopening a settled design question, and the GitHub issues (`gh issue list --search`) and `docs/manual/KNOWN_ISSUES.md` before claiming a problem is new; never read a log whole. A new decision is one file in `decision-log.d/`; a new problem is a GitHub issue.
+- Search `docs/manual/DECISION_LOG.md` and `docs/manual/decision-log.d/` by keyword before reopening a settled design question, and `docs/manual/KNOWN_ISSUES.md`, older GitHub issues (`gh issue list --search`) and Mason's private findings list before claiming a problem is new; never read a log whole. A new decision is one file in `decision-log.d/`; a new problem goes on that list, not in a new issue (`ship.md` Step 6).
 
 ### 2. Research before coding
 - Search for the closest existing pattern before writing new code.

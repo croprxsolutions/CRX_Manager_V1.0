@@ -26,7 +26,7 @@ this pass; treat as open until someone checks).
 **Where other facts live (not here).** Applied-migration ledger, row counts and high-water mark:
 `docs/reference/migration-history.md`. Current status: `CURRENT_STATE.md`. Settled decisions: `DECISION_LOG.md`.
 
-**Update rules.** A NEW finding goes in a GitHub issue (Mason, 2026-12-22; [decision](decision-log.d/2026-12-23-open-work-lives-in-github-issues.md)). When an item here is fixed or decided, edit this file.
+**Update rules.** This file is an archive, kept because code cites its KI numbers: add no new findings. A new finding goes on Mason's private findings list (Max, 2026-12-31; [decision](decision-log.d/2026-12-23-open-work-lives-in-github-issues.md)). When an item here is fixed or decided, edit this file.
 A fixed item is removed from here and its text (with the PR or migration that fixed it) is appended to the
 archive. Do not re-fix something listed here as ACCEPTED without a new decision from Mason.
 

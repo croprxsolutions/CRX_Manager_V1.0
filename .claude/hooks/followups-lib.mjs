@@ -4,7 +4,8 @@
 // conversation afterwards misses deferrals made in another session or lost to a
 // summary (Sol, 2026-11-09), so each PR records them when they are decided: a
 // "## Follow-ups" section whose every line is "None" or names the durable home of
-// the deferred work (a GitHub issue `#123` or a known issue `KI-12`). The /ship
+// the deferred work (an issue `#123`, a known issue `KI-12`, or Mason's private findings list,
+// which is off the repo and so cannot be read here). The /ship
 // close-out reads it. No merge gate refuses on it since 2026-11-23 (Mason).
 // Taha's own PRs are his (.claude/commands/ship.md › Taha's PRs).
 
@@ -17,7 +18,7 @@ const HEADING = /^ {0,3}#{2,4}[ \t]+follow-?ups[ \t]*:?[ \t]*#*[ \t]*$/i;
 const ANY_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 // Existence of the issue is checked by the /ship close-out, not here (no network in this rule).
 // New known issues get no KI number; their home is a dated file in known-issues.d/ (2026-11-22).
-const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
+const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?<!\bnot )(?<!\bnot yet )\bon Mason['’]s private findings list\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
 
 // The section's lines, or null when the body has no Follow-ups heading.
 // Only what GitHub renders counts: hidden HTML comments and fenced code blocks are dropped (Luna, 2026-11-09).
@@ -69,7 +70,7 @@ export function followUpsProblem(pullRequest) {
   }
   const homeless = lines.filter((line) => !isNone(line) && !HOME.test(line));
   if (homeless.length) {
-    return `these Follow-ups lines name no issue (#123), known issue (KI-12) or docs/manual/known-issues.d/<date>-<slug>.md file to hold the work: ${homeless.map((l) => JSON.stringify(l.slice(0, 80))).join("; ")}.`;
+    return `these Follow-ups lines name no issue (#123), known issue (KI-12), "on Mason's private findings list" or docs/manual/known-issues.d/<date>-<slug>.md file to hold the work: ${homeless.map((l) => JSON.stringify(l.slice(0, 80))).join("; ")}.`;
   }
   return null;
 }
@@ -82,8 +83,8 @@ export function followUpsDenial(prefix, selector, problem) {
     "(.claude/commands/ship.md Step 8 item 8). Add to the PR description:\n" +
     "  ## Follow-ups\n" +
     "  - None\n" +
-    "or one line per deferred item naming where it lives, e.g. `- #1700 tighten the X check` or `- KI-104 ...`. " +
-    "Open the issue first (`gh issue create`) if it has no home yet. Then: " +
+    "or one line per deferred item naming where it lives, e.g. `- tighten the X check, on Mason's private findings list` or `- KI-104 ...`. " +
+    "Add it to that list first if it has no home yet (do not open an issue). Then: " +
     `\`gh pr edit ${n} --body-file <file>\` and retry the merge.`
   );
 }

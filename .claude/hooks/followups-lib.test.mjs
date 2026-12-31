@@ -55,6 +55,12 @@ assert.equal(followUpsProblem(pr("no section", "TahaKhanAbdalli")), null);
 assert.deepEqual(followUpLines("## Follow-ups\n- #1 a\n## Next\n- not this"), ["#1 a"]);
 assert.equal(followUpLines("nothing"), null);
 
+// Mason's private findings list is a home (Max, 2026-12-31); denying or merely planning it is not.
+assert.equal(followUpsProblem(pr("## Follow-ups\n- tighten the X check, on Mason's private findings list")), null);
+assert.equal(followUpsProblem(pr("## Follow-ups\n- On Mason’s private findings list: tighten the X check")), null);
+assert.match(followUpsProblem(pr("## Follow-ups\n- not on Mason's private findings list yet")), /name no issue/);
+assert.match(followUpsProblem(pr("## Follow-ups\n- add to a list later")), /name no issue/);
+
 // A dated known-issues.d file is a home (new known issues get no KI number, 2026-11-22).
 assert.equal(followUpsProblem(pr("## Follow-ups\n- docs/manual/known-issues.d/2026-11-22-receipt-retry-gap.md retry gap")), null);
 assert.equal(followUpsProblem(pr("## Follow-ups\n- `docs/manual/known-issues.d/2026-11-22-mason’s-gap.md`")), null);

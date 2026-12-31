@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Self-test for known-issues-queue's lane rules. Run: node scripts/known-issues-queue.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { buildQueue, classify, inFlight, landed, parseIssue } from "./known-issues-queue.mjs";
 
 const issue = (over = {}) => {
@@ -55,5 +57,11 @@ assert.equal(buildQueue([issue()], [], [merged[2]])[0].lane, "WORK");
 // Order: WORK first, then the oldest issue.
 const q = buildQueue([issue({ number: 9 }), issue({ number: 5, labels: ["topic:maps"] }), issue({ number: 7 })], []);
 assert.deepEqual(q.map((x) => x.number), [7, 9, 5]);
+
+// The loop is off: the command lists no work and exits non-zero.
+const cli = spawnSync(process.execPath, [fileURLToPath(new URL("./known-issues-queue.mjs", import.meta.url))], { encoding: "utf8" });
+assert.equal(cli.status, 1);
+assert.match(cli.stderr, /loop is off/);
+assert.equal(cli.stdout, "");
 
 console.log("known-issues-queue: all checks passed");

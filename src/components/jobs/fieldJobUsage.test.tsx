@@ -155,6 +155,10 @@ describe('the rate if the whole tank went on', () => {
     const shared = usage({ flags: [{ code: 'SHARED_TANK_OPEN', load_id: 'bbbbbb22', product_id: null, percent: null }] });
     expect(labelIfWholeText(shared, [tankRate()], () => 1)).toMatch(/Another job on this tank is still open, so this can still change\. Check the gallons per acre\.$/);
     expect(labelIfWholeText(shared, [tankRate({ load_id: 'cccccc33' })], () => 1)).not.toContain('Another job');
+    // The shared tank is the lower of the pass's two, so the list shows the other one: it is still said (Sol LOW 8).
+    const lower = usage({ flags: shared.flags, tank_rates: [tankRate(), tankRate({ load_id: 'cccccc33', label_whole_tank_rate: 0.3 })] });
+    expect(overOnlyIfWhole(lower).map((r) => r.load_id)).toEqual(['cccccc33']);
+    expect(labelIfWholeText(lower, overOnlyIfWhole(lower), () => 1)).toContain('Another job on this tank is still open');
   });
 });
 

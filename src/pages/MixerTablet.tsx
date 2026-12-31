@@ -194,7 +194,8 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           warehouses={choices.warehouses}
           saving={saving}
           onCancel={() => screen.go({ kind: 'list' })}
-          onConfirm={(request) => otherRep.ask(() => void confirm(request), `confirm:${request.loadId}`)}
+          // An unsaved tank keeps its id when other jobs are ticked for it, so the jobs are part of which try this is.
+          onConfirm={(request) => otherRep.ask(() => void confirm(request), `confirm:${request.loadId}:${request.jobIds.join()}`)}
         />
       )}
       {choices && view.kind === 'load' && (

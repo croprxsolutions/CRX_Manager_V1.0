@@ -53,8 +53,8 @@ const press = async (name: string | RegExp) => {
 const question = () => screen.queryByText(/Go ahead anyway\?/);
 const type = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-async function fillTank(ids = ['j-1']) {
-  api.loadMixableJobs.mockResolvedValue(ids.map(job));
+async function fillTank(ids = ['j-1'], listed = ids) {
+  api.loadMixableJobs.mockResolvedValue(listed.map(job));
   api.loadRecipe.mockImplementation(async (jobIds: string[]) => jobIds.map(line));
   render(<MemoryRouter><MixerTablet /></MemoryRouter>);
   for (const id of ids) fireEvent.click(await screen.findByLabelText(`Mix for ${id.toUpperCase()}`));
@@ -125,6 +125,30 @@ describe("a tank with another rep's job", () => {
     await press('Confirm load');
     await waitFor(() => expect(api.confirmLoad).toHaveBeenCalledTimes(2));
     expect(question()).toBeNull();
+  });
+
+  it('a tank refused for one job asks again when it is mixed for another rep\'s job (Sol MED 2)', async () => {
+    read.mockImplementation(async (ids: string[]) => (ids.includes('j-2') ? { jobIds: ['j-2'], names: ['Rep C'] } : { jobIds: [], names: [] }));
+    api.confirmLoad.mockRejectedValue({ code: 'P0001', message: 'FIELD_LOAD_RIG_INVALID: select an active rig' });
+    api.loadFieldLoad.mockRejectedValue({ code: 'P0001', message: 'FIELD_LOAD_NOT_FOUND' });
+    await fillTank(['j-1'], ['j-1', 'j-2']);
+    await press('Confirm load');
+    await waitFor(() => expect(api.confirmLoad).toHaveBeenCalledOnce());
+    await press('Back to jobs');
+    fireEvent.click(await screen.findByLabelText('Mix for J-2'));
+    if ((screen.getByLabelText('Mix for J-1') as HTMLInputElement).checked) fireEvent.click(screen.getByLabelText('Mix for J-1'));
+    await press(/mix a load/i);
+    await screen.findByLabelText(/Gallons mixed now/);
+    type(/Gallons mixed now/, '60');
+    type('Water gallons', '20');
+    type('Tank amount', '37');
+    await press('Confirm load');
+    expect(question()).toHaveTextContent('This tank has a job that belongs to Rep C. Go ahead anyway?');
+    expect(api.confirmLoad).toHaveBeenCalledOnce();
+    await press('Go ahead');
+    await waitFor(() => expect(api.confirmLoad).toHaveBeenCalledTimes(2));
+    // The same unsaved tank, now for the other job.
+    expect(api.confirmLoad.mock.calls[1][0]).toMatchObject({ loadId: api.confirmLoad.mock.calls[0][0].loadId, jobIds: ['j-2'] });
   });
 
   it('Correct load asks before the form opens, and nothing after it asks again', async () => {

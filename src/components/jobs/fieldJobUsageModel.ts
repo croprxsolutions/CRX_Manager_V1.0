@@ -182,7 +182,10 @@ export function labelIfWholeText(usage: FieldJobUsage, rows: TankRate[], passNum
   const { max_rate: max, max_rate_unit: unit } = rows[0];
   const decimals = rows.some((r) => [max, r.label_rate].some((x) => quantity(x, unit) === quantity(r.label_whole_tank_rate, unit))) ? 10 : undefined;
   const passes = rows.map((r) => `${passName(passNumber(r.record_id))} at ${perAcre(r.label_rate, unit, decimals)}, or ${quantity(r.label_whole_tank_rate, null, decimals)} if ${wholeTank(usage, r.load_id)} went on its acres`);
-  const shared = rows.some((r) => usage.flags.some((flag) => flag.code === 'SHARED_TANK_OPEN' && flag.load_id === r.load_id));
+  // Also a lower tank of the same pass that the list leaves out: its number can still pass this one.
+  const told = new Set(rows.map((r) => `${r.record_id}:${r.product_id}`));
+  const tanks = [...rows, ...(usage.tank_rates ?? []).filter((r) => r.over_only_if_whole && told.has(`${r.record_id}:${r.product_id}`))];
+  const shared = tanks.some((r) => usage.flags.some((flag) => flag.code === 'SHARED_TANK_OPEN' && flag.load_id === r.load_id));
   return `Label maximum ${perAcre(max, unit, decimals)}. From the tank not accounted for: ${passes.join('; ')}. ${shared ? 'Another job on this tank is still open, so this can still change. ' : ''}Check the gallons per acre.`;
 }
 

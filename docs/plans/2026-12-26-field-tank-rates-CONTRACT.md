@@ -58,3 +58,19 @@ Two Opus database reviews on `2e6e3662ab`: 0 BLOCKER, 0 HIGH, 4 MED, 13 LOW. The
 - **The maximum can be older or newer than the spraying** (MED, older): see "Timing of the maximum" above.
 - **A very large job** (LOW): 100 passes on 100 flagged tanks read in 0.26 seconds on the test database.
 - **Left:** Assign to several jobs at once does not say whose they are (changelog). The undo also waits for unrelated later migrations, as its header says.
+
+Luna on `19716ab6b4`: clean. Sol, advisory, on `f45b026450`: 0 BLOCKER, 0 HIGH, 6 MED, 7 LOW.
+
+- **Fixed, each with a test:** a tank that was refused and is then mixed for other jobs asks again (2); adding, changing or removing an Applied Info
+  entry asks too (4); the label line also says "can still change" when the shared tank is the lower of a pass's two (8).
+- **A pass filed before the field 2.5 update could hold two rates for one product** (1): such a pass needs field stock on under the older code, and it was
+  never on for real work.
+- **An owner changed while the page is open** (3): it is a courtesy note, not a permission; the next opening reads it again.
+- **Save Changes may ask on a second tap after a slow read** (5): "Go ahead" sends the same request, so nothing is lost or doubled.
+- **The undo could cross a later migration applied in the same second** (6): undos are run by hand, one at a time, as for every other one.
+- **Two tanks whose rates agree to four decimals show one rate** (7): the numbers shown are equal.
+- **An old job with a mismatched booking** (9): already on Mason's private findings list. **Two reps with the same name** (10): the name shown is right.
+- **Test strength** (11, 12, 13): the smoke checks one row and its rule; the case-by-case proof checks every number. Which pass a rate belongs to is
+  walked in the browser with one pass. The walk's leftover test logins no longer affect the usage walk.
+- **Older:** the Delete Jobs dialog can be closed while it runs, and an edited Applied Info entry has no replay key: Mason's private findings list. A new
+  tank edited after a lost reply keeps its key on purpose, so it can never count twice.

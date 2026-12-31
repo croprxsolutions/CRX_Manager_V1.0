@@ -23,8 +23,8 @@ BEGIN
   -- calculation, must be reversed first.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> '8d0c3e9e93199d6233e6fe26c7525ca8'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> 'b247c8785ef7947b5f52b0f9617164b7'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '8bdb8c8ed546f594201c6329cc4a899f'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) <> 'aa0d06cd5ca328289179a3f15ade4403'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '1d6fcc6d9e7942bd9bad3a5509a0b31e'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) <> 'ec040c6fea8f57a150870da95721af76'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable(uuid)'::regprocedure) <> 'a1dede316432a4042faa21e140baef78'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)'::regprocedure) <> '49938c956cd0180431ae7aacfd6989cd' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a function this file restores is not the body it reverses (changed by a later migration?)';
@@ -34,7 +34,7 @@ BEGIN
        AND p.proname NOT IN ('_field_job_prices','_field_job_service_rate','_field_job_pass_payers','_field_job_split_picks',
          '_field_job_setup_payers','_field_job_share_line','_field_job_price_options','_field_job_stock_price','_field_job_first_spray_day',
          '_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-         '_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) THEN
+         '_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a later function uses this calculation. Reverse that migration first.';
   END IF;
 END
@@ -277,13 +277,14 @@ DROP FUNCTION public._field_job_billed_quantities(uuid);
 DROP FUNCTION public._field_job_tank_unit_changed(uuid);
 
 DO $reverse_postflight$
-DECLARE v_old_zero integer;
+DECLARE v_old_zero integer; v_which text;
 BEGIN
-  SELECT count(*) INTO v_old_zero FROM (SELECT DISTINCT b.job_id, b.product_id FROM public.field_job_billing_decisions b
+  SELECT count(*), string_agg(COALESCE(j.job_number, z.job_id::text)||' '||p.product_name, '; ' ORDER BY j.job_number, p.product_name) INTO v_old_zero, v_which
+    FROM (SELECT DISTINCT b.job_id, b.product_id FROM public.field_job_billing_decisions b
     JOIN public.field_job_billing_choices c ON c.job_id=b.job_id AND c.product_id=b.product_id AND c.kind='price' AND c.decided_at>b.decided_at
-    WHERE b.kind='zero_price') z;
+    WHERE b.kind='zero_price') z JOIN public.jobs j ON j.id=z.job_id JOIN public.products p ON p.id=z.product_id;
   IF v_old_zero>0 THEN
-    RAISE WARNING 'FIELD_BILLING_REVERSE: % product(s) on a job have a $0 confirmed before the preview and an office price after it. That $0 counts again; check them before billing.', v_old_zero;
+    RAISE WARNING 'FIELD_BILLING_REVERSE: % product(s) on a job have a $0 confirmed before the preview and an office price after it. That $0 counts again; check them before billing: %', v_old_zero, v_which;
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) IS DISTINCT FROM 'dbff794a454b83d5624769585acf2428'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) IS DISTINCT FROM '33d8d3b5036077bc4185d10e2757f532'

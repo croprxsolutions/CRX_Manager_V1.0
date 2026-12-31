@@ -146,11 +146,11 @@ export function billableChanges(c: UsageCorrection): string[] {
   return [...new Set([...before.keys(), ...after.keys()])].flatMap((id) => {
     const [was, now] = [before.get(id), after.get(id)];
     const name = (now ?? was)?.product_name;
-    // Its $0 price can be confirmed, or need confirming again, with or without a new amount. While the amount is not decided the
+    // Its $0 price can be confirmed, or lapse or be replaced, with or without a new amount. While the amount is not decided the
     // $0 only waits, so it is not named. Corrections from before this was kept do not say.
     const free = !now || now.billable === null ? ''
       : now.zero_price_confirmed && !(was ? was.zero_price_confirmed ?? true : false) ? ', now no charge'
-      : was?.zero_price_confirmed && now.zero_price_confirmed === false ? ', its $0 price must be confirmed again' : '';
+      : was?.zero_price_confirmed && now.zero_price_confirmed === false ? ', its $0 price no longer applies' : '';
     if (amount(was) !== amount(now)) return [`${name} ${amount(was)} → ${amount(now)}${free}`];
     if (free) return [`${name} ${amount(now)}${free}`];
     // Two amounts that read the same at 4 decimals can still differ.

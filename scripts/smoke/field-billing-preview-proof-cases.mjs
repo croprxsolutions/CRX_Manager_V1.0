@@ -53,6 +53,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   let applied; let reapply;
   try {
     writeFileSync(hashedCopy, SQL);
+    // As if new functions went to a reporting login by default (0b).
+    psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro;');
     applied = applyAsOneMessage(hashedCopy, { allowFailure: true });
     if (applied.status === 0) reapply = applyAsOneMessage(hashedCopy, { allowFailure: true });
   } finally { rmSync(copyDir, { recursive: true, force: true }); }
@@ -60,6 +62,11 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
   caseResult('0a', 'a second apply is refused by the preflight and changes nothing', 'FIELD_BILLING_PREFLIGHT already applied',
     (reapply.stderr.match(/FIELD_BILLING_PREFLIGHT[^\n]*/) ?? ['applied?'])[0], reapply.status !== 0 && reapply.stderr.includes('already applied'));
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM metabase_ro;');
+  const runners = val(`SELECT string_agg(DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END||' '||(p.proname ~ '^_')::text, ', ' ORDER BY CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END||' '||(p.proname ~ '^_')::text)
+    FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE p.pronamespace='public'::regnamespace
+     AND a.grantee<>p.proowner AND (p.proname ~ '^_field_job_' OR p.proname IN ('preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product'));`);
+  caseResult('0b', 'Only signed-in users may run the four office actions, and nobody the private functions, also where new functions go to a reporting login by default', 'authenticated false', runners, runners === 'authenticated false');
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixtures. P2 has the lowest customer id, then P3, then P1 (the job's customer), so a tie by id shows.
@@ -426,6 +433,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const p2r7 = preview(JR7).payers.find((y) => y.customer_id === P2);
   same('R7', 'A payer with no service line prints product-share acres', 'product 5 ac', `${p2r7.lines.map((l) => l.kind).join(',')} ${Number(p2r7.fields[0].acres)} ac`);
 
+  // P2 shares only the product on the first field and only the application on the second.
+  const JR7b = (service) => {
+    const J = mkJob({ fields: [{ acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: [50, 100], [P2]: [50, 0] } }] },
+      { acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: [100, 50], [P2]: [0, 50] } }] }], ...(service ? { service } : {}), recipe: [{ product: X, rate: 1, price: 1000 }] });
+    spray(J, [10, 10]);
+    const payer = preview(J).payers.find((y) => y.customer_id === P2);
+    return `${payer.lines.map((l) => l.kind).join(',')} on ${payer.fields.length} field(s)`;
+  };
+  same('R7b', 'A payer\'s bill lists only the fields where one of its lines has a share of theirs', 'product on 1 field(s) | product,service on 2 field(s)', `${JR7b(null)} | ${JR7b(SVC)}`);
+
   // The job's customer is changed after spraying: the first customer's tier price and season rate are never used.
   const J8d = mkJob({ fields: [{ acres: 10 }], service: SVC8, recipe: [{ product: X, rate: 1, price: 4137 }, { product: W8, rate: 1, price: null }] });
   spray(J8d, [10]);
@@ -462,27 +479,28 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 unknown | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
     `${lateProduct(true)} || ${lateProduct(false)} || ${lateProduct(true, P2)}`);
 
-  // The same, watched while the correction is open: the tank fix prices at the new customer's tier, Finish moves a sprayed product to
-  // the first customer's. A product only in an unsprayed tank is never re-priced, so it stays the new customer's.
-  const tierLabel = (sprayedTank) => {
+  // The same, watched while the correction is open: the tank fix prices at the new customer's tier, Finish re-prices a sprayed product
+  // for the first customer. A product only in an unsprayed tank is never re-priced, so it stays the new customer's, also on one tier.
+  const tierLabel = (sprayedTank, newCustomer) => {
     const X = mkProduct(); const N = mkProduct({ price: 20 });
     asFixture(`UPDATE public.products SET tier2_price=15.00 WHERE id='${N}';`);
     const J = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X, rate: 1, price: 1000 }] });
     const used = tank(J, [{ product: X, amount: 10, line: J.lines[0] }], { acres: 10 });
     const spare = tank(J, [{ product: X, amount: 5, line: J.lines[0] }], { acres: 5 });
     pass(J, J.fields[0], [[used, 10]]); close(J);
-    asFixture(`UPDATE public.jobs SET customer_id='${P4}' WHERE id='${J.job}';`);
+    asFixture(`UPDATE public.jobs SET customer_id='${newCustomer}' WHERE id='${J.job}';`);
     const id = call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'wrong product','start-${nid()}')`, 'start 8f').correction_id;
     const [load, amount] = sprayedTank ? [used, 10] : [spare, 5];
     call(ADMIN, `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'wrong product',${q(JSON.stringify([{ product_id: X, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }, { product_id: N, amount, unit: 'gal', job_id: J.job }]))}::jsonb,'fix-${nid()}')`, 'fix 8f');
-    const row = () => val(`SELECT customer_tier||' '||unit_price_cents||' '||CASE customer_id WHEN '${P1}' THEN 'first' WHEN '${P4}' THEN 'new' ELSE 'OTHER' END FROM public.field_job_price_snapshots WHERE job_id='${J.job}' AND product_id='${N}';`);
+    const row = () => val(`SELECT customer_tier||' '||unit_price_cents||' '||CASE customer_id WHEN '${P1}' THEN 'first' WHEN '${newCustomer}' THEN 'new' ELSE 'OTHER' END FROM public.field_job_price_snapshots WHERE job_id='${J.job}' AND product_id='${N}';`);
     const open = row();
     if (sprayedTank) decide(J, N, 'actual');
     call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${id}'::uuid,'finish-${nid()}')`, 'finish 8f');
     return `${open} -> ${row()}`;
   };
   same('8f', 'A price stored in a correction after the customer changed always names the customer whose tier it was read at, before and after Finish',
-    'sprayed 2 1500 new -> 1 2000 first | unsprayed 2 1500 new -> 2 1500 new', `sprayed ${tierLabel(true)} | unsprayed ${tierLabel(false)}`);
+    'sprayed 2 1500 new -> 1 2000 first | unsprayed 2 1500 new -> 2 1500 new | one tier: sprayed 1 2000 new -> 1 2000 first | unsprayed 1 2000 new -> 1 2000 new',
+    `sprayed ${tierLabel(true, P4)} | unsprayed ${tierLabel(false, P4)} | one tier: sprayed ${tierLabel(true, P2)} | unsprayed ${tierLabel(false, P2)}`);
 
   // ---------------------------------------------------------------------------------------------------------------
   // S10: a vendor label is a normal sale; the Customer vendor bills $0; all-$0 payers get no invoice.
@@ -508,12 +526,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // S36, S38, proof 7: quotes. Then how picks are saved.
   // ---------------------------------------------------------------------------------------------------------------
   let quoteNo = 1;
-  function mkQuote({ customer = P1, product = X, price = 41.37, status = 'draft', created = '2026-11-01', expires = null, chosen = null, sent = false, deleted = false, unit = 'Gal' }) {
+  function mkQuote({ customer = P1, product = X, price = 41.37, status = 'draft', created = '2026-11-01', expires = null, chosen = null, sent = false, deleted = false, unit = 'Gal', priceUnit = unit }) {
     const quote = nid();
     asFixture(`INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,created_at,expires_at,chosen_expiry_date,sent_at,deleted_at)
         VALUES ('${quote}','FBQ-${String(quoteNo++).padStart(3, '0')}','${customer}','${ADMIN}','${status}','${at(created)}',${expires ? q(expires) : 'NULL'},${chosen ? q(chosen) : 'NULL'},
           ${sent ? q(at(created)) : 'NULL'},${deleted ? 'now()' : 'NULL'});
-      INSERT INTO public.quote_items(quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${quote}','${nid()}','${product}',${price},'${unit}','${unit}');`);
+      INSERT INTO public.quote_items(quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${quote}','${nid()}','${product}',${price},'${unit}',${priceUnit === null ? 'NULL' : q(priceUnit)});`);
     return quote;
   }
   // Each quote case has its own product, so quotes never leak into another case. J36: 57 gal at 40.00.
@@ -542,6 +560,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     return `${codes(p)} ${priceOf(p, product).options.map((o) => o.price_cents).sort().join(',')}`;
   });
   quoteCases.forEach(([name, , expected], i) => same(`7.${i + 1}`, `Quote: ${name}`, expected, quoteSeen[i]));
+
+  // A quote line holds its unit twice. Either can be the old label, so when they disagree nobody guesses which one the price is per.
+  const twoUnits = ([unit, priceUnit]) => { const { J, product } = quoted([{ price: 40, unit, priceUnit }]); const p = preview(J);
+    const o = priceOf(p, product).options.find((x) => x.source === 'quote');
+    const click = rpc(ADMIN, chooseExpr(J, p.state, 'price', product, '4000', null, undefined, o.quote_id), { commit: false });
+    return `${codes(p)} ${o.listed_cents} per ${o.listed_unit} = ${o.price_cents} ${click.startsWith('ok|') ? 'ok' : code(click)}`; };
+  same('7.13', 'Quote: a line whose two saved units disagree is listed with no price to click and asks, whichever one is old; the same unit spelled another way, or only one unit, is used',
+    'PRICE_PICK_NEEDED[quote] 4000 per Qt or Gal = null FIELD_BILLING_TARGET_INVALID | PRICE_PICK_NEEDED[quote] 4000 per Gal or Qt = null FIELD_BILLING_TARGET_INVALID | (ready) 4000 per Gal = 4000 ok | (ready) 4000 per Gal = 4000 ok',
+    [['Qt', 'Gal'], ['Gal', 'Qt'], ['Gal', 'gallon'], ['Gal', null]].map(twoUnits).join(' | '));
 
   // A quote whose price is a fraction of a cent per stock unit, on a job with no price at all, is a quote to settle, not "free?".
   const noPriceQuoted = (quotePrice) => {
@@ -847,7 +874,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     INSERT INTO public.job_chemicals(job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,cost_per_unit_cents,sort_order,warehouse)
       VALUES ('${J17n2.job}','${G17n}',1,'gal',0,'gal',true,'${VENDOR_CS}',500,2,'${MAIN}');`);
   // A new revision of the tank that was carried in refuses the old screen, also at the same amounts.
-  const state17n = preview(J17n2).state;
+  const before17z = preview(J17n2); const state17n = before17z.state;
+  const bill17z = (p) => JSON.stringify([p.total_cents, p.lines, p.payers]);
   const newRevision = nid(); const oldRevision = revision(L17n);
   const copyRow = (table, where, change) => `INSERT INTO public.${table} SELECT (jsonb_populate_record(t, ${change})).* FROM public.${table} t WHERE ${where};`;
   asFixture(`${copyRow('field_load_revisions', `t.id='${oldRevision}'`, `jsonb_build_object('id','${newRevision}','revision_number',t.revision_number+1)`)}
@@ -855,7 +883,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     UPDATE public.field_loads SET current_revision_id='${newRevision}' WHERE id='${L17n}';`);
   const after17z = preview(J17n2);
   same('17z', 'A new revision of a tank carried into this job\'s tank moves the fingerprint, with the bill unchanged', 'moved true, same bill true',
-    `moved ${after17z.state !== state17n}, same bill ${after17z.total_cents > 0}`);
+    `moved ${after17z.state !== state17n}, same bill ${after17z.total_cents > 0 && bill17z(after17z) === bill17z(before17z)}`);
   const before17n = csText(J17n, G17n); const carried17n = Number(preview(J17n2).lines.find((l) => l.product_id === G17n).quantity) > 0;
   unitTo(G17n, 'Qt'); const after17n = csText(J17n, G17n); const carriedAfter = preview(J17n2);
   unitTo(G17n, 'Gal'); const back17n = csText(J17n, G17n);
@@ -1022,6 +1050,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('P13', 'After its receipt expired, a quantity\'s own retry returns the first result; its key is refused for another choice, another person, a price and a $0',
     'first result | IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | 1 quantity, 0 picks',
     `${own12.decision_id === qty12.decision_id ? 'first result' : 'NEW'} | ${wrong12} | ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE job_id='${Q12.J.job}';`)} quantity, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${Q12.J.job}';`)} picks`);
+  // Outside READ COMMITTED a caller who waited for the lock would still see the older picks and an already finished correction as open.
+  const RRO = offPlan(); const RRZ = offPlan(null);
+  const savesRR = () => [chooseExpr(RRO.J, preview(RRO.J).state, 'price', RRO.product, '900', 'agreed'), decideExpr(RRO.J, RRO.product, 'actual', RRO.state, `rr-${nid()}`), zeroExpr(RRZ.J, RRZ.product, RRZ.state, `rr-${nid()}`)];
+  const strictRR = savesRR().map((x) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { allowFailure: true,
+    input: `BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',true), set_config('request.jwt.claim.sub','${ADMIN}',true); SET LOCAL ROLE authenticated; SELECT ${x}; ROLLBACK;` }))
+    .map((x) => (x.status === 0 ? 'SAVED' : x.stderr.match(/ERROR:\s+(\w+)/)?.[1] ?? 'failed')).join(' ');
+  const normalRR = savesRR().map((x) => code(rpc(ADMIN, x, { commit: false }))).join(' ');
+  same('P17', 'A price, a quantity and a $0 are saved only at READ COMMITTED, where the checks after the lock see what was saved meanwhile',
+    `${Array(3).fill('FIELD_BILLING_READ_COMMITTED').join(' ')} | ok ok ok`, `${strictRR} | ${normalRR}`);
   // 2.5 let two people each keep a quantity under one key. The second one's live receipt does not stop the first one's retry.
   const T13 = offPlan(); const key13 = `two-people-${nid()}`;
   const print13 = (who) => `public._replay_fingerprint_20261015(jsonb_build_object('actor_id','${who}'::uuid,'job_id','${T13.J.job}'::uuid,'product_id','${T13.product}'::uuid,

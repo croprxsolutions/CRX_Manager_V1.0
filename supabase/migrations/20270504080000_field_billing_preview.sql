@@ -77,10 +77,12 @@ COMMENT ON COLUMN public.field_job_service_rate_snapshots.customer_id IS
 -- One place fills it, whichever writer stores the price. The first unit stays when a correction re-reads the price for
 -- another day: the job's tank amounts are in that unit, so a later unit must stay visible as a change. The first customer
 -- stays too, because a correction re-reads the price at that customer's tier.
--- The customer always follows the tier the price was read at. A tank fixed during a correction stores a new product at the
--- current customer's tier; Finish then moves a sprayed product to the tier the job was already priced at (2.5), and the
--- customer moves with it. A price at that earlier tier takes the earlier price's customer, also when that is not known (a
--- price stored before this file) and when both customers are on one tier.
+-- INSERT: the job's customer now. Every writer that stores a price for the first time reads that customer's tier in the same
+-- statement or transaction, also during a correction: _field_work_capture_prices, _field_work_capture_load_add,
+-- save_field_work_pass and _field_job_capture_close_prices (both of its INSERTs). None inserts at an earlier customer's tier.
+-- UPDATE: only _field_job_capture_close_prices re-reads a price. For a sprayed product first stored during the open
+-- correction it uses the tier the job was already priced at (2.5), so the price then names that earlier price's customer,
+-- also when that is not known (a price stored before this file) and when both customers are on one tier. Proof case 8f.
 CREATE FUNCTION public._field_job_price_snapshot_unit()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -89,15 +91,15 @@ BEGIN
   IF TG_OP = 'UPDATE' AND NEW.product_id = OLD.product_id AND OLD.price_unit IS NOT NULL THEN
     NEW.price_unit := OLD.price_unit;
     NEW.customer_id := OLD.customer_id;
-    IF NEW.customer_tier IS NOT DISTINCT FROM OLD.customer_tier THEN RETURN NEW; END IF;
+    SELECT s.customer_id, s.customer_tier INTO v_earlier FROM public.field_job_corrections c
+      JOIN public.field_job_price_snapshots s ON s.job_id = c.job_id AND s.product_id = ANY (c.priced_products_before)
+     WHERE c.job_id = NEW.job_id AND c.closed_at IS NULL AND NEW.product_id <> ALL (c.priced_products_before)
+     ORDER BY s.created_at, s.product_id LIMIT 1;
+    IF FOUND AND v_earlier.customer_tier IS NOT DISTINCT FROM NEW.customer_tier THEN NEW.customer_id := v_earlier.customer_id; END IF;
   ELSE
     SELECT p.inventory_unit INTO NEW.price_unit FROM public.products p WHERE p.id = NEW.product_id;
     SELECT j.customer_id INTO NEW.customer_id FROM public.jobs j WHERE j.id = NEW.job_id;
   END IF;
-  SELECT s.customer_id, s.customer_tier INTO v_earlier FROM public.field_job_corrections c
-    JOIN public.field_job_price_snapshots s ON s.job_id = c.job_id AND s.product_id = ANY (c.priced_products_before) AND s.id <> NEW.id
-   WHERE c.job_id = NEW.job_id AND c.closed_at IS NULL ORDER BY s.created_at, s.product_id LIMIT 1;
-  IF FOUND AND v_earlier.customer_tier IS NOT DISTINCT FROM NEW.customer_tier THEN NEW.customer_id := v_earlier.customer_id; END IF;
   RETURN NEW;
 END;
 $function$;
@@ -253,7 +255,7 @@ REVOKE ALL ON FUNCTION public._field_job_stock_price(uuid,numeric,text) FROM PUB
 
 -- Every price the office can see for each CRX product the job used: its job lines, the job customer's quotes, and the
 -- stored spray-day list price, unless the job's customer was changed since it was stored. price_cents is per stock unit;
--- NULL when blank, $0 or not convertible to whole cents. listed_cents is the amount as written, but NULL for a job line at $0:
+-- NULL when blank, $0, not convertible to whole cents, or on a quote line whose two saved units disagree. listed_cents is the amount as written, but NULL for a job line at $0:
 -- the job screen saves a blank price as $0, so nobody is known to have set it, and it is never saved as the job's price.
 -- A quote counts, sent or not, unless it is deleted, declined or cancelled, was written after the product's price day,
 -- or had expired by it. quote_was_sent: it was sent at some time, perhaps at an earlier price. The product's price day is the day its stored price is for: the job's
@@ -276,14 +278,19 @@ AS $function$
     FROM prod pr JOIN public.job_chemicals jc ON jc.job_id = p_job_id AND jc.product_id = pr.product_id
      AND NOT COALESCE(jc.customer_supplied, false)
   UNION ALL
-  SELECT DISTINCT pr.product_id, 'quote', q.id, q.quote_number, q.sent_at IS NOT NULL, qi.price_per_unit * 100, qu.unit,
-         public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, qu.unit)
+  SELECT DISTINCT pr.product_id, 'quote', q.id, q.quote_number, q.sent_at IS NOT NULL, qi.price_per_unit * 100,
+         CASE WHEN qu.agrees THEN qu.unit ELSE qu.unit||' or '||btrim(qi.price_unit) END, CASE WHEN qu.agrees THEN qu.cents END
     FROM prod pr JOIN public.quote_items qi ON qi.product_id = pr.product_id
     JOIN public.quotes q ON q.id = qi.quote_id
     JOIN public.jobs j ON j.id = p_job_id AND j.customer_id = q.customer_id
     -- The unit a saved quote line's price is per, read as the quote screen reads it (savedPriceUnit, src/lib/quoteCalc.ts).
-    CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(btrim(qi.unit_size), ''), NULLIF(btrim(pr.inventory_unit), ''),
-      CASE WHEN pr.form NOT IN ('seed','each') THEN NULLIF(btrim(pr.unit_size), '') END, qi.price_unit) AS unit) qu
+    -- The line's own price unit must come to the same stock price. When it does not, either one can be the old label: a unit saved
+    -- wrong before #3582, or a line re-priced after the product's stock unit changed. Then no price is offered and the office is asked.
+    CROSS JOIN LATERAL (SELECT u.unit, u.cents, (NULLIF(btrim(qi.price_unit), '') IS NULL
+        OR public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, qi.price_unit) IS NOT DISTINCT FROM u.cents) AS agrees
+      FROM (SELECT n.unit, public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, n.unit) AS cents
+              FROM (SELECT COALESCE(NULLIF(btrim(qi.unit_size), ''), NULLIF(btrim(pr.inventory_unit), ''),
+                CASE WHEN pr.form NOT IN ('seed','each') THEN NULLIF(btrim(pr.unit_size), '') END, qi.price_unit) AS unit) n) u) qu
    WHERE q.deleted_at IS NULL AND q.status NOT IN ('declined','cancelled')
      AND (q.created_at AT TIME ZONE 'America/Chicago')::date <= pr.price_day
      AND COALESCE(GREATEST(q.expires_at, q.chosen_expiry_date), pr.price_day) >= pr.price_day
@@ -707,19 +714,22 @@ AS $function$
         'is_job_customer', c.id = j.customer_id, 'sales_rep_id', c.assigned_sales_rep,
         'sales_rep_name', (SELECT pr.full_name FROM public.profiles pr WHERE pr.id = c.assigned_sales_rep),
         'total_cents', t.cents, 'gets_invoice', CASE WHEN d.complete THEN t.cents > 0 END,
-        'fields', (SELECT jsonb_agg(jsonb_build_object('field_id', f.field_id, 'field_name', fl.field_name,
-              'acres', round(CASE WHEN EXISTS (SELECT 1 FROM shared v WHERE v.kind = 'service' AND v.customer_id = c.id) THEN f.application_acres ELSE f.product_acres END, 4),
+        -- Only the fields where a line on this payer's bill has a share of theirs (R7).
+        'fields', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', f.field_id, 'field_name', fl.field_name,
+              'acres', round(CASE WHEN t.has_service THEN f.application_acres ELSE f.product_acres END, 4),
               'product_acres', round(f.product_acres, 4), 'application_acres', round(f.application_acres, 4))
               ORDER BY fl.field_name, f.field_id)
             FROM (SELECT p.field_id, sum(p.acres * p.product_share) AS product_acres, sum(p.acres * p.application_share) AS application_acres
-                    FROM pay p WHERE p.customer_id = c.id GROUP BY p.field_id) f LEFT JOIN public.fields fl ON fl.id = f.field_id),
+                    FROM pay p WHERE p.customer_id = c.id GROUP BY p.field_id) f LEFT JOIN public.fields fl ON fl.id = f.field_id
+           WHERE (t.has_service AND f.application_acres > 0) OR (t.has_product AND f.product_acres > 0)), '[]'::jsonb),
         'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', s.kind, 'product_id', s.product_id, 'name', s.product_name,
               'customer_supplied', s.cs, 'unit', s.unit, 'quantity', round(s.units / 10000.0, 4), 'billed_as', s.billed_as,
               'unit_price_cents', s.price, 'amount_cents', s.cents) ORDER BY s.kind, s.product_name, s.product_id, s.cs)
             FROM shared s WHERE s.customer_id = c.id), '[]'::jsonb))
         ORDER BY (c.id = j.customer_id) DESC, c.farm_name, c.id)
       FROM acre_weights a JOIN public.customers c ON c.id = a.customer_id
-      CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
+      CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents, COALESCE(bool_or(s.kind = 'service'), false) AS has_service,
+          COALESCE(bool_or(s.kind = 'product'), false) AS has_product FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
     'costs', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'unit_cost_cents', l.cost,
         'cost_cents', round(round(l.qty, 8) * l.cost), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
         FROM lines l WHERE NOT l.cs), '[]'::jsonb))
@@ -962,6 +972,10 @@ DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay
   v_day date; v_unit text; v_service_id uuid; v_basis text; v_quantity numeric; v_found boolean;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before choosing a price.'; END IF;
+  -- Every check after the job lock must see what was saved while waiting for it; only READ COMMITTED does. Every app call runs so.
+  IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_READ_COMMITTED: Nothing was saved. This must run at READ COMMITTED isolation.' USING ERRCODE='feature_not_supported';
+  END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_job_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL OR p_kind IS NULL OR p_kind NOT IN ('price','service_rate','split')
      OR (p_kind='service_rate') IS DISTINCT FROM (p_target_id IS NULL) THEN
@@ -1088,6 +1102,10 @@ DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay
   v_price record; v_row public.field_job_billing_choices%ROWTYPE; v_old public.field_job_billing_decisions%ROWTYPE;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before confirming a price.'; END IF;
+  -- As choose_field_job_billing: the checks after the lock need READ COMMITTED.
+  IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_READ_COMMITTED: Nothing was saved. This must run at READ COMMITTED isolation.' USING ERRCODE='feature_not_supported';
+  END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_job_id IS NULL OR p_product_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL THEN
     RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job, product and state are required.';
@@ -1166,6 +1184,10 @@ DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay
   v_quantity numeric; v_row public.field_job_billing_decisions%ROWTYPE;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before deciding a product.'; END IF;
+  -- As choose_field_job_billing: the checks after the lock need READ COMMITTED.
+  IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_READ_COMMITTED: Nothing was saved. This must run at READ COMMITTED isolation.' USING ERRCODE='feature_not_supported';
+  END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_job_id IS NULL OR p_product_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL THEN
     RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job, product and the shown state are required.';
@@ -1282,32 +1304,33 @@ GRANT EXECUTE ON FUNCTION public.preview_field_job_invoices(uuid), public.choose
   public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text) TO authenticated;
 
 DO $postflight$
+DECLARE
+  -- Private helpers return costs and other people's jobs: only the owner may run them. The office's four actions: signed-in users too.
+  v_private CONSTANT text[] := ARRAY['_field_job_price_snapshot_unit','_field_job_first_spray_day','_field_job_stock_price','_field_job_price_options',
+    '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
+    '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
+    '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities',
+    '_field_job_billable','_field_job_billable_changed'];
+  v_office CONSTANT text[] := ARRAY['preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product'];
+  v_grant record;
 BEGIN
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.proname IN ('_field_job_price_snapshot_unit','_field_job_first_spray_day','_field_job_stock_price','_field_job_price_options',
-         '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
-         '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-         '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities','preview_field_job_invoices',
-         'choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product',
-         '_field_job_billable','_field_job_billable_changed')) <> 24 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office)) <> 24 THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a function is missing or overloaded';
   END IF;
-  -- Every private helper: no API role may run it (they return costs and other people's jobs).
-  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
-       WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('_field_job_price_snapshot_unit','_field_job_first_spray_day','_field_job_stock_price','_field_job_price_options',
-           '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
-           '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-           '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts',
-           '_field_job_billed_quantities','_field_job_billable','_field_job_billable_changed')
-         AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a private helper is executable by an API role';
-  END IF;
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product')
-         AND (NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE')
-           OR has_function_privilege('service_role', p.oid, 'EXECUTE'))) THEN
-    RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a public function has the wrong grants';
+  -- Default privileges can give a new function to a login the lines above do not name (a reporting login): it loses it here.
+  FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS login
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+     WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office) AND a.grantee NOT IN (0, p.proowner)
+       AND NOT (p.proname = ANY (v_office) AND a.grantee = 'authenticated'::regrole) LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', v_grant.fn, v_grant.login);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+       WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office) AND a.grantee <> p.proowner
+         AND NOT (p.proname = ANY (v_office) AND a.grantee <> 0 AND a.grantee = 'authenticated'::regrole))
+     OR EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
+       WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_office)
+         AND has_function_privilege(r.role, p.oid, 'EXECUTE') IS DISTINCT FROM (p.proname = ANY (v_office) AND r.role = 'authenticated')) THEN
+    RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a function has the wrong grants';
   END IF;
   IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid='public.field_job_billing_choices'::regclass)
      OR EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a

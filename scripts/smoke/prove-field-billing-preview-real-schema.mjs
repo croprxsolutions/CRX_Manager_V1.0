@@ -103,7 +103,7 @@ function prepareDatabase() {
   }
 }
 
-const isMain = import.meta.url === `file://${process.argv[1].replaceAll('\\', '/')}` || process.argv[1]?.endsWith('prove-field-billing-preview-real-schema.mjs');
+const isMain = import.meta.url === `file://${process.argv[1]?.replaceAll('\\', '/')}` || process.argv[1]?.endsWith('prove-field-billing-preview-real-schema.mjs');
 if (isMain) {
   try {
     prepareDatabase();

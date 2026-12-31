@@ -18,7 +18,15 @@ const HEADING = /^ {0,3}#{2,4}[ \t]+follow-?ups[ \t]*:?[ \t]*#*[ \t]*$/i;
 const ANY_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 // Existence of the issue is checked by the /ship close-out, not here (no network in this rule).
 // New findings go on Mason's private list (Max, 2026-12-31); older known-issues.d files still count as homes.
-const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?:^|[,;:.(—–]\s*|\s-\s+)on Mason['’]s private findings list\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
+const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
+// The private findings list counts, in any wording, unless the words before it in the same part of
+// the line (since the last comma, bracket, dash or stop) deny it or only plan it.
+const LIST_HOME = /\bon Mason['’]s private findings list\b/gi;
+const NOT_THERE = /\b(?:not|never|no|yet|without|cannot|cant|isnt|arent|wasnt|hasnt|havent|doesnt|didnt|wont|should|must|will|would|could|can|may|might|shall|needs?|to be|to go|to put|to add|later|todo|pending)\b(?!-)|n['’]t\b|['’]ll\b/i;
+// Saying it was not filed counts wherever it sits in the line.
+const NOT_FILED = /(?:\b(?:not|never)|n['’]t)\s+(?:(?:yet|actually|been)\s+)*(?:filed|logged|recorded|added|listed|written|entered|put)\b|\byet to (?:be )?(?:file|log|record|add|list|write|enter|put)/i;
+const onPrivateList = (line) => !NOT_FILED.test(line) &&
+  [...line.matchAll(LIST_HOME)].some((m) => !NOT_THERE.test(line.slice(0, m.index).split(/[,;:.()[\]—–]|\s-\s/).pop()));
 
 // The section's lines, or null when the body has no Follow-ups heading.
 // Only what GitHub renders counts: hidden HTML comments and fenced code blocks are dropped (Luna, 2026-11-09).
@@ -68,9 +76,9 @@ export function followUpsProblem(pullRequest) {
   if (lines.some(isNone) && lines.length > 1) {
     return "the `## Follow-ups` section says None but also lists items; keep one or the other.";
   }
-  const homeless = lines.filter((line) => !isNone(line) && !HOME.test(line));
+  const homeless = lines.filter((line) => !isNone(line) && !HOME.test(line) && !onPrivateList(line));
   if (homeless.length) {
-    return `these Follow-ups lines name no issue (#123), known issue (KI-12), "on Mason's private findings list" or docs/manual/known-issues.d/<date>-<slug>.md file to hold the work: ${homeless.map((l) => JSON.stringify(l.slice(0, 80))).join("; ")}.`;
+    return `these Follow-ups lines name no issue (#123), known issue (KI-12), "<item>, on Mason's private findings list" (those exact last five words, with no "not", "should" or "will" before them) or docs/manual/known-issues.d/<date>-<slug>.md file to hold the work:${homeless.map((l) => JSON.stringify(l.slice(0, 80))).join("; ")}.`;
   }
   return null;
 }

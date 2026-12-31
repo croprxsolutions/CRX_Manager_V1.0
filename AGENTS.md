@@ -73,7 +73,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live reads; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
 - Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
-- **Findings (Max, 2026-12-31):** only the Project board holds active bugs and tasks. Agents create no task or issue and take no `fix soon` issue; Mason's agents work in `Dev`, not `staging`, overriding Staging-first. Log findings/deferrals once on Mason's private list (`ship.md` Step 6). Urgent live bug: tell Mason at once.
+- **Findings (Max, 2026-12-31):** only the Project board holds active bugs and tasks. Agents create no task or issue and take no `fix soon` issue; Log findings/deferrals once on Mason's private list (`ship.md` Step 6). Urgent live bug: tell Mason at once.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

@@ -1383,7 +1383,7 @@ export const RELEASE_RULES = [
   ...RELEASE_RULE_LINES,
   "Leave tagged findings out of the numbered finding lines, the count and the verdict below. List",
   "each again under the heading RELEASE FOLLOW-UPS, one line each (tag, file:line, summary), so",
-  "each goes on a tracked issue.",
+  "each goes on Mason's private findings list, not a new issue.",
 ];
 
 // The follow-up tags a whole-branch Sol CLEAN report may carry (#3337): release reviews get the
@@ -1537,7 +1537,7 @@ export function buildCodexReviewPrompt({ base = GUARDED_BASE, appliedHistory = [
     ]),
     `In a BLOCKERS report, list each again under the heading ${heading}, one line each (tag, file:line,`,
     "summary); in a CLEAN report, write each as a FOLLOW_UP line (format below). Either way each goes",
-    "on a tracked issue.",
+    "on Mason's private findings list, not a new issue.",
     ...carryPromptLines(carryCandidates),
     "",
     ...REVIEW_TRUST_LINES,
@@ -1657,7 +1657,7 @@ export function safeReviewCaptureText(value, label) {
   return `[${label} omitted because it contained secret-shaped text; SHA-256 ${sha256Bytes(Buffer.from(text, "utf8"))}]`;
 }
 
-// A clean Sol can still list problems the change did not create; they need tracked issues, so the
+// A clean Sol can still list problems the change did not create; they need a recorded home, so the
 // clean path prints them instead of leaving them only in the capture (Terra, 2026-12-09).
 // The heading opens the list only at the start of its own line, and the first finding line without a
 // follow-up tag closes it, so "FOLLOW-UPS: none" or a quoted heading never hides a later finding

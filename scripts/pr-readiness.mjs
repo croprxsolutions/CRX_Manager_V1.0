@@ -384,8 +384,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       try {
         teammates = readTeammateComments(gh, { owner: "croprxsolutions", name: "CRX_Manager_V1.0", number: Number(n) });
       } catch {} // stays null: printed as UNREADABLE, never as 0
-      const files = view.baseRefName === "staging" ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }) : null;
-      const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {
+      const laneBase = ["staging", "Dev"].includes(view.baseRefName);
+      const files = laneBase ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }) : null;
+      const lane = laneBase ? tahaLaneLine(n, {
         files,
         tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead, guardOnly }),
       }) : null;

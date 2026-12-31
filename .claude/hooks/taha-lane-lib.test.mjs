@@ -11,6 +11,7 @@ import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
   findTahaLaneOverride, findTahaUnavailableOverride, isGuardOnlyPr, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, maxApprovedHead, recordTahaLaneOverride,
   pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub,
+  devMergeProblem,
 } from "./taha-lane-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -875,6 +876,16 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
     out.stdout.includes("Taha's lane until 2026-12-15: ask the orchestrator or Mason before building"), `the notice names the file and writer: ${out.stdout}`);
   ok(!out.stdout.includes("20270420000000_field_only"), "only the matching migration is named");
   rmSync(repo, { recursive: true, force: true });
+}
+
+// Dev (Mason, 2026-12-27): Claude lands field work there, never Taha's own PR or one with auto-merge armed.
+{
+  const dev = (pr) => devMergeProblem({ baseRefName: "Dev", ...pr });
+  for (const baseRefName of ["dev", "DEV", undefined]) ok(/not exactly/.test(dev({ baseRefName, author: { login: "crx-mason" } })), "only the exact Dev branch");
+  eq(dev({ author: { login: "crx-mason" }, autoMergeRequest: null }), null, "our own PR may go into Dev");
+  ok(/Taha's own pull request/.test(dev({ author: { login: "TahaKhanAbdalli" }, autoMergeRequest: null })), "Taha's own PR is refused, whatever the case of his login");
+  for (const pr of [{}, { author: null }, { author: { login: " " } }, undefined]) ok(/fail closed/.test(dev(pr)), "an unreadable author refuses");
+  ok(/auto-merge is armed/.test(dev({ author: { login: "crx-mason" }, autoMergeRequest: { enabledAt: "x" } })), "an armed auto-merge refuses");
 }
 
 console.log(`taha-lane-lib tests: ${pass} passed`);

@@ -20,8 +20,8 @@ Read at `origin/Dev` (2026-12-31). Issue #4309, the two Prepay Credits items. Ma
   balance, keeps the other fields typed, and asks for the balance again. Saving then without touching the balance saves only the other fields.
 - **Credit cannot be read, or is not found:** nothing is sent and the screen says so. No amount is shown as current.
 - **Lost reply:** the form is held on that very save, says it may or may not be saved, and Save sends the same request under the same key: it counts once. A changed balance is repeated only
-  while the stored one is still the form's or already the one sent; otherwise nothing is sent, as above. A certain refusal frees the form and keeps the key, so a late first save cannot
-  overwrite a corrected one. Cancel leaves it; the list is read again, and a newly opened form is a new edit with a new key.
+  while the stored one is still the form's or already the one sent; otherwise nothing is sent, as above. A refused repeat keeps it held, since that says
+  nothing about the first send; an answer that cannot be read counts as none. Cancel leaves it and reads the list again, and a newly opened form is a new edit with a new key.
 - **During a save,** the check included: one save at a time, and the fields and the window are locked.
 - **Late reply:** the credits list is reloaded only while it still shows that customer.
 - **Emptying a field** is not supported by the database (it keeps the old value) and today still says "Updated". The screen now says it was not cleared.
@@ -41,7 +41,7 @@ One screen PR into `Dev`. Rolling it back restores today's behavior.
 3. When the balance is changed and nothing else happened, then the new balance is stored.
 4. When the balance is changed but the stored one moved, or cannot be read, then nothing is sent, the current balance is shown and the note typed is kept.
 5. When a save's reply is lost, then the fields stay locked and saving again settles that same save once, whether it was saved or never arrived; when prepay was applied since, then nothing is
-   sent, and the same balance typed again is really stored; when the first save lands after a corrected one, then it is refused; when the form is opened again, then it is a new edit.
+   sent, and the same balance typed again is really stored; when the repeat is refused, then the form stays held; when the form is opened again, then it is a new edit.
 6. When a save is running, then the fields, Cancel and the window's close are locked.
 7. When another customer's list was opened meanwhile, then it is not replaced. When Save is pressed twice at once, then one request is sent.
 8. Local copy, as an admin: cases 1, 3 and 4 with prepay really applied from a second page, reading the credit, customer and audit rows. Office is refused by the database.
@@ -60,5 +60,6 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 55 findings.
 **Security review** (dd2c796e50): 0 BLOCKER, 1 HIGH, 2 MED, 6 LOW. The HIGH and both MEDs were about a save after a lost reply (an old answer taken for the new edit, a late send
 overwriting a newer one, the first values not put back) and changed the design to a read before every save.
 Its second look (ed528226dc): 0 BLOCKER, 0 HIGH, 2 MED, 5 LOW, all from guessing afterwards whether a lost save had landed. The guess is gone: the form is held on the lost save instead.
+Its third look (1d09a3b534): 0 BLOCKER, 0 HIGH, 1 MED, 6 LOW, all fixed (untouched fields on a held form, a refused repeat, an unreadable answer, when the list is read again).
 The first LOWs are fixed or named above, except a
 bucket that is no longer in Settings showing as "No bucket" in the form, which was there before (findings list).

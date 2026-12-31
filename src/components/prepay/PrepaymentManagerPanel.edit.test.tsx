@@ -169,15 +169,19 @@ describe('Edit Prepay Credit', () => {
     type('Balance ($)', '450');
     await loseReply();
     stored().balance_cents = 20000;
+    stored().reference_number = 'NEW-REF';
+    stored().notes = 'theirs';
     save();
     await waitFor(() => expect(said()).toContain('the balance is now $200.00, not $500.00. The earlier try may have been saved.'));
     expect(edits()).toHaveLength(1);
     expect(stored().balance_cents).toBe(20000);
     await ready();
+    // Fields left alone follow what is stored now.
+    expect(screen.getByLabelText('Reference #')).toHaveValue('NEW-REF');
     type('Balance ($)', '450');
     save();
     await closed();
-    expect(stored().balance_cents).toBe(45000);
+    expect(stored()).toMatchObject({ balance_cents: 45000, reference_number: 'NEW-REF', notes: 'theirs' });
   });
 
   it('does not store a lost balance a second time when it moved back since', async () => {
@@ -188,22 +192,43 @@ describe('Edit Prepay Credit', () => {
     stored().balance_cents = 50000; // an application was reversed
     save();
     await closed();
+    expect(said()).toContain('saved by the earlier try');
     expect(stored().balance_cents).toBe(50000);
   });
 
-  it('frees the form after a certain refusal, and a late first save cannot overwrite the corrected one', async () => {
-    let late!: Row;
-    next = [(args) => { late = args; return LOST; }, () => ({ data: null, error: { code: 'P0001', message: 'Accounting period is closed' } })];
+  it('stays on the lost save when its repeat is refused, and frees the form when a first send is refused', async () => {
+    const closedPeriod = () => ({ data: null, error: { code: 'P0001', message: 'Accounting period is closed' } });
+    next = [closedPeriod, () => LOST, closedPeriod];
     await openEdit();
     type('Balance ($)', '450');
     await loseReply();
+    expect(screen.getByLabelText('Balance ($)')).toBeEnabled();
     await loseReply(2);
-    await waitFor(() => expect(screen.getByLabelText('Balance ($)')).toBeEnabled());
-    type('Balance ($)', '460');
+    await loseReply(3);
+    expect(screen.getByLabelText('Balance ($)')).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('it may or may not be saved');
+  });
+
+  it('holds the form on an answer that cannot be read', async () => {
+    next = [() => ({ data: null, error: null })];
+    await openEdit();
+    type('Notes', 'call Friday');
+    await loseReply();
+    expect(screen.getByLabelText('Notes')).toBeDisabled();
     save();
     await closed();
-    expect(saveNow(late).error).not.toBeNull();
-    expect(stored().balance_cents).toBe(46000);
+    expect(stored().notes).toBe('call Friday');
+  });
+
+  it('repeats safely when someone else stored the same balance', async () => {
+    next = [() => LOST];
+    await openEdit();
+    type('Balance ($)', '0');
+    await loseReply();
+    stored().balance_cents = 0;
+    save();
+    await closed();
+    expect(stored().balance_cents).toBe(0);
   });
 
   it('starts a new edit when the form is opened again after a lost reply', async () => {

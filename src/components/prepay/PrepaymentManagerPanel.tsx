@@ -20,7 +20,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLatestRef } from '../../hooks/useLatestRef';
-import { canRepeatEdit, creditEditForm, planCreditEdit, readStoredCredit, type CreditEditRequest, type UnansweredEdit } from './prepayCreditEdit';
+import { creditEditForm, planCreditEdit, readStoredCredit, type UnansweredEdit } from './prepayCreditEdit';
 import { useCustomerParam } from '../../hooks/useCustomerParam';
 import { exportToCSV, fmtCSV } from '../../lib/csvExport';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
@@ -299,6 +299,13 @@ export default function PrepaymentManagerPanel() {
     setEditForm(creditEditForm(credit));
   };
 
+  const closeEdit = () => {
+    // Shows whether the unanswered save has landed by now.
+    if (unansweredEdit && editCredit && openCustomerRef.current === editCredit.customer_id) void fetchCredits(editCredit.customer_id);
+    setUnansweredEdit(null);
+    setEditCredit(null);
+  };
+
   const handleSaveEdit = async () => {
     if (!editCredit || editRunning.current) return;
     // A Prepayment Manager check's or an overpayment's amount is locked: send no balance (null keeps it), so notes and
@@ -335,26 +342,19 @@ export default function PrepaymentManagerPanel() {
     await runCriticalAction({
       action: async () => {
         const stored = await readStoredCredit(creditId);
-        let request: CreditEditRequest;
-        if (unansweredEdit) {
-          ({ request, keptNote } = unansweredEdit);
-          if (!canRepeatEdit(editCredit, request, stored)) {
-            setEditCredit({ ...editCredit, ...stored });
-            setEditForm((typed) => ({ ...typed, balance: creditEditForm(stored).balance }));
-            throw balanceMoved(stored.balance_cents);
-          }
-        } else {
-          const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, stored);
-          ({ request, keptNote } = plan);
+        const plan = planCreditEdit(editCredit, editForm, locked ? null : newBalanceCents, stored, unansweredEdit);
+        const { request } = plan;
+        keptNote = plan.keptNote;
+        if (plan.form) {
           setEditCredit({ ...editCredit, ...stored });
           setEditForm(plan.form);
-          if (plan.balanceMoved) throw balanceMoved(stored.balance_cents);
-          if (plan.empty) {
-            toast('info', keptNote || 'Nothing was changed.');
-            throw new CriticalActionHandledError('prepay credit unchanged');
-          }
         }
-        // One key for the open form: a repeat is answered once, and of two different sends only the first to land counts.
+        if (plan.balanceMoved) throw balanceMoved(stored.balance_cents);
+        if (plan.empty) {
+          toast('info', keptNote || 'Nothing was changed.');
+          throw new CriticalActionHandledError('prepay credit unchanged');
+        }
+        // One key for the open form: a repeat is answered once.
         const { data, error } = await supabase.rpc('edit_prepay_credit', {
           ...request,
           p_performed_by: profile?.id,
@@ -365,14 +365,19 @@ export default function PrepaymentManagerPanel() {
           // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
           const bindingRejection = getIdempotencyBindingRejection(error);
           if (bindingRejection === 'intent' || bindingRejection === 'actor') resetScopedKey(editKeysRef.current, creditId);
-          // Refused for certain: the form can be corrected. Otherwise it stays on this very save.
+          // A first send refused for certain can be corrected. Otherwise the form stays on this very save: a refused repeat
+          // does not say what became of the first send.
           const refused = isDefinitiveRpcRejection(error) || (bindingRejection !== null && bindingRejection !== 'receipt');
-          setUnansweredEdit(refused ? null : { request, keptNote });
-          refresh();
+          if (refused && !unansweredEdit) refresh();
+          else setUnansweredEdit({ request, keptNote });
           throw error;
         }
-        const result = assertRpcResult<{ success: boolean }>(data, 'edit_prepay_credit');
+        // An answer that cannot be read says nothing about the save either.
+        setUnansweredEdit({ request, keptNote });
+        const result = assertRpcResult<{ success: boolean; idempotent?: boolean }>(data, 'edit_prepay_credit');
         if (!result?.success) throw new Error('Edit failed');
+        setUnansweredEdit(null);
+        if (result.idempotent) keptNote = `This was saved by the earlier try; the credit may have changed since. ${keptNote}`.trim();
         resetScopedKey(editKeysRef.current, creditId);
       },
       toast,
@@ -1036,7 +1041,7 @@ export default function PrepaymentManagerPanel() {
       )}
 
       {/* Edit Credit Modal */}
-      <Modal open={!!editCredit} onClose={() => setEditCredit(null)} title="Edit Prepay Credit" closeDisabled={savingEdit}>
+      <Modal open={!!editCredit} onClose={closeEdit} title="Edit Prepay Credit" closeDisabled={savingEdit}>
         {editCredit && (
           <div className="space-y-4">
             <div className="bg-gray-50 p-3 rounded-lg text-sm space-y-1">
@@ -1100,7 +1105,7 @@ export default function PrepaymentManagerPanel() {
               placeholder="Optional notes"
             />
             <div className="flex justify-end gap-3 pt-2">
-              <Button variant="ghost" onClick={() => setEditCredit(null)} disabled={savingEdit}>Cancel</Button>
+              <Button variant="ghost" onClick={closeEdit} disabled={savingEdit}>Cancel</Button>
               <Button onClick={handleSaveEdit} loading={savingEdit} icon={<Pencil className="w-4 h-4" />}>
                 Save Changes
               </Button>

@@ -60,7 +60,7 @@ export async function readStoredCredit(id: string): Promise<EditableCredit> {
  * differs is sent. `balanceCents` is the typed balance, null when the amount is locked. `balanceMoved`: the balance was changed
  * here and by someone else, so nothing may be sent.
  */
-export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit) {
+function planNewEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit) {
   const next = creditEditForm(stored);
   const request: CreditEditRequest = { p_credit_id: stored.id };
   const notCleared: string[] = [];
@@ -88,6 +88,14 @@ export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, bala
   };
 }
 
-/** An unanswered balance may be sent again only while the stored one is still the form's, or already the one it sent. */
-export const canRepeatEdit = (shown: EditableCredit, { p_new_balance_cents: sent }: CreditEditRequest, stored: EditableCredit) =>
-  sent === undefined || stored.balance_cents === shown.balance_cents || stored.balance_cents === sent;
+/**
+ * What this press of Save does. A held form repeats its unanswered save, a changed balance only while the stored one is still
+ * the form's, or already the one sent. `form` is null when the form stays as it is.
+ */
+export function planCreditEdit(shown: EditableCredit, form: CreditEditForm, balanceCents: number | null, stored: EditableCredit, unanswered: UnansweredEdit | null) {
+  const plan = planNewEdit(shown, form, balanceCents, stored);
+  if (!unanswered) return plan;
+  const sent = unanswered.request.p_new_balance_cents;
+  const balanceMoved = sent !== undefined && stored.balance_cents !== shown.balance_cents && stored.balance_cents !== sent;
+  return { ...unanswered, balanceMoved, empty: false, form: balanceMoved ? plan.form : null };
+}

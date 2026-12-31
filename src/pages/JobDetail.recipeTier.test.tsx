@@ -1030,6 +1030,17 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(screen.queryByText('Rate/ac')).toBeNull();
   });
 
+  it('STOCK: a seed recipe kept as a fixed total loads ready to save when the product has no usual rate unit', async () => {
+    const SEED = { ...OUNCES, id: 'prod-1', product_form: 'seed', unit_size: 'Bag', inventory_unit: 'Bag', rate_unit: null, rate_per_acre: null };
+    serveTables(TIER_1, SEED, [], JOB_80);
+    serveRecipe({ unit: 'Bag', quantity: 40, rate_per_acre: null });
+    await loadRecipe();
+    await waitFor(() => expect(box('Total Applied').value).toBe('40'));
+    expect(rateUnit().value).toMatch(/^bag$/i);
+    expect(box('Rate/ac').value).toBe('0.5');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+  });
+
   it('STOCK: a discontinued seed product still offers its own unit as the Rate Unit', async () => {
     const SEED = { ...OUNCES, id: 'prod-1', is_active: false, product_form: 'seed', inventory_unit: 'Bag', rate_unit: 'Bag', rate_per_acre: null };
     serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
@@ -1245,26 +1256,60 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Total Applied').value).toBe('10');
   });
 
-  it('MONEY: a reopened gallon line at the catalog cost keeps an automatic cost when its Unit changes', async () => {
+  it('MONEY: a reopened gallon line asks for its cost when its Unit changes, also when it equals the catalog cost', async () => {
     authRole.current = 'admin';
-    const costAfterOunces = async (cost: number) => {
+    for (const cost of [2000, 1900]) {
       mockToast.mockClear();
       const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: cost, driver: 'rate' };
       serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
       const { unmount } = openJob();
       await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
       await pageSettled();
+      expect(screen.queryByRole('button', { name: 'Use catalog cost' })).toBeNull();
+      const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+      await waitFor(() => expect(unit).toBeEnabled());
+      const pick = (name: RegExp) => fireEvent.change(unit, { target: { value: [...unit.options].find((o) => name.test(o.value))!.value } });
+      pick(/^fl oz$/i);
+      // An agreed cost can equal the catalog's, and nothing saved tells them apart: never guessed.
+      expect(box('Cost ¢/unit')).toMatchObject({ value: '', placeholder: '' });
+      expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/cost and price were entered per Gal.*If the cost was the catalog cost, press Use catalog cost/));
+      fireEvent.change(priceInput(), { target: { value: '21' } });
+      expect(screen.getByText(/its cost is blank/)).toBeInTheDocument();
+      // One press answers with the exact catalog cost, which the save works out.
+      fireEvent.click(screen.getByRole('button', { name: 'Use catalog cost' }));
+      expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
+      expect(screen.queryByText(/its cost is blank/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Use catalog cost' })).toBeNull();
+      // Chosen, so another unit change keeps it automatic.
+      pick(/^gal$/i);
+      expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
+      unmount();
+    }
+  });
+
+  it('MONEY: an agreed cost typed after a unit change is kept, and a rep is asked for no cost', async () => {
+    const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: 2000, driver: 'rate' };
+    const toOunces = async () => {
+      serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+      const view = openJob();
+      await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+      await pageSettled();
       const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
       await waitFor(() => expect(unit).toBeEnabled());
       fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
-      const placeholder = box('Cost ¢/unit').placeholder;
-      const said = mockToast.mock.calls.some(([, text]) => /cost matched the catalog, so the job will use the catalog cost\. If it was an agreed cost, type it/.test(String(text)));
-      expect(said).toBe(cost === 2000); // the switch is never silent
-      unmount();
-      return placeholder;
+      return view;
     };
-    expect(await costAfterOunces(2000)).toBe('Calculated on save');
-    expect(await costAfterOunces(1900)).toBe(''); // someone's own cost: typed again, never guessed
+    authRole.current = 'admin';
+    const { unmount } = await toOunces();
+    fireEvent.change(box('Cost ¢/unit'), { target: { value: '16' } });
+    expect(box('Cost ¢/unit')).toMatchObject({ value: '16', placeholder: '' });
+    expect(screen.queryByRole('button', { name: 'Use catalog cost' })).toBeNull();
+    unmount();
+    authRole.current = 'sales_rep';
+    mockToast.mockClear();
+    await toOunces();
+    expect(screen.queryByRole('button', { name: 'Use catalog cost' })).toBeNull();
+    expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/cost/));
   });
 
   it('STOCK: a dropped recipe load never replaces what a newer load found for the same product', async () => {

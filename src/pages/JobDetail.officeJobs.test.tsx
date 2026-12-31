@@ -91,6 +91,10 @@ vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));
 vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
 vi.mock('../components/jobs/JobAttachments', () => ({ default: () => null }));
+// Its own rules are in FieldWorkReview.test.tsx; here only what the page tells it.
+vi.mock('../components/jobs/FieldWorkReview', () => ({
+  default: ({ chemicalsLoading }: { chemicalsLoading: boolean }) => <p>{chemicalsLoading ? 'Close waits for products' : 'Close may go ahead'}</p>,
+}));
 vi.mock('../components/jobs/JobFieldMap', () => ({ default: () => null }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -171,6 +175,7 @@ async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
     if (table === 'products') return chain({ data: [PRODUCT], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
+    if (table === 'blend_recipes') return chain({ data: [{ id: 'recipe-1', name: 'Spring Mix', is_active: true }], error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
     return chain({ data: [], error: null });
   });
@@ -321,6 +326,31 @@ describe('JobDetail office job sourcing', () => {
     sourceReadiness.vendorNamesAvailable = false;
     await mountJob();
     await expectSaveBlocked();
+  });
+});
+
+describe('JobDetail closing a batch job (#4717)', () => {
+  it('STOCK: tells the close step while a recipe is loading into the job', async () => {
+    vi.clearAllMocks();
+    sourceReadiness.stockPath = { available: true, path: 'batch' };
+    localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    let answer: (value: unknown) => void = () => {};
+    await mountJob();
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipe_items') return serve(table);
+      const items = chain({ data: [], error: null });
+      const reply = new Promise((resolve) => { answer = resolve; });
+      return Object.assign(items, { then: reply.then.bind(reply) });
+    });
+    expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
+    const useLast = await screen.findByRole('button', { name: /Use Last Recipe/ });
+    await waitFor(() => expect(useLast).toBeEnabled());
+    fireEvent.click(useLast);
+    expect(await screen.findByText('Close waits for products')).toBeInTheDocument();
+    await act(async () => { answer({ data: null, error: { message: 'offline' } }); });
+    expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
+    localStorage.removeItem('crx-last-recipe-id');
   });
 });
 

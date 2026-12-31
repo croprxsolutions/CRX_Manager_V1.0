@@ -54,7 +54,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Changing a unit never re-labels a number.**
 - Rate unit: a typed rate **clears** and must be typed again in the new unit, and the total it gave clears with it. The app cannot know whether "2, then pt" means 2 pt or 2 oz, so it does not guess. A total-driven line keeps its total and re-solves the rate (blank until there are acres). A line with no known side keeps its total and clears its rate.
-- Line unit: a rate-driven line recalculates the total from the rate. Otherwise the total converts, to 4 decimals (1 fl oz reads 0.0078 Gal; one that would read 0 goes blank, and so does one typed with more than 4 decimals that the new unit would round, because the save refuses it as typed; a message says so), and a total-driven line re-solves the rate. The price clears; a typed cost clears; a catalog cost refills in the new unit, as today.
+- Line unit: a rate-driven line recalculates the total from the rate. Otherwise the total converts, to 4 decimals (1 fl oz reads 0.0078 Gal; one that would read 0 goes blank, and so does one typed with more than 4 decimals that the new unit would round, because the save refuses it as typed; a message says so), and a total-driven line re-solves the rate. The price clears; a typed cost clears; a cost known to be the catalog's refills in the new unit, as today. A line saved in the stock unit does not record where its cost came from, so its cost clears and the admin is asked, also when it equals the catalog's; "Use catalog cost" under a blank cost answers with the exact catalog cost (#4717, 2026-12-31).
 - A different spelling of the same measure changes nothing. Naming a blank unit keeps the number and money beside it, as today, and works out the other side. Choosing blank clears the number that unit described.
 - Clearing the side that was typed also clears the side worked out from it.
 - When a coarser rate unit leaves a 4-decimal rate too far from the total for the server's tolerance (above about 2,000 acres), the save is refused; a finer rate unit fixes it.
@@ -68,7 +68,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
-- With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
+- With a total only: the total is the typed side, and the rate is worked out in the product's usual unit. A seed or each product is only ever rated in its stock unit, so that unit is filled in (#4717, 2026-12-31).
 - A discontinued product is looked up before its line loads, for recipes and crop programs alike. If that lookup fails, or the load is cancelled, or the fields or chemicals change meanwhile, nothing loads. The same goes for a product that no longer exists.
 - "Save as recipe" asks about every line that was set by its total: the same total on every job, or the rate it works out to here. Nothing is assumed, because the two apply different amounts on the next job.
 - The database works out the cost from the exact catalog cost when an admin saves, as it does for a picked product; whole cents per ounce would move $30.00 a gallon to $29.44. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
@@ -87,7 +87,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 **Dollars (PR B).** Text boxes, not number boxes. Whole cents stay the only stored and calculated value; the typed text lives in a separate field that no total, payload or recipe reads.
 - `parseDollarsToCents` decides. More than two decimals, a negative, unreadable text or an unsafe size shows `MONEY_PRECISION_MESSAGE`, shows the job total as unknown, and blocks both the save and "Save as recipe".
 - A line with a price and a total needs a rate and acres to check the total against, also when the customer supplied it, as `save_job` requires.
-- A job is not saved, started or completed while a recipe or crop program is loading into it.
+- A job is not saved, started or completed while a recipe or crop program is loading into it. A field-work job is not closed or ended unsprayed then either (#4717, 2026-12-31).
 - A blank price is a missing price; a blank cost is a missing cost. Neither ever means $0.
 - An unreadable draft stays until the person fixes it or picks another product or unit; a supplier change does not hide it.
 - A price 10 times above or below the product's catalog price shows a notice to everyone who sees prices. It does not block.

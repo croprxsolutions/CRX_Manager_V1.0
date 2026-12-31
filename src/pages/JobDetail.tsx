@@ -88,6 +88,7 @@ import { useCompletionWeather } from '../components/jobs/useCompletionWeather';
 import { CompletionReviewChangedError, useCompletionAcres, type CompletionAttempt } from '../components/jobs/useCompletionAcres';
 import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
 import FieldWorkReview from '../components/jobs/FieldWorkReview';
+import UseCatalogCostButton from '../components/jobs/UseCatalogCostButton';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
@@ -699,24 +700,31 @@ function pickedChemicalCost(
   };
 }
 
-/** A reopened line whose saved cost is the catalog's. A supplier's own cost is not, so it is left to re-enter. */
+/**
+ * A line whose cost is known to be the catalog's. A supplier's own cost is not. Nor is one that only equals
+ * the catalog's: a line saved in the stock unit does not record where its cost came from, so the admin is asked.
+ */
 function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | undefined): boolean {
   if (row.cost_from_catalog) return true;
-  if (!admin || row.source_vendor_id || product?.current_cost == null) return false;
-  if (row.catalog_cost_per_line_unit_dollars != null) return true;
-  // A line saved in the stock unit keeps no separate basis: its cost is the catalog's when it still equals it.
-  const sizes = chemUnitSizes(row.unit, productStockUnit(product), product.product_form);
-  return !row.cost_manually_entered && sizes != null && sizes.from === sizes.to
-    && row.cost_per_unit_cents === quantityTimesDollarsCents(1, product.current_cost).toString();
+  return admin && !row.source_vendor_id && product?.current_cost != null && row.catalog_cost_per_line_unit_dollars != null;
 }
 
-/** What a changed line unit cleared. A cost taken to be the catalog's only because it equals it is named, so an agreed one can be typed again. */
-function unitChangeNotice(row: ChemRow, value: string, admin: boolean, refillsCost: boolean): string {
+/** The catalog cost in the line's own unit, or null when there is none to use: a supplier's line has its own. */
+function catalogCostForLine(row: ChemRow, product: Product | undefined): string | null {
+  return row.source_vendor_id ? null
+    : convertedCatalogCostText(product?.current_cost ?? null, productStockUnit(product), row.unit, product?.product_form);
+}
+
+/** A blank cost can be answered with the exact catalog cost, which typing whole cents per ounce could not give. */
+const offersCatalogCost = (row: ChemRow, product: Product | undefined): boolean =>
+  row.cost_per_unit_cents.trim() === '' && !row.cost_from_catalog && catalogCostForLine(row, product) != null;
+
+/** What a changed line unit cleared, and how to answer for the cost. */
+function unitChangeNotice(row: ChemRow, value: string, asksCost: boolean, product: Product | undefined): string {
   const changed = `The Unit changed from ${row.unit} to ${value}. The line's`;
-  if (admin && !refillsCost) return `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.`;
-  const assumed = refillsCost && !row.cost_from_catalog && row.catalog_cost_per_line_unit_dollars == null
-    ? ' Its cost matched the catalog, so the job will use the catalog cost. If it was an agreed cost, type it.' : '';
-  return `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.${assumed}`;
+  if (!asksCost) return `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.`;
+  const catalog = catalogCostForLine({ ...row, unit: value }, product) == null ? '' : ' If the cost was the catalog cost, press Use catalog cost.';
+  return `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.${catalog}`;
 }
 
 function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
@@ -5093,6 +5101,12 @@ export default function JobDetail() {
     }
     return true;
   };
+  const takeCatalogCost = (i: number) => {
+    const cost = catalogCostForLine(chemRows[i], productFor(chemRows[i].product_id));
+    if (cost == null) return;
+    setChemRows(chemRows.map((c, n) => (n === i
+      ? { ...c, cost_per_unit_cents: cost, cost_from_catalog: true, cost_manually_entered: false, catalog_cost_per_line_unit_dollars: null } : c)));
+  };
   const updateChemRow = (i: number, key: keyof ChemRow, value: string) => {
     if (key === 'product_id' && keepsOwnProduct(i, value)) return;
     // Picking a product prices it at the customer's tier: never at a guessed one.
@@ -5129,7 +5143,7 @@ export default function JobDetail() {
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        toast('info', unitChangeNotice(updated[i], value, isAdmin, refillsCost));
+        toast('info', unitChangeNotice(updated[i], value, isAdmin && !refillsCost, product));
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
       }
       if (refillsCost) {
@@ -6072,6 +6086,7 @@ export default function JobDetail() {
                         <input type="number" {...jobCostInput(c)}
                           onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
                           disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <UseCatalogCostButton offered={offersCatalogCost(c, productFor(c.product_id))} disabled={moneyLocked(c, canEdit)} onUse={() => takeCatalogCost(i)} />
                         {showsSavedCatalogCost(c) && (
                           <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
                         )}
@@ -6365,7 +6380,7 @@ export default function JobDetail() {
             ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
               // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
               <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
-                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} onPassesRead={onPassesRead} />
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} chemicalsLoading={loadingRecipe || loadingProgram} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} onPassesRead={onPassesRead} />
             ) : (
               <AppliedRecordsManager
                 jobId={id!}

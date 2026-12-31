@@ -4,7 +4,7 @@
 // docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md and 2026-12-21-field-25-lite-CONTRACT.md.
 // shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
 // src/types/supabase.ts is regenerated from staging.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -38,6 +38,8 @@ interface FieldWorkReviewProps {
   isAdmin: boolean;
   /** The job form has unsaved edits: close works from saved data, so it waits until they are saved or discarded. */
   hasUnsavedEdits: boolean;
+  /** A recipe or crop program is loading into the job form: closing now would drop its products. */
+  chemicalsLoading: boolean;
   /** The customer the page shows; close files the legal records under the saved customer, so they must match. */
   shownCustomerId: string;
   /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
@@ -327,9 +329,10 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
   );
 }
 
-function CloseActions({ work, busy, hasUnsavedEdits, jobHasLoad, onUnsprayed, onClose }: {
-  work: FieldJobWork; busy: boolean; hasUnsavedEdits: boolean; jobHasLoad: boolean; onUnsprayed: () => void; onClose: () => void;
+function CloseActions({ work, busy, hasUnsavedEdits, chemicalsLoading, jobHasLoad, onUnsprayed, onClose }: {
+  work: FieldJobWork; busy: boolean; hasUnsavedEdits: boolean; chemicalsLoading: boolean; jobHasLoad: boolean; onUnsprayed: () => void; onClose: () => void;
 }) {
+  const held = busy || hasUnsavedEdits || chemicalsLoading;
   return (
     <div className="space-y-3">
       {work.close_blockers.length > 0 && (
@@ -343,11 +346,12 @@ function CloseActions({ work, busy, hasUnsavedEdits, jobHasLoad, onUnsprayed, on
       <div className="flex flex-wrap gap-2">
         {/* The database refuses End unsprayed until a tank is confirmed for the job. */}
         {work.applied_acres <= 0 && jobHasLoad && (
-          <Button variant="secondary" disabled={busy || hasUnsavedEdits} onClick={onUnsprayed}>End unsprayed</Button>
+          <Button variant="secondary" disabled={held} onClick={onUnsprayed}>End unsprayed</Button>
         )}
-        <Button disabled={busy || hasUnsavedEdits || work.close_blockers.length > 0} onClick={onClose}>Close job</Button>
+        <Button disabled={held || work.close_blockers.length > 0} onClick={onClose}>Close job</Button>
       </div>
-      {hasUnsavedEdits && <p className="text-sm text-nav-dark">Save or discard your job edits before closing: close works from the saved job.</p>}
+      {chemicalsLoading && <p className="text-sm text-nav-dark">Products are still loading into this job. Wait for them and save before closing: close works from the saved job.</p>}
+      {hasUnsavedEdits && !chemicalsLoading && <p className="text-sm text-nav-dark">Save or discard your job edits before closing: close works from the saved job.</p>}
     </div>
   );
 }
@@ -409,16 +413,26 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   );
 }
 
-export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed, onPassesRead }: FieldWorkReviewProps) {
+/** Close and End unsprayed act on the saved job, so an edit, or products on their way into the form, hold both. */
+function useCloseHold(hasUnsavedEdits: boolean, chemicalsLoading: boolean, setPending: Dispatch<SetStateAction<Pending | null>>) {
+  const closeHeld = hasUnsavedEdits || chemicalsLoading;
+  // Read after a wait: the page can change while the work is being re-read.
+  const closeHeldRef = useRef(closeHeld);
+  // Either one withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
+  useEffect(() => {
+    closeHeldRef.current = closeHeld;
+    if (closeHeld) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
+  }, [closeHeld, setPending]);
+  return { closeHeld, closeHeldRef };
+}
+
+export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, chemicalsLoading, shownCustomerId, onJobClosed, onPassesRead }: FieldWorkReviewProps) {
   const { toast } = useToast();
   const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   useEffect(() => { if (work) onPassesRead?.(); }, [work, onPassesRead]);
-  // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
-  useEffect(() => {
-    if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
-  }, [hasUnsavedEdits]);
+  const { closeHeld, closeHeldRef } = useCloseHold(hasUnsavedEdits, chemicalsLoading, setPending);
   // A pass that changed (or vanished) since its Remove or Link dialog opened withdraws it: resending the old version only fails.
   useEffect(() => {
     if (!work) return;
@@ -434,7 +448,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     setBusy(true);
     const fresh = await load();
     setBusy(false);
-    if (fresh && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
+    if (fresh && !closeHeldRef.current && fresh.close_blockers.length === 0 && (fresh.status === 'scheduled' || fresh.status === 'in_progress')) setPending({ kind: 'close', seen: workSeen(fresh) });
   };
   /** close_field_job takes no version, so re-read and refuse if the passes moved since the confirmation was shown. */
   // Busy stays on through the re-checks so Cancel cannot be pressed while the close still goes ahead.
@@ -457,6 +471,12 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         ? 'The job could not be re-checked before closing. Try again.'
         : "This job's customer was changed by someone else. The page is reloading; review it and press Close job again.");
       if (!saved.error) onJobClosed();
+      return;
+    }
+    if (closeHeldRef.current) {
+      setBusy(false);
+      done();
+      toast('error', 'The job was not closed: it has changes that are not saved yet. Save them and press Close job again.');
       return;
     }
     await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');
@@ -518,7 +538,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <UsageSections reading={reading} error={usageError} work={work} rights={rights} isAdmin={isAdmin} names={names} rigName={rigName} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />
 
       {open && (
-        <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits} jobHasLoad={details?.jobHasLoad ?? false}
+        <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits} chemicalsLoading={chemicalsLoading} jobHasLoad={details?.jobHasLoad ?? false}
           onUnsprayed={() => setPending({ kind: 'unsprayed' })} onClose={() => { void openClose(); }} />
       )}
 
@@ -531,9 +551,9 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         confirmLabel="Remove pass"
         loading={busy}
       />
-      {/* Unsaved job edits close these confirmations: both act on the saved job. */}
+      {/* Unsaved job edits and loading products close these confirmations: both act on the saved job. */}
       <ReasonModal
-        open={pending?.kind === 'unsprayed' && !hasUnsavedEdits}
+        open={pending?.kind === 'unsprayed' && !closeHeld}
         onClose={() => { if (!busy) done(); }}
         onConfirm={(reason) => { void finish('end_field_job_unsprayed', async (key) => { const r = await supabaseUntyped.rpc('end_field_job_unsprayed',
           { p_job_id: jobId, p_reason: reason, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'end_field_job_unsprayed'); }, ['end_field_job_unsprayed', jobId, reason], 'Job ended unsprayed.'); }}
@@ -544,7 +564,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
         loading={busy}
       />
       <ConfirmModal
-        open={pending?.kind === 'close' && !hasUnsavedEdits}
+        open={pending?.kind === 'close' && !closeHeld}
         onClose={() => { if (!busy) done(); }}
         onConfirm={() => { if (pending?.kind === 'close') void confirmClose(pending.seen); }}
         title="Close this job?"

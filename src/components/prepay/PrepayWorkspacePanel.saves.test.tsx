@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useEffect } from 'react';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
+import { stubBrowserLocks } from '../../test-utils/browserLocks';
 
 type Row = Record<string, unknown>;
 type Reply = { data: unknown; error: unknown };
@@ -55,6 +56,7 @@ const invoice = (id: string, customer: string, number: string) => ({
 const batches = () => H.rpc.mock.calls.filter(([name]) => name === 'batch_apply_prepayments').map(([, args]) => args as Row);
 const said = () => H.toast.mock.calls.map(([, text]) => String(text)).join('\n');
 
+let locks: ReturnType<typeof stubBrowserLocks>;
 let replies: Array<Reply | Promise<Reply>>;
 let go: ReturnType<typeof useNavigate>;
 function Address() {
@@ -87,6 +89,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', new IDBFactory());
+  locks = stubBrowserLocks();
   H.user = 'user-1';
   H.readGate = null;
   H.session = 'user-1';
@@ -363,21 +366,36 @@ describe('another tab', () => {
     expect(batches()).toHaveLength(1);
   });
 
-  it('does not leave lines ready to send when another tab finished the save before its refusal arrived', async () => {
+  it('sends nothing while another tab is saving, and can save after it', async () => {
+    let free!: () => void;
+    const otherTab = locks.request('crx:prepay-batch-save', { ifAvailable: true }, () => new Promise<void>((done) => { free = done; }));
+    open();
+    await stage();
+    save();
+    await waitFor(() => expect(said()).toContain('another CRX tab is still saving'));
+    expect(batches()).toHaveLength(0);
+    free();
+    await otherTab;
+    save();
+    await waitFor(() => expect(said()).toContain('Applied $10.00'));
+    expect(batches()).toHaveLength(1);
+  });
+
+  it('keeps other tabs out from its check until its answer, and lets them in after a refusal', async () => {
+    const tryLock = () => locks.request('crx:prepay-batch-save', { ifAvailable: true }, async (lock) => lock !== null);
     const answer = held();
     open();
     await stage();
     save();
+    expect(await tryLock()).toBe(false);
     await waitFor(() => expect(batches()).toHaveLength(1));
-    H.tables.prepay_applications.push({ id: 'theirs', prepay_credit_id: 'k1', invoice_id: 'i1', applied_amount_cents: 1000, applied_by: 'user-1' });
-    await answer(refused('Cannot apply: the date falls in closed accounting period'));
-    await waitFor(() => expect(said()).toContain('was finished in another tab'));
-    expect(said()).not.toContain('Nothing was applied');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled());
-    expect(screen.queryByRole('button', { name: /Save Allocations/ })).not.toBeInTheDocument();
+    expect(await tryLock()).toBe(false);
+    await answer(refused('Amount exceeds invoice balance ($5.00)'));
+    await waitFor(() => expect(said()).toContain('Nothing was applied'));
+    await waitFor(async () => expect(await tryLock()).toBe(true));
   });
 
-  it.each(['at once', 'only when Save is pressed', 'while its own check hangs and then fails'])('clears lines staged here when the other tab saves and this one hears of it %s', async (heard) => {
+  it.each(['at once', 'only when Save is pressed'])('clears lines staged here when the other tab saves and this one hears of it %s', async (heard) => {
     // The other tab's finished save, as this browser stores it.
     const other = open();
     await stage();
@@ -394,19 +412,8 @@ describe('another tab', () => {
     open();
     await stage();
     localStorage.setItem(key, record);
-    const hear = () => act(() => { window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); });
-    if (heard === 'at once') hear();
-    else if (heard.startsWith('while')) {
-      localStorage.removeItem(key);
-      let read!: (fails: boolean) => void;
-      H.readGate = new Promise((done) => { read = done; });
-      save();
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled());
-      localStorage.setItem(key, record);
-      hear();
-      read(true);
-      await waitFor(() => expect(said()).toContain('could not be checked'));
-    } else {
+    if (heard === 'at once') act(() => { window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); });
+    else {
       save();
       await waitFor(() => expect(said()).toContain('Nothing was sent: another tab'));
     }
@@ -502,10 +509,10 @@ describe('a save that never went through', () => {
     const button = await finish();
     H.tables.invoices[0].balance_cents = 500;
     fireEvent.click(button);
-    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('INV-1:')));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('INV-1, Alpha Farm:')));
   });
 
-  it.each([[0, null], [300, 'INV-1: Early-pay discount not taken; $3.00 still owed']])('says no more than is still owed on an invoice paid down since (%s cents left)', async (left, warning) => {
+  it.each([[0, null], [300, 'INV-1, Alpha Farm: Early-pay discount not taken; $3.00 still owed']])('says no more than is still owed on an invoice paid down since (%s cents left)', async (left, warning) => {
     H.tables.invoices[0].discount_earned_cents = 500;
     const offer = { invoice_id: 'i1', offer_cents: 500, discount_date: '2099-01-01', taken_cents: 0, blocked: null };
     H.rpc.mockImplementation((name: string) => Promise.resolve(name === 'batch_apply_prepayments' ? replies.shift() ?? SAVED : { data: [offer], error: null }));
@@ -520,7 +527,7 @@ describe('a save that never went through', () => {
     fireEvent.click(button);
     await waitFor(() => expect(said()).toContain('Applied $10.00'));
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    const warned = H.toast.mock.calls.filter(([, text]) => String(text).startsWith('INV-1:')).map(([, text]) => text);
+    const warned = H.toast.mock.calls.filter(([, text]) => String(text).startsWith('INV-1')).map(([, text]) => text);
     expect(warned).toEqual(warning ? [warning] : []);
   });
 });

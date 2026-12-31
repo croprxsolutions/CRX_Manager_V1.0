@@ -37,6 +37,7 @@ prepay screen problems next", "finish the prepay fix here".
   A tab that still shows a batch another tab settled stops offering it. A batch dropped after a refusal is never sent by any tab
   of this browser again: the person was told to enter it anew.
 - **Unreadable entry:** nothing is sent or cleared; the screen says to check the invoices and report it. Same as the other screens.
+- **Two tabs at once:** one tab of the browser sends at a time, from its check to its answer; the other is told to wait. So a refusal in one tab cannot cross a repeat the other has on its way.
 - **No answer at all:** after 15 seconds the screen says to reload if a save hangs; the batch is kept, so it can be finished then.
 - **Leaving during a save:** the view that replaces it shows that the save is still running, and reloads itself when it ends. The closing message names the customer, and is shown only to the person who saved.
 - **Other person or browser:** as today. The database checks balances under locks.
@@ -89,4 +90,8 @@ Astra (`gpt-6.3-astra`, high), 2026-12-31: 43 findings on the first design, whic
 - **Sol advisory at faa693fd55** (same day): 0 BLOCKER, 0 HIGH. Fixed: a first refusal that arrives after another tab finished the same save, a save in another tab while this one's check
   fails, the reload advice before anything is kept, the discount warning on a partly paid invoice, old notes of dropped batches, two proof wordings and a race in the walkthrough. Refuted:
   "Office cannot save" (the walkthrough saves as Office). Accepted, besides the ones above: an old tab copy hiding a newer unconfirmed save after a void, and a hung save still locking the page for the next person in the same tab.
+- **Sol advisory at d695e11487** (same day): 0 BLOCKER, 0 HIGH. The two-tab race came back in a new form each round, so its cause is gone: one tab sends at a time (this replaced the
+  checks added for it after faa693fd55). Also fixed: a late clean-up on another customer's page, the reload advice in a reopened view, messages after sign-out, the customer in a late discount
+  warning, lines lost when the look after a refusal failed. Kept on purpose: the same amount recorded meanwhile by the same person counts as this batch. Entering a lost save again on another
+  computer is far likelier than meaning it twice, the message says what was found, and nothing is applied.
 - **Not changed here:** 19 (Reset and stage again, as today); 23, 24 (database checks: recorded in #4796); 25 (nothing links to an invoice page).

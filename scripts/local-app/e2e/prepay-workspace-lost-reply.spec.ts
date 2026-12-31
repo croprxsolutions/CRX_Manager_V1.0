@@ -117,6 +117,14 @@ test('a prepay save whose reply was lost is applied once, and stays with its cus
     await page.evaluate((to) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, `/prepay?customer=${second.farm}`);
     await expect(page.getByText(second.number).first()).toBeVisible();
     await expect(page.getByText(/still being saved/)).toBeVisible();
+    // A second real tab offers that running save, but only one tab sends at a time.
+    const waiting = await page.context().newPage();
+    await waiting.goto(`/prepay?customer=${first.farm}`);
+    await waiting.getByRole('button', { name: 'Finish this save' }).click();
+    await expect(waiting.getByText(/another CRX tab is still saving prepay/).first()).toBeVisible();
+    await waiting.screenshot({ path: test.info().outputPath(`${role}-other-tab-waits.png`), fullPage: true });
+    await waiting.close();
+    expect(first.state()).toBe('3 | 23000 | 43000 | 43000');
     release();
     await expect(page.getByText(`Applied $10.00 across 1 allocation(s) for ${first.name}`).first()).toBeVisible();
     await expect(customer).toBeEnabled();

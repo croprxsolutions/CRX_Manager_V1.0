@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Real-schema proof for the crew product change (contract: docs/plans/2026-12-30-crew-product-columns-CONTRACT.md).
- *   step 1  20270504100000_crew_product_view.sql     adds products_crew; the loader worksheet payload reads it
+ *   step 1  20270504190000_crew_product_view.sql     adds products_crew; the loader worksheet payload reads it
  *   step 2  20270504110000_products_office_read.sql  products is read by admin, Office and sales reps only
  * (step 2 lands in its own PR; while its file is absent this proves step 1 and says so).
  *
@@ -18,7 +18,7 @@ import path from 'node:path';
 import { A, D, K, J, seed } from './prove-applicator-crew-read-path-real-schema.mjs';
 import { attempt, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, USERS } from './undo-paths/harness.mjs';
 
-const VIEW = '20270504100000_crew_product_view';
+const VIEW = '20270504190000_crew_product_view';
 const RULE = '20270504110000_products_office_read';
 const REUSE = process.env.CPC_REUSE === '1';
 const migration = (stem) => path.join(ROOT, 'supabase', 'migrations', `${stem}.sql`);

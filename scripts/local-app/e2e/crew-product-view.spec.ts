@@ -4,7 +4,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-// 20270504100000: a driver's and an applicator's screens name every product through products_crew, never ask for the
+// 20270504190000: a driver's and an applicator's screens name every product through products_crew, never ask for the
 // products table, and no reply carries a selling price. With 20270504110000 applied, the table itself answers only
 // admin, Office and sales reps. Invented data, removed afterwards.
 const PRICES = ['4321.17', '3987.13', '3765.19', '87.61', '76.53', '65.47', '459123'];

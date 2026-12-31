@@ -1,4 +1,4 @@
--- Reverse of 20270504100000_crew_product_view.sql (run only as its own reviewed corrective migration, as one transaction,
+-- Reverse of 20270504190000_crew_product_view.sql (run only as its own reviewed corrective migration, as one transaction,
 -- and only while no live app reads products_crew). Restores get_loader_worksheet_weights and removes the view.
 SET LOCAL lock_timeout = '1s';
 
@@ -18,11 +18,11 @@ BEGIN
      OR (SELECT qual FROM pg_catalog.pg_policies
           WHERE schemaname = 'public' AND tablename = 'products' AND policyname = 'products_select')
         IS DISTINCT FROM '( SELECT is_active_profile() AS is_active_profile)' THEN
-    RAISE EXCEPTION 'REVERSE_FAIL: products is not in the state 20270504100000 left it in';
+    RAISE EXCEPTION 'REVERSE_FAIL: products is not in the state 20270504190000 left it in';
   END IF;
   IF (SELECT md5(replace(prosrc, E'\r', '')) FROM pg_catalog.pg_proc
        WHERE oid = 'public.get_loader_worksheet_weights(uuid[],uuid[])'::regprocedure) IS DISTINCT FROM '00470050a81417a33d118747fb7d5594' THEN
-    RAISE EXCEPTION 'REVERSE_FAIL: get_loader_worksheet_weights changed after 20270504100000';
+    RAISE EXCEPTION 'REVERSE_FAIL: get_loader_worksheet_weights changed after 20270504190000';
   END IF;
 END
 $reverse_preflight$;

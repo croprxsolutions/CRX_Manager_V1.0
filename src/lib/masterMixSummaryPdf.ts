@@ -28,6 +28,7 @@ import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable } from '
 import { companyFooterThanks, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import { fmtNum } from './applicatorSheetData';
+import { previewAmountText } from './loaderWeights';
 import type { MasterMixSummaryData, MasterMixLoadGroup } from './masterMixSummaryData';
 
 /** Footer rule + customer-safe company line on every page. */
@@ -85,7 +86,10 @@ export function masterMixLoadBody(g: MasterMixLoadGroup): string[][] {
       rowTotal = Math.round((rowTotal + lp.amount) * 10000) / 10000;
       const cell = w?.loads[li]?.cells[pi];
       if (!cell) {
-        row.push(fmtNum(lp.amount));
+        // Weights can be missing; an amount too small to print accurately is still refused.
+        const text = previewAmountText(ws, pi, l);
+        if (text !== (fmtNum(lp.amount) || '—')) refused = true;
+        row.push(text);
         return;
       }
       // Judge each load on its own: one refused load withholds only the row total, never another load's weight.

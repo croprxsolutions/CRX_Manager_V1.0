@@ -35,6 +35,8 @@ describe('sanitizeError', () => {
   it('explains the sales rep credit ownership refusals in plain words', () => {
     expect(sanitizeError({ message: 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name' }))
       .toBe('You can only change or post invoices under your own name');
+    expect(sanitizeError({ message: 'OPENING_BALANCE_OFFICE_ONLY: only an admin or Office can record or undo a payment, prepay or credit on an opening balance' }))
+      .toContain('Only an admin or Office can record or undo');
     expect(sanitizeError({ message: 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name' }))
       .toBe('You can only apply credit memos under your own name. Ask an admin to apply this one');
   });

@@ -479,6 +479,7 @@ export const RpcErrorCodes = {
   // allocate_payment (20270316150000): the open invoices sent are no longer the customer's open invoices at those
   // balances (nothing saved), or the list sent is malformed.
   STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
+  OPENING_BALANCE_OFFICE_ONLY: 'OPENING_BALANCE_OFFICE_ONLY',
   STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
   // allocate_payment / create_prepay_check_splits (20270427170000): the same customer already has a receipt with this
   // check number and total. Nothing saved; the DETAIL (JSON) carries the matches and the Record Anyway token.

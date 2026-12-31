@@ -277,7 +277,7 @@ export function validateBlendMath(
         if (pctDiff > TOLERANCE) {
           const inUnit = qtyUnit !== '' && qtyUnit !== rateUnit ? ` ${qtyUnit}` : '';
           mismatch(
-            `${name}: quantity (${product.quantity}) doesn't match rate/acre (${product.rate_per_acre}${rateUnit ? ' ' + rateUnit : ''}) × acres (${totalAcres}) = ${expected.toFixed(2)}${inUnit}`
+            `${name}: quantity (${product.quantity}) doesn't match rate/acre (${product.rate_per_acre}${rateUnit ? ' ' + rateUnit : ''}) × acres (${totalAcres}) = ${expected.toFixed(expected < 1 ? 4 : 2)}${inUnit}`
           );
         }
       }

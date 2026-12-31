@@ -1,4 +1,5 @@
 import type { ChangeEvent, JSX } from 'react';
+import { previewAmountText } from '../../lib/loaderWeights';
 import type { LoaderWorksheet } from '../../lib/loaderWorksheet';
 import type { LoaderVesselOption } from '../../lib/loaderVesselOptions';
 import { RigCarrierSourceHint } from './JobDetailOfficeAdditions';
@@ -139,7 +140,7 @@ export function LegacyLoaderWorksheet({
                       <td className="py-1.5 px-2 text-nav-dark">{product.product_name}{product.unit ? ` (${product.unit})` : ''}</td>
                       {loaderWorksheet.loads.map((load) => (
                         <td key={load.load_number} className="text-right py-1.5 px-2 text-nav-dark">
-                          {load.products[productIndex]?.amount.toLocaleString() ?? '—'}
+                          {previewAmountText(loaderWorksheet, productIndex, load)}
                         </td>
                       ))}
                     </tr>

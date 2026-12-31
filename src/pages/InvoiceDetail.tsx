@@ -2672,7 +2672,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
             // A sales rep applies credits only on invoices under their own name, as the server checks.
-            && (isAdmin || isUnderOwnName(invoice, profile?.id))
+            // An opening balance is settled by an admin or Office only (Mason, 2026-12-08).
+            && (isAdmin || (isUnderOwnName(invoice, profile?.id) && !isOpeningBalance))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the

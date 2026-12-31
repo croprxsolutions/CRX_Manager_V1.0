@@ -25,7 +25,8 @@ CREATE TEMP TABLE _tank_correction_rows_tx ON COMMIT DROP AS SELECT pg_current_x
 DO $preflight$
 DECLARE v_names text;
 BEGIN
-  IF (SELECT transaction_id FROM _tank_correction_rows_tx) <> pg_current_xact_id() THEN
+  -- Run statement by statement, the marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp._tank_correction_rows_tx') IS NULL THEN
     RAISE EXCEPTION 'TANK_CORRECTION_ROWS_PREFLIGHT: run this file as one transaction';
   END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names

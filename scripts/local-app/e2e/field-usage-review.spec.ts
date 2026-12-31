@@ -72,9 +72,9 @@ function makeJob(actor: string, tag: string, spray: boolean): Job {
 
 const closeJob = (actor: string, j: Job) => asUser(actor, `SELECT public.close_field_job('${j.job}'::uuid,'close-${j.job}') \\g /dev/null`);
 const correctTank = (actor: string, j: Job, weed: number, wet: number, reason: string) => {
-  const inputs = JSON.stringify([{ product_id: j.weed, amount: weed, unit: 'gal' }, { product_id: j.wet, amount: wet, unit: 'gal' }]);
-  asUser(actor, `SELECT public.correct_field_load('${j.load}'::uuid,(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}'),
-    '${reason}','${inputs}'::jsonb,'fix-${randomUUID()}') \\g /dev/null`);
+  asUser(actor, `SELECT public.correct_field_load('${j.load}'::uuid,(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}'),'${reason}',
+    (SELECT jsonb_agg(jsonb_build_object('saved_input_id',i.id,'product_id',i.product_id,'amount',CASE i.product_id WHEN '${j.weed}' THEN ${weed} WHEN '${j.wet}' THEN ${wet} END,'unit','gal'))
+       FROM public.field_load_inputs i WHERE i.revision_id=(SELECT current_revision_id FROM public.field_loads WHERE id='${j.load}')),'fix-${randomUUID()}') \\g /dev/null`);
 };
 const usage = (actor: string, j: Job) => JSON.parse(asUser(actor, `SELECT public.get_field_job_usage('${j.job}'::uuid);`)) as {
   products: { product_id: string; billable: number | null; flagged: boolean }[]; ready_reasons: { code: string }[] };

@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { ClipboardList, PencilLine } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import SectionCard from '../ui/SectionCard';
-import MixerInputRows from './MixerInputRows';
+import MixerCorrectionForm from './MixerCorrectionForm';
 import MixerLeftoverFields from './MixerLeftoverFields';
-import { LEFTOVER_LABELS, currentInputs, draftFromInputs, needsPlan, draftProblems, leftoverGallons, leftoverProblem, toRequest, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
-import { isJobNotMixable, loadRecipe, type Choice, type RecipeLine, type FieldLoad, type LeftoverDisposition, type LoadInputRequest } from './mixerTabletApi';
+import { LEFTOVER_LABELS, currentInputs, leftoverGallons, leftoverProblem, type TypedCorrection } from './mixerLoadDraft';
+import type { Choice, FieldLoad, LeftoverDisposition, LoadInputRequest } from './mixerTabletApi';
 import { tankCode } from './tankCode';
 
 interface MixerLoadViewProps {
@@ -18,9 +18,18 @@ interface MixerLoadViewProps {
   leftoverMayBeOld: boolean;
   backLabel: string;
   onBack: () => void;
-  onCorrect: (reason: string, inputs: LoadInputRequest[]) => void;
+  /** Calls `open` once the tank shown is good to correct. */
+  onStartCorrection: (open: () => void) => void;
+  onCorrect: (typed: TypedCorrection, inputs: LoadInputRequest[]) => void;
+  /** Called with what was typed, if anything, as the form closes. */
+  onCancelCorrection: (typed: TypedCorrection | null) => void;
+  /** Corrections that may not be on this tank, until one is saved or the mixer puts them away. */
+  typed?: TypedCorrection[];
+  onDismissTyped: () => void;
   onLeftover: (disposition: LeftoverDisposition, gallons: number) => void;
 }
+
+const CHECK_TANK = 'This tank may have changed. Check it against what you typed, and correct it again if something is missing.';
 
 const FLAG_TEXT: Record<string, string> = {
   MIX_DIFFERS_FROM_RECIPE: 'Mix differs from the job recipe',
@@ -68,67 +77,9 @@ function LeftoverEntry({ again, saving, onLeftover }: { again: boolean; saving: 
 }
 
 /** One confirmed load: what is in it, its flags, and the two changes a mixer may make (correct, leftover). */
-export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onCorrect, onLeftover }: MixerLoadViewProps) {
+export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onStartCorrection, onCorrect, onCancelCorrection, typed, onDismissTyped, onLeftover }: MixerLoadViewProps) {
   const inputs = currentInputs(load);
   const [correcting, setCorrecting] = useState(false);
-  const [rows, setRows] = useState<DraftInput[]>([]);
-  const [reason, setReason] = useState('');
-  const [tried, setTried] = useState(false);
-  // Rows wait for the plan, so a product picked meanwhile keeps its planned source (Sol r1 MED).
-  const [planLoading, setPlanLoading] = useState(false);
-  // A plan read that failed while a substitute row still needs it: saving waits for a read that works (mr-c).
-  const [planReadFailed, setPlanReadFailed] = useState(false);
-  // A closed job's plan can never be read: a substitute may change its amount, but not its product.
-  const [planClosed, setPlanClosed] = useState(false);
-  const [opened, setOpened] = useState<DraftInput[]>([]);
-  // Only the newest opening of the correction may use its plan read (mr-b).
-  const openSeq = useRef(0);
-  const jobLabel = (jobId: string | null) => {
-    const job = load.jobs.find((j) => j.job_id === jobId);
-    return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
-  };
-  const correctionProblems = [...(reason.trim() ? [] : ['Enter why the load is being corrected.']), ...draftProblems(rows, true)];
-  const planFailed = planReadFailed && needsPlan(rows);
-  const productLocked = planClosed && rows.some((row) => needsPlan([row]) && opened.find((o) => o.key === row.key)?.product_id !== row.product_id);
-
-  function readPlan() {
-    const seq = ++openSeq.current;
-    setPlanLoading(true);
-    setPlanReadFailed(false);
-    setPlanClosed(false);
-    // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again
-    // restores the line and its source (Codex App P2). One job at a time: a load's job that has closed since is refused
-    // (JOB_NOT_MIXABLE) without hiding the others' plans.
-    Promise.all(load.jobs.map((job) => loadRecipe([job.job_id]).then((lines) => ({ lines, failed: false, closed: false }), (error: unknown) => {
-      const closed = isJobNotMixable(error);
-      return { lines: [] as RecipeLine[], failed: !closed, closed };
-    })))
-      .then((perJob) => {
-        if (seq !== openSeq.current) return;
-        const lines = perJob.flatMap((job) => job.lines);
-        setRows((current) => current.map((row) => withPlannedProduct(row, lines, warehouses)));
-        setPlanReadFailed(perJob.some((job) => job.failed));
-        setPlanClosed(perJob.some((job) => job.closed));
-      })
-      .finally(() => { if (seq === openSeq.current) setPlanLoading(false); });
-  }
-
-  function startCorrection() {
-    const draft = draftFromInputs(inputs, warehouses);
-    setRows(draft);
-    setOpened(draft);
-    setReason('');
-    setTried(false);
-    setCorrecting(true);
-    readPlan();
-  }
-
-  function cancelCorrection() {
-    openSeq.current += 1;
-    setPlanLoading(false);
-    setPlanReadFailed(false);
-    setCorrecting(false);
-  }
 
   return (
     <div className="space-y-6">
@@ -170,51 +121,32 @@ export default function MixerLoadView({ load, products, warehouses, saving, left
         </div>
       </SectionCard>
 
+      {typed && (
+        <section aria-labelledby="typed-heading" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-900">
+          <h2 id="typed-heading" className="font-heading text-xl font-bold">What you typed</h2>
+          <p>{CHECK_TANK}</p>
+          {typed.map(({ reason, rows }, at) => (
+            <div key={at} className="space-y-1">
+              <ul className="list-disc space-y-1 pl-5">{rows.map((row, index) => <li key={index}>{row}</li>)}</ul>
+              <p>Reason: {reason || 'none typed'}</p>
+            </div>
+          ))}
+          <Button variant="secondary" size="lg" onClick={onDismissTyped} disabled={saving}>Dismiss</Button>
+        </section>
+      )}
+
       {/* Hidden, not removed, while correcting: a cancelled correction keeps what was typed here. */}
       {(!load.leftover_disposition || leftoverMayBeOld) && (
         <div hidden={correcting}><LeftoverEntry again={leftoverMayBeOld} saving={saving} onLeftover={onLeftover} /></div>
       )}
 
       {correcting ? (
-        <section aria-labelledby="correct-heading" className="space-y-4">
-          <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
-          <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
-          <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={saving || planLoading} allowAdd={false} />
-          {planFailed && (
-            <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              The job plan could not be read, and a substitute below needs it. Try again before saving.{' '}
-              <button type="button" className="font-semibold underline" onClick={readPlan}>Try again</button>
-            </p>
-          )}
-          {productLocked && (
-            <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              This job is closed, so a substitute can only change its amount. Pick the product that was there before to save.
-            </p>
-          )}
-          <label className="block text-sm font-medium text-secondary">
-            Reason for the correction
-            <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={saving} rows={2}
-              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
-          </label>
-          {tried && correctionProblems.length > 0 && (
-            <ul role="alert" className="list-disc space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 pl-8 text-sm text-red-700">
-              {correctionProblems.map((p) => <li key={p}>{p}</li>)}
-            </ul>
-          )}
-          <div className="flex flex-wrap gap-3">
-            <Button variant="secondary" size="lg" onClick={cancelCorrection} disabled={saving}>Cancel correction</Button>
-            <Button size="lg" loading={saving} disabled={planLoading || planFailed || productLocked} onClick={() => {
-              setTried(true);
-              if (correctionProblems.length === 0) onCorrect(reason.trim(), toRequest(rows));
-            }}>
-              Save correction
-            </Button>
-          </div>
-        </section>
+        <MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={saving} onCorrect={onCorrect}
+          onCancel={(mine) => { setCorrecting(false); onCancelCorrection(mine); }} />
       ) : (
         <div className="flex flex-wrap gap-3">
           <Button variant="secondary" size="lg" onClick={onBack} disabled={saving}>{backLabel}</Button>
-          <Button variant="secondary" size="lg" icon={<PencilLine className="h-5 w-5" />} onClick={startCorrection} disabled={saving}>Correct load</Button>
+          <Button variant="secondary" size="lg" icon={<PencilLine className="h-5 w-5" />} onClick={() => onStartCorrection(() => setCorrecting(true))} disabled={saving}>Correct load</Button>
         </div>
       )}
     </div>

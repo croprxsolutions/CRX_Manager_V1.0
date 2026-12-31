@@ -74,7 +74,7 @@ describe('reading the season acres report', () => {
       { blend_only: [{ ...ticket(), record_number: null }] }, { blend_only: [{ ...ticket(), reason: 'new_reason' }] },
       { acres: undefined }, { payer_not_known: [{ reason: null, acres: 1 }] }, { totals_by_grower: [{ grower_id: null, grower_name: 'Check who pays', acres: 1 }] },
       { totals_by_service: [{ ...byService[0], outside_vendor_id: undefined }] }, { totals_by_service: [{ ...byService[0], payer_not_known: undefined }] },
-      // the function before 20270503050000 sent neither list
+      // the function before 20270504180000 sent neither list
       { held: undefined, blend_only: undefined },
     ];
     for (const over of bad) {

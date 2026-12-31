@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270503050000_field_season_acres_counts_settled_work (#3231).
+ * Disposable real-schema proof for 20270504180000_field_season_acres_counts_settled_work (#3231).
  * Contract: docs/plans/2026-12-23-season-acres-report-CONTRACT.md (Proof cases).
  *
  * Builds the schema from the checked-in baseline plus every earlier migration (no remote database, no network), seeds
@@ -26,7 +26,7 @@ const {
   applyAsOneMessage, asUser, attempt, buildContainer, docker, id, NAME, psql, refuse, removeContainer, ROOT, scalar, seedUsers, signIn, USERS,
 } = await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270503050000_field_season_acres_counts_settled_work.sql';
+const CANDIDATE = '20270504180000_field_season_acres_counts_settled_work.sql';
 const KEEP = process.env.SEASON_ACRES_KEEP === '1';
 
 let next = 0x6000;
@@ -522,7 +522,7 @@ function proveUndo(file, earlier) {
   for (const [name, args] of [['get_field_season_acres_report', 'integer, uuid'], ['get_field_blend_report', 'integer, date, date']]) {
     const body = scalar(`SELECT encode(convert_to(pg_get_functiondef('public.${name}(${args})'::regprocedure), 'UTF8'), 'hex');`);
     const now = Buffer.from(body, 'hex').toString('utf8');
-    refused(`a changed ${name}`, `${now.replace("RAISE EXCEPTION 'SEASON_REQUIRED'", "RAISE EXCEPTION 'SEASON_NEEDED'")};`, `${now};`, `a function is not the body 20270503050000 wrote: public.${name}`);
+    refused(`a changed ${name}`, `${now.replace("RAISE EXCEPTION 'SEASON_REQUIRED'", "RAISE EXCEPTION 'SEASON_NEEDED'")};`, `${now};`, `a function is not the body 20270504180000 wrote: public.${name}`);
   }
   const later = '20270503070000_a_later_migration';
   refused('while a later migration is listed', `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20270503070000', '${later}');`,
@@ -533,7 +533,7 @@ function proveUndo(file, earlier) {
   assert.deepEqual(state(), earlier, 'the undo must put back both functions, their grants and the ledger, and touch no data');
   console.log(`[undo] PASS both reports, their grants, the ledger and the data are as before the migration: ${JSON.stringify(earlier.functions)}`);
   const twice = undo();
-  assert.ok(twice.status !== 0 && twice.stderr.includes('20270503050000 is not in the ledger'), `a second undo must be refused: ${twice.stderr.slice(0, 300)}`);
+  assert.ok(twice.status !== 0 && twice.stderr.includes('20270504180000 is not in the ledger'), `a second undo must be refused: ${twice.stderr.slice(0, 300)}`);
   assert.deepEqual(state(), earlier, 'a refused second undo must change nothing');
   console.log('[undo] PASS a second undo is refused, nothing changed');
   applyAsOneMessage(file);

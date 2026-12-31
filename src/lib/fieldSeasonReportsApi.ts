@@ -1,6 +1,6 @@
 import { assertRpcResult, supabaseUntyped } from './db';
 
-// Rows as get_field_season_acres_report and get_field_blend_report (both 20270503050000) return them. The database does the
+// Rows as get_field_season_acres_report and get_field_blend_report (both 20270504180000) return them. The database does the
 // counting: this file only checks that every row can be read.
 
 /** The service and the outside company saved on the job. */

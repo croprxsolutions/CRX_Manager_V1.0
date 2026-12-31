@@ -1,6 +1,6 @@
 -- Season acres and blend reports do their own counting (#3231, Mason 2026-12-23).
 -- Contract: docs/plans/2026-12-23-season-acres-report-CONTRACT.md
--- Record: docs/reference/migrations.d/20270503050000_field_season_acres_counts_settled_work.md
+-- Record: docs/reference/migrations.d/20270504180000_field_season_acres_counts_settled_work.md
 -- WHAT: re-creates two read-only office reports with the same names, arguments, owner and grants.
 --   1. get_field_season_acres_report (from 20270423140000): only finished work with no open correction counts; an
 --      undecided possible repeat, open work and work being corrected come back in a new `held` list with the reason;

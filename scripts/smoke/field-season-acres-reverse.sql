@@ -1,4 +1,4 @@
--- Reverse of 20270503050000_field_season_acres_counts_settled_work.sql.
+-- Reverse of 20270504180000_field_season_acres_counts_settled_work.sql.
 -- Puts both read-only field reports back to their earlier bodies: get_field_season_acres_report from 20270423140000 and
 -- get_field_blend_report from 20270419180000, with the owner and grants they had. It reads and changes no table but the
 -- ledger: it takes the migration's own row out, so the migration can be applied again and the undo of an earlier one
@@ -12,13 +12,13 @@ SET LOCAL lock_timeout = '5s';
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270503050000_field_season_acres_counts_settled_work') THEN
-    RAISE EXCEPTION 'SEASON_ACRES_REVERSE: 20270503050000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270504180000_field_season_acres_counts_settled_work') THEN
+    RAISE EXCEPTION 'SEASON_ACRES_REVERSE: 20270504180000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270503050000_field_season_acres_counts_settled_work' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270504180000_field_season_acres_counts_settled_work' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'SEASON_ACRES_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -31,7 +31,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'SEASON_ACRES_REVERSE: a function is not the body 20270503050000 wrote: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'SEASON_ACRES_REVERSE: a function is not the body 20270504180000 wrote: %. Find out what changed it first.', v_names;
   END IF;
 END
 $reverse_preflight$;
@@ -208,5 +208,5 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270503050000_field_season_acres_counts_settled_work';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270504180000_field_season_acres_counts_settled_work';
 COMMIT;

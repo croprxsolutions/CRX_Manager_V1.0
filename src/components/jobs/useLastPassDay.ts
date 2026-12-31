@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/db';
 
 interface LoggedPass {
@@ -16,10 +16,14 @@ function lastPassDay(passes: LoggedPass[]): string | null {
     .flatMap((p) => p.spray_date ?? p.application_date ?? []).sort().slice(-1)[0] ?? null;
 }
 
-/** The last day logged for a job, read again when its status changes. Null until read, and when it cannot be read. */
-export function useLastPassDay(jobId: string | undefined, status: string): string | null {
-  const key = `${jobId ?? ''} ${status}`;
-  const [found, setFound] = useState<{ key: string; day: string | null }>({ key: '', day: null });
+/**
+ * The last day logged for a job, read again when its status changes and each time its passes are read (`onPassesRead`), so a
+ * corrected pass counts at once. A new read that fails keeps the last answer. Null until read.
+ */
+export function useLastPassDay(jobId: string | undefined, status: string) {
+  const [reads, setReads] = useState(0);
+  const onPassesRead = useCallback(() => setReads((n) => n + 1), []);
+  const [found, setFound] = useState<{ jobId: string; day: string | null } | null>(null);
   useEffect(() => {
     if (!jobId) return;
     let cancelled = false;
@@ -29,9 +33,10 @@ export function useLastPassDay(jobId: string | undefined, status: string): strin
         .select('application_date, spray_date, applied_acres, review_decision, job_applied_record_fields(applied_acres)')
         .eq('job_id', jobId)
         .order('application_date', { ascending: false });
-      if (!cancelled) setFound({ key, day: error ? null : lastPassDay((data ?? []) as unknown as LoggedPass[]) });
+      if (error) return;
+      if (!cancelled) setFound({ jobId, day: lastPassDay((data ?? []) as unknown as LoggedPass[]) });
     })();
     return () => { cancelled = true; };
-  }, [jobId, key]);
-  return found.key === key ? found.day : null;
+  }, [jobId, status, reads]);
+  return { lastPassLogged: found && found.jobId === jobId ? found.day : null, onPassesRead };
 }

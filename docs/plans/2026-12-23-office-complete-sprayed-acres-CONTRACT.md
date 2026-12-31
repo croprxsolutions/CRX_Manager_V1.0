@@ -340,7 +340,8 @@ The three migrations were numbered again above Dev's newest; their logic is unch
 Sol read it next (advisory, 2 HIGH, 10 MED, 3 LOW):
 
 - **Fixed:** the harvest warning on a job sprayed over several days counts from the last pass logged with acres, not from the start
-  day. A pass taken out and an entry that holds only weather do not count. It is read again when the job's status changes.
+  day. A pass taken out and an entry that holds only weather do not count. It is read again each time the passes are read, so a
+  corrected pass counts at once.
 - **Not created here, built as its own piece:** Split Billing can still bill a field filed at 0 acres, because the office types its
   acres there. Dev does this today. Mason decided it on 2026-12-25 ("Leave Jones off"); that piece moves to Dev after this one.
 - **Settled by the notice pieces that follow this one** (farms and days, notice from the invoice): a retry after a corrected day, a

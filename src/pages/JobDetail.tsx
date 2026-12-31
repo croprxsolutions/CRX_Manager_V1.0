@@ -1092,7 +1092,7 @@ export default function JobDetail() {
   // Field work closed with nothing sprayed: there is nobody to tell. A correction that adds acres takes the mark off.
   const [endedUnsprayed, setEndedUnsprayed] = useState(false);
   // The harvest wait counts from the last of the planned day, the start day and the last pass logged, so it never ends too soon.
-  const lastPassLogged = useLastPassDay(isNew ? undefined : id, status);
+  const { lastPassLogged, onPassesRead } = useLastPassDay(isNew ? undefined : id, status);
   const harvestWaitFrom = [jobDate, sprayedDay ?? '', lastPassLogged ?? ''].sort()[2];
   const [scheduledTime, setScheduledTime] = useState('');
   const [applicatorId, setApplicatorId] = useState('');
@@ -6340,7 +6340,7 @@ export default function JobDetail() {
             ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
               // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
               <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
-                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} />
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} onPassesRead={onPassesRead} />
             ) : (
               <AppliedRecordsManager
                 jobId={id!}
@@ -6358,6 +6358,7 @@ export default function JobDetail() {
                 fieldCentroid={jobFieldCentroid}
                 canEdit={canEdit}
                 performedBy={profile?.id ?? null}
+                onPassesRead={onPassesRead}
               />
             )}
           </div>

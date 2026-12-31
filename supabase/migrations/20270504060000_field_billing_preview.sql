@@ -7,8 +7,9 @@
 --   4. preview_field_job_invoices (read) and choose_field_job_billing (saves one pick).
 --   5. The price half of 2.5's ready check now asks the same price question the bill does; its $0 button saves an
 --      office price of $0. A $0 confirmed before this file is asked again.
+--   6. A retry key is one action for good across prices, rates, splits and quantities, whichever was saved first.
 --
--- ROLLBACK: scripts/smoke/field-billing-preview-reverse.sql (puts the three 2.5 bodies back; keeps the picks, which are audit data).
+-- ROLLBACK: scripts/smoke/field-billing-preview-reverse.sql (puts the four 2.5 bodies back; keeps the picks, which are audit data).
 -- actor-binding-check: exempt (no public RPC takes an actor; callers are read from auth.uid())
 
 SET LOCAL lock_timeout = '5s';
@@ -36,14 +37,15 @@ BEGIN
      OR to_regprocedure('public.preview_field_job_invoices(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: this migration was already applied';
   END IF;
-  -- The three 2.5 bodies replaced below must be the reviewed ones.
+  -- The four 2.5 bodies replaced below must be the reviewed ones.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) IS DISTINCT FROM 'dbff794a454b83d5624769585acf2428'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) IS DISTINCT FROM '33d8d3b5036077bc4185d10e2757f532'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) IS DISTINCT FROM '24cbfa01535ac3de6e70826ad92a0009' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) IS DISTINCT FROM '24cbfa01535ac3de6e70826ad92a0009'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)'::regprocedure) IS DISTINCT FROM '3704ae3fd9e25a0c21e7b56a33c429bf' THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: a replaced 2.5 function is not the reviewed body';
   END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.proname IN ('_field_job_usage_lines','_field_job_ready_reasons','confirm_field_job_zero_price')) <> 3 THEN
+       AND p.proname IN ('_field_job_usage_lines','_field_job_ready_reasons','confirm_field_job_zero_price','decide_field_job_product')) <> 4 THEN
     RAISE EXCEPTION 'FIELD_BILLING_PREFLIGHT: overload drift on a replaced function';
   END IF;
 END
@@ -242,7 +244,8 @@ REVOKE ALL ON FUNCTION public._field_job_stock_price(uuid,numeric,text) FROM PUB
 
 -- Every price the office can see for each CRX product the job used: its job lines, the job customer's quotes, and the
 -- stored spray-day list price, unless the job's customer was changed since it was stored. price_cents is per stock unit;
--- NULL when blank, $0 or not convertible to whole cents.
+-- NULL when blank, $0 or not convertible to whole cents. listed_cents is the amount as written, but NULL for a job line at $0:
+-- the job screen saves a blank price as $0, so nobody is known to have set it, and it is never saved as the job's price.
 -- A quote counts, sent or not, unless it is deleted, declined or cancelled, was written after the product's price day,
 -- or had expired by it. quote_was_sent: it was sent at some time, perhaps at an earlier price. The product's price day is the day its stored price is for: the job's
 -- first spray day for a product on the job (Mason 2026-12-06, one price: first spray day), else the first day it was used.
@@ -259,7 +262,7 @@ AS $function$
       JOIN public.products p ON p.id = d.product_id
       LEFT JOIN public.field_job_price_snapshots sn ON sn.job_id = p_job_id AND sn.product_id = d.product_id
   )
-  SELECT DISTINCT pr.product_id, 'job', NULL::uuid, NULL::text, NULL::boolean, COALESCE(jc.price_per_unit_cents, 0)::numeric, jc.unit,
+  SELECT DISTINCT pr.product_id, 'job', NULL::uuid, NULL::text, NULL::boolean, NULLIF(jc.price_per_unit_cents, 0)::numeric, jc.unit,
          public._field_job_stock_price(pr.product_id, jc.price_per_unit_cents, jc.unit)
     FROM prod pr JOIN public.job_chemicals jc ON jc.job_id = p_job_id AND jc.product_id = pr.product_id
      AND NOT COALESCE(jc.customer_supplied, false)
@@ -1137,12 +1140,101 @@ END;
 $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 5. Grants and checks.
+-- 5. decide_field_job_product: 2.5's body, but the key kept on the row is one person's one action for good, as in
+--    choose_field_job_billing and confirm_field_job_zero_price. Those two look the key up as well, so it gets an index: the
+--    table's unique key starts with the person.
+-- ---------------------------------------------------------------------------------------------------------------
+CREATE INDEX field_job_billing_decisions_key_idx ON public.field_job_billing_decisions(idempotency_key);
+
+CREATE OR REPLACE FUNCTION public.decide_field_job_product(p_job_id uuid, p_product_id uuid, p_choice text, p_state text,
+  p_quantity numeric DEFAULT NULL, p_reason text DEFAULT NULL, p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb; v_line record;
+  v_quantity numeric; v_row public.field_job_billing_decisions%ROWTYPE;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before deciding a product.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF p_job_id IS NULL OR p_product_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job, product and the shown state are required.';
+  END IF;
+  IF p_choice IS NULL OR p_choice NOT IN ('planned','actual','typed') THEN RAISE EXCEPTION 'FIELD_USAGE_CHOICE_INVALID: Choose planned, actual or a typed amount.'; END IF;
+  IF p_choice='typed' THEN
+    IF p_quantity IS NULL OR p_quantity<0 OR p_quantity::text IN ('NaN','Infinity','-Infinity') OR p_quantity<>round(p_quantity,4) THEN
+      RAISE EXCEPTION 'FIELD_USAGE_QUANTITY_INVALID: Enter an amount of zero or more with at most 4 decimals.';
+    END IF;
+    IF NULLIF(btrim(p_reason),'') IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter a reason for a typed amount.'; END IF;
+  ELSIF p_quantity IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_USAGE_QUANTITY_INVALID: Only a typed amount takes a quantity.';
+  END IF;
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
+    'choice',p_choice,'state',btrim(p_state),'quantity',p_quantity,'reason',NULLIF(btrim(p_reason),'')));
+  -- The caller's own saved decision answers its retry first: before this file two people could each keep the same key, and the
+  -- second one's receipt would refuse the first one's retry.
+  SELECT * INTO v_row FROM public.field_job_billing_decisions b
+   WHERE b.decided_by=v_actor AND b.kind='quantity' AND b.idempotency_key=p_idempotency_key
+     AND b.request_fingerprint=v_fp AND b.job_id=p_job_id;
+  IF FOUND THEN
+    RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'product_id',v_row.product_id,'decision_id',v_row.id,
+      'choice',v_row.choice,'quantity',v_row.quantity);
+  END IF;
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'decide_field_job_product',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'decide_field_job_product',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  -- The key kept on the row: any other use of it, by anyone, is refused for good (the retry check above holds a lock on the
+  -- key, and a second copy of this same request returned there).
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different decision';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different decision';
+  END IF;
+  -- Access can change while waiting on the lock: check again now that it is held.
+  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  IF v_job.status NOT IN ('completed','invoiced') THEN RAISE EXCEPTION 'FIELD_USAGE_JOB_NOT_CLOSED: Close the job before deciding what to bill.'; END IF;
+  IF public._field_job_is_invoiced(p_job_id) AND public._field_job_open_correction(p_job_id) IS NULL THEN
+    -- Sol r2: on an invoiced job a bill change goes through a correction, so it shows as "usage changed".
+    RAISE EXCEPTION 'FIELD_CORRECTION_REQUIRED: This job is invoiced. Start a correction to change what it bills.';
+  END IF;
+  SELECT * INTO v_line FROM public._field_job_usage_lines(p_job_id) u WHERE u.product_id=p_product_id AND NOT u.customer_supplied;
+  IF NOT FOUND OR NOT v_line.flagged THEN RAISE EXCEPTION 'FIELD_USAGE_NOT_FLAGGED: This product is within 5%% of plan and bills its planned amount.'; END IF;
+  IF v_line.state IS DISTINCT FROM btrim(p_state) THEN RAISE EXCEPTION 'FIELD_USAGE_CHANGED: This product''s amounts changed. Reload the job.'; END IF;
+  IF p_choice='planned' THEN
+    IF v_line.planned IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_UNKNOWN: The planned amount is unknown. Type the amount instead.'; END IF;
+    v_quantity:=v_line.planned;
+  ELSIF p_choice='actual' THEN
+    IF v_line.actual IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_UNKNOWN: The actual amount is unknown. Type the amount instead.'; END IF;
+    v_quantity:=v_line.actual;
+  ELSE
+    v_quantity:=p_quantity;
+  END IF;
+  INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,choice,quantity,unit,planned_basis,actual_basis,reason,
+      decided_by,idempotency_key,request_fingerprint)
+    VALUES(p_job_id,p_product_id,'quantity',p_choice,v_quantity,v_line.unit,v_line.planned,v_line.actual,NULLIF(btrim(p_reason),''),
+      v_actor,p_idempotency_key,v_fp)
+    RETURNING * INTO v_row;
+  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'product_id',p_product_id,'decision_id',v_row.id,
+    'choice',p_choice,'quantity',v_quantity);
+  PERFORM public.save_idempotency(p_idempotency_key,'decide_field_job_product',v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'decide_field_job_product',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- 6. Grants and checks.
 -- ---------------------------------------------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION public.preview_field_job_invoices(uuid), public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text),
-  public.confirm_field_job_zero_price(uuid,uuid,text,text,text) FROM PUBLIC, anon, service_role;
+  public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
+  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.preview_field_job_invoices(uuid), public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text),
-  public.confirm_field_job_zero_price(uuid,uuid,text,text,text) TO authenticated;
+  public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
+  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text) TO authenticated;
 
 DO $postflight$
 BEGIN
@@ -1151,7 +1243,7 @@ BEGIN
          '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
          '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
          '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts','_field_job_billed_quantities','preview_field_job_invoices',
-         'choose_field_job_billing','confirm_field_job_zero_price')) <> 21 THEN
+         'choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product')) <> 22 THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   -- Every private helper: no API role may run it (they return costs and other people's jobs).
@@ -1166,7 +1258,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a private helper is executable by an API role';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')
+         AND p.proname IN ('preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price','decide_field_job_product')
          AND (NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE')
            OR has_function_privilege('service_role', p.oid, 'EXECUTE'))) THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a public function has the wrong grants';

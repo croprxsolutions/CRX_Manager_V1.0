@@ -973,6 +973,68 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('P10', 'Another person, or the other action, cannot reuse a key, also after its receipt expired', 'refused refused refused 1',
     `${[other10, writer10, late10].map((r) => (/IDEMPOTENCY/.test(r) && !r.startsWith('ok|') ? 'refused' : r.slice(0, 120))).join(' ')} ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${S10b.J.job}';`)}`);
 
+  // A quantity's key as well, whichever of the two actions used it first, on any job.
+  const forget = (key) => psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='${key}';`);
+  const decideExpr = (J, product, choice, state, key) => `public.decide_field_job_product('${J.job}'::uuid,'${product}'::uuid,${q(choice)},${q(state)},NULL,NULL,${q(key)})`;
+  const zeroExpr = (J, product, state, key) => `public.confirm_field_job_zero_price('${J.job}'::uuid,'${product}'::uuid,${q(state)},'free',${q(key)})`;
+  const offPlan = (price = 1000) => { const product = mkProduct(); const J = mkJob({ fields: [{ acres: 10 }], recipe: [{ product, rate: 1, price }] });
+    if (price === null) dropListPrice(product);
+    spray(J, [10], { inputs: [{ product, amount: price === null ? 10 : 12, line: J.lines[0] }] }); return { J, product, state: usageLine(J, product).state }; };
+  const O12 = offPlan(); const Z12 = offPlan(null); const Q12 = offPlan();
+  const priceKey = `price-${nid()}`; const zeroKey = `zero-${nid()}`; const qtyKey = `qty-${nid()}`;
+  call(ADMIN, chooseExpr(O12.J, preview(O12.J).state, 'price', O12.product, '900', 'agreed', priceKey), 'price first');
+  call(ADMIN, zeroExpr(Z12.J, Z12.product, Z12.state, zeroKey), 'zero first');
+  const live12 = code(rpc(ADMIN, decideExpr(O12.J, O12.product, 'actual', usageLine(O12.J, O12.product).state, priceKey)));
+  forget(priceKey); forget(zeroKey);
+  const late12 = [priceKey, zeroKey].map((key) => code(rpc(ADMIN, decideExpr(O12.J, O12.product, 'actual', usageLine(O12.J, O12.product).state, key)))).join(' ');
+  same('P12', 'A key a price pick or a $0 used cannot save a quantity, also after its receipt expired', 'IDEMPOTENCY_CROSS_OP_KEY_REUSE | IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | 0 quantities',
+    `${live12} | ${late12} | ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE job_id='${O12.J.job}';`)} quantities`);
+  const qty12 = call(ADMIN, decideExpr(Q12.J, Q12.product, 'actual', Q12.state, qtyKey), 'quantity first');
+  forget(qtyKey);
+  const own12 = call(ADMIN, decideExpr(Q12.J, Q12.product, 'actual', Q12.state, qtyKey), 'late retry of a quantity');
+  const seen12 = usageLine(Q12.J, Q12.product).state;
+  const wrong12 = [
+    rpc(ADMIN, decideExpr(Q12.J, Q12.product, 'planned', seen12, qtyKey)), rpc(REP, decideExpr(Q12.J, Q12.product, 'actual', seen12, qtyKey)),
+    rpc(ADMIN, chooseExpr(Q12.J, preview(Q12.J).state, 'price', Q12.product, '900', 'agreed', qtyKey)), rpc(ADMIN, zeroExpr(Z12.J, Z12.product, usageLine(Z12.J, Z12.product).state, qtyKey)),
+  ].map(code).join(' ');
+  same('P13', 'After its receipt expired, a quantity\'s own retry returns the first result; its key is refused for another choice, another person, a price and a $0',
+    'first result | IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | 1 quantity, 0 picks',
+    `${own12.decision_id === qty12.decision_id ? 'first result' : 'NEW'} | ${wrong12} | ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE job_id='${Q12.J.job}';`)} quantity, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${Q12.J.job}';`)} picks`);
+  // 2.5 let two people each keep a quantity under one key. The second one's live receipt does not stop the first one's retry.
+  const T13 = offPlan(); const key13 = `two-people-${nid()}`;
+  const print13 = (who) => `public._replay_fingerprint_20261015(jsonb_build_object('actor_id','${who}'::uuid,'job_id','${T13.J.job}'::uuid,'product_id','${T13.product}'::uuid,
+    'choice','actual','state',${q(T13.state)},'quantity',NULL::numeric,'reason',NULL::text))`;
+  psql([ADMIN, REP2].map((who) => `INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,choice,quantity,unit,planned_basis,actual_basis,decided_by,idempotency_key,request_fingerprint)
+    VALUES ('${T13.J.job}','${T13.product}','quantity','actual',12,'Gal',10,12,'${who}','${key13}',${print13(who)});`).join('\n')
+    + `INSERT INTO public.idempotency_keys(idempotency_key,operation,result,request_actor_id,request_fingerprint) VALUES ('${key13}','decide_field_job_product','{}','${REP2}',${print13(REP2)});`);
+  const mine13 = val(`SELECT id::text FROM public.field_job_billing_decisions WHERE idempotency_key='${key13}' AND decided_by='${ADMIN}';`);
+  const retry13 = call(ADMIN, decideExpr(T13.J, T13.product, 'actual', T13.state, key13), 'first person retry');
+  asFixture(`UPDATE public.profiles SET denied_pages=ARRAY['jobs'] WHERE id='${REP2}';`);
+  const denied13 = rpc(REP2, decideExpr(T13.J, T13.product, 'actual', T13.state, key13));
+  asFixture(`UPDATE public.profiles SET denied_pages='{}' WHERE id='${REP2}';`);
+  same('P13b', 'Two people who each kept a quantity under one key before this release: the first one\'s retry gets their own result; a retry by someone who lost Jobs access is refused',
+    'own result | refused | 2 quantities', `${retry13.decision_id === mine13 ? 'own result' : 'OTHER'} | ${denied13.startsWith('ok|') ? 'ANSWERED' : 'refused'} | ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE idempotency_key='${key13}';`)} quantities`);
+  const A14 = offPlan(); const B14 = offPlan(); const key14 = `both-${nid()}`;
+  const race14 = await raceInOrder(`SELECT ${chooseExpr(A14.J, preview(A14.J).state, 'price', A14.product, '900', 'agreed', key14)} INTO r;`, ADMIN,
+    `SELECT ${decideExpr(B14.J, B14.product, 'actual', B14.state, key14)} INTO r;`, ADMIN, 'one-key');
+  same('P14', 'One key sent at once for a price on one job and a quantity on another: the second waits and is refused', 'true ok/IDEMPOTENCY_CROSS_OP_KEY_REUSE | 0 quantities',
+    `${race14.waited} ${said(race14).join('/')} | ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE job_id='${B14.J.job}';`)} quantities`);
+
+  // The job screen saves a blank price as $0, so a $0 on a job line does not say anyone set it: neither can be saved as the job's price.
+  const zeroLines = (...prices) => {
+    const product = mkProduct(); const J = mkJob({ fields: [{ acres: 10 }], recipe: prices.map(() => ({ product, rate: 1, price: null })) });
+    dropListPrice(product); spray(J, [10]);
+    prices.forEach((price, i) => asFixture(`UPDATE public.job_chemicals SET price_per_unit_cents=${price ?? 'NULL'} WHERE id='${J.lines[i]}';`));
+    const lists = priceOf(preview(J), product).options.filter((o) => o.source === 'job').map((o) => String(o.listed_cents)).sort().join(',');
+    const take = (source, reason) => { const r = rpc(ADMIN, chooseExpr(J, preview(J).state, 'price', product, '0', reason, undefined, source)); return r.startsWith('ok|') ? JSON.parse(r.slice(3)).source : code(r); };
+    const before = codes(preview(J));
+    const tries = [take('job', null), take('job', 'free'), take(null, null), take(null, 'free')].join(' ');
+    return `${lists} ${before} ${tries} -> ${preview(J).lines.find((l) => l.product_id === product).unit_price_cents}`;
+  };
+  same('P15', 'A blank or $0 job price is listed with no amount and is never recorded as the job\'s price: that $0 is typed, with a reason',
+    Array(3).fill('null ZERO_PRICE FIELD_BILLING_TARGET_INVALID FIELD_BILLING_TARGET_INVALID FIELD_BILLING_REASON_REQUIRED typed -> 0').join(' | '),
+    [zeroLines(null), zeroLines(0), zeroLines(0, null)].join(' | '));
+
   // A large job: the preview answers within three seconds.
   const big = mkJob({ fields: Array.from({ length: 30 }, () => ({ acres: 20, split: HALF })), recipe: Array.from({ length: 12 }, () => ({ product: mkProduct(), rate: 1, price: 1000 })) });
   spray(big, Array(30).fill(20));
@@ -998,6 +1060,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const left = val(`SELECT count(*) FROM pg_proc WHERE proname IN ('preview_field_job_invoices','choose_field_job_billing','_field_job_invoice_lines','_field_job_prices');`);
   const readyAfter = (J) => call(ADMIN, `public.field_job_billing_ready('${J.job}'::uuid)`, 'ready after reverse').reasons.map((r) => r.code).join(',') || '(ready)';
   const rev2 = runReverse();
+  same('REV3', 'After the reverse a quantity is still saved through 2.5\'s own function', 'ok 1',
+    `${code(rpc(ADMIN, decideExpr(B14.J, B14.product, 'actual', usageLine(B14.J, B14.product).state, `after-${nid()}`)))} ${val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE job_id='${B14.J.job}';`)}`);
+  same('REV2', 'Reverse names how many products have a $0 from before the preview and a later office price, because that old $0 counts again', 'warned about 1',
+    `warned about ${rev.stderr.match(/FIELD_BILLING_REVERSE: (\d+) product/)?.[1] ?? 'none'}`);
   same('REV', 'Reverse: runs once, keeps every pick, 2.5\'s ready check works again and asks about the $0 product',
     `0, 0 functions left, ${kept} picks kept | S1 (ready), $0 ZERO_PRICE | again refused`,
     `${rev.status}${rev.status ? ` ${(rev.stderr.match(/ERROR[^\n]*/) ?? [''])[0].slice(0, 160)}` : ''}, ${left} functions left, ${val('SELECT count(*) FROM public.field_job_billing_choices;')} picks kept | S1 ${readyAfter(J1)}, $0 ${readyAfter(J17f)} | again ${rev2.stderr.includes('not applied here') ? 'refused' : 'RAN'}`);

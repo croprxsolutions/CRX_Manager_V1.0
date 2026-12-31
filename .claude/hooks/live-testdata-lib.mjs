@@ -9,6 +9,7 @@
 // with no COMMIT) stay allowed — that is the documented safe test pattern.
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const BUSINESS_TABLES = [
   "customers", "products", "orders", "order_items", "invoices", "invoice_items",
@@ -32,16 +33,49 @@ const FINANCIAL_TABLES = [
   "inventory", "inventory_holds", "inventory_transactions",
 ];
 
-function tableAlt(tables) {
-  return tables.map((t) => t.replace(/[^a-z_]/g, "")).join("|");
+// Every table in the schema registry is live business data too, so a new table is
+// covered as soon as the registry is regenerated (2026-12-25). The registry can only
+// ADD tables: BUSINESS_TABLES holds without it. When it cannot be read, the answer is
+// null and every table but a pg_temp one counts as real.
+let registryTables;
+function liveTables() {
+  if (registryTables !== undefined) return registryTables;
+  registryTables = null;
+  try {
+    const { columns } = JSON.parse(readFileSync(new URL("../schema-registry.json", import.meta.url), "utf8"));
+    const names = Object.keys(columns).map((name) => name.toLowerCase());
+    // A registry missing any core table is damaged, so it counts as unreadable.
+    if (BUSINESS_TABLES.every((name) => names.includes(name))) {
+      registryTables = new Set([...BUSINESS_TABLES, ...names]);
+    }
+  } catch { /* unreadable registry: null */ }
+  return registryTables;
 }
-// Qualification prefix: bare, `public.`, `"public".`, or quoted table — all
-// valid SQL forms. Codex P1 2026-07-13 round 3: `UPDATE "public"."customers"`
-// evaded the earlier `(?:public\.)?` prefix entirely.
-const QUAL = `(?:"?public"?\\s*\\.\\s*)?"?`;
+// `target` is a possibly qualified, possibly quoted name. Returns the live table it
+// names, or null for a pg_temp table or a bare name the registry does not know (a
+// scratch table, most often). A name with any other schema written out is never a
+// scratch table, so it counts even when the registry is older than the table. A
+// quoted schema keeps its case, as in PostgreSQL. With no registry the word after a
+// locking read's FOR UPDATE counts too: a refused read, never a missed write.
+export function liveTableName(target, tables = liveTables()) {
+  const parts = target.match(/"[^"]*"|[^\s."]+/g);
+  const table = parts.pop().replace(/"/g, "").toLowerCase();
+  const rawSchema = parts.pop();
+  const schema = rawSchema?.startsWith('"') ? rawSchema.slice(1, -1) : rawSchema?.toLowerCase();
+  if (/^pg_temp(?:_\d+)?$/.test(schema ?? "")) return null;
+  if (schema !== undefined && schema !== "public") return `${schema}.${table}`;
+  return !tables || schema === "public" || tables.has(table) ? table : null;
+}
+
+// A table name in any valid SQL form: bare, qualified (`public.t`, `db.public.t`),
+// spaced around the dots, or quoted in any part (Codex P1 2026-07-13 round 3).
+const NAME = `(?:"[^"]+"|[a-z_\\u0080-\\uffff][a-z0-9_$\\u0080-\\uffff]*)`;
+const QUAL = `(?:${NAME}\\s*\\.\\s*){0,2}`;
 // `UPDATE ONLY t` and `DELETE FROM ONLY t` are the same writes, and MERGE can
-// insert, update and delete (2026-10-25).
-const DML_VERB = `insert\\s+into|update(?:\\s+only)?|delete\\s+from(?:\\s+only)?|merge\\s+into(?:\\s+only)?`;
+// insert, update and delete (2026-10-25). TO_NAME is what may sit between the verb
+// and the name.
+const DML_VERB = `insert\\s+into|update|delete\\s+from|merge\\s+into`;
+const TO_NAME = `(?:\\s+only(?=[\\s("]))?(?:\\s*\\(\\s*|\\s+|(?="))`;
 
 // Every INSERT/UPDATE/DELETE on a live business table, wherever it sits: a
 // statement, a data-modifying CTE, a DO body, or a string literal (dynamic SQL).
@@ -49,30 +83,42 @@ const DML_VERB = `insert\\s+into|update(?:\\s+only)?|delete\\s+from(?:\\s+only)?
 // cancel/void; the same standard covers deletes from non-financial tables
 // (CodeRabbit, PR #352), and the AP/prepay/inventory tables joined the list in
 // Codex P1 2026-07-13.
-// `(?:"|\b)`, not `"?\b`: after a quoted name the closing quote must be part of
-// the match, or the INSERT head check below sees a stray `"` (Luna round 3).
-const WRITE_RE = new RegExp(`\\b(${DML_VERB})\\s+${QUAL}(${tableAlt(BUSINESS_TABLES)})(?:"|\\b)`, "gi");
-const CANCEL_VOID_SET_RE = /\bset\b[\s\S]*?status\s*=\s*'(?:cancelled|voided)'/i;
+// liveTableName() decides which matches count. The name is only looked at, never
+// consumed, so words that turn out to name no table cannot swallow the next write.
+// It includes the closing quote, or the INSERT head check below sees a stray `"`
+// (Luna round 3).
+const WRITE_RE = new RegExp(`\\b(${DML_VERB})${TO_NAME}(?=(${QUAL}${NAME}))`, "gi");
+const CANCEL_VOID_SET_RE = /\bset\b[\s\S]*?status"?\s*=\s*e?'(?:cancelled|voided)'/i;
 
 // Any hand-written touch of the append-only audit log — [E2E] does NOT exempt this.
-const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})\\s+${QUAL}financial_audit_log\\b`, "i");
+// Read in strings too; findWrites catches every other spelling of the name in code.
+const AUDIT_LOG_WRITE_RE = new RegExp(`\\b(?:${DML_VERB})${TO_NAME}(?:"?public"?\\s*\\.\\s*)?"?financial_audit_log\\b`, "i");
 
 // Statement-anchored DDL (start of batch or after a `;`). `create temp`/`temporary`
 // tables are legitimate scratch space for analysis and stay allowed.
 const DDL_STMT_RE = /(?:^|;)\s*(?:create(?!\s+(?:temp|temporary)\b)(?:\s+or\s+replace)?|alter|drop)\s+\S+/im;
 const GRANT_REVOKE_RE = /(?:^|;)\s*(?:grant|revoke)\b/im;
+// The same statements inside a DO body, right after BEGIN/THEN/ELSE/LOOP or a label.
+// Tested on text whose string literals are blanked, so a message or a catalog
+// search that mentions one is not a schema change.
+const NESTED_DDL_RE = /(?:\b(?:begin|then|else|loop)|<<[^<>]*>>)\s*(?:(?:create(?!\s+(?:temp|temporary)\b)|alter|drop)\s+\S|(?:grant|revoke)\b)/i;
 // Also inside a DO body, where a statement can follow BEGIN/THEN/ELSE/LOOP
 // (Luna, 2026-10-25: `DO $$ BEGIN TRUNCATE customers; … $$` slipped through).
 // A literal EXECUTE 'TRUNCATE …' (or EXECUTE format('TRUNCATE …')) counts too.
-const TRUNCATE_RE = /(?:^|;|\b(?:begin|then|else|loop))\s*truncate\b|\bexecute\s+(?:format\s*\(\s*)?[eE]?'\s*truncate\b/im;
+const TRUNCATE_RE = /(?:^|;|<<[^<>]*>>|\b(?:begin|then|else|loop))\s*truncate\b|\bexecute\s+(?:format\s*\(\s*)?[eE]?'\s*truncate\b/im;
 
 // Money-ish column assignment (column name on the LEFT of `=`) on a financial table.
 const MONEY_COL_RE = /\b[a-z_]*(?:cents|amount|total|balance|price|rate|paid)[a-z_]*\s*=/i;
 
 // A DO body is hand-written SQL that EXECUTES immediately (a DO block can even
 // COMMIT mid-transaction), so unlike a stored function body it must stay visible
-// to the classifier. Matches "DO $tag$" and "DO LANGUAGE plpgsql $tag$".
-const DO_PREFIX_RE = /\bdo(?:\s+language\s+[a-z_][a-z0-9_]*)?\s*$/i;
+// to the classifier. Matches "DO $tag$" and "DO LANGUAGE plpgsql $tag$",
+// the language name quoted or not, and any other dollar quote in a statement that
+// starts with DO.
+const DO_HEAD = `\\bdo\\s*(?:language\\s*(?:(?:e|u&)?'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\\s*)?`;
+const DO_PREFIX_RE = new RegExp(`${DO_HEAD}$|(?:^|;)\\s*do\\b[^;]*$`, "i");
+const DO_DOLLAR_BODY_RE = new RegExp(`${DO_HEAD}\\$|(?:^|;)\\s*do\\b[^;$]*\\$`, "i");
+const DO_STRING_BODY_RE = new RegExp(`${DO_HEAD}(?:e|u&)?'`, "i");
 // When true, the walkers also treat a backslash inside a PLAIN '…' literal as
 // an escape, as PostgreSQL does with standard_conforming_strings off. A batch
 // can switch that setting off before a DO body is parsed, so
@@ -127,7 +173,8 @@ function dollarTagAt(src, i) {
 // (not stripped) so a stray $$ inside them can't open a fake quote span that
 // swallows real statements. DO bodies are kept (they execute). An unterminated
 // dollar-quote leaves the rest untouched (fail closed).
-function stripDollarQuotedCore(sql, keepBody) {
+// quotedNames: also walk "quoted names", so nothing inside one opens a string.
+function stripDollarQuotedCore(sql, keepBody, quotedNames = false) {
   const src = String(sql || "");
   let out = "";
   let i = 0;
@@ -160,6 +207,11 @@ function stripDollarQuotedCore(sql, keepBody) {
       }
       out += src.slice(i, j); i = j; continue;
     }
+    if (quotedNames && ch === '"') {
+      const close = src.indexOf('"', i + 1);
+      const end = close === -1 ? n : close + 1;
+      out += src.slice(i, end); i = end; continue;
+    }
     // As in PostgreSQL's lexer, a `$` right after an identifier character
     // (non-ASCII letters included: `é$x$`) continues the identifier; it never
     // opens a dollar quote.
@@ -179,8 +231,8 @@ function stripDollarQuotedCore(sql, keepBody) {
   return out;
 }
 
-export function stripDollarQuoted(sql) {
-  return stripDollarQuotedCore(sql, (out) => DO_PREFIX_RE.test(stripTrailingComments(out)));
+export function stripDollarQuoted(sql, quotedNames = false) {
+  return stripDollarQuotedCore(sql, (out) => DO_PREFIX_RE.test(stripTrailingComments(out)), quotedNames);
 }
 
 // Function-definition bodies ONLY: a dollar-quote is stripped iff the last
@@ -900,7 +952,7 @@ export function findNonReadFunctionCall(sqlText, { literalsAreData = false } = {
 //
 // So the authorised hashes are part of the guard, protected by whatever
 // protects the guard, and adding one is an edit to a hook file. This library
-// now reads no file at runtime, which also retires the cache-lifetime,
+// reads no file for them at runtime, which also retires the cache-lifetime,
 // path-resolution and malformed-manifest questions that version carried. (Said
 // precisely: the HOOK that calls this still reads its PreToolUse payload from
 // stdin, as every hook does. An earlier commit message claimed "the guard
@@ -1154,17 +1206,29 @@ export function classifySql(query, { realDataOk = false } = {}) {
   // hides the UPDATE as a comment under the standard reading (Codex App, #1093).
   // So a query with a backslash is judged under both readings, and either
   // refusal refuses it, as isVerifiedRollbackBatch() already does.
-  const standard = classifySqlInner(q, realDataOk);
+  const standard = classifyWithAndWithoutComments(q, realDataOk);
   if (standard.block || !q.includes("\\")) return standard;
   const prev = plainBackslashEscapes;
   plainBackslashEscapes = true;
   try {
-    const escaped = classifySqlInner(q, realDataOk);
+    const escaped = classifyWithAndWithoutComments(q, realDataOk);
     return escaped.block ? escaped : standard;
   } finally { plainBackslashEscapes = prev; }
 }
 
-function classifySqlInner(query, realDataOk) {
+// The rules read the query as written, then again with every comment removed and
+// quoted names walked, which is how PostgreSQL reads it (2026-12-25). Either refusal
+// refuses it, so the second reading can only add refusals.
+function classifyWithAndWithoutComments(q, realDataOk) {
+  const asWritten = classifySqlInner(q, realDataOk);
+  if (asWritten.block) return asWritten;
+  const bare = stripCommentsQuoteAware(q, { intoDollarBodies: true });
+  if (bare === q && !q.includes('"')) return asWritten;
+  const withoutComments = classifySqlInner(bare, realDataOk, true);
+  return withoutComments.block ? withoutComments : asWritten;
+}
+
+function classifySqlInner(query, realDataOk, quotedNames = false) {
   const q = String(query || "");
   if (!q) return { block: false };
 
@@ -1184,7 +1248,11 @@ function classifySqlInner(query, realDataOk) {
     };
   }
 
-  const t = stripDollarQuoted(q);
+  const t = stripDollarQuoted(q, quotedNames);
+  // Comments removed, DO bodies included, so `-- [E2E]` or `/* [E2E] */` cannot
+  // exempt anything below.
+  const code = stripCommentsQuoteAware(t, { intoDollarBodies: true });
+  const { masked } = maskQuotes(code);
   // A batch PostgreSQL must roll back entirely (isVerifiedRollbackBatch above)
   // skips the data rules below — audit-log writes, RPC calls, inserts, updates,
   // deletes, cancels — because none of it can persist. TRUNCATE and sequence
@@ -1194,13 +1262,12 @@ function classifySqlInner(query, realDataOk) {
   // 1. financial_audit_log is append-only, written only by triggers/RPCs — a Hard
   //    Red Line. No [E2E] exemption and no REAL-DATA-OK override; a verified
   //    rollback-only smoke batch is the one exception (nothing it writes persists).
-  if (!verifiedRollback && AUDIT_LOG_WRITE_RE.test(t)) {
-    return {
-      block: true,
-      kind: "audit-log-write",
-      reason: "This writes to financial_audit_log by hand. The audit log is append-only and written ONLY by the database's own triggers/RPCs (Hard Red Line). If a correction is genuinely needed, it is Mason's call — surface the row IDs instead.",
-    };
-  }
+  const auditLogWrite = {
+    block: true,
+    kind: "audit-log-write",
+    reason: "This writes to financial_audit_log by hand. The audit log is append-only and written ONLY by the database's own triggers/RPCs (Hard Red Line). If a correction is genuinely needed, it is Mason's call — surface the row IDs instead.",
+  };
+  if (!verifiedRollback && (AUDIT_LOG_WRITE_RE.test(t) || AUDIT_LOG_WRITE_RE.test(code))) return auditLogWrite;
 
   // 2. TRUNCATE has no legitimate execute_sql use against the live DB.
   if (TRUNCATE_RE.test(t)) {
@@ -1259,7 +1326,7 @@ function classifySqlInner(query, realDataOk) {
   //    Since 2026-10-25 "rolled back" is isVerifiedRollbackBatch(): the older
   //    textual test let `BEGIN; <DDL>; END; ... ROLLBACK;` through, and END is
   //    COMMIT (reported by the #1093 session).
-  if (!verifiedRollback && (DDL_STMT_RE.test(t) || GRANT_REVOKE_RE.test(t))) {
+  if (!verifiedRollback && (DDL_STMT_RE.test(t) || GRANT_REVOKE_RE.test(t) || NESTED_DDL_RE.test(masked))) {
     return {
       block: true,
       kind: "raw-ddl",
@@ -1288,7 +1355,7 @@ function classifySqlInner(query, realDataOk) {
   // findNonReadFunctionCall only scans text that contains SELECT, so a DO body
   // (`PERFORM save_x()`, `v := save_x()`) or a `CALL proc()` slipped past it
   // (reported by the #1093 session). Such a batch is scanned as if it were one.
-  const runsCode = /\bdo\s*(?:language\s+[a-z_]+\s*)?\$|\bcall\s+[a-z_"]/i.test(t);
+  const runsCode = DO_DOLLAR_BODY_RE.test(t) || /\bcall\s+[a-z_"]/i.test(t);
   const literalsAreData = !literalsCanRun(t);
   const rpc = findNonReadFunctionCall(runsCode ? `SELECT ${t}` : t, { literalsAreData });
   if (rpc) {
@@ -1299,13 +1366,13 @@ function classifySqlInner(query, realDataOk) {
     };
   }
 
-  // Comments removed, DO bodies included, so `-- [E2E]` or `/* [E2E] */` cannot
-  // exempt anything below.
-  const code = stripCommentsQuoteAware(t, { intoDollarBodies: true });
   const scan = findWrites(code, { literalsAreData });
   if (scan.block) return scan;
-  const real = scan.writes.filter((w) => !w.fake);
+  if (scan.writes.some((w) => w.table === "financial_audit_log")) return auditLogWrite;
+  const real =scan.writes.filter((w) => !w.fake);
   const isFin = (w) => FINANCIAL_TABLES.includes(w.table);
+  // A table neither list names may hold money, so its cancels meet the same rule.
+  const mayBeFin = (w) => isFin(w) || !BUSINESS_TABLES.includes(w.table);
 
   // 4. Deletes, cancels/voids and MERGEs that do not target [E2E] rows, and any
   //    insert or update spelled inside a string literal (its SET list cannot be
@@ -1332,7 +1399,7 @@ function classifySqlInner(query, realDataOk) {
         reason: `This DELETEs from the live financial table "${w.table}". Deleting real financial records is Mason's call — surface the record IDs in your findings instead of acting. REAL-DATA-OK does not cover deletes; a real deletion goes through a reviewed migration. ${E2E_TARGET_HINT}`,
       };
     }
-    if (w.verb === "update" && isFin(w) && CANCEL_VOID_SET_RE.test(w.text)) {
+    if (w.verb === "update" && mayBeFin(w) && CANCEL_VOID_SET_RE.test(w.text)) {
       return {
         block: true,
         kind: "financial-cancel",
@@ -1346,6 +1413,15 @@ function classifySqlInner(query, realDataOk) {
         reason: `This DELETEs from the live business table "${w.table}" without targeting [E2E] fake rows. Deleting real records is Mason's call — surface the record IDs instead of acting. REAL-DATA-OK does not cover deletes; a real deletion goes through a reviewed migration. ${E2E_TARGET_HINT}`,
       };
     }
+  }
+  // 4b. A DO body written as a string literal runs like any other, but the rules
+  //     above read a string as data.
+  if (DO_STRING_BODY_RE.test(masked)) {
+    return {
+      block: true,
+      kind: "do-string-body",
+      reason: "This DO block's body is a quoted string, which the guard cannot check. Write the body between $$ and $$.",
+    };
   }
   if (realDataOk) return { block: false };
 
@@ -1622,12 +1698,18 @@ function findWrites(code, { literalsAreData = false } = {}) {
   for (const m of code.matchAll(WRITE_RE)) {
     const start = m.index;
     const verb = m[1].toLowerCase().match(/^(insert|update|delete|merge)/)[1];
-    const table = m[2].toLowerCase();
+    const table = liveTableName(m[2]);
+    if (!table) continue;
     // Text in a string nothing can run (a catalog search such as
     // `prosrc ILIKE '%insert into customers%'`) writes nothing.
     if (inLiteral[start] && literalsAreData) continue;
+    // The tables only the registry names are not looked for inside strings or quoted
+    // names: every way to run a string (EXECUTE, a quoted DO or function body, a
+    // query-running function) is refused by its own rule, so such text is a note or a label.
+    // BUSINESS_TABLES names still count there, `jobs.some_column` included.
+    if (masked[start] === " " && !m[2].match(/[^\s."]+/g).some((part) => BUSINESS_TABLES.includes(part.toLowerCase()))) continue;
     if (inLiteral[start] || verb === "merge") {
-      writes.push({ verb, table, text: m[0], fake: false, dynamic: !!inLiteral[start] });
+      writes.push({ verb, table, text: m[0] + m[2], fake: false, dynamic: !!inLiteral[start] });
       continue;
     }
     const end = writeEnd(masked, start);
@@ -1639,7 +1721,7 @@ function findWrites(code, { literalsAreData = false } = {}) {
     // qualified `c.name`. So a DO-body UPDATE/DELETE is never provably fake (its
     // VALUES literals still are, so marked inserts in smoke blocks pass).
     const fake = !(inDollar[start] && verb !== "insert") &&
-      targetsFakeRows(verb, text, masked.slice(start, end), inLiteral.subarray(start, end), m[0].length);
+      targetsFakeRows(verb, text, masked.slice(start, end), inLiteral.subarray(start, end), m[0].length + m[2].length);
     writes.push({ verb, table, text, fake, dynamic: false });
   }
   return { block: false, writes };

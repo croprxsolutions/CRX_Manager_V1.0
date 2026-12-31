@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
@@ -54,6 +54,61 @@ function withKnownBillableAcres(
     : { ...field, billable_acres: knownBillableAcres };
 }
 
+interface JobFieldPickerRowProps {
+  field: JobFieldPickerField;
+  onJob: boolean;
+  selected: boolean;
+  hovered: boolean;
+  acreageFormatter: Intl.NumberFormat;
+  onToggle: (fieldId: string) => void;
+  onHover: (fieldId: string) => void;
+  onLeave: (fieldId: string) => void;
+}
+
+const JobFieldPickerRow = memo(function JobFieldPickerRow({
+  field,
+  onJob,
+  selected,
+  hovered,
+  acreageFormatter,
+  onToggle,
+  onHover,
+  onLeave,
+}: JobFieldPickerRowProps) {
+  const fieldAcres = pickerBillableAcres(field);
+
+  return (
+    <tr
+      onClick={() => onToggle(field.id)}
+      onMouseEnter={() => onHover(field.id)}
+      onMouseLeave={() => onLeave(field.id)}
+      className={`cursor-pointer transition-colors ${selected ? 'bg-crx-green/10' : ''} ${hovered ? 'ring-1 ring-inset ring-crx-green/50' : 'hover:bg-gray-50'} ${onJob ? 'cursor-not-allowed opacity-75' : ''}`}
+    >
+      <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+        <input
+          type="checkbox"
+          aria-label={`Select ${field.field_name}`}
+          checked={selected}
+          disabled={onJob}
+          onChange={() => onToggle(field.id)}
+          className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
+        />
+      </td>
+      <td className="px-3 py-2 font-medium text-nav-dark">
+        <div className="flex items-center gap-1.5">
+          <span>{field.field_name}</span>
+          {onJob && <span className="rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary">On job</span>}
+        </div>
+      </td>
+      <td className="max-w-40 truncate px-3 py-2 text-secondary" title={field.customer_name ?? undefined}>{field.customer_name || 'Unknown customer'}</td>
+      <td className="px-3 py-2 text-secondary">{field.crop_type || <>&mdash;</>}</td>
+      <td className="px-3 py-2 text-right tabular-nums text-secondary">
+        {fieldAcres == null ? <>&mdash;</> : acreageFormatter.format(fieldAcres)}
+      </td>
+    </tr>
+  );
+});
+
 export default function JobFieldPickerModal({
   open,
   onClose,
@@ -73,6 +128,8 @@ export default function JobFieldPickerModal({
   const [county, setCounty] = useState('');
   const debouncedFieldName = useDebouncedValue(fieldName, 250);
   const debouncedCounty = useDebouncedValue(county, 250);
+  const locale = new Intl.NumberFormat().resolvedOptions().locale;
+  const acreageFormatter = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }), [locale]);
 
   const loadFields = useCallback(async () => {
     setLoading(true);
@@ -142,6 +199,10 @@ export default function JobFieldPickerModal({
     }
     setSelectedIds((previous) => toggleJobPickerSelection(previous, fieldId, alreadyOnJobIds));
   }, [alreadyOnJobIds, fields, toast]);
+  const hoverField = useCallback((fieldId: string) => setHoveredId(fieldId), []);
+  const leaveField = useCallback((fieldId: string) => {
+    setHoveredId((current) => current === fieldId ? null : current);
+  }, []);
 
   const clearFilters = () => {
     setCustomerId('');
@@ -274,38 +335,18 @@ export default function JobFieldPickerModal({
                 <tbody className="divide-y divide-gray-100">
                   {filteredFields.map((field) => {
                     const onJob = alreadyOnJobIds.has(field.id);
-                    const selected = onJob || selectedIds.has(field.id);
-                    const fieldAcres = pickerBillableAcres(field);
                     return (
-                      <tr
+                      <JobFieldPickerRow
                         key={field.id}
-                        onClick={() => toggleField(field.id)}
-                        onMouseEnter={() => setHoveredId(field.id)}
-                        onMouseLeave={() => setHoveredId((current) => current === field.id ? null : current)}
-                        className={`cursor-pointer transition-colors ${selected ? 'bg-crx-green/10' : ''} ${hoveredId === field.id ? 'ring-1 ring-inset ring-crx-green/50' : 'hover:bg-gray-50'} ${onJob ? 'cursor-not-allowed opacity-75' : ''}`}
-                      >
-                        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${field.field_name}`}
-                            checked={selected}
-                            disabled={onJob}
-                            onChange={() => toggleField(field.id)}
-                            className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
-                          />
-                        </td>
-                        <td className="px-3 py-2 font-medium text-nav-dark">
-                          <div className="flex items-center gap-1.5">
-                            <span>{field.field_name}</span>
-                            {onJob && <span className="rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary">On job</span>}
-                          </div>
-                        </td>
-                        <td className="max-w-40 truncate px-3 py-2 text-secondary" title={field.customer_name ?? undefined}>{field.customer_name || 'Unknown customer'}</td>
-                        <td className="px-3 py-2 text-secondary">{field.crop_type || <>&mdash;</>}</td>
-                        <td className="px-3 py-2 text-right tabular-nums text-secondary">
-                          {fieldAcres == null ? <>&mdash;</> : fieldAcres.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
+                        field={field}
+                        onJob={onJob}
+                        selected={onJob || selectedIds.has(field.id)}
+                        hovered={hoveredId === field.id}
+                        acreageFormatter={acreageFormatter}
+                        onToggle={toggleField}
+                        onHover={hoverField}
+                        onLeave={leaveField}
+                      />
                     );
                   })}
                   {filteredFields.length === 0 && <tr><td colSpan={5} className="px-3 py-10 text-center text-secondary">No fields match these filters.</td></tr>}

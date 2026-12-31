@@ -1,6 +1,6 @@
 -- Migration: products office read
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270504110000_products_office_read.md
+-- Record: docs/reference/migrations.d/20270505020000_products_office_read.md
 -- Contract: docs/plans/2026-12-30-crew-product-columns-CONTRACT.md, step 2.
 --
 -- WHAT: products, and the two product history tables that repeat its values (product_rate_events,

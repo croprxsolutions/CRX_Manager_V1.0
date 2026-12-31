@@ -1,4 +1,4 @@
--- Reverse of 20270504110000_products_office_read.sql. LAST RESORT: it widens the three read rules again, so it needs
+-- Reverse of 20270505020000_products_office_read.sql. LAST RESORT: it widens the three read rules again, so it needs
 -- Mason's yes and its own reviewed corrective migration. Prefer correcting products_crew or the screen.
 SET LOCAL lock_timeout = '1s';
 
@@ -21,7 +21,7 @@ BEGIN
             WHERE schemaname = 'public' AND tablename = t AND policyname = t || '_select' AND cmd = 'SELECT'
               AND permissive = 'PERMISSIVE' AND roles = '{authenticated}'::name[])
           IS DISTINCT FROM '(( SELECT is_admin() AS is_admin) OR ( SELECT is_office() AS is_office) OR ( SELECT is_sales_rep() AS is_sales_rep))' THEN
-      RAISE EXCEPTION 'REVERSE_FAIL: the read rule on % is not the 20270504110000 rule', t;
+      RAISE EXCEPTION 'REVERSE_FAIL: the read rule on % is not the 20270505020000 rule', t;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
                     WHERE oid = format('public.%I', t)::regclass AND relrowsecurity AND NOT relforcerowsecurity) THEN

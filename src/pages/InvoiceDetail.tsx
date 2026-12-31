@@ -29,6 +29,8 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '../lib/invoiceBulkEmail';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { creditRetryName, creditSends, isCreditApplyRequest, readCreditRetry, refusedAfterReceiptCheck, type CreditApplyRequest } from '../lib/creditApplyRetry';
+import { clearPendingRetry, clearPendingRetryIfMatching, createPendingRetryIfAbsent, type RetryInspection } from '../lib/pendingRetry';
 import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
 import { requireConfirmedReceipt, type PaymentReceipt } from '../lib/paymentReceipt';
 import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
@@ -137,6 +139,7 @@ interface LineItem {
   needs_admin?: boolean;
 }
 
+const CREDIT_STORAGE_TOAST = 'The credit was not sent, because this browser could not keep a record of it. Check that site storage is allowed, then reload.';
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
 /** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
@@ -454,24 +457,14 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [selectedCreditId, setSelectedCreditId] = useState('');
   const [applyCreditAmount, setApplyCreditAmount] = useState('');
   const [applyingCredit, setApplyingCredit] = useState(false);
-  const [unresolvedApplyCreditIntent, setUnresolvedApplyCreditIntent] = useState<{
-    creditMemoId: string;
-    creditMemoNumber: string;
-    targetInvoiceId: string;
-    amountCents: number;
-  } | null>(null);
+  // A credit whose reply never arrived, kept in this tab so a reload retries the same request (#4342).
+  const [keptCredit, setKeptCredit] = useState<RetryInspection<CreditApplyRequest>>({ kind: 'absent' });
+  const creditLocked = applyingCredit || keptCredit.kind !== 'absent';
+  const creditTooOld = keptCredit.kind === 'damaged' || (keptCredit.kind === 'valid' && !!keptCredit.pending.expired);
+  // Whose window is on screen (person and invoice), and which opening of it: a late list or reply checks these.
+  const creditWindowRef = useRef<string | null>(null);
+  const creditOpeningRef = useRef(0);
   const payLocked = payingInvoice || unconfirmedPayment !== null;
-  const applyCreditAmountCents = readDollarEntry(applyCreditAmount).cents;
-  const applyCreditIntentScope = JSON.stringify([
-    selectedCreditId,
-    id || '',
-    Number.isInteger(applyCreditAmountCents) ? applyCreditAmountCents : null,
-  ]);
-  const applyCreditIdem = useIdempotencyKey(
-    'apply_credit_memo_to_invoice',
-    profile?.id || '',
-    applyCreditIntentScope,
-  );
 
   // Parent order context
   const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string; status?: string } | null>(null);
@@ -1161,6 +1154,23 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setPayRef('');
     setPayNotes('');
   }, [id, leavePayment]);
+
+  // The Apply Credit window belongs to one person on one invoice: leaving either closes and empties it.
+  const profileId = profile?.id;
+  useEffect(() => {
+    if (!id || !profileId) return;
+    creditWindowRef.current = creditRetryName(profileId, id);
+    return () => {
+      creditWindowRef.current = null;
+      creditOpeningRef.current += 1;
+      setShowApplyCreditModal(false);
+      setAvailableCredits([]);
+      setSelectedCreditId('');
+      setApplyCreditAmount('');
+      setApplyingCredit(false);
+      setKeptCredit({ kind: 'absent' });
+    };
+  }, [id, profileId]);
 
   // Product search
   const searchProducts = useCallback(async (q: string) => {
@@ -2111,6 +2121,25 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // invoice's balance and consumes the credit, flipping the invoice to paid when it hits 0.
   const openApplyCredit = async () => {
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
+    if (!profile || !id || invoice.id !== id) return;
+    if (creditSends.has(creditRetryName(profile.id, id))) {
+      toast('info', 'A credit is still being sent for this invoice. Wait a moment, then try again.');
+      return;
+    }
+    const kept = readCreditRetry(profile.id, id);
+    if (kept.kind === 'unknown') { toast('error', CREDIT_STORAGE_TOAST); return; }
+    creditOpeningRef.current += 1;
+    const opening = creditOpeningRef.current;
+    setKeptCredit(kept);
+    if (kept.kind !== 'absent') {
+      // Finish the unconfirmed request first, exactly as it was sent.
+      const request = kept.kind === 'valid' ? kept.pending.request : null;
+      setAvailableCredits(request ? [{ id: request.creditMemoId, invoice_number: request.creditMemoNumber, balance_cents: 0 }] : []);
+      setSelectedCreditId(request?.creditMemoId ?? '');
+      setApplyCreditAmount(request ? (request.amountCents / 100).toFixed(2) : '');
+      setShowApplyCreditModal(true);
+      return;
+    }
     const { data, error } = await supabase
       .from('invoices')
       .select('id, invoice_number, balance_cents, salesman_id, created_by')
@@ -2120,28 +2149,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       .lt('balance_cents', 0)
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
+    if (creditOpeningRef.current !== opening) return;
     if (error) { toast('error', sanitizeError(error)); return; }
     // A sales rep may use only credit memos under their own name, as the server checks.
-    let credits = (data || [])
+    const credits = (data || [])
       .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
-    const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
-      ? unresolvedApplyCreditIntent
-      : null;
-    if (unresolved) {
-      const currentMemo = credits.find((credit) => credit.id === unresolved.creditMemoId);
-      if (!currentMemo) {
-        credits = [{
-          id: unresolved.creditMemoId,
-          invoice_number: unresolved.creditMemoNumber,
-          balance_cents: -unresolved.amountCents,
-        }, ...credits];
-      }
-      setAvailableCredits(credits);
-      setSelectedCreditId(unresolved.creditMemoId);
-      setApplyCreditAmount((unresolved.amountCents / 100).toFixed(2));
-      setShowApplyCreditModal(true);
-      return;
-    }
     if (credits.length === 0) {
       toast('info', isAdmin ? 'This customer has no available credit memos to apply'
         : 'This customer has no available credit memos under your name. An admin can check for others');
@@ -2155,48 +2167,91 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setShowApplyCreditModal(true);
   };
 
-  const handleApplyCredit = async () => {
+  /** The request this click sends: the kept one unchanged, or a new one stored before it is sent. */
+  const prepareCredit = (actorId: string, invoiceId: string) => {
+    const kept = readCreditRetry(actorId, invoiceId);
+    if (kept.kind === 'valid' && !kept.pending.expired) return { ...kept.pending, first: false };
+    // Too old, unreadable, or gone while the window still shows it: never send a second request in its place.
+    if (kept.kind !== 'absent' || keptCredit.kind !== 'absent') {
+      if (kept.kind === 'valid' || kept.kind === 'damaged') setKeptCredit(kept);
+      else toast('error', CREDIT_STORAGE_TOAST);
+      return null;
+    }
     const { cents: amountCents, problem } = readDollarEntry(applyCreditAmount);
-    if (amountCents === null) { toast('error', problem); return; }
-    if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return; }
-    if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return; }
-    if (!profile) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
-    const creditMemoNumber = availableCredits.find((credit) => credit.id === selectedCreditId)?.invoice_number
-      || selectedCreditId;
-    setUnresolvedApplyCreditIntent({
+    if (amountCents === null) { toast('error', problem); return null; }
+    if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return null; }
+    if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return null; }
+    const request: CreditApplyRequest = {
+      actorId,
       creditMemoId: selectedCreditId,
-      creditMemoNumber,
-      targetInvoiceId: id!,
+      creditMemoNumber: availableCredits.find((credit) => credit.id === selectedCreditId)?.invoice_number || selectedCreditId,
+      targetInvoiceId: invoiceId,
       amountCents,
-    });
+    };
+    const pending = { key: generateIdempotencyKey('apply_credit_memo_to_invoice', actorId), request, sentAt: Date.now() };
+    if (!createPendingRetryIfAbsent(creditRetryName(actorId, invoiceId), pending)) { toast('error', CREDIT_STORAGE_TOAST); return null; }
+    return { ...pending, first: true };
+  };
+
+  const handleApplyCredit = async () => {
+    if (!profile || !id) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
+    const name = creditRetryName(profile.id, id);
+    if (creditSends.has(name)) return;
+    const pending = prepareCredit(profile.id, id);
+    if (!pending) return;
+    const { key, request, first } = pending;
+    const invoiceName = invoice?.invoice_number || 'the earlier invoice';
+    const onScreen = () => creditWindowRef.current === name;
+    const settle = () => clearPendingRetryIfMatching({ name, isValidRequest: isCreditApplyRequest, key, actorId: request.actorId, request });
+    creditSends.add(name);
     setApplyingCredit(true);
     try {
-      const key = applyCreditIdem.getKey();
       const { data, error } = await supabase.rpc('apply_credit_memo_to_invoice', {
-        p_credit_memo_id: selectedCreditId,
-        p_target_invoice_id: id!,
-        p_amount_cents: amountCents,
-        p_performed_by: profile.id,
+        p_credit_memo_id: request.creditMemoId,
+        p_target_invoice_id: request.targetInvoiceId,
+        p_amount_cents: request.amountCents,
+        p_performed_by: request.actorId,
         p_idempotency_key: key,
       });
       if (error) throw error;
       assertRpcResult(data, 'apply_credit_memo_to_invoice');
-      applyCreditIdem.resetKey();
-      setUnresolvedApplyCreditIntent(null);
-      toast('success', `Applied ${fmt(amountCents)} credit to this invoice`);
-      setShowApplyCreditModal(false);
-      setSelectedCreditId('');
-      setApplyCreditAmount('');
-      if (id) fetchInvoice(id);
-    } catch (err: unknown) {
-      if (isDefinitiveRpcRejection(err)) {
-        applyCreditIdem.resetKey();
-        setUnresolvedApplyCreditIntent(null);
+      settle();
+      if (onScreen()) {
+        toast('success', `Applied ${fmt(request.amountCents)} credit to this invoice`);
+        setShowApplyCreditModal(false);
+        setSelectedCreditId('');
+        setApplyCreditAmount('');
+        fetchInvoice(request.targetInvoiceId);
+      } else if (await stillThisClerk()) {
+        toast('success', `Applied ${fmt(request.amountCents)} credit to invoice ${invoiceName}`, { sticky: true });
       }
+    } catch (err: unknown) {
+      // A refused retry settles the first send only when the server had already looked for its saved result.
+      const nothingSaved = isDefinitiveRpcRejection(err) && (first || refusedAfterReceiptCheck(err));
+      if (nothingSaved) settle();
       Sentry.captureException(toSentryError(err), { extra: { context: 'apply_credit_memo_to_invoice' } });
-      toast('error', sanitizeError(err));
+      if (onScreen()) toast('error', sanitizeError(err));
+      else {
+        void tellAfterLeaving(nothingSaved
+          ? `The ${fmt(request.amountCents)} credit was not applied to invoice ${invoiceName}. ${sanitizeError(err)}`
+          : `The ${fmt(request.amountCents)} credit on invoice ${invoiceName} was not confirmed. Open that invoice in this tab and choose Apply credit to finish it.`);
+      }
+    } finally {
+      creditSends.delete(name);
+      if (onScreen()) {
+        setKeptCredit(readCreditRetry(request.actorId, request.targetInvoiceId));
+        setApplyingCredit(false);
+      }
     }
-    setApplyingCredit(false);
+  };
+
+  // Only for a request too old to send again: the person has checked the invoice, so a new credit may be entered.
+  const startCreditOver = () => {
+    if (!profile || !id) return;
+    clearPendingRetry(creditRetryName(profile.id, id));
+    setShowApplyCreditModal(false);
+    setKeptCredit({ kind: 'absent' });
+    fetchInvoice(id);
   };
 
   const handleReverseWriteOff = async () => {
@@ -3569,7 +3624,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             <select
               aria-label="Credit Memo"
               value={selectedCreditId}
-              disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
+              disabled={creditLocked}
               onChange={(e) => {
                 const c = availableCredits.find((x) => x.id === e.target.value);
                 setSelectedCreditId(e.target.value);
@@ -3578,7 +3633,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
               {availableCredits.map((c) => (
-                <option key={c.id} value={c.id}>{c.invoice_number} — {fmt(-c.balance_cents)} available</option>
+                <option key={c.id} value={c.id}>{c.invoice_number}{keptCredit.kind === 'absent' && ` — ${fmt(-c.balance_cents)} available`}</option>
               ))}
             </select>
           </div>
@@ -3588,19 +3643,24 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             inputMode="decimal"
             value={applyCreditAmount}
             onChange={(e) => setApplyCreditAmount(e.target.value)}
-            disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
+            disabled={creditLocked}
           />
-          {unresolvedApplyCreditIntent && (
+          {keptCredit.kind !== 'absent' && !applyingCredit && (creditTooOld ? (
+            <div role="alert" className="space-y-2 text-sm text-amber-700">
+              <p>An earlier credit on this invoice was never confirmed, and it is too old to send again safely. It may already be applied. Check this invoice&apos;s balance first.</p>
+              <Button variant="secondary" size="sm" onClick={startCreditOver}>I checked, start over</Button>
+            </div>
+          ) : (
             <p className="text-xs text-amber-700">
-              The previous response was not confirmed. Retry this exact memo and amount so the server can replay the original result safely.
+              The previous response was not confirmed. Apply Credit sends that same request again, so it is applied only once.
             </p>
-          )}
+          ))}
           <p className="text-xs text-gray-500">
             This invoice owes {fmt(invoice?.balance_cents || 0)}. Applying a credit lowers the balance — it doesn&apos;t move money.
           </p>
           <div className="flex justify-end gap-3">
             <Button variant="ghost" onClick={() => setShowApplyCreditModal(false)} disabled={applyingCredit}>Cancel</Button>
-            <Button onClick={handleApplyCredit} loading={applyingCredit} disabled={!selectedCreditId}>Apply Credit</Button>
+            <Button onClick={handleApplyCredit} loading={applyingCredit} disabled={!selectedCreditId || creditTooOld}>Apply Credit</Button>
           </div>
         </div>
       </Modal>

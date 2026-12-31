@@ -76,7 +76,7 @@ function makeData() {
       ('${id.doneRecord}','INVENTED-${tag}','job','${id.doneJob}','${id.farm}',current_date,25,${SEASON}),
       ('${id.ticketRecord}','TICKET-${tag}','blend_ticket','${id.ticket}','${id.farm}',current_date,6,${SEASON});
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order) VALUES ('${id.doneRecord}','${id.north}',25,0),('${id.ticketRecord}','${id.east}',6,0);
-    UPDATE public.application_records SET sprayed_revision = 1 WHERE id = '${id.doneRecord}';
+    UPDATE public.application_records SET sprayed_revision = 1, planned_acres = total_acres WHERE id = '${id.doneRecord}';
     COMMIT;
     UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season,application_service_id)

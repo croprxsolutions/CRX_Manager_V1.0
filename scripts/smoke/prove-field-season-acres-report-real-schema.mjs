@@ -195,7 +195,7 @@ function fixtures() {
   pass('beside 3', 'J-LESS', 'Less beside repeat', 22, { on: 14 });
   pass('off record', 'J-LESS', 'Not on record', 7);
   record('R-LESS', 'job', 'J-LESS', [['Office less', 30], ['Office zero', 0], ['Two days less', 50], ['Office more', 25], ['Office same', 33.3333333333], ['Less beside repeat', 5]]);
-  sql.push(`UPDATE public.application_records SET sprayed_revision = 1 WHERE id = '${u('R-LESS')}';`);
+  sql.push(`UPDATE public.application_records SET sprayed_revision = 1, planned_acres = total_acres WHERE id = '${u('R-LESS')}';`);
 
   // Who pays. Grower A's job; "Planned" is on it, the others the crew added, "Left the job" was taken off it.
   ['Planned', 'Added split', 'Added none', 'Left the job'].forEach((f) => field(f, 'Grower B'));

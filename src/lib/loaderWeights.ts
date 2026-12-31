@@ -1,6 +1,6 @@
 import { fmtNum } from './applicatorSheetData';
 import { badAmount, formatLb, lineWeightLb, sumWeights, unitEntry, type LineWeight, type WeightBasis } from './weightMath';
-import type { LoaderLoadProduct, LoaderWorksheet } from './loaderWorksheet';
+import { isOverOnePercent, type LoaderLoadProduct, type LoaderWorksheet } from './loaderWorksheet';
 import type { JobLoaderWorksheetWeight, ProductWeight, WeightUnitFactors } from '../types';
 
 // DM-2 sheet 4.3: each load's printed amount weighed line by line, through that row's own weight and unit map.
@@ -63,8 +63,16 @@ function roundsBadly(ws: LoaderWorksheet, index: number, total: number): boolean
   if (!(total > 0) || !(ws.spray_volume > 0)) return false;
   return ws.loads.some((load) => {
     const exact = total * (load.volume / ws.spray_volume);
-    return Math.abs((load.products[index]?.amount ?? 0) - exact) > exact * 0.01;
+    return isOverOnePercent(load.products[index]?.amount ?? 0, exact);
   });
+}
+
+/** An on-page load amount: the same refusal as the printed worksheet, so the two never give different doses. */
+export function previewAmountText(ws: LoaderWorksheet, index: number, load: LoaderWorksheet['loads'][number]): string {
+  const total = ws.product_totals[index];
+  if (total == null) return 'No amount';
+  if (roundsBadly(ws, index, total)) return 'Too small per load';
+  return fmtNum(load.products[index]?.amount) || '—';
 }
 
 const savedBasis = (row: JobLoaderWorksheetWeight): WeightBasis =>

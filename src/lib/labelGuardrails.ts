@@ -135,6 +135,15 @@ interface SizedUnit {
   size: number;
 }
 
+/** One per-acre ending in every spelling the calculator and save_job read, 'fl oz-per-acre' included. */
+const PER_ACRE = /\s*\/\s*(?:ac|acre|acres|a)$|[\s-]+per[\s-]+(?:acres|acre|ac|a)$/;
+
+/** normalizeRateUnit, which mirrors the database and so leaves 'unit-per-acre' whole, for one spelling of per acre. */
+function comparableUnit(unit: string | null | undefined): string | null {
+  const text = foldInvisibleUnitChars(unit ?? '').trim().toLowerCase();
+  return normalizeRateUnit(text.includes('/') ? text : text.replace(PER_ACRE, ''));
+}
+
 /**
  * The kind and size of a per-acre unit, or null when it cannot be converted. Ounces are told apart as the
  * server's _product_rate_max_unit does: a spelling that names its kind keeps it, and only a bare ounce
@@ -142,7 +151,7 @@ interface SizedUnit {
  */
 function sizedUnit(unit: string | null | undefined, form: ProductForm | null | undefined): SizedUnit | null {
   const base = foldInvisibleUnitChars(unit ?? '').trim().toLowerCase()
-    .replace(/\s*\/\s*(?:ac|acre|acres|a)$|\s+per\s+(?:ac|acre|acres|a)$/, '')
+    .replace(PER_ACRE, '')
     .replace(/\s+/g, ' ');
   if (/^dry\.? ?(?:oz|ounces?)\.?$/.test(base)) return { kind: 'weight', size: 1 };
   if (/^(?:fl\.? ?oz\.?|fluid ?(?:oz|ounces?)\.?)$/.test(base)) return { kind: 'volume', size: 1 };
@@ -222,8 +231,8 @@ export function compareToMaxRate(
     return { status: 'no_label_max', rate: r, maxRate: null, ...NOT_COMPARED };
   }
 
-  const ru = normalizeRateUnit(rateUnit);
-  const mu = normalizeRateUnit(maxUnit);
+  const ru = comparableUnit(rateUnit);
+  const mu = comparableUnit(maxUnit);
   const rateSize = sizedUnit(rateUnit, productForm);
   const maxSize = sizedUnit(maxUnit, productForm);
   // UNIT SAFETY: both units present, and either the same kind (weight or volume) or the same unit.

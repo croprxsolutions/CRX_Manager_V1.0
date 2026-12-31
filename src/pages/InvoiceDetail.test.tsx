@@ -218,6 +218,7 @@ describe('InvoiceDetail', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
@@ -760,6 +761,7 @@ describe('InvoiceDetail — cutover refusal retries', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     const invoice = {
       id: 'inv-cutover', invoice_number: 'INV-CUTOVER', invoice_type: 'chemical_sale',
@@ -861,6 +863,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
   });
@@ -1667,6 +1670,7 @@ describe('InvoiceDetail — a product added on this screen is priced at the cust
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     mockIntentAwareRpc({ data: 'inv-tier', error: null });
   });
@@ -2003,6 +2007,7 @@ describe('InvoiceDetail — an invoice made from scratch takes charge lines only
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
   });
 
@@ -2231,6 +2236,7 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     unsavedGuardCalls.length = 0;
     invoiceReads = 0;
@@ -2471,6 +2477,7 @@ describe('InvoiceDetail — Email reads the billed customer by id', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
   });
@@ -2518,6 +2525,7 @@ describe('InvoiceDetail — standing discount and sales tax lines (billing plan 
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
     const invoice = {
@@ -2622,6 +2630,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     authRole.value = 'admin';
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: null }));
@@ -2702,6 +2711,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     ['the rep created it but another rep is the salesperson', { created_by: 'user-1', salesman_id: 'another-rep' }, false],
     ['someone else created it and it has no salesperson', { created_by: 'someone-else', salesman_id: null }, false],
     ['the rep is the salesperson', { created_by: 'someone-else', salesman_id: 'user-1' }, true],
+    ['the rep is the salesperson but it is an opening balance', { created_by: 'someone-else', salesman_id: 'user-1', invoice_type: 'opening_balance' }, false],
     ['the rep created it and it has no salesperson', { created_by: 'user-1', salesman_id: null }, true],
   ])('posted, sales rep, %s: Apply credit… offered only under their own name', async (_label, owners, offered) => {
     authRole.value = 'sales_rep';
@@ -3171,6 +3181,7 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     authRole.value = 'sales_rep';
   });
@@ -3483,6 +3494,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     intentKeys.clear();
+    sessionStorage.clear();
     nextIntentKey.value = 0;
     authRole.value = 'admin';
   });

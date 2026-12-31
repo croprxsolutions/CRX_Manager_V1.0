@@ -4680,6 +4680,10 @@ export interface FieldJobPriceSnapshot {
   unit_price_cents: number | null;
   captured_on: string;
   source: 'first_spray' | 'load_add';
+  /** The product's stock unit when this price was first stored. Billing stops while the product's unit differs. */
+  price_unit: string | null;
+  /** The job's customer the price was read for. */
+  customer_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -4691,6 +4695,8 @@ export interface FieldJobServiceRateSnapshot {
   rate_per_acre_cents: number;
   basis: 'customer_season' | 'service_default';
   captured_on: string;
+  /** The job's customer the rate was read for. */
+  customer_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -4700,12 +4706,39 @@ export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
   product_id: string;
+  /** 'zero_price' is no longer written since 20270504080000 (a $0 price is a FieldJobBillingChoice); old rows only answer a late retry. */
   kind: 'quantity' | 'zero_price';
   choice: 'planned' | 'actual' | 'typed' | null;
   quantity: number;
   unit: string | null;
   planned_basis: number | null;
   actual_basis: number | null;
+  reason: string | null;
+  decided_by: string;
+  decided_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// Field job billing, 20270504080000. No API role reads the table; the preview and choose_field_job_billing do.
+export interface FieldJobBillingChoice {
+  id: string;
+  job_id: string;
+  kind: 'price' | 'service_rate' | 'split';
+  product_id: string | null;
+  field_id: string | null;
+  choice: 'amount' | 'job_split' | 'auto';
+  value_cents: number | null;
+  source: 'job' | 'quote' | 'spray_day' | 'typed' | null;
+  source_quote_number: string | null;
+  customer_id: string;
+  price_day: string | null;
+  stock_unit: string | null;
+  service_id: string | null;
+  split_basis: string | null;
+  quantity: number | null;
   reason: string | null;
   decided_by: string;
   decided_at: string;
@@ -4735,6 +4768,8 @@ export interface FieldJobBillableLine {
   product_name: string;
   unit: string | null;
   billable: number | null;
+  /** The office confirmed $0 for this quantity (false for a no-cost product, which needs no answer). Absent on a correction from before 20270504080000. */
+  zero_price_confirmed?: boolean;
   /** Sprayed acres per field, with the payer of a field that is not on the job (null: the job's own customer). */
   field_acres: { field_id: string; extra_payer_id: string | null; acres: number }[];
 }

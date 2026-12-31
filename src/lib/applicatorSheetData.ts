@@ -149,8 +149,12 @@ export interface ApplicatorSheetProduct {
   product_name: string;
   rate_per_acre: number | null;
   rate_unit: string | null;
+  /** The side the office typed; 'qty' means the rate was worked out from the total and is rounded. */
+  driver?: string | null;
   /** Total applied across the whole job = rate × total acres (or a hand-entered total). */
   total_applied: number | null;
+  /** The total before it was rounded to 4 decimals for the sheet; set only when that changed it. */
+  total_unrounded?: number | null;
   /**
    * Measure unit of total_applied (e.g. "GAL" / "LB") — labels the Total Applied
    * magnitude and drives the gallon/lb conversion. This is the job's `unit`, NOT
@@ -295,6 +299,8 @@ export interface RawSheetField {
 
 export interface RawSheetProduct {
   product_name: string;
+  /** job_chemicals.driver: 'rate', 'qty', or unknown. */
+  driver?: string | null;
   rate_per_acre: number | null;
   /** Per-acre RATE unit (e.g. "pt/ac") — labels the Rate/Acre column ONLY. */
   rate_unit: string | null;
@@ -394,7 +400,9 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
       product_name: p.product_name,
       rate_per_acre: p.rate_per_acre,
       rate_unit: p.rate_unit,
+      ...(p.driver ? { driver: p.driver } : {}),
       total_applied: roundedTotal,
+      ...(total !== roundedTotal ? { total_unrounded: total } : {}),
       total_unit: totalUnit,
       total_is_saved: isPositive(p.total_quantity) && isPositive(roundedTotal) && Boolean(p.unit?.trim())
         && totalAcres > 0,

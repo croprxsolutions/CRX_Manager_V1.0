@@ -1,0 +1,5 @@
+## 2026-12-23 — A tiny sprayed amount may round to no stock draw
+
+**Decision (Mason, 2026-12-23):** "Yes, leave it", chosen on a card. The question he answered: "Is it OK to leave a tiny stock rounding gap as it is?" The other choice was a database change to how stock and invoices round.
+**Why:** finishing a job scales each line's total to the acres sprayed and rounds it to 4 decimals of the stock unit. When almost nothing was sprayed, such as 0.01 acre at 0.5 fl oz per acre, a line counted in gallons rounds to 0 and no stock comes off. The most one line can miss is 0.00005 gal, about 0.006 fl oz. The invoice rounds the same figure the same way, so stock and bill agree.
+**What this forbids/implies:** job totals stay in the stock unit at 4 decimals, and a crew is never stopped from finishing a job over an amount this small. A change that makes the gap larger, or makes stock and the invoice round differently, needs a new decision. Details: `docs/manual/known-issues.d/2026-12-23-tiny-gallon-amounts.md`.

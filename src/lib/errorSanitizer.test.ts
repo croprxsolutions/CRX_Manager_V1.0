@@ -35,6 +35,8 @@ describe('sanitizeError', () => {
   it('explains the sales rep credit ownership refusals in plain words', () => {
     expect(sanitizeError({ message: 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name' }))
       .toBe('You can only change or post invoices under your own name');
+    expect(sanitizeError({ message: 'OPENING_BALANCE_OFFICE_ONLY: only an admin or Office can record or undo a payment, prepay or credit on an opening balance' }))
+      .toContain('Only an admin or Office can record or undo');
     expect(sanitizeError({ message: 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name' }))
       .toBe('You can only apply credit memos under your own name. Ask an admin to apply this one');
   });
@@ -115,6 +117,17 @@ describe('sanitizeError', () => {
       .toMatch(/^Nothing was saved\. This delivery was completed, cancelled or voided/);
     expect(sanitizeError({ message: 'Cannot edit delivery items once delivery is in progress' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
+  });
+
+  it('shows the server sentence about the date sprayed without its code', () => {
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed must be one calendar day, without a time. Nothing was completed.'))
+      .toBe('The date sprayed must be one calendar day, without a time. Nothing was completed.');
+    expect(sanitizeError('SPRAYED_ON_INVALID: the date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.'))
+      .toBe('The date sprayed (6/1/0202) is before 2020. Check the year and type all four digits. Nothing was completed.');
+    expect(sanitizeError('SPRAYED_ON_NEEDS_ACRES: the acres sprayed must be sent for every field on this job. Nothing was completed.'))
+      .toBe('The acres sprayed must be sent for every field on this job. Nothing was completed.');
+    expect(sanitizeError("SPRAYED_ON_NEEDS_PLAN: this job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed."))
+      .toBe("This job has product amounts but no planned acres. Enter the planned acres on the job's fields first. Nothing was completed.");
   });
 
   it('keeps the product and order details from active-status refusals', () => {

@@ -73,10 +73,11 @@ const usage = (over: Partial<FieldJobUsage> = {}): FieldJobUsage => ({
   label_unchecked: [], corrections: [], open_correction_id: null, ready_reasons: [], ...over,
 });
 const onJobClosed = vi.fn();
+const onPassesRead = vi.fn();
 const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean }> = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
     vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} isAdmin={props.isAdmin ?? true}
-    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>,
+    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} onPassesRead={onPassesRead} /></MemoryRouter>,
 );
 
 describe('fieldWorkReviewModel', () => {
@@ -850,9 +851,11 @@ describe('FieldWorkReview', () => {
     expect(await screen.findByText(/Only an admin can correct a tank/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
     await screen.findByText('Finish this correction?');
+    rpc.mockImplementation(async (name: string) => { if (name === 'finish_field_job_correction') onPassesRead.mockClear(); return { data: name === 'finish_field_job_correction' ? { success: true } : work({ status: 'completed' }), error: null }; });
     fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('finish_field_job_correction', { p_job_id: 'J1', p_correction_id: 'C1', p_idempotency_key: expect.any(String) }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Correction finished.'));
+    await waitFor(() => expect(onPassesRead).toHaveBeenCalled()); // so the page's harvest warning reads the corrected days
   });
 
   it("another action's success leaves a label note's retry key alone, and drops the rest (Luna r2)", async () => {

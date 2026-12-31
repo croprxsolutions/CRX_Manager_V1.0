@@ -3,7 +3,7 @@
 // to the live-SQL guard, or it fails guards.test.mjs only in CI (PR #1989: a
 // loop with CASE values inside the DO body). Same spec filter as that test.
 import { execFileSync } from "node:child_process";
-import path from "node:path";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { classifySql } from "../.claude/hooks/live-testdata-lib.mjs";
@@ -52,6 +52,8 @@ function main() {
   return failed ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   process.exitCode = main();
 }

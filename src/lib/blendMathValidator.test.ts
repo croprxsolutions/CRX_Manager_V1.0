@@ -91,6 +91,16 @@ describe('validateBlendMath', () => {
       expect(warnings[0].message).toContain('200');
     });
 
+    it('shows a small expected quantity in full, not as 0.00', () => {
+      const [warning] = validateBlendMath(
+        { total_acres: 0.5, total_volume: null, total_volume_unit: null, application_rate: null },
+        [
+          { product_name: 'Trace', quantity: 1, unit: 'gal', rate_per_acre: 1, rate_per_acre_unit: 'fl oz', product_form: 'liquid', product_rate_unit: null, product_inventory_unit: null },
+        ]
+      );
+      expect(warning.message).toContain('= 0.0039 gal');
+    });
+
     it('passes within 5% tolerance', () => {
       // 2 × 100 = 200 expected, 209 is 4.5% off (within 5%)
       const warnings = validateBlendMath(

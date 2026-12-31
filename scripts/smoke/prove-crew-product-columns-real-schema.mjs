@@ -2,7 +2,7 @@
 /**
  * Real-schema proof for the crew product change (contract: docs/plans/2026-12-30-crew-product-columns-CONTRACT.md).
  *   step 1  20270504100000_crew_product_view.sql     adds products_crew; the loader worksheet payload reads it
- *   step 2  20270504110000_products_office_read.sql  products is read by admin, Office and sales reps only
+ *   step 2  20270504110000_products_office_read.sql  products and its two history tables are read by admin, Office and sales reps only
  * (step 2 lands in its own PR; while its file is absent this proves step 1 and says so).
  *
  * undo-paths/harness.mjs replays every earlier migration into a disposable database (network none). Every user signs in
@@ -44,6 +44,10 @@ const COLUMNS = ['id', 'product_name', 'sku', 'category', 'manufacturer', 'conta
 
 function seedFixtures() {
   seed();
+  if (scalar("SELECT count(*) FROM public.product_rate_events WHERE reason = '[CPC]';") === '0') psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.product_rate_events (event_type, product_id, reason, changed_by, after_values) VALUES ('corrected', '${PRODUCT}', '[CPC]', '${USERS.admin}', '{"tier1_price_per_acre": 12.34}');
+    INSERT INTO public.product_parent_events (parent_id, event_type, reason, changed_by, affected) VALUES (gen_random_uuid(), 'rates_set', '[CPC]', '${USERS.admin}', '[{"tier1_price_per_acre": 12.34}]');
+    COMMIT;`);
   if (scalar(`SELECT count(*) FROM public.products WHERE id = '${PRODUCT}';`) === '1') return;
   const users = { ...{ office: [OFFICE, 'office', true], recipient: [RECIPIENT, 'entity_recipient', true] },
     exAdmin: [EX.exAdmin, 'admin', false], exOffice: [EX.exOffice, 'office', false], exRep: [EX.exRep, 'sales_rep', false], exApplicator: [EX.exApplicator, 'applicator', false] };
@@ -73,12 +77,13 @@ const probe = (uid, sql) => attempt(uid, `BEGIN SET LOCAL ROLE authenticated; EX
 const snapshot = () => Object.fromEntries(Object.entries(ACTORS).map(([who, uid]) => [who, {
   products: probe(uid, productRows()),
   every: probe(uid, 'SELECT count(*) FROM public.products'),
+  history: probe(uid, `(SELECT count(*) FROM public.product_rate_events) || '|' || (SELECT count(*) FROM public.product_parent_events)`),
   crew: probe(uid, `CASE WHEN to_regclass('public.products_crew') IS NULL THEN 'no view' ELSE 'view' END`) === 'no view' ? 'no view' : probe(uid, rowsOf('public.products_crew')),
   crewEvery: probe(uid, 'SELECT count(*) FROM public.products_crew'),
   loader: probe(uid, loader),
 }]));
 const policies = () => scalar(`SELECT md5(string_agg(policyname||'|'||cmd||'|'||roles::text||'|'||coalesce(qual,'')||'|'||coalesce(with_check,''), E'\\n' ORDER BY policyname COLLATE "C"))
-  FROM pg_policies WHERE schemaname = 'public' AND tablename = 'products';`);
+  FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('products', 'product_rate_events', 'product_parent_events');`);
 const loaderBody = () => scalar(`SELECT md5(prosrc) || proacl::text FROM pg_proc WHERE oid = 'public.get_loader_worksheet_weights(uuid[],uuid[])'::regprocedure;`);
 const anon = (relation) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t'],
   { input: `BEGIN; SET LOCAL ROLE anon; SELECT count(id) FROM public.${relation}; ROLLBACK;`, allowFailure: true });
@@ -113,6 +118,7 @@ try {
   seedFixtures();
   const rules0 = policies(), body0 = loaderBody(), before = snapshot();
   for (const who of [...Object.keys(STAFF), ...Object.keys(FIELD)]) assert.match(before[who].products, /"tier1_price": ?12\.34/, `${who} reads the price today`);
+  for (const who of [...Object.keys(STAFF), ...Object.keys(FIELD)]) assert.match(before[who].history, /^[1-9]\d*\|[1-9]\d*$/, `${who} reads both histories today`);
   for (const who of Object.keys(EX)) assert.equal(before[who].products, '[]');
   for (const who of ['applicator', 'dispatched', 'driver']) assert.match(before[who].loader, /\[CPC\] Current product/, `${who}: the worksheet names the product`);
   console.log('BEFORE: every active user reads both products with their prices; inactive users read none');
@@ -124,20 +130,21 @@ try {
   assert.match(run(viewSql).stderr, /PREFLIGHT_FAIL: products_crew already exists/);
   const step1 = snapshot();
   checkView(step1, before);
-  for (const who of Object.keys(ACTORS)) assert.equal(step1[who].products, before[who].products, `${who}: products unchanged by step 1`);
+  for (const who of Object.keys(ACTORS)) { assert.equal(step1[who].products, before[who].products, `${who}: products unchanged by step 1`); assert.equal(step1[who].history, before[who].history); }
   assert.equal(policies(), rules0);
   console.log('STEP 1: products_crew gives every active user every product, 28 columns, same values, no price; read-only; anon refused; products unchanged; worksheets identical');
 
   if (hasRule) {
     assert.match(run(ruleSql, []).stderr, /PREFLIGHT_FAIL: run this file as one transaction/);
-    assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.products FOR SELECT TO authenticated USING (false);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_select is not the rule/);
+    assert.match(run(`BEGIN;\nCREATE POLICY probe_extra ON public.products FOR SELECT TO authenticated USING (false);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
+    assert.match(run(`BEGIN;\nALTER VIEW public.products_crew SET (security_invoker = true);\n${ruleSql}\nROLLBACK;`, []).stderr, /PREFLIGHT_FAIL: products_crew must exist/);
     assert.match(applied(ruleSql, 'step 2').stderr, /POSTFLIGHT_OK/);
-    assert.match(run(ruleSql).stderr, /PREFLIGHT_FAIL: products_select is not the rule/);
+    assert.match(run(ruleSql).stderr, /PREFLIGHT_FAIL: the read rule on products is not/);
     const step2 = snapshot();
     checkView(step2, before);
-    for (const who of Object.keys(STAFF)) { assert.equal(step2[who].products, before[who].products, `${who}: products unchanged`); assert.equal(step2[who].every, before[who].every); }
-    for (const who of [...Object.keys(FIELD), ...Object.keys(EX)]) { assert.equal(step2[who].products, '[]', `${who}: no products rows`); assert.equal(step2[who].every, '0'); }
-    console.log('STEP 2: driver, applicators and commission recipient read 0 products rows and the same names through the view; admin, Office and rep unchanged; inactive users read nothing');
+    for (const who of Object.keys(STAFF)) { assert.equal(step2[who].products, before[who].products, `${who}: products unchanged`); assert.equal(step2[who].every, before[who].every); assert.equal(step2[who].history, before[who].history); }
+    for (const who of [...Object.keys(FIELD), ...Object.keys(EX)]) { assert.equal(step2[who].products, '[]', `${who}: no products rows`); assert.equal(step2[who].every, '0'); assert.equal(step2[who].history, '0|0', `${who}: no history rows`); }
+    console.log('STEP 2: driver, applicators and commission recipient read 0 products and history rows, and the same names through the view; admin, Office and rep unchanged; inactive users read nothing');
     applied(smoke('products-office-read-reverse.sql'), 'step 2 reverse');
     assert.equal(policies(), rules0, 'the exact rule is back');
     assert.deepEqual(snapshot(), step1);
@@ -147,7 +154,7 @@ try {
   assert.equal(loaderBody(), body0, 'the exact function and grants are back');
   assert.equal(policies(), rules0);
   const undone = snapshot();
-  for (const who of Object.keys(ACTORS)) for (const key of ['products', 'every', 'crew', 'loader']) assert.equal(undone[who][key], before[who][key], `${who}: ${key} back to before`);
+  for (const who of Object.keys(ACTORS)) for (const key of ['products', 'every', 'history', 'crew', 'loader']) assert.equal(undone[who][key], before[who][key], `${who}: ${key} back to before`);
   console.log('STEP 1 UNDONE: back to before exactly');
   console.log(hasRule ? 'CREW_PRODUCT_COLUMNS_PROOF_PASS' : 'CREW_PRODUCT_VIEW_PROOF_PASS (step 2 file not present)');
 } catch (e) { console.error(e.message); code = 1; } finally { if (!REUSE) removeContainer(); }

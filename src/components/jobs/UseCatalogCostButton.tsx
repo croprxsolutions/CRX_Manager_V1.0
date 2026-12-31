@@ -1,4 +1,4 @@
-/** Answers a blank cost with the catalog cost, which the save works out exactly from the stock unit. */
+/** Answers a blank cost with the product's exact catalog cost. */
 export default function UseCatalogCostButton({ offered, disabled, onUse }: {
   offered: boolean; disabled: boolean; onUse: () => void;
 }) {

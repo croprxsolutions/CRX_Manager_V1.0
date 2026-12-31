@@ -700,12 +700,24 @@ function pickedChemicalCost(
   };
 }
 
+interface SavedCosts { rows: ChemRow[]; form: ProductForm | null; batch: boolean }
+
+/** The save keeps a saved cost for a line in the same product and unit, however the screen asks: its own, or on a batch job a matching line's. */
+function saveKeepsSavedCost(row: ChemRow, { rows, form, batch }: SavedCosts): boolean {
+  return rows.some((saved) => (saved.id === row.id && sameJobCostMaterial(row, saved, form)))
+    || (batch && hasSavedDestinationRate(row, rows, form));
+}
+
 /**
  * A line whose cost is known to be the catalog's. A supplier's own cost is not. Nor is one that only equals
  * the catalog's: a line saved in the stock unit does not record where its cost came from, so the admin is asked.
+ * Back in the unit it was saved in, a line without that record is asked too, because the save would restore its old cost.
  */
-function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | undefined): boolean {
-  if (row.cost_from_catalog) return true;
+function refillsCatalogCost(row: ChemRow, value: string, admin: boolean, product: Product | undefined, saved: SavedCosts): boolean {
+  if (row.cost_from_catalog) {
+    return !saved.rows.some((s) => s.id === row.id && s.catalog_cost_per_line_unit_dollars == null
+      && sameJobCostMaterial({ ...row, unit: value }, s, saved.form));
+  }
   return admin && !row.source_vendor_id && product?.current_cost != null && row.catalog_cost_per_line_unit_dollars != null;
 }
 
@@ -719,11 +731,24 @@ function catalogCostForLine(row: ChemRow, product: Product | undefined): string 
 const offersCatalogCost = (row: ChemRow, product: Product | undefined): boolean =>
   row.cost_per_unit_cents.trim() === '' && !row.cost_from_catalog && catalogCostForLine(row, product) != null;
 
+/**
+ * What "Use catalog cost" puts on the line. In the stock unit that is the catalog's own whole cents, kept as if typed.
+ * In any other unit only the save can work it out exactly; null when the save would keep a saved cost instead.
+ */
+function catalogCostAnswer(row: ChemRow, product: Product | undefined, saved: SavedCosts): Partial<ChemRow> | null {
+  const cost = catalogCostForLine(row, product);
+  if (cost == null) return null;
+  const sizes = chemUnitSizes(row.unit, productStockUnit(product), saved.form);
+  const typed = sizes != null && sizes.from === sizes.to;
+  if (!typed && saveKeepsSavedCost(row, saved)) return null;
+  return { cost_per_unit_cents: cost, cost_from_catalog: !typed, cost_manually_entered: typed, catalog_cost_per_line_unit_dollars: null };
+}
+
 /** What a changed line unit cleared, and how to answer for the cost. */
-function unitChangeNotice(row: ChemRow, value: string, asksCost: boolean, product: Product | undefined): string {
+function unitChangeNotice(row: ChemRow, value: string, asksCost: boolean, product: Product | undefined, saved: SavedCosts): string {
   const changed = `The Unit changed from ${row.unit} to ${value}. The line's`;
   if (!asksCost) return `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.`;
-  const catalog = catalogCostForLine({ ...row, unit: value }, product) == null ? '' : ' If the cost was the catalog cost, press Use catalog cost.';
+  const catalog = catalogCostAnswer({ ...row, unit: value }, product, saved) == null ? '' : ' If the cost was the catalog cost, press Use catalog cost.';
   return `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.${catalog}`;
 }
 
@@ -5102,11 +5127,14 @@ export default function JobDetail() {
     return true;
   };
   const takeCatalogCost = (i: number) => {
-    const cost = catalogCostForLine(chemRows[i], productFor(chemRows[i].product_id));
-    if (cost == null) return;
-    setChemRows(chemRows.map((c, n) => (n === i
-      ? { ...c, cost_per_unit_cents: cost, cost_from_catalog: true, cost_manually_entered: false, catalog_cost_per_line_unit_dollars: null } : c)));
+    const row = chemRows[i];
+    const answer = catalogCostAnswer(row, productFor(row.product_id), savedCostsFor(row));
+    if (answer) setChemRows(chemRows.map((c, n) => (n === i ? { ...c, ...answer } : c)));
+    else toast('warning', `This product was saved on this job per ${row.unit} at its own cost, and saving would keep that one. Type the cost per ${row.unit}.`);
   };
+  /** The saved lines, as the save compares them with this one. */
+  const savedCostsFor = (row: ChemRow): SavedCosts =>
+    ({ rows: savedChemRowsRef.current, form: productFormFor(row.product_id), batch: vendorSourcingOn });
   const updateChemRow = (i: number, key: keyof ChemRow, value: string) => {
     if (key === 'product_id' && keepsOwnProduct(i, value)) return;
     // Picking a product prices it at the customer's tier: never at a guessed one.
@@ -5136,19 +5164,22 @@ export default function JobDetail() {
       const sizes = chemUnitSizes(beforeRaw, value, productFormFor(updated[i].product_id));
       lineUnitChanged = (beforeNorm != null || afterNorm != null) && !(sizes && sizes.from === sizes.to);
       const product = productFor(updated[i].product_id);
-      const refillsCost = lineUnitChanged && refillsCatalogCost(updated[i], isAdmin, product);
+      const saved = savedCostsFor(updated[i]);
+      const refillsCost = lineUnitChanged && refillsCatalogCost(updated[i], value, isAdmin, product, saved);
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        toast('info', unitChangeNotice(updated[i], value, isAdmin && !refillsCost, product));
+        toast('info', unitChangeNotice(updated[i], value, isAdmin && !refillsCost, product, saved));
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
       }
       if (refillsCost) {
         updated[i] = { ...updated[i], cost_from_catalog: true };
         updated[i].cost_per_unit_cents = costAfterUnitEdit(updated[i], value, product, isAdmin);
+      } else if (lineUnitChanged && updated[i].cost_from_catalog) {
+        updated[i] = { ...updated[i], cost_per_unit_cents: '', cost_from_catalog: false };
       }
     }
     if (key === 'rate_unit' || key === 'unit') {

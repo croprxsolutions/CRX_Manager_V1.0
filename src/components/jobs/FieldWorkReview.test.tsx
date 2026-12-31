@@ -693,6 +693,18 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
   });
 
+  it('products that start loading withdraw an open End unsprayed for good', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    const page = render(view(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'End unsprayed' }));
+    await screen.findByText('End this job unsprayed?');
+    page.rerender(view(true));
+    await waitFor(() => expect(screen.queryByText('End this job unsprayed?')).not.toBeInTheDocument());
+    page.rerender(view(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
+    expect(screen.queryByText('End this job unsprayed?')).not.toBeInTheDocument();
+  });
+
   it('products that start loading while a confirmed Close re-checks stop the close', async () => {
     let answer: (value: unknown) => void = () => {};
     rpc.mockResolvedValueOnce({ data: work(), error: null }).mockResolvedValueOnce({ data: work(), error: null })

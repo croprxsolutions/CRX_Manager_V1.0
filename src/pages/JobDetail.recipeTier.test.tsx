@@ -1031,12 +1031,12 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   });
 
   it('STOCK: a seed recipe kept as a fixed total loads ready to save when the product has no usual rate unit', async () => {
-    const SEED = { ...OUNCES, id: 'prod-1', product_form: 'seed', unit_size: 'Bag', inventory_unit: 'Bag', rate_unit: null, rate_per_acre: null };
+    const SEED = { ...OUNCES, id: 'prod-1', product_form: 'seed', unit_size: 'Unit', inventory_unit: 'Unit', rate_unit: null, rate_per_acre: null };
     serveTables(TIER_1, SEED, [], JOB_80);
-    serveRecipe({ unit: 'Bag', quantity: 40, rate_per_acre: null });
+    serveRecipe({ unit: 'Unit', quantity: 40, rate_per_acre: null });
     await loadRecipe();
     await waitFor(() => expect(box('Total Applied').value).toBe('40'));
-    expect(rateUnit().value).toMatch(/^bag$/i);
+    expect(rateUnit().value).toMatch(/^unit$/i);
     expect(box('Rate/ac').value).toBe('0.5');
     expect(screen.queryByText(/cannot be saved/)).toBeNull();
   });
@@ -1280,11 +1280,30 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
       expect(screen.queryByText(/its cost is blank/)).toBeNull();
       expect(screen.queryByRole('button', { name: 'Use catalog cost' })).toBeNull();
-      // Chosen, so another unit change keeps it automatic.
+      // Back in the unit it was saved in, the save would restore the saved cost, so it is asked again.
       pick(/^gal$/i);
-      expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
+      expect(box('Cost ¢/unit')).toMatchObject({ value: '', placeholder: '' });
+      // The catalog's own whole cents, sent as a typed cost, which the save does not replace.
+      fireEvent.click(screen.getByRole('button', { name: 'Use catalog cost' }));
+      expect(box('Cost ¢/unit').value).toBe('2000');
       unmount();
     }
+  });
+
+  it('MONEY: Use catalog cost never hands back a cost saved for the same unit', async () => {
+    authRole.current = 'admin';
+    // Saved per ounce at an agreed 12 cents; the catalog's 20 dollars a gallon is 15.6 cents.
+    const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 2560, unit: 'fl oz', cost_per_unit_cents: 12, price_per_unit_cents: 21, driver: 'rate' };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    openJob();
+    await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    await pageSettled();
+    await waitFor(() => expect(box('Cost ¢/unit')).toBeEnabled());
+    fireEvent.change(box('Cost ¢/unit'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use catalog cost' }));
+    // The save matches this line by its unit and would keep 12 cents, so the screen does not promise the catalog's.
+    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/saving would keep that one\. Type the cost per fl oz/));
+    expect(box('Cost ¢/unit')).toMatchObject({ value: '', placeholder: '' });
   });
 
   it('MONEY: an agreed cost typed after a unit change is kept, and a rep is asked for no cost', async () => {

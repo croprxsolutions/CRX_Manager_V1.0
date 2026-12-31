@@ -97,16 +97,18 @@ describe('recipeItemToChemRowSeed', () => {
   });
 
   it('a total-only seed or each line takes the stock unit as its rate unit, the only one it can be rated in', () => {
-    const fixedTotal = recipeItem({ rate_per_acre: null, unit: 'Bag' });
+    const fixedTotal = recipeItem({ rate_per_acre: null, unit: 'Unit' });
     for (const product_form of ['seed', 'each'] as const) {
       for (const rate_unit of [null, 'lb/ac']) {
-        const bags = product({ product_form, inventory_unit: 'Bag', unit_size: 'Bag', rate_unit });
-        expect(recipeItemToChemRowSeed(fixedTotal, bags, 1)).toMatchObject({ quantity: '50', unit: 'Bag', rate_unit: 'Bag', driver: 'qty' });
+        const units = product({ product_form, inventory_unit: 'Unit', unit_size: 'Unit', rate_unit });
+        expect(recipeItemToChemRowSeed(fixedTotal, units, 1)).toMatchObject({ quantity: '50', unit: 'Unit', rate_unit: 'Unit', driver: 'qty' });
+        // A total in another unit cannot be worked out from the stock unit, so nothing is made worse.
+        expect(recipeItemToChemRowSeed(recipeItem({ rate_per_acre: null, unit: 'Lb' }), units, 1).rate_unit).toBe(rate_unit ?? '');
       }
     }
     // A rate stored without its unit is still asked for, and a liquid could be rated in several units.
-    const seed = product({ product_form: 'seed', inventory_unit: 'Bag', rate_unit: null });
-    expect(recipeItemToChemRowSeed(recipeItem({ unit: 'Bag' }), seed, 1).rate_unit).toBe('');
+    const seed = product({ product_form: 'seed', inventory_unit: 'Unit', rate_unit: null });
+    expect(recipeItemToChemRowSeed(recipeItem({ unit: 'Unit' }), seed, 1).rate_unit).toBe('');
     const liquid = product({ product_form: 'liquid', inventory_unit: 'Gal', rate_unit: null });
     expect(recipeItemToChemRowSeed(recipeItem({ rate_per_acre: null }), liquid, 1).rate_unit).toBe('');
   });

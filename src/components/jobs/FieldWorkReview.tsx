@@ -476,7 +476,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     if (closeHeldRef.current) {
       setBusy(false);
       done();
-      toast('error', 'The job was not closed: it has changes that are not saved yet. Save them and press Close job again.');
+      toast('error', 'The job was not closed: products are loading into it, or it has changes that are not saved. Let them load and save, then press Close job again.');
       return;
     }
     await finish('close_field_job', async (key) => { const r = await supabaseUntyped.rpc('close_field_job', { p_job_id: jobId, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'close_field_job'); }, ['close_field_job', jobId], 'Job closed. Spray records written.');

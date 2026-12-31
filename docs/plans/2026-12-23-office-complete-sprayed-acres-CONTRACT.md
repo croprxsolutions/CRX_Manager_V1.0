@@ -334,6 +334,19 @@ The three migrations were numbered again above Dev's newest; their logic is unch
 - **Refuted: a product job with no fields is started and then refused.** `complete_job` keeps `sprayed_revision` empty for such a job
   (`WHERE ... v_field_count > 0`), so `SPRAYED_ON_NEEDS_PLAN` does not apply and the job completes as before.
 - **Accepted (#4681):** a pass date edited in the instant after the form's last read; a correction opened between the notice's check
-  and its email; the harvest warning on a job sprayed over several days counts from the later of the start day and the planned day
-  (Dev counted from the planned day only); a past harvest of the other season can give a warning that is not needed.
+  and its email; a past harvest of the other season can give a warning that is not needed.
 - **Checked:** live has no finished job, so no finished job without a spray record can lose its notice.
+
+Sol read it next (advisory, 2 HIGH, 10 MED, 3 LOW):
+
+- **Fixed:** the harvest warning on a job sprayed over several days counts from the last pass logged with acres, not from the start
+  day. A pass taken out and an entry that holds only weather do not count. It is read again when the job's status changes.
+- **Not created here, built as its own piece:** Split Billing can still bill a field filed at 0 acres, because the office types its
+  acres there. Dev does this today. Mason decided it on 2026-12-25 ("Leave Jones off"); that piece moves to Dev after this one.
+- **Settled by the notice pieces that follow this one** (farms and days, notice from the invoice): a retry after a corrected day, a
+  grower who qualifies only on the retry, a correction opened between two emails, the text logged for an email that went out
+  earlier, and the day of each payer's own passes on a field-work job. Field-work jobs cannot be billed on Dev yet.
+- **Refuted:** an entry that holds only weather leaves the acres box blank on purpose, so the person types the acres (tested).
+- **Accepted (#4681):** a page newer than the database files the start day until the database change has run (the database goes
+  first); the proof reads harvest dates of the job's own season; a computer clock set back during an unanswered completion; a field
+  filed at under 0.005 acres prints as 0 in the proof; the local browser tests leave invented jobs in their own test database.

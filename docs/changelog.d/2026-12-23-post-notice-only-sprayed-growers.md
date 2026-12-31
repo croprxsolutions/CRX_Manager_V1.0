@@ -12,7 +12,7 @@
 - Trying an unfinished send again after a correction says when none of the growers in the first try was sprayed. Sending once more then tells the ones who were.
 - The Complete Job form refuses a job that has product amounts but no planned acres, before it is started, and says to enter the planned acres first. Without a plan the server would take and bill the full typed amount whatever was sprayed.
 
-**Still open: the phone form is unchanged.** It still accepts a job with product amounts and no planned acres, and stock and the bill then use the full typed amount. That is older behavior and is waiting for Mason's decision.
+**The phone form still accepts such a job,** and stock and the bill then use the full typed amount. It warns first (`2026-12-27-phone-warns-no-planned-acres.md`).
 
 Notices already sent are not changed. Retrying an unfinished send leaves out anyone who no longer qualifies. Migration `20270504130000_post_notice_only_sprayed_growers.sql`, not applied yet.
 

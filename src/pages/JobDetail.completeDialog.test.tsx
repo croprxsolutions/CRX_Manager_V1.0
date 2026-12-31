@@ -1090,13 +1090,15 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       applied_info: start ? { actual_start_time: start } : null,
       job_chemicals: [{ id: 'c1', product_id: 'p1', quantity: 20, unit: 'Gal', rate_per_acre: 32, rate_unit: 'fl oz', phi_days: 14, sort_order: 0, product: { id: 'p1', product_name: 'Fourteen day product' } }],
     });
-    const show = async (start: string | null) => {
+    const show = async (start: string | null, logged: unknown[] = []) => {
       who.role = 'sales_rep'; // an admin's cost columns are a second read this file does not serve
       dbStatus = 'completed';
       serveJob(finished(start));
       const serve = mockFrom.getMockImplementation()!;
-      mockFrom.mockImplementation((table: string) => (table === 'field_crop_history'
-        ? buildChain({ data: [{ harvest_date: '2026-08-15' }], error: null }) : serve(table)));
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'job_applied_records') return buildChain({ data: logged, error: null });
+        return table === 'field_crop_history' ? buildChain({ data: [{ harvest_date: '2026-08-15' }], error: null }) : serve(table);
+      });
       mountAt('/jobs/job-x');
       await screen.findByRole('heading', { name: 'J-0001' });
       await waitFor(() => expect(mockFrom.mock.calls.some(([table]) => table === 'field_crop_history')).toBe(true));
@@ -1110,6 +1112,19 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       ['the planned day when the job was started before it', '2026-07-30T15:00:00Z', false],
     ])('the harvest warning counts from %s', async (_name, start, warns) => {
       await show(start);
+      if (warns) expect(await screen.findByText(/Harvest 2026-08-15 is inside the 14-day PHI window/)).toBeInTheDocument();
+      else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
+    });
+
+    it.each([
+      ['a later pass', { applied_acres: null, review_decision: null, job_applied_record_fields: [{ applied_acres: '10' }] }, true],
+      ['no later pass that was taken out', { applied_acres: 10, review_decision: 'removed', job_applied_record_fields: [] }, false],
+      ['no later entry that holds only weather', { applied_acres: 0, review_decision: null, job_applied_record_fields: [] }, false],
+    ])('the harvest warning on a job sprayed over several days counts from %s', async (_name, later, warns) => {
+      const pass = (application_date: string, over: object) => ({ application_date, spray_date: null, applied_acres: 40, review_decision: null, job_applied_record_fields: [], ...over });
+      await show('2026-08-01T15:00:00Z', [pass('2026-08-05', later), pass('2026-08-01', {})]);
+      await waitFor(() => expect(mockFrom.mock.calls.some(([table]) => table === 'job_applied_records')).toBe(true));
+      await act(async () => {});
       if (warns) expect(await screen.findByText(/Harvest 2026-08-15 is inside the 14-day PHI window/)).toBeInTheDocument();
       else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
     });

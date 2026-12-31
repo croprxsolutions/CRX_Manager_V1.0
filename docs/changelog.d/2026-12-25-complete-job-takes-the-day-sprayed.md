@@ -10,7 +10,7 @@
 - The office form's request must hold the acres of every field, or the server refuses it. Before, a field left out was filed at its planned acres. A job with 1,000 or more fields, products or log entries cannot be read whole by the form, so the form refuses it and says to split the fields into smaller jobs.
 - Clear entries always puts back the first date the open form suggested, also after a refused try or when someone else started the job meanwhile.
 - Clear entries shows as soon as there is something to clear. Closing the form with part of the date blank goes back to the last whole date chosen.
-- The harvest warning looks for the harvest in the seasons of the planned day and the day sprayed, and never shows the harvest of an earlier lookup.
+- The harvest warning looks for the harvest in the seasons of the planned day and the day sprayed, and never shows the harvest of an earlier lookup. On a job sprayed over several days it counts from the last pass logged with acres (2026-12-31).
 - Weather that comes back on another day than it was asked for is not filled in, and the form says to look it up again.
 - An entry in the log that holds only weather no longer suggests the date sprayed.
 - Acres stored with many decimals, such as a third of a field, are filled in exactly. Before, the last digit could round up, and the server could then refuse it as more than the field has.

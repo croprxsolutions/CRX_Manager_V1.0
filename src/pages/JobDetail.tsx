@@ -53,6 +53,7 @@ import {
 } from '../lib/loaderVesselOptions';
 import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice, anySelectedFieldSharesLoading } from '../lib/jobSaveHelpers';
 import { useFieldCentroid } from '../components/jobs/useFieldCentroid';
+import { useLastPassDay } from '../components/jobs/useLastPassDay';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
@@ -1090,8 +1091,9 @@ export default function JobDetail() {
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
   // Field work closed with nothing sprayed: there is nobody to tell. A correction that adds acres takes the mark off.
   const [endedUnsprayed, setEndedUnsprayed] = useState(false);
-  // Never earlier than the planned day: a job sprayed over several days is filed under its first.
-  const harvestWaitFrom = sprayedDay && sprayedDay > jobDate ? sprayedDay : jobDate;
+  // The harvest wait counts from the last of the planned day, the start day and the last pass logged, so it never ends too soon.
+  const lastPassLogged = useLastPassDay(isNew ? undefined : id, status);
+  const harvestWaitFrom = [jobDate, sprayedDay ?? '', lastPassLogged ?? ''].sort()[2];
   const [scheduledTime, setScheduledTime] = useState('');
   const [applicatorId, setApplicatorId] = useState('');
   // Scheduling fields (Locations tab)
@@ -2466,12 +2468,12 @@ export default function JobDetail() {
        fieldRows, chemRows, shareRows]);
 
   // §5: load the earliest planned harvest date across the job's fields, SCOPED to the
-  // seasons of the planned day and the day sprayed (field_crop_history holds one row per field/season, so without the
+  // seasons of the planned day and the days sprayed (field_crop_history holds one row per field/season, so without the
   // season filter an old prior-season harvest would falsely trip the PHI window). Re-runs
   // when the field set OR a season changes, and an answer counts only for the lookup it was read for.
   // No harvest row => no warning (graceful).
   const jobFieldKey = fieldRows.map((f) => f.field_id).filter(Boolean).sort().join(',');
-  const harvestLookup = JSON.stringify([jobFieldKey, [...new Set([jobDate, sprayedDay || jobDate].map((day) => computeSeason(day || undefined)))]]);
+  const harvestLookup = JSON.stringify([jobFieldKey, [...new Set([jobDate, sprayedDay || jobDate, lastPassLogged || jobDate].map((day) => computeSeason(day || undefined)))]]);
   const jobEarliestHarvestDate = harvestFound.lookup === harvestLookup ? harvestFound.date : null;
   useEffect(() => {
     let cancelled = false;

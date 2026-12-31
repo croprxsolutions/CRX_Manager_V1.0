@@ -6,7 +6,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 // One router package for the page and the test, as useUnsavedChanges' useBlocker comes from
 // 'react-router' (the same setup as QuoteBuilder.saveNavigation.test.tsx).
 import { createMemoryRouter, RouterProvider } from 'react-router';
+
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
+
+const { mockReport } = vi.hoisted(() => ({ mockReport: vi.fn() }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockReport } }));
 
 const { mockFrom, mockRpc, mockToast, mockAuth, mockSession, idemKeyGeneration } = vi.hoisted(() => ({
   mockSession: vi.fn((): Promise<unknown> => Promise.resolve({ data: { session: { user: { id: 'user-1' } } }, error: null })),
@@ -1190,6 +1194,27 @@ describe('Record Payments: faster entry', () => {
       fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
       await waitFor(() => expect(sends()).toHaveLength(2));
       expect(screen.queryByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).not.toBeInTheDocument();
+      expect(sends()[1][1]).toEqual(sends()[0][1]); // the same payment and retry key
+    });
+
+    it('the database refusing an opening balance is shown but not reported as an app error', async () => {
+      mockReport.mockClear();
+      const dialog = await rep80();
+      mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'OPENING_BALANCE_OFFICE_ONLY: refused' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('OPENING_BALANCE_OFFICE_ONLY')));
+      expect(mockReport).not.toHaveBeenCalled();
+    });
+
+    it('a different check after a lost reply is still asked about', async () => {
+      const dialog = await rep80();
+      mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      expect(await screen.findByText(/may already be saved/)).toBeVisible();
+      fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '2002' } });
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      expect(await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).toBeVisible();
+      expect(sends()).toHaveLength(1);
     });
 
     it('a question left open past midnight saves nothing', async () => {

@@ -8,7 +8,7 @@
  * apply and be refused, with nothing changed, after it; every other case must give the same result both times.
  *
  * Run: node scripts/smoke/prove-opening-balance-office-only-real-schema.mjs   (needs Docker)
- * Faster rerun: UNDO_PATHS_CONTAINER=<a harness container built up to this file> OBO_REUSE=1 (the container is kept).
+ * It always builds its own database and removes it, so it can never write to another one.
  * Prints OPENING_BALANCE_OFFICE_ONLY_PROOF_PASS, or each failing case and exits 1.
  */
 import assert from 'node:assert/strict';
@@ -20,7 +20,6 @@ const STEM = '20270504090000_opening_balance_office_only';
 const FILE = path.join(ROOT, 'supabase/migrations', `${STEM}.sql`);
 // Reads the normal invoice's paid amount too: 'saved <opening balance> / <normal invoice paid>'.
 const REVERSE = path.join(ROOT, 'scripts/smoke/opening-balance-office-only-reverse.sql');
-const REUSE = process.env.OBO_REUSE === '1';
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const OFFICE = id('0b01'), REP_B = id('0b02');
 const CUST = id('0b10'), OTHER = id('0b11'), INV = id('0b20'), MEMO = id('0b21'), PREPAY = id('0b22');
@@ -105,11 +104,6 @@ function check(stage) {
 }
 
 function seedFixtures() {
-  if (scalar(`SELECT count(*) FROM public.customers WHERE id = '${CUST}';`) === '1') {
-    assert.equal(scalar(`SELECT count(*) FROM public.invoices WHERE customer_id = '${CUST}' AND invoice_type = 'opening_balance';`), '1',
-      'an earlier run stopped while seeding: remove this container and build a new one');
-    return;
-  }
   psql(`BEGIN; INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     ('${OFFICE}', 'obo-office@example.invalid', '{"full_name":"[OBO] Office","role":"office"}'::jsonb),
     ('${REP_B}', 'obo-rep-b@example.invalid', '{"full_name":"[OBO] Rep B","role":"sales_rep"}'::jsonb);
@@ -129,27 +123,23 @@ function seedFixtures() {
   assert.equal(made, `ok|${REP}`, 'the opening balance carries the own rep');
 }
 
-let installed = false;
 function undoChange() {
   docker(['cp', REVERSE, `${NAME}:/tmp/obo-reverse.sql`]);
   // One transaction, so the ledger row never outlives the trigger.
   docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/obo-reverse.sql',
     '-c', `DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}'`]);
-  installed = false;
 }
 
 let code = 0;
 try {
-  // A kept container must be one the harness built: those have no network.
-  if (REUSE) assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
-  if (!REUSE) { buildContainer({ stopBefore: `${STEM}.sql` }); seedUsers(); }
+  buildContainer({ stopBefore: `${STEM}.sql` });
+  seedUsers();
   seedFixtures();
   check('before');
   const loose = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: readFileSync(FILE, 'utf8'), allowFailure: true });
   assert.match(loose.stderr, /apply this file as one transaction/);
   const first = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(first.status, 0, `apply failed:\n${first.stderr}`);
-  installed = true;
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   assert.notEqual(again.status, 0); assert.match(again.stderr, /already applied/);
   console.log('PASS a second apply is refused');
@@ -158,7 +148,6 @@ try {
   check('undone');
   console.log('OPENING_BALANCE_OFFICE_ONLY_PROOF_PASS');
 } catch (e) { console.error(e.message); code = 1; } finally {
-  // A kept container goes back to the state before this file, so a rerun starts clean.
-  if (!REUSE) removeContainer(); else if (installed) undoChange();
+  removeContainer();
 }
 process.exit(code);

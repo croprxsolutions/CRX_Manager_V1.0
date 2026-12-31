@@ -192,6 +192,8 @@ interface PaymentEntry {
 
 /** A validated payment waiting on one warning that names every question it raises (an old date,
  * invoices dated after the payment, an opening balance only the office can settle, all prepay). */
+const checkIdentity = (p: PaymentEntry): string => JSON.stringify([p.customerId, p.cents, p.method, p.checkNumber, p.reference]);
+
 interface PaymentToConfirm {
   payment: PaymentEntry;
   oldDays: number | null;
@@ -310,6 +312,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
   // replays a save that committed before its reply was lost even if the month has since been closed.
   const saveUnresolvedRef = useRef(false);
+  // Which check the last send was for, so a retry of it is told apart from a different check of the same amount.
+  const lastSentCheckRef = useRef('');
   const recovery = usePaymentRecovery(profile?.id ?? '', onChecked);
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
@@ -821,8 +825,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    // Not on a retry of a payment that may already be saved: sending that check to the office could record it twice.
-    const askOffice = saveUnresolvedRef.current ? 0 : officeOnlyCents;
+    // Not on a retry of a check that may already be saved: sending it to the office could record it twice.
+    const askOffice = saveUnresolvedRef.current && lastSentCheckRef.current === checkIdentity(payment) ? 0 : officeOnlyCents;
     if (oldDays !== null || laterInvoices.length > 0 || askOffice > 0 || payment.allocations.length === 0) {
       setPaymentToConfirm({ payment, oldDays, laterInvoices, officeOnlyCents: askOffice });
       return;
@@ -872,8 +876,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
     setDuplicateToConfirm(null);
     const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
-    // An expected refusal, not a failure: kept out of Sentry.
-    if (!staleList && !duplicate) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
+    // Expected refusals, not failures: kept out of Sentry.
+    if (!staleList && !duplicate && !hasRpcCode(err, RpcErrorCodes.OPENING_BALANCE_OFFICE_ONLY)) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
     const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
     // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
     // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
@@ -952,6 +956,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       if (!mountedRef.current || submitAttemptRef.current !== attempt) return;
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
       saveUnresolvedRef.current = true;
+      lastSentCheckRef.current = checkIdentity(payment);
       const args = paymentArgs(payment, profile.id, idemKey, day, override?.token);
       const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;

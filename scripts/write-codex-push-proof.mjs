@@ -119,6 +119,7 @@ import {
 } from "../.claude/hooks/sol-accept-lib.mjs";
 import { appendCodexUsage, codexUsageRecord } from "./lib/codex-usage-log.mjs";
 import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
+import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { collect as collectStamps, staleStampWarning } from "./next-migration-stamp.mjs";
 
 // Strict wire format for a CLEAN Sol report (#3337, Mason re-plan 2026-12-10). It lives in this
@@ -1322,6 +1323,7 @@ export const STAGING_BASE = "origin/staging";
 // may enter main (.github/workflows/release-flow.yml); they, and anything unsure (main,
 // staging, a detached HEAD, no origin/staging), keep origin/main, the wider diff. The name
 // cannot shrink a review: the merge gate checks the proof's base against GitHub's real base tip.
+// This answers staging for every feature branch; currentSolTarget then sends one cut from Dev to Dev.
 export function solTargetRef(branch, stagingResolves) {
   const name = String(branch || "").trim();
   if (!stagingResolves || !name || name === "HEAD" || name === "main" || name === "staging") return GUARDED_BASE;
@@ -1334,13 +1336,16 @@ export function solTargetRef(branch, stagingResolves) {
 export function detachedSolWarning(branch, stagingResolves, release) {
   const name = String(branch || "").trim();
   if (release || !stagingResolves || (name && name !== "HEAD")) return "";
-  return "WARNING: this checkout is not on a named branch, so Sol will review against origin/main. A PR into staging will not accept this proof. Stop and run: git checkout -B <pr-branch> --track origin/<pr-branch>";
+  return "WARNING: this checkout is not on a named branch, so Sol will review against origin/main. A PR into Dev or staging will not accept this proof. Stop and run: git checkout -B <pr-branch> --track origin/<pr-branch>";
 }
 
-function currentSolTarget(root) {
+export function currentSolTarget(root) {
   const branch = runGit(["branch", "--show-current"], { cwd: root });
   const staging = runGit(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`], { cwd: root });
-  return solTargetRef(branch, /^[0-9a-f]{40}$/i.test(staging));
+  const target = solTargetRef(branch, /^[0-9a-f]{40}$/i.test(staging));
+  // A feature branch cut from Dev goes back to Dev (#4756), so Sol reads it against Dev, as luna-review.mjs does. When
+  // that cannot be told, staging stays: Sol then sees more, and the merge gate refuses that proof for a PR into Dev.
+  return target === STAGING_BASE && carriesDev((args) => runGit(args, { cwd: root })) ? DEV_BASE : target;
 }
 
 // Fixed review prompt. `codex review --base` can't carry a prompt (so it can't be
@@ -3770,7 +3775,8 @@ function usage() {
   return [
     "Usage: node scripts/write-codex-push-proof.mjs [--timeout <sec>] [--dry-run]",
     "",
-    `Reviews the current branch against ${STAGING_BASE} (a feature branch) or ${GUARDED_BASE} (hotfix/, release/) and, ONLY on a`,
+    `Reviews the current branch against the one it was cut from (${DEV_BASE} or ${STAGING_BASE} for a feature branch,`,
+    `${GUARDED_BASE} for hotfix/ and release/) and, ONLY on a`,
     "clean verdict with a stable clean worktree, writes the HEAD-bound Codex push",
     "proof that .claude/hooks/codex-push-guard.mjs requires for risky pushes to main.",
     "The base is fixed (not overridable) so a narrower diff cannot mint an unearned proof.",
@@ -3786,7 +3792,7 @@ function usage() {
     "                   branch, keep that clean review instead of paying for a full one: carries with",
     "                   no model call only when nothing needs a look (--dry-run says which); shared",
     "                   files or code on both sides run a focused Sol collision check. A feature branch",
-    "                   that merged origin/staging always needs the full review. Owner-accepted findings never carry.",
+    "                   that merged its base always needs the full review. Owner-accepted findings never carry.",
     "                   Refuses (use the full review) when anything else changed. With --dry-run,",
     "                   prints the decision only.",
     "  --carry-restamp  When HEAD is one commit on top of a reviewed head that only gave one",
@@ -4242,7 +4248,7 @@ export function run(argv = process.argv.slice(2)) {
         "the base it covered, so the merge gates accept it." +
         (target === GUARDED_BASE
           ? " If this head still needs a push, the push gate wants the exact base: merge origin/main into the branch and run this script with --carry-forward.\n"
-          : " Nothing else to do; if the branch later merges origin/staging, it needs a new full review.\n"),
+          : ` Nothing else to do; if the branch later merges ${target}, it needs a new full review.\n`),
       );
     }
     return 0;

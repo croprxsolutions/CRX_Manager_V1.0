@@ -191,11 +191,16 @@ try {
   git("switch", "-q", "-c", "claude/on-dev");
   git("cherry-pick", reviewed);
   reviewed = git("rev-parse", "HEAD");
+  writeFileSync(codexPushProofPath(repo, reviewed), JSON.stringify(buildCodexPushProof({ headSha: reviewed, baseSha: devTip, verdict: "clean", reviewRef: "origin/Dev" })));
   const onDev = run(OLD, "--to", NEW);
   assert.equal(onDev.status, 0, `restamp command: a Dev branch succeeds past Dev's own migration (${onDev.stdout}${onDev.stderr})`);
   assert.equal(read(`supabase/migrations/${NEW}_${STEM}.sql`), header(NEW) + body, "restamp command: the Dev branch's migration is renamed");
   assert.equal(read("docs/changelog.d/dev.md"), `Dev history naming ${OLD}.\n`, "restamp command: Dev's own files are left alone");
-  assert.match(onDev.stdout, /no Sol proof to carry/);
+  const devRestamped = codexPushProofPath(repo, git("rev-parse", "HEAD"));
+  assert.ok(existsSync(devRestamped), "restamp command: a Dev branch's Sol proof carries too (#4756)");
+  const devProof = JSON.parse(readFileSync(devRestamped, "utf8"));
+  assert.equal(devProof.carry.mode, "restamp", "restamp command: the Dev carry is a restamp");
+  assert.equal(devProof.review_ref, "origin/Dev", "restamp command: the carried proof still counts for Dev only");
   refused("a stamp not above Dev's newest", () => {
     git("switch", "-q", "Dev");
     write("supabase/migrations/20270228000000_later.sql", "SELECT 6;\n");

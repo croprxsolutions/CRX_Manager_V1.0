@@ -1941,10 +1941,16 @@ export function proofValid(data, headSha, nowMs, expectedBaseSha, maxAgeMs = SOL
 // `baseRef` is the PR's base branch name. A proof that records its review kind
 // (`review_ref`, since 2026-11-22) counts only for a PR into that branch, and a
 // release review only for main; older proofs name no kind and are judged as before.
+//
+// Callers pass the branch in either case; the proof writer records Dev as "origin/Dev" (#4756).
+const reviewRefFor = (baseRef) => {
+  const base = String(baseRef).trim().toLowerCase();
+  return `origin/${base === "dev" ? "Dev" : base}`;
+};
 export function proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor, mergeBase, prCommits = null, baseRef = null }) {
   const SHA = /^[0-9a-f]{40}$/i;
   if (baseRef !== null && data && "review_ref" in data) {
-    const ref = `origin/${String(baseRef).trim().toLowerCase()}`;
+    const ref = reviewRefFor(baseRef);
     if (data.review_ref !== ref || (data.release_rules === true && ref !== "origin/main")) return false;
   }
   const proofBase = String(data?.base_sha || "");
@@ -1989,7 +1995,7 @@ export function solProofMissReason(proofs, { headSha, prCommits = new Set(), now
   const short = (sha) => sha.slice(0, 12);
   // #3031: a proof that names its base branch speaks only for a PR into that branch
   // (the same rule as proofValidForMerge), so another PR on the same head is not described.
-  const ref = baseRef === null ? null : `origin/${String(baseRef).trim().toLowerCase()}`;
+  const ref = baseRef === null ? null : reviewRefFor(baseRef);
   const mine = (Array.isArray(proofs) ? proofs : []).filter((d) => {
     const sha = shaOf(d);
     return sha && (d.model === "gpt-6.2-sol" || carriedSolProof(d)) && (sha === head || prCommits.has(sha)) &&

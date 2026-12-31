@@ -124,8 +124,8 @@ review, then kills its own process tree while still exiting 0 with no verdict (2
 Use Step 3A or Step 3B, both of which review a sanitized snapshot or a frozen diff with no
 agent-instruction files in it. Full detail in `.claude/skills/codex-review/SKILL.md`.
 
-**The Sol wrapper serves the whole-branch scope only, and not for a branch cut from Dev (#4756).** It picks the base itself (`origin/staging` for
-a named feature branch, `origin/main` for a hotfix or release) and fails closed on a dirty worktree, so
+**The Sol wrapper serves the whole-branch scope only.** It picks the base itself (`origin/Dev` or `origin/staging`,
+whichever a named feature branch was cut from; `origin/main` for a hotfix or release) and fails closed on a dirty worktree, so
 it cannot honor the `--uncommitted` or `--commit <sha>` scopes offered in Step 1. For those, use Step
 3A, commit onto a branch first, or fall back to `/codex-cross-review` — never substitute the legacy
 `codex review --uncommitted`, which self-recurses the same way.

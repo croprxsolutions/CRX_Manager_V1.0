@@ -114,3 +114,21 @@ zero acres: the form refuses it, and Finish refuses one that would retire a file
 `scripts/smoke/prove-field-closed-job-fixes-real-schema.mjs` (roles before and after, stock, carryover, invoice, records,
 retries, an acres-only edit after the crew or a question changed on the old and the new function, the phone's own save on both,
 the undo with its refusals, and the migration applied again) and `scripts/local-app/e2e/field-closed-job-fixes.spec.ts` (both screens, results read from the database).
+
+## Moved onto Dev, 2026-12-31: findings and answers
+
+Two Opus database reviews and one Luna round on `19bd811b4f`: 0 BLOCKER, 0 HIGH. No migration in `Dev` replaces either function after
+the bodies pinned here.
+
+- **An older undo in the wrong order** (MED). Undoing field 2.5 first would drop a function the pass save now calls, and every pass save would
+  fail. Fixed: `field-25-lite-reverse.sql` refuses while this pass save is installed; case U0 proves it.
+- **The proof ran on an older set of migrations** (LOW). Run again on `Dev`.
+- **The rolled-back smoke could find nothing to test** (LOW). The proof now runs it where an invoiced job has a tank (case S).
+- **Run outside one transaction; service_role not named for the pass save** (LOW). Both checked now.
+- **A missed pass shows no restricted-use questions** (Luna, MED). Not so: since `20270418030000` `get_field_job_work` gives each field its state and
+  its questions, and the form reads those.
+- **A job with more than 1,000 tanks shows only the first 1,000** (Luna, MED). Not silent: `readTanks` stops at 1,000 tanks, so none is offered.
+- **Left as they are** (LOW): an added pass or edit sent without `correction_id` is not checked against the open correction (the page always
+  sends it); `keep` also works for the crew's own pass; a changed time clears an office Keep without its own history line, as a changed
+  date does; a pass the crew saved with a future time needs its time corrected first; a kept answer for a product a tank correction took
+  out needs the pass removed and added again; the form tells that a tank changed only through the refused save.

@@ -35,7 +35,7 @@ import {
   readUsedNonces,
   verifyOwnerApproval,
 } from "./owner-approval-lib.mjs";
-import { MAIN_REF, proofSearchDirs, sessionProofDirs, sessionCheckoutRoots, resolveSessionWorktree } from "./codex-push-lib.mjs";
+import { MAIN_REF, proofSearchDirs, sessionProofDirs, sessionCheckoutRoots, splitChangedFiles, resolveSessionWorktree } from "./codex-push-lib.mjs";
 import { checkMigrationOrdering } from "./migration-ordering-lib.mjs";
 import { checkPendingMigrations } from "./migration-pending-lib.mjs";
 import { evaluateLandingGate } from "./migration-landing-gate-lib.mjs";
@@ -885,10 +885,7 @@ export function evaluateMigrationApply({
         stdio: ["ignore", "pipe", "ignore"],
       });
       // -z below: names separated by NUL, which is how Git gives them unchanged. An injected listing uses lines.
-      const sqlLines = (out) => String(out ?? "")
-        .split(String(out).includes("\0") ? "\0" : /\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => /\.sql$/i.test(l));
+      const sqlLines = (out) => splitChangedFiles(out).filter((l) => /\.sql$/i.test(l));
 
       const listTracked = gitTrackedMigrations
         || (() => gitOut(["ls-tree", "-r", "-z", "--name-only", MAIN_REF, "--", "supabase/migrations"]));

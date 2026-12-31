@@ -1499,7 +1499,15 @@ export const MAIN_REF = "refs/remotes/origin/main";
 const PLAIN_DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
 // Both sides of a move, with names separated by NUL, which is how Git gives them unchanged.
 export const changedFilesArgs = (range) => [...PLAIN_DIFF, "--no-renames", "--name-only", "-z", range];
-export const splitChangedFiles = (output) => String(output || "").split(/[\0\r\n]+/).map((file) => file.trim()).filter(Boolean);
+export const splitChangedFiles = (output) => {
+  const text = String(output ?? "");
+  return (text.includes("\0") ? text.split("\0") : text.split(/\r?\n/).map((name) => name.trim())).filter(Boolean);
+};
+// A file name inside a message: as it is when it is ordinary, escaped otherwise.
+export const fileNameForMessage = (name) => {
+  const safe = sanitizeForMessage(name, 200);
+  return safe === `"${name}"` ? name : safe;
+};
 const PLAIN_CONTENT = [...PLAIN_DIFF, "--find-renames", "--unified=3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"];
 export const contentDiffArgs = (range) => [...PLAIN_CONTENT, range];
 // The first content read leaves out files that are not text. This second one shows every file.

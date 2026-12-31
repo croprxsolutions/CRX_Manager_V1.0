@@ -45,6 +45,7 @@ import {
   MAX_INSPECTABLE_COMMAND_LENGTH,
   MAX_HOOK_INPUT_LENGTH,
   readHookInputBounded,
+  fileNameForMessage,
   sanitizeForMessage,
   splitChangedFiles,
 } from "./codex-push-lib.mjs";
@@ -308,7 +309,7 @@ for (const pushCmd of pushCommands) {
 
   const riskyDescription = risky.length > 0
     ? `changes ${risky.length} risky file(s) that need an independent Codex verdict FIRST:\n` +
-      risky.slice(0, 6).map((f) => "  " + f).join("\n") +
+      risky.slice(0, 6).map((f) => "  " + fileNameForMessage(f)).join("\n") +
       (risky.length > 6 ? `\n  ... and ${risky.length - 6} more` : "")
     : describeRiskyContent(contentDiffText.length > 1024 * 1024 ? "" : contentDiffText); // naming the words in a huge change is slow
 

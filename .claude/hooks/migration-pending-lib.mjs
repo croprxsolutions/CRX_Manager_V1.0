@@ -68,6 +68,8 @@
 //   asserts there are none. If that assertion is ever falsified, this check will
 //   not be what catches it.
 
+import { fileNameForMessage } from "./codex-push-lib.mjs";
+
 const TS_ONLY = /^(\d{14})/;
 // 8 to 14 leading digits. The repository's earliest migrations are dated to the
 // DAY only — 20260207_gap_analysis_fixes.sql, 20260210_fix_rls_critical_issues.sql —
@@ -491,7 +493,7 @@ export function checkPendingMigrations({
     return { ok: true, timestamp: ts, pending, allowedBy: `ahead-of-pending: ${marker.reason}` };
   }
 
-  const list = pending.map((p) => `  - ${p}`).join("\n");
+  const list = pending.map((p) => `  - ${fileNameForMessage(p)}`).join("\n");
   return {
     ok: false,
     timestamp: ts,

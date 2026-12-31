@@ -27,6 +27,7 @@ import { recordTahaLaneOverride } from "./taha-lane-lib.mjs";
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import { gitCommandsSeen } from "./git-test-env.mjs";
+import { fileNameForMessage } from "./codex-push-lib.mjs";
 import {
   OWNER_APPROVAL_MAX_AGE_MS,
   OWNER_APPROVAL_VIA,
@@ -2567,6 +2568,10 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     ["refs/remotes/origin/main", "HEAD"].map((ref) => `ls-tree -r -z --name-only ${ref} -- supabase/migrations`)), "how the pending queue is listed");
   ok(evaluate(root, { gitTrackedMigrations: () => "supabase/migrations/20260810120000_made\nup.sql\0" }).decision === "block",
     "a NUL-separated listing is split only on NUL");
+  ok(evaluate(root, { gitTrackedMigrations: () => "supabase/migrations/20260810120000_made_up.sql\t\0" }).decision !== "block",
+    "a listed name is used exactly as it is");
+  ok(fileNameForMessage("docs/a file.md") === "docs/a file.md" && !/[\n\u2028]/.test(fileNameForMessage("docs/a\nb\u2028c.md")),
+    "a message shows an ordinary name as it is and keeps every name on one line");
   // The queue is read from the checkout it was asked about, whatever repository the shell points at.
   const elsewhere = path.join(root, "nowhere", ".git");
   process.env.GIT_DIR = elsewhere;

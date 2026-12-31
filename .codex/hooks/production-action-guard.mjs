@@ -56,6 +56,7 @@ import {
   MAX_INSPECTABLE_COMMAND_LENGTH,
   MAX_HOOK_INPUT_LENGTH,
   readHookInputBounded,
+  fileNameForMessage,
   splitChangedFiles,
 } from "../../.claude/hooks/codex-push-lib.mjs";
 import { isKnownSweepQuery, stripCommentsQuoteAware } from "../../.claude/hooks/live-testdata-lib.mjs";
@@ -542,7 +543,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
   if (risky.length === 0 && !contentFlagged && !requireProof) return { blocked: false };
 
   const riskDescription = risky.length > 0
-    ? `the main-bound diff changes ${risky.length} risky file(s): ${risky.slice(0, 6).join(", ")}${risky.length > 6 ? ", ..." : ""}`
+    ? `the main-bound diff changes ${risky.length} risky file(s): ${risky.slice(0, 6).map(fileNameForMessage).join(", ")}${risky.length > 6 ? ", ..." : ""}`
     : contentFlagged
       ? "the main-bound diff contains money or financial-audit identifiers even though its paths look ordinary"
       : "every merge into main needs an exact-SHA Sol proof (Mason's autonomous-landing rule, 2026-09-26)";

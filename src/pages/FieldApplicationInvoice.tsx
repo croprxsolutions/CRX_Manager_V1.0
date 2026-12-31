@@ -1818,14 +1818,21 @@ export default function FieldApplicationInvoice() {
   }, [deriveShares]);
 
   const handleLocationsSelected = useCallback((selectedFields: (Field & { customer_name?: string })[]) => {
-    const newLocations: FieldLocation[] = selectedFields.map((f, idx) => {
+    // A field already on the invoice keeps its own row: resetting it to the field record would bill
+    // acres that were not sprayed. Only newly added fields start from the field record.
+    const selectedIds = new Set(selectedFields.map((f) => f.id));
+    const kept = locations.filter((l) => selectedIds.has(l.field_id));
+    const keptIds = new Set(kept.map((l) => l.field_id));
+    // A kept row with no map number is saved as its position (see handleSave), so count that too.
+    const lastMapNumber = Math.max(0, ...kept.map((l, idx) => l.map_number || idx + 1));
+    const added = selectedFields.filter((f) => !keptIds.has(f.id)).map((f, idx): FieldLocation => {
       // Default applied acres to the field's BILLABLE acreage (override ?? measured ?? legacy
       // total) — the corrected per-acre number, not the raw full-field total. Editable per row.
       const billable = billableAcres(f.override_acres, f.measured_acres, f.total_acres);
       return {
         field_id: f.id,
         field_name: f.field_name,
-        map_number: idx + 1,
+        map_number: lastMapNumber + idx + 1,
         total_acres: f.total_acres,
         system_acres: billable,
         planted_acres: null,
@@ -1836,8 +1843,8 @@ export default function FieldApplicationInvoice() {
         customer_name: f.customer_name,
       };
     });
-    applyLocationChanges(newLocations);
-  }, [applyLocationChanges]);
+    applyLocationChanges([...kept, ...added].map((l, idx) => ({ ...l, sort_order: idx })));
+  }, [locations, applyLocationChanges]);
 
   const updateLocationAcres = (fieldId: string, acres: number) => {
     applyLocationChanges(

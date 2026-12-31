@@ -139,6 +139,9 @@ interface MixableRecipeRow {
   saved_at?: string | null;
 }
 
+/** The database's answer for a job that is no longer open for mixing. */
+export const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
+
 /**
  * The planned lines of open batch jobs, one get_mixable_job_recipe call per job (20270417200000). Any mixer the job
  * list shows may read them, not only the job's own crew; the database refuses a closed job with JOB_NOT_MIXABLE.

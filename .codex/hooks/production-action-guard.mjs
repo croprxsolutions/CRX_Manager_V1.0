@@ -1836,11 +1836,9 @@ async function main() {
   writeDenial(result.reason);
 }
 
-function runningAsLiveHook() {
-  return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (runningAsLiveHook()) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main().catch((error) => {
     writeDenial(`CODEX PRODUCTION GATE: unexpected guard failure; action denied. ${error?.message || error}`);
   });

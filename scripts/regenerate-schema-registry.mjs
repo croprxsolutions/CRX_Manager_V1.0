@@ -44,9 +44,9 @@
 // runs them itself; for `--from-introspection`, run each one separately (e.g. MCP execute_sql,
 // one statement per call) and save the rows under its key.
 
-import { writeFileSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { readCredentialToken } from "./lib/supabase-credential.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -385,7 +385,9 @@ async function main(args) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
+if (isCommand) {
   main(process.argv.slice(2)).catch((error) => {
     console.error(`regenerate-schema-registry: ${error.message}`);
     process.exitCode = 1;

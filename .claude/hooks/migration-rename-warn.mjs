@@ -6,7 +6,7 @@
 // Fails silent when gh is missing, slow, or finds no open PR: the lookup runs only after a
 // migration rename is spotted, so every other command pays nothing.
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -78,9 +78,11 @@ export async function renameWarning(command, dir, { view = ghOpenPr } = {}) {
   }
 }
 
+// Node 24 says whether this file is the command; an older Node does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]));
 function payload() {
   if (globalThis.__CRX_ROUTED_HOOK_PAYLOAD) return globalThis.__CRX_ROUTED_HOOK_PAYLOAD;
-  if (!process.argv[1] || path.resolve(process.argv[1]) !== fileURLToPath(import.meta.url)) return null;
+  if (!isCommand) return null;
   try { return JSON.parse(readFileSync(0, "utf8")); } catch { return null; }
 }
 

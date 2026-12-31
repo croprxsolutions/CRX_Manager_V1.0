@@ -13,7 +13,7 @@ Crop RX Solutions' production ag-chemical distribution app. Repo `croprxsolution
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Resolve routine technical choices yourself. No repeat outage notices. A blocked gate stays blocked.
+- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Resolve routine technical choices yourself. Don't repeat unchanged-outage notices. A blocked gate stays blocked.
 
 ## Operating Contract
 
@@ -73,12 +73,12 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live reads; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
 - Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
-- **Findings (Max, 2026-12-31):** only the Project board holds active bugs and tasks. Agents create no task or issue and take no `fix soon` issue; Mason's agents work in `Dev`, not `staging`. Log findings and deferrals once on Mason's private list (`ship.md` Step 6). Urgent live bug: tell Mason at once.
+- **Findings (Max, 2026-12-31):** only the Project board holds active bugs and tasks. Agents create no task or issue and take no `fix soon` issue; Mason's agents work in `Dev`, not `staging`, overriding Staging-first. Log findings/deferrals once on Mason's private list (`ship.md` Step 6). Urgent live bug: tell Mason at once.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults
 
-Business context and decisions: `docs/reference/knowledge-vaults.md`. Code and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
+Business context: `docs/reference/knowledge-vaults.md`. Code and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
 
 ## Guidance Ownership
 

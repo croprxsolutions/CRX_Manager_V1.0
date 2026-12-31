@@ -17,8 +17,8 @@ const TAHA_LOGIN = "tahakhanabdalli";
 const HEADING = /^ {0,3}#{2,4}[ \t]+follow-?ups[ \t]*:?[ \t]*#*[ \t]*$/i;
 const ANY_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 // Existence of the issue is checked by the /ship close-out, not here (no network in this rule).
-// New known issues get no KI number; their home is a dated file in known-issues.d/ (2026-11-22).
-const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?<!\bnot )(?<!\bnot yet )\bon Mason['’]s private findings list\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
+// New findings go on Mason's private list (Max, 2026-12-31); older known-issues.d files still count as homes.
+const HOME = /(?:^|[^\w&])#\d+\b|\bKI-\d+\b|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\b|(?:^|[,;:.(—–]\s*|\s-\s+)on Mason['’]s private findings list\b|(?:^|[\s`(])docs\/manual\/known-issues\.d\/\d{4}-\d{2}-\d{2}-[^\s/`)]+\.md(?=$|[\s`),.;:])/i;
 
 // The section's lines, or null when the body has no Follow-ups heading.
 // Only what GitHub renders counts: hidden HTML comments and fenced code blocks are dropped (Luna, 2026-11-09).

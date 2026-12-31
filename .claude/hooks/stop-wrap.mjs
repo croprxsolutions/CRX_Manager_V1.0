@@ -776,6 +776,7 @@ try {
           `     a new dated file of your own — two sessions never write the same path, so it cannot\n` +
           `     conflict. Otherwise a new file in docs/manual/decision-log.d/ (a policy or business call)\n` +
           `     or docs/manual/*.md (OWNER_PLAYBOOK for a how-to), docs/reference/migration-history.md\n` +
+          `     (a new bug goes on Mason's private findings list, ship.md Step 6, or in your report),\n` +
           `     (a schema change), docs/reference/agent-guardrails.md (guard or hook behavior), a docs/loops/\n` +
           `     ledger, or docs/CHANGELOG.md for general work (node scripts/log-session.mjs --summary '...').`
         );

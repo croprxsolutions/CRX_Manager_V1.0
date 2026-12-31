@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-// Usage: npm run known-issues-queue [-- --json]
-// Read-only work queue for the known-issues orchestrator (docs/loops/known-issues-orchestrator.md).
-// Sorts every open GitHub issue labelled `fix soon` into WORK (a worker agent may fix it) or a
-// named skip, so the lane rules are decided by code, not remembered. When unsure it
-// skips: a wrong skip costs a look, a wrong WORK costs a PR in someone else's lane. It never
-// edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+// Usage: npm run known-issues-queue
+// OFF since 2026-12-31 (Max): the known-issues loop does not run, so the command only says so.
+// The lane rules below stay tested in case Max and Mason turn the loop back on.
 import { fileURLToPath } from "node:url";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 
@@ -67,45 +62,12 @@ export function landed(entry, mergedPrs) {
   return mergedPrs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
 }
 
-function run(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${r.stderr}`);
-  return r.stdout;
-}
-
-const LIMIT = 1000;
-const REPO = ["-R", "croprxsolutions/CRX_Manager_V1.0"];
-// A full page may hide more rows, so the answer would be incomplete: refuse.
-function ghList(kind, fields, extra = []) {
-  const rows = JSON.parse(run("gh", [kind, "list", ...REPO, "--state", "open", "--limit", String(LIMIT), "--json", fields, ...extra]));
-  if (rows.length >= LIMIT) throw new Error(`${rows.length} open ${kind}s hit the ${LIMIT} limit; the list is incomplete`);
-  return rows;
-}
-
 export function buildQueue(entries, prs, mergedPrs = []) {
   return entries.map((e) => ({ ...e, ...classify(e, inFlight(e, prs), landed(e, mergedPrs)) }))
     .sort((a, b) => (a.lane === b.lane ? 0 : a.lane === "WORK" ? -1 : 1) || a.number - b.number);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const issues = ghList("issue", "number,title,body,labels,assignees,author,comments", ["--label", "fix soon"]);
-  // Open PRs first: one that merges between the two reads then shows in at least one list.
-  const open = ghList("pr", "number,title,body");
-  // Fixes land in Dev and reach a release through staging (Mason, 2026-12-30). The newest merged
-  // PRs of each reach back well past the last release.
-  const merged = ["Dev", "staging"].flatMap((base) =>
-    JSON.parse(run("gh", ["pr", "list", ...REPO, "--state", "merged", "--base", base, "--limit", String(LIMIT), "--json", "number,title,body"])));
-  const queue = buildQueue(issues.map(parseIssue), open, merged);
-  const oldDir = fileURLToPath(new URL("../docs/manual/known-issues.d/", import.meta.url));
-  const old = existsSync(oldDir) ? readdirSync(oldDir).filter((f) => /^\d{4}-.*\.md$/.test(f)) : [];
-  if (old.length) console.error(`Not in this queue: ${old.length} older note(s) in docs/manual/known-issues.d/ that may not have an issue yet.`);
-  if (process.argv.includes("--json")) {
-    console.log(JSON.stringify(queue.map(({ text, ...q }) => q), null, 2));
-  } else {
-    const work = queue.filter((q) => q.lane === "WORK");
-    console.log(`Open GitHub issues labelled fix soon. WORK (${work.length}), oldest first:`);
-    for (const q of work) console.log(`  ${q.slug} — ${q.title}\n        Area: ${q.area}`);
-    console.log(`\nSKIPPED (${queue.length - work.length}):`);
-    for (const q of queue.filter((x) => x.lane === "SKIP")) console.log(`  ${q.slug} — ${q.reason}`);
-  }
+  console.error("The known-issues loop is off (Max, 2026-12-31): do not pick up `fix soon` issues. See docs/loops/known-issues-orchestrator.md.");
+  process.exitCode = 1;
 }

@@ -450,7 +450,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(money).not.toContain('CREATE OR REPLACE FUNCTION public.batch_apply_prepayments');
 
     const prepayUi = source('src/components/prepay/PrepaymentManagerPanel.tsx');
-    const workspace = source('src/components/prepay/PrepayWorkspacePanel.tsx');
+    const workspace = source('src/components/prepay/usePrepayBatchSave.ts');
     expect(prepayUi).toContain('if (splitTotal !== totalCents)');
     expect(prepayUi).toContain('p_expected_total_cents: request.totalCents');
     expect(prepayUi).not.toContain('Math.abs(splitTotal - totalCents) > 1');

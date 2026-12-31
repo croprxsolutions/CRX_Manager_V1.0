@@ -3,6 +3,7 @@
  * never turned into a positive amount and never skipped while its neighbors save (#4055).
  * Contract: docs/plans/2026-12-21-refuse-signed-amounts-CONTRACT.md.
  */
+import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -50,6 +51,10 @@ const invoice = (id: string, number: string) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The workspace keeps a batch in the browser before it sends it.
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.stubGlobal('indexedDB', new IDBFactory());
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }],
     invoices: [invoice('i1', 'INV-1'), invoice('i2', 'INV-2')],
@@ -58,7 +63,7 @@ beforeEach(() => {
   };
   H.rpc.mockResolvedValue({ data: { success: true, credit_ids: ['k1'], split_count: 1 }, error: null });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Prepay Workspace: Stage Allocations', () => {
   async function openApply() {

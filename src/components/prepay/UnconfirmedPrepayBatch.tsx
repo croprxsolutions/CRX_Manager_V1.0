@@ -1,0 +1,62 @@
+import Card from '../ui/Card';
+import Button from '../ui/Button';
+import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
+import { formatCents as fmt } from '../../lib/money';
+import type { KeptPrepayBatch, PrepayBatch } from './usePrepayBatchSave';
+
+/** The save whose reply was lost, or the one still running: what it holds and the one way on. */
+export default function UnconfirmedPrepayBatch({ batch, saveRunning, ownSave, onFinish, onOpenCustomer }: {
+  batch: KeptPrepayBatch;
+  saveRunning: boolean;
+  ownSave: boolean;
+  onFinish: (request: PrepayBatch) => void;
+  onOpenCustomer: (id: string) => void;
+}) {
+  if (ownSave) return null;
+  if (saveRunning) {
+    return (
+      <Card>
+        <p role="status" className="text-sm text-nav-dark">
+          A prepay save is still being saved. This page updates when it ends. If this stays for more than a minute, reload the page.
+        </p>
+      </Card>
+    );
+  }
+  if (!batch.isIntentLocked) return null;
+  const other = batch.foreignRequest?.intent;
+  const request = batch.unresolvedIntent;
+  return (
+    <Card>
+      <div role="alert" className="space-y-3 text-sm text-nav-dark">
+        {request ? (
+          <>
+            <p className="font-semibold">A prepay save for {request.customerName} was not confirmed</p>
+            <ul className="space-y-1">
+              {request.lines.map((line, i) => <li key={i}>{line.invoiceNumber}: {fmt(line.amount_cents)}</li>)}
+            </ul>
+            {batch.isRetryExpired ? (
+              <>
+                <p>It is too old to finish safely. Check these invoices to see whether the prepay was applied. Do not enter it again before that.</p>
+                <ClearExpiredIntentButton intent={batch} operation="batch_apply_prepayments" />
+              </>
+            ) : (
+              <>
+                <p>It may already be applied. Finishing it sends the same save again: the prepay is applied once either way.</p>
+                <Button onClick={() => onFinish(request)}>Finish this save</Button>
+              </>
+            )}
+          </>
+        ) : other?.customerId ? (
+          <>
+            <p>A prepay save for {other.customerName} was not confirmed. Finish it before applying more prepay.</p>
+            <Button variant="secondary" onClick={() => onOpenCustomer(other.customerId)}>Open {other.customerName}</Button>
+          </>
+        ) : (
+          <p>
+            This browser&apos;s record of an earlier prepay save cannot be read, so no prepay can be applied here. Check the invoices you last worked on, and report this.
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}

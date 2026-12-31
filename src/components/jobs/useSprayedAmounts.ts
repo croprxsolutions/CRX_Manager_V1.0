@@ -18,16 +18,16 @@ interface Read { key: string; amounts: SprayedAmounts }
 function amountsFrom(figures: SprayedFigures | null): SprayedAmounts {
   // The same test as sprayedQuantity: without both totals, or with equal ones, the plan is what was sprayed.
   if (!figures || figures.fieldAcres.size === 0 || !figures.plannedAcres || figures.plannedAcres < 0
-    || figures.sprayedAcres === figures.plannedAcres) return { kind: 'plan' };
+    || Math.abs(figures.sprayedAcres - figures.plannedAcres) < 1e-9) return { kind: 'plan' }; // summed acres carry binary noise
   return { kind: 'sprayed', figures };
 }
 
-/** Reads what a finished job sprayed, for display only. `refreshKey` changes each time the job is read again. */
+/** Reads what a finished job sprayed, for display only. `refreshKey` changes each time the job is read again, and an older answer is dropped then. */
 export function useSprayedAmounts({ jobId, finished, isBatchJob, office, refreshKey }: {
   jobId: string | undefined; finished: boolean; isBatchJob: boolean; office: boolean; refreshKey: number;
 }): SprayedAmounts {
   const [read, setRead] = useState<Read | null>(null);
-  const key = jobId && finished && !isBatchJob ? `${jobId}|${office}` : null;
+  const key = jobId && finished && !isBatchJob ? `${jobId}|${office}|${refreshKey}` : null;
   useEffect(() => {
     if (!key || !jobId) return undefined;
     let current = true;
@@ -38,7 +38,7 @@ export function useSprayedAmounts({ jobId, finished, isBatchJob, office, refresh
         if (current) setRead({ key, amounts: { kind: 'unknown' } });
       });
     return () => { current = false; };
-  }, [key, jobId, office, refreshKey]);
+  }, [key, jobId, office]);
   if (finished && isBatchJob) return { kind: 'planned_only' };
   if (!key) return { kind: 'plan' };
   return read?.key === key ? read.amounts : { kind: 'reading' };

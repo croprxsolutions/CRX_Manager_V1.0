@@ -65,12 +65,14 @@ describe('a finished job sprayed on fewer acres than planned', () => {
     await screen.findByText('Sprayed: 15 Gal');
     readSprayedFigures.mockResolvedValue(figures(75, 30));
     view.rerender(<Page refreshKey={1} />);
+    expect(screen.getByText(/Reading what was sprayed/)).toBeInTheDocument();
+    expect(screen.queryByText('Sprayed: 15 Gal')).toBeNull();
     expect(await screen.findByText('Sprayed: 7.5 Gal')).toBeInTheDocument();
   });
 });
 
 describe('when there is nothing different to show', () => {
-  it.each([['sprayed as planned', figures(75, 75)], ['an older job with no filed acres', null], ['a record that kept no planned acres', figures(null, 60)]])('%s keeps the page as it was', async (_name, read) => {
+  it.each([['sprayed as planned', figures(75, 75)], ['sprayed as planned, on acres added up', figures(0.3, 0.1 + 0.2)], ['an older job with no filed acres', null], ['a record that kept no planned acres', figures(null, 60)]])('%s keeps the page as it was', async (_name, read) => {
     readSprayedFigures.mockResolvedValue(read);
     render(<Page />);
     expect(await screen.findByText('Total Price: $601.88')).toBeInTheDocument();

@@ -2700,6 +2700,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     ['the rep created it but another rep is the salesperson', { created_by: 'user-1', salesman_id: 'another-rep' }, false],
     ['someone else created it and it has no salesperson', { created_by: 'someone-else', salesman_id: null }, false],
     ['the rep is the salesperson', { created_by: 'someone-else', salesman_id: 'user-1' }, true],
+    ['the rep is the salesperson but it is an opening balance', { created_by: 'someone-else', salesman_id: 'user-1', invoice_type: 'opening_balance' }, false],
     ['the rep created it and it has no salesperson', { created_by: 'user-1', salesman_id: null }, true],
   ])('posted, sales rep, %s: Apply credit… offered only under their own name', async (_label, owners, offered) => {
     authRole.value = 'sales_rep';

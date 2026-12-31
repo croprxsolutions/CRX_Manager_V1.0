@@ -6,7 +6,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 // One router package for the page and the test, as useUnsavedChanges' useBlocker comes from
 // 'react-router' (the same setup as QuoteBuilder.saveNavigation.test.tsx).
 import { createMemoryRouter, RouterProvider } from 'react-router';
+
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
+
+const { mockReport } = vi.hoisted(() => ({ mockReport: vi.fn() }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockReport } }));
 
 const { mockFrom, mockRpc, mockToast, mockAuth, mockSession, idemKeyGeneration } = vi.hoisted(() => ({
   mockSession: vi.fn((): Promise<unknown> => Promise.resolve({ data: { session: { user: { id: 'user-1' } } }, error: null })),
@@ -430,14 +434,14 @@ describe('Record Payments: faster entry', () => {
   });
 
   // Chooses Big Farm from the keyboard only: type, arrow down, Enter.
-  async function chooseByKeyboard() {
+  async function chooseByKeyboard(invoice = 'INV-OLD') {
     const box = screen.getByRole('combobox', { name: 'Customer' });
     box.focus();
     fireEvent.change(box, { target: { value: 'Big' } });
     await screen.findByRole('option', { name: /Big Farm/ });
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'Enter' });
-    await screen.findByText('INV-OLD');
+    await screen.findByText(invoice);
   }
 
   it('a customer chosen with the keyboard moves the cursor to the check amount', async () => {
@@ -1105,6 +1109,143 @@ describe('Record Payments: faster entry', () => {
     } finally {
       mockAuth.role = 'admin';
     }
+  });
+
+  // Mason, 2026-12-08: only an admin or Office takes a payment on an opening balance.
+  describe('opening balance', () => {
+    const withOpening = [{ ...invoice('ob', 'INV-OPEN', '2026-07-01', 9000), invoice_type: 'opening_balance' }, ...openInvoices];
+    beforeEach(() => {
+      mockRpc.mockResolvedValue({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null });
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: withOpening, error: null, count: withOpening.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+    });
+    afterEach(() => { mockAuth.role = 'admin'; });
+
+    it('a sales rep gets no amount box and a notice; Auto-Allocate skips it and the full open list is still sent', async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.queryByLabelText('Allocate to INV-OPEN')).not.toBeInTheDocument();
+      expect(screen.getByText('Send this payment to the office')).toBeInTheDocument();
+      expect(screen.getByRole('note')).toHaveTextContent('opening balance of $90.00');
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('50.00');
+      expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('30.00');
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      // Asked again at the save, where the notice above the list may be scrolled away.
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('send the whole payment to the office');
+      expect(mockRpc).not.toHaveBeenCalledWith('allocate_payment', expect.anything());
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.anything()));
+      const args = mockRpc.mock.calls.find(([name]) => name === 'allocate_payment')![1];
+      expect(args.p_allocations.map((a: { invoice_id: string }) => a.invoice_id)).toEqual(['i1', 'i2']);
+      expect(args.p_expected_open_invoices.map((a: { invoice_id: string }) => a.invoice_id)).toContain('ob');
+    });
+
+    it('Auto-Allocate is off for a sales rep when the opening balance is the only open invoice', async () => {
+      mockAuth.role = 'sales_rep';
+      const only = withOpening.filter((row) => row.invoice_type === 'opening_balance');
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: only, error: null, count: only.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+      renderPayments();
+      await chooseByKeyboard('INV-OPEN');
+      expect(screen.getByRole('note')).toHaveTextContent('If one check covers both, send the whole check.');
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+      // Saving it all as prepay repeats the office handoff.
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('opening balance of $90.00');
+      expect(dialog).toHaveTextContent('$80.00 will be added as prepay credit');
+    });
+
+    it('a part-prepay check names the prepay amount when a sales rep is asked', async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '20' } });
+      fireEvent.blur(screen.getByLabelText('Allocate to INV-OLD'));
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+      expect(dialog).toHaveTextContent('Recording it adds $60.00 as prepay credit.');
+    });
+
+    const rep80 = async () => {
+      mockAuth.role = 'sales_rep';
+      renderPayments();
+      await chooseByKeyboard();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      return screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+    };
+    const sends = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
+
+    it('a retry of a payment that may already be saved asks again and warns the office to check first', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+        const dialog = await rep80();
+        mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+        expect(await screen.findByText(/may already be saved/)).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+        const again = await screen.findByRole('alertdialog', { name: 'Is any of this for the opening balance?' });
+        expect(again).toHaveTextContent('Say it may already be saved, so they check before recording it.');
+        expect(again).not.toHaveTextContent('send the whole payment');
+        // Past midnight the retry still goes through: the same payment and retry key return the saved receipt.
+        vi.setSystemTime(new Date('2026-10-06T06:00:00Z'));
+        fireEvent.click(within(again).getByRole('button', { name: 'Record payment' }));
+        await waitFor(() => expect(sends()).toHaveLength(2));
+        expect(sends()[1][1]).toEqual(sends()[0][1]);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('the database refusing an opening balance is shown but not reported as an app error', async () => {
+      mockReport.mockClear();
+      const dialog = await rep80();
+      mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'OPENING_BALANCE_OFFICE_ONLY: refused' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('OPENING_BALANCE_OFFICE_ONLY')));
+      expect(mockReport).not.toHaveBeenCalled();
+    });
+
+    it('a question left open past midnight saves nothing', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+        const dialog = await rep80();
+        vi.setSystemTime(new Date('2026-10-06T06:00:00Z'));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Is any of this for the opening balance?' })).not.toBeInTheDocument());
+        expect(sends()).toHaveLength(0);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('a sales rep sees the rule even when no opening balance is listed (an earlier rep may hold it)', async () => {
+      mockAuth.role = 'sales_rep';
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: openInvoices, error: null, count: openInvoices.length } as { data: unknown; error: unknown }
+          : { data: [], error: null }));
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.getByRole('note')).toHaveTextContent('Only an admin or Office can record a payment on an opening balance.');
+    });
+
+    it.each(['admin', 'office'])('%s allocates to it as before', async (role) => {
+      mockAuth.role = role;
+      renderPayments();
+      await chooseByKeyboard();
+      expect(screen.queryByRole('note')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+      fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+      expect(screen.getByLabelText('Allocate to INV-OPEN')).toHaveValue('80.00');
+    });
   });
 
   it('Pay full balance never fills in the check amount: it waits for the amount on the paper check', async () => {

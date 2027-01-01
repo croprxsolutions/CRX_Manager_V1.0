@@ -1208,7 +1208,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     return false;
   }
   async function raceInOrder(first, firstUid, second, secondUid, name) {
-    const a = startSql(firstUid, first, `fbill-${name}-1`, 4000);
+    const a = startSql(firstUid, first, `fbill-${name}-1`, 8000);
     assert.ok(await waitFor(`fbill-${name}-1`, "wait_event='PgSleep'"), `${name}: the first call did not reach its hold`);
     const b = startSql(secondUid, second, `fbill-${name}-2`, 0);
     const waited = await waitFor(`fbill-${name}-2`, "wait_event_type='Lock'");

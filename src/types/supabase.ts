@@ -21957,6 +21957,7 @@ export type Database = {
         }
         Returns: Json
       }
+      my_page_is_on: { Args: { p_pages: string[] }; Returns: boolean }
       next_application_record_number: { Args: never; Returns: string }
       next_commission_payment_number: { Args: never; Returns: string }
       next_cycle_count_number: { Args: never; Returns: string }
@@ -22664,6 +22665,7 @@ export type Database = {
       }
       require_admin: { Args: never; Returns: undefined }
       require_admin_or_sales_rep: { Args: never; Returns: undefined }
+      require_my_page: { Args: { p_pages: string[] }; Returns: boolean }
       reserve_job_inventory: {
         Args: { p_job_id: string; p_performed_by?: string }
         Returns: Json

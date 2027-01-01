@@ -2,12 +2,14 @@
 // Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
-import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds } from '../../lib/pagedRead';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult, UserRole } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
-import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
+import { loadSentFields, type SentFields } from './applicatorSentFields';
+import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, mixRowKey, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
+import { tankUnit } from './mixerLoadDraft';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -380,34 +382,9 @@ function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, F
   }));
 }
 
-/** The fields of one job sent to the signed-in applicator, directly or through their ground crew. */
-interface SentFields {
-  /** Still open: they may record here. */
-  open: Set<string>;
-  /** Open or finished: when this is every field, they may also mark the job done. */
-  all: Set<string>;
-}
-
 /** A field is listed because it is in the plan or because of an entry on it, which says so. Its acres do not tell: a planned field can have none. */
 const inPlan = (field: ApplicatorPhoneField, work: FieldJobWork | null) => !!field.plannedAcres
   || !work?.entries.some((entry) => entry.fieldId === field.fieldId && entry.onExtraField);
-
-/** What was sent to the signed-in applicator, by job, as the database decides it (get_dispatched_list). */
-async function loadSentFields(): Promise<Map<string, SentFields>> {
-  const { data, error } = await fetchAllRows<unknown>((from, to) => pageWithList(supabaseUntyped
-    .rpc('get_dispatched_list', undefined, { count: 'exact' })
-    .range(from, to)));
-  if (error) throw error;
-  const sent = new Map<string, SentFields>();
-  for (const row of rowsFrom(assertRpcResult<unknown>(data, 'get_dispatched_list'))) {
-    if (typeof row.job_id !== 'string' || typeof row.field_id !== 'string') continue;
-    const fields = sent.get(row.job_id) ?? { open: new Set<string>(), all: new Set<string>() };
-    fields.all.add(row.field_id);
-    if (row.dispatch_status === 'dispatched') fields.open.add(row.field_id);
-    sent.set(row.job_id, fields);
-  }
-  return sent;
-}
 
 /** The database takes work entries on tank-stock jobs only, and says so of any other job. */
 const isOrdinaryJob = (result: PromiseSettledResult<unknown>) => result.status === 'rejected'
@@ -493,16 +470,17 @@ async function loadRigNames(vehicleIds: string[]): Promise<Map<string, string>> 
   return new Map((data ?? []).map((vehicle) => [vehicle.id, vehicle.vehicle_name]));
 }
 
-// The amount actually mixed tells two same-recipe tanks apart; the per-acre rate is the plan.
-function productWithRate(input: Record<string, unknown>): string | null {
+// The amount actually mixed tells two same-recipe tanks apart; the per-acre rate is the plan. On a tank for several jobs a planned
+// amount is this job's part, and one added at the tank is for all of it.
+function productWithRate(input: Record<string, unknown>, added: boolean): string | null {
   const name = nullableString(input.product_name);
   const rate = nullableNumber(input.rate_per_acre);
   const unit = nullableString(input.rate_unit);
   const amount = nullableNumber(input.amount);
   const amountUnit = nullableString(input.unit);
   if (!name) return null;
-  const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} mixed`;
-  const planned = rate === null ? null : `${rate}${unit ? ` ${unit}` : ''}/ac`;
+  const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} ${added ? 'added to the whole tank' : 'mixed'}`;
+  const planned = rate === null ? null : `${rate}${unit ? ` ${tankUnit(unit)}` : ''}/ac`; // a stored unit can already say per acre
   const details = [mixed, planned].filter(Boolean).join(', ');
   return details ? `${name} ${details}` : name;
 }
@@ -513,17 +491,18 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
   const [rigNames, tankSizes] = await Promise.all([
     loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null)),
-    loadTankSizes(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
+    loadTankSizes(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string'), jobId),
   ]);
   return loads.flatMap((load) => {
     const currentRevisionId = nullableString(load.current_revision_id);
     if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
     const loadId = load.load_id;
+    const tank = tankSizes.get(loadId);
     const revisions = rowsFrom(load.revisions).filter((row) => typeof row.revision_id === 'string');
     return revisions.map((revision) => {
       const revisionNumber = nullableNumber(revision.revision_number);
       // Rig and per-acre rates let the applicator tell their own tank from another rig's same-product load.
-      const products = rowsFrom(revision.inputs).map(productWithRate).filter(Boolean).join(', ');
+      const products = rowsFrom(revision.inputs).map((row) => productWithRate(row, tank?.added?.has(mixRowKey(revision.revision_id, row)) ?? false)).filter(Boolean).join(', ');
       const vehicleId = nullableString(load.vehicle_id);
       const label = [
         vehicleId ? rigNames.get(vehicleId) ?? 'Unnamed rig' : 'No rig',
@@ -533,7 +512,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label, ...(tankSizes.get(loadId) ?? UNREADABLE_TANK),
+        vehicleId: nullableString(load.vehicle_id), label, ...(tank?.size ?? UNREADABLE_TANK),
         mixedAt: nullableString(load.confirmed_at) };
     });
   });

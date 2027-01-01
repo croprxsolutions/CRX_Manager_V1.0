@@ -345,6 +345,41 @@ describe('applicatorPhoneApi', () => {
     expect(choices[1].label).toContain('Roundup 10.4 gal mixed, 32 oz/ac, AMS');
   });
 
+  it('says which amount is for the whole tank, and only when the tank itself says so', async () => {
+    const planned = { product_id: 'a', product_name: 'Alpha', amount: 2.5, unit: 'gal', rate_per_acre: 0.25, rate_unit: 'gal' };
+    const noRate = { product_id: 'b', product_name: 'Beta', amount: 3, unit: 'gal', rate_per_acre: null, rate_unit: null };
+    const added = { product_id: 'c', product_name: 'Gamma', amount: 1, unit: 'gal', rate_per_acre: null, rate_unit: null };
+    const loads = { data: [{ load_id: 'load-1', current_revision_id: 'rev-2', revisions: [
+      { revision_id: 'rev-1', revision_number: 1, inputs: [planned, noRate] }, { revision_id: 'rev-2', revision_number: 2, inputs: [planned, noRate, added] },
+    ] }], error: null };
+    const row = (input: object, job: string | null) => ({ ...input, originating_job_id: job });
+    const tank = { finished_gallons: 100, carried_in_gallons: 0, leftover_disposition: null, leftover_gallons: null, revisions: [
+      { revision_id: 'rev-1', inputs: [row(planned, 'job-1'), row(noRate, 'job-1'), row(planned, 'job-2')] },
+      { revision_id: 'rev-2', inputs: [row(planned, 'job-1'), row(noRate, 'job-1'), row(planned, 'job-2'), row(added, null)] },
+    ] };
+    mocks.untypedRpc.mockResolvedValueOnce(loads).mockResolvedValueOnce({ data: tank, error: null });
+    const [first, second] = await loadApplicatorLoadChoices('job-1');
+    expect(first.label).toContain('Alpha 2.5 gal mixed, 0.25 gal/ac, Beta 3 gal mixed');
+    expect(first.label).not.toContain('whole tank');
+    expect(second.label).toContain('Alpha 2.5 gal mixed, 0.25 gal/ac, Beta 3 gal mixed, Gamma 1 gal added to the whole tank');
+
+    // Another job's planned row that reads the same is not in this job's list, so the added one is still the whole tank's.
+    const others = { ...tank, revisions: [tank.revisions[0], { revision_id: 'rev-2', inputs: [row({ ...planned, rate_unit: 'gal/acre' }, 'job-1'), row(added, 'job-2'), row(added, null)] }] };
+    mocks.untypedRpc.mockResolvedValueOnce({ ...loads, data: [{ ...loads.data[0], revisions: [{ revision_id: 'rev-2', revision_number: 2, inputs: [{ ...planned, rate_unit: 'gal/acre' }, added] }] }] })
+      .mockResolvedValueOnce({ data: others, error: null });
+    expect((await loadApplicatorLoadChoices('job-1'))[0].label).toContain('Alpha 2.5 gal mixed, 0.25 gal/ac, Gamma 1 gal added to the whole tank');
+
+    // The same amount of Beta added by hand reads like the planned row, so neither is called the whole tank's.
+    const twice = { ...tank, revisions: [tank.revisions[0], { revision_id: 'rev-2', inputs: [row(noRate, 'job-1'), row(noRate, null)] }] };
+    mocks.untypedRpc.mockResolvedValueOnce({ ...loads, data: [{ ...loads.data[0], revisions: [{ revision_id: 'rev-2', revision_number: 2, inputs: [noRate, noRate] }] }] })
+      .mockResolvedValueOnce({ data: twice, error: null });
+    expect((await loadApplicatorLoadChoices('job-1'))[0].label).toContain('Beta 3 gal mixed, Beta 3 gal mixed');
+
+    // A tank that cannot be read does not say, so neither does the label.
+    mocks.untypedRpc.mockResolvedValueOnce(loads).mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'FIELD_LOAD_ALREADY_INVOICED' } });
+    expect((await loadApplicatorLoadChoices('job-1'))[1].label).toContain('Gamma 1 gal mixed');
+  });
+
   it('marks only unreadable tank sizes and refuses to send a pass for one', async () => {
     const loadIds = ['timed-out', 'readable', 'invalid-size', 'zero-gallons'];
     const timeout = new Error('Tank size lookup timed out');

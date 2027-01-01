@@ -7,7 +7,7 @@ import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
-import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
+import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, mixRowKey, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -434,15 +434,16 @@ async function loadRigNames(vehicleIds: string[]): Promise<Map<string, string>> 
   return new Map((data ?? []).map((vehicle) => [vehicle.id, vehicle.vehicle_name]));
 }
 
-// The amount actually mixed tells two same-recipe tanks apart; the per-acre rate is the plan.
-function productWithRate(input: Record<string, unknown>): string | null {
+// The amount actually mixed tells two same-recipe tanks apart; the per-acre rate is the plan. On a tank for several jobs a planned
+// amount is this job's part, and one added at the tank is for all of it.
+function productWithRate(input: Record<string, unknown>, added: boolean): string | null {
   const name = nullableString(input.product_name);
   const rate = nullableNumber(input.rate_per_acre);
   const unit = nullableString(input.rate_unit);
   const amount = nullableNumber(input.amount);
   const amountUnit = nullableString(input.unit);
   if (!name) return null;
-  const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} mixed`;
+  const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} ${added ? 'added to the whole tank' : 'mixed'}`;
   const planned = rate === null ? null : `${rate}${unit ? ` ${unit}` : ''}/ac`;
   const details = [mixed, planned].filter(Boolean).join(', ');
   return details ? `${name} ${details}` : name;
@@ -460,11 +461,12 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
     const currentRevisionId = nullableString(load.current_revision_id);
     if (typeof load.load_id !== 'string' || !currentRevisionId) return [];
     const loadId = load.load_id;
+    const tank = tankSizes.get(loadId);
     const revisions = rowsFrom(load.revisions).filter((row) => typeof row.revision_id === 'string');
     return revisions.map((revision) => {
       const revisionNumber = nullableNumber(revision.revision_number);
       // Rig and per-acre rates let the applicator tell their own tank from another rig's same-product load.
-      const products = rowsFrom(revision.inputs).map(productWithRate).filter(Boolean).join(', ');
+      const products = rowsFrom(revision.inputs).map((row) => productWithRate(row, tank?.added?.has(mixRowKey(revision.revision_id, row)) ?? false)).filter(Boolean).join(', ');
       const vehicleId = nullableString(load.vehicle_id);
       const label = [
         vehicleId ? rigNames.get(vehicleId) ?? 'Unnamed rig' : 'No rig',
@@ -474,7 +476,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
         products || null,
       ].filter(Boolean).join(' · ');
       return { loadId, revisionId: revision.revision_id as string, observedRevisionId: currentRevisionId,
-        vehicleId: nullableString(load.vehicle_id), label, ...(tankSizes.get(loadId) ?? UNREADABLE_TANK),
+        vehicleId: nullableString(load.vehicle_id), label, ...(tank?.size ?? UNREADABLE_TANK),
         mixedAt: nullableString(load.confirmed_at) };
     });
   });

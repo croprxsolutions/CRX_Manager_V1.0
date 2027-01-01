@@ -31,7 +31,8 @@ export default function MixerJobList({ jobs, selected, onToggle, onOpenLoad, onL
       {jobs.map((job) => {
         const checked = selected.has(job.job_id);
         const lastLoad = job.rig_last_load;
-        const mix = job.latest_mix.map((m) => `${m.product_name}${m.rate_per_acre != null ? ` ${m.rate_per_acre} ${m.rate_unit ?? ''}` : ''}`.trim());
+        // A product with no rate, such as one added at the tank, shows what went in.
+        const mix = job.latest_mix.map((m) => `${m.product_name} ${m.rate_per_acre != null ? `${m.rate_per_acre} ${m.rate_unit ?? ''}` : `${m.amount} ${m.unit}`}`.trim());
         return (
           <li key={job.job_id} className={`p-4 ${checked ? 'bg-crx-green-light' : ''}`}>
             <label className="flex min-h-11 cursor-pointer items-start gap-4">

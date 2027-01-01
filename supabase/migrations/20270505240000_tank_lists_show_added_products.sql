@@ -1,9 +1,9 @@
 -- 20270505240000_tank_lists_show_added_products
--- A product added at the tank that was on no job's plan was missing from the applicator phone's list of the job's tanks and from the
--- mixer's "Last mix" line, though the office review, the spray record and the bill have it. Both lists kept only the products planned on
--- the job.
--- Now they also name what was added. It belongs to the whole tank, so every job on the tank lists it. A product planned on another job of
--- the same tank still does not show, and an added one that a correction took out again (0) does not either.
+-- A product added at the tank (a row tied to no job) was missing from the applicator phone's list of the job's tanks and from the mixer's
+-- "Last mix" line, though the office review, the spray record and the bill have it. Both lists kept only the rows tied to the job.
+-- Now they also name what was added. It belongs to the whole tank, so every job on the tank lists it, also when it is a product that one
+-- of the jobs plans. A row tied to another job of the same tank still does not show, and an added one that a correction took out again
+-- (0) does not either.
 -- Contract: docs/plans/2027-01-01-tank-list-products-CONTRACT.md.
 --
 -- Two function bodies, one condition in each. Reads: no row changes. Arguments, answer shape, who may read, owners, grants and settings stay.
@@ -70,7 +70,7 @@ BEGIN
               'warehouse', i.stock_location, 'conversion_missing', i.conversion_missing)
             ORDER BY i.product_name, i.id)
             FROM public.field_load_inputs i WHERE i.revision_id = r.id
-              -- A product added at the tank is on no job's plan: it is in the whole tank, so every job on it lists it, unless a
+              -- A row tied to no job was added at the tank: it is in the whole tank, so every job on it lists it, unless a
               -- correction took it out again (0).
               AND (i.originating_job_id = p_job_id OR (i.originating_job_id IS NULL AND i.input_amount > 0))), '[]'::jsonb)) ORDER BY r.revision_number)
         FROM public.field_load_revisions r WHERE r.load_id = l.id), '[]'::jsonb)
@@ -152,7 +152,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM (VALUES
-        ('public.get_job_field_loads(uuid)', '1d4eb0a744dc99e3faf17c85a826d9bc'),
+        ('public.get_job_field_loads(uuid)', '859e48382a53f4928ddb8c4451ea0d1e'),
         ('public.get_mixable_jobs()', 'b0e06efb830be42c51a5aa78b05326b4')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole

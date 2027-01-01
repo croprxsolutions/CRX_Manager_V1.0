@@ -2,6 +2,8 @@
 
 New migration `20270505240000_tank_lists_show_added_products.sql` (not applied anywhere live; goes after `20270505070000`).
 
-A product put in at the tank that was on no job's plan was missing from the applicator phone's tank list and from the mixer's "Last mix" line, though the office review, the spray record and the bill had it. Both now name it, on every job of that tank. A product planned on another job of a shared tank still does not show.
+- A product added at the tank by hand was missing from the applicator phone's tank list and from the mixer's "Last mix" line, though the office review, the spray record and the bill had it. Both now name it, on every job of that tank. What is tied to another job of a shared tank still does not show.
+- The phone says that such an amount was "added to the whole tank", because a planned amount is only this job's part.
+- "Last mix" shows the amount of a product that has no rate. It showed a bare name.
 
 Contract: `docs/plans/2027-01-01-tank-list-products-CONTRACT.md`. Proof: `prove-tank-lists-show-added-products-real-schema.mjs`.

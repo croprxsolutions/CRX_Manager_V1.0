@@ -70,31 +70,39 @@ try {
       VALUES ('${line}', '${job}', '${plannedProduct}', 1, 'gal', 0.25, 'gal/ac', false, 500, 1250, 0, 'Main Warehouse');`);
     return { job, row: { product_id: plannedProduct, amount: 2.5, unit: 'gal', warehouse_id: WAREHOUSE, job_id: job, job_chemical_id: line, rate_per_acre: 0.25, rate_unit: 'gal/ac' } };
   };
-  const added = (amount) => ({ product_id: GAMMA, amount, unit: 'gal', warehouse_id: WAREHOUSE });
+  const added = (amount, id = GAMMA) => ({ product_id: id, amount, unit: 'gal', warehouse_id: WAREHOUSE });
   const json = (list) => `${q(JSON.stringify(list))}::jsonb`;
   const mix = (rigId, jobs, inputs) => { const load = randomUUID();
     call(ADMIN, `public.confirm_field_load('${load}'::uuid, '${rigId}'::uuid, '[UNDO] Applicator', 200, 100, NULL, NULL, ARRAY[${jobs.map((j) => `'${j.job}'::uuid`).join(', ')}], ${json(inputs)}, 'tlp-mix-${load}')`); return load; };
   const revision = (load) => scalar(`SELECT current_revision_id FROM public.field_loads WHERE id = '${load}';`);
 
-  // One tank for two jobs with an added product; a tank where it was added afterwards; a tank with planned products only.
-  const [sharedRig, laterRig, plainRig] = [rig(), rig(), rig()];
+  // One tank for two jobs with an added product; a tank where it was added afterwards; a tank with planned products only; one for two jobs
+  // that plan the same product; and one where the product added by hand is one that the other job plans.
+  const [sharedRig, laterRig, plainRig, sameRig, alsoRig] = [rig(), rig(), rig(), rig(), rig()];
   const [one, other, later, plain] = [planned(MILLER, ALPHA, sharedRig), planned(OLSON, BETA, sharedRig), planned(MILLER, ALPHA, laterRig), planned(MILLER, ALPHA, plainRig)];
+  const [same1, same2, also1, also2] = [planned(MILLER, ALPHA, sameRig), planned(OLSON, ALPHA, sameRig), planned(MILLER, ALPHA, alsoRig), planned(OLSON, BETA, alsoRig)];
+  const ALL = [one, other, later, plain, same1, same2, also1, also2];
+  same2.row.amount = 4; // each job's own part of the product both plan
   const sharedTank = mix(sharedRig, [one, other], [one.row, other.row, added(1)]);
   const laterTank = mix(laterRig, [later], [later.row]);
   call(ADMIN, `public.add_to_field_load('${laterTank}'::uuid, '${revision(laterTank)}'::uuid, ${json([added(2)])}, 'tlp-add-${laterTank}')`);
   mix(plainRig, [plain], [plain.row]);
+  mix(sameRig, [same1, same2], [same1.row, same2.row, added(1)]);
+  const alsoTank = mix(alsoRig, [also1, also2], [also1.row, also2.row, added(3, BETA)]);
 
-  const names = (inputs) => inputs.map((i) => `${i.product_name.split(' ')[0]} ${Number(i.amount)}`).join('+') || 'nothing';
+  const names = (inputs) => inputs.map((i) => `${i.product_name.split(' ')[0]} ${Number(i.amount)}`).sort().join('+') || 'nothing';
   /** What the applicator phone lists for each mix of the job's tank, and the mixer's last mix. */
-  const lists = (uid = APP) => [one, other, later, plain].map(({ job }) => {
+  const lists = (uid = APP) => ALL.map(({ job }) => {
     const [tank] = JSON.parse(ok(ask(uid, `public.get_job_field_loads('${job}'::uuid)`)));
     return `${tank.revisions.map((r) => names(r.inputs)).join(' then ')} | last mix ${names(jobsOf(uid).find((r) => r.job_id === job).latest_mix)}`;
   });
-  const PLANNED_ONLY = ['Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5', 'Alpha 2.5 then Alpha 2.5 | last mix Alpha 2.5', 'Alpha 2.5 | last mix Alpha 2.5'];
-  const WITH_ADDED = ['Alpha 2.5+Gamma 1 | last mix Alpha 2.5+Gamma 1', 'Beta 2.5+Gamma 1 | last mix Beta 2.5+Gamma 1', 'Alpha 2.5 then Alpha 2.5+Gamma 2 | last mix Alpha 2.5+Gamma 2', PLANNED_ONLY[3]];
+  const PLANNED_ONLY = ['Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5', 'Alpha 2.5 then Alpha 2.5 | last mix Alpha 2.5', 'Alpha 2.5 | last mix Alpha 2.5',
+    'Alpha 2.5 | last mix Alpha 2.5', 'Alpha 4 | last mix Alpha 4', 'Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5'];
+  const WITH_ADDED = ['Alpha 2.5+Gamma 1 | last mix Alpha 2.5+Gamma 1', 'Beta 2.5+Gamma 1 | last mix Beta 2.5+Gamma 1', 'Alpha 2.5 then Alpha 2.5+Gamma 2 | last mix Alpha 2.5+Gamma 2', PLANNED_ONLY[3],
+    'Alpha 2.5+Gamma 1 | last mix Alpha 2.5+Gamma 1', 'Alpha 4+Gamma 1 | last mix Alpha 4+Gamma 1', 'Alpha 2.5+Beta 3 | last mix Alpha 2.5+Beta 3', 'Beta 2.5+Beta 3 | last mix Beta 2.5+Beta 3'];
   /** Everything else both reads say, and the whole of each planned product's entry. */
-  const isAdded = (i) => i.product_id === GAMMA;
-  const elsewhere = () => JSON.stringify([[one, other, later, plain].map(({ job }) => JSON.parse(ok(ask(ADMIN, `public.get_job_field_loads('${job}'::uuid)`)))
+  const isAdded = (i) => i.rate_per_acre === null; // here every planned line has a rate
+  const elsewhere = () => JSON.stringify([ALL.map(({ job }) => JSON.parse(ok(ask(ADMIN, `public.get_job_field_loads('${job}'::uuid)`)))
     .map((l) => ({ ...l, revisions: l.revisions.map((r) => ({ ...r, inputs: r.inputs.filter((i) => !isAdded(i)) })) }))),
   jobsOf(ADMIN).map((r) => ({ ...r, latest_mix: r.latest_mix.filter((i) => !isAdded(i)) }))]);
 
@@ -118,14 +126,14 @@ try {
   const timed = (from) => Number(ok(attempt(ADMIN, `SET LOCAL ROLE authenticated; r := '[]';
       FOR i IN 1..6 LOOP t := clock_timestamp()::text; PERFORM * FROM ${from}; IF i > 1 THEN r := r || to_jsonb(extract(epoch FROM clock_timestamp() - t::timestamptz) * 1000); END IF; END LOOP;
       SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY ms::numeric))::text INTO v FROM jsonb_array_elements_text(r) ms; RESET ROLE;`)));
-  const READS = { "the mixer's list of 204 open jobs": 'public.get_mixable_jobs()', "the phone's list of a job with 40 tanks": `public.get_job_field_loads('${BIG}')` };
+  const READS = { "the mixer's list of 208 open jobs": 'public.get_mixable_jobs()', "the phone's list of a job with 40 tanks": `public.get_job_field_loads('${BIG}')` };
   const times = () => Object.values(READS).map(timed);
 
   // ── Before, apply, after ────────────────────────────────────────────────────────────────────────────────────────
   assert.match(smoke(), /SMOKE_FAIL: the lists say Alpha, Alpha, Beta, Beta/);
   assert.match(undo(), /is not in the ledger/);
   assert.deepEqual(lists(), PLANNED_ONLY);
-  assert.equal(jobsOf(ADMIN).length, 204);
+  assert.equal(jobsOf(ADMIN).length, 208);
   const rest = elsewhere(), timesBefore = times(), settled = data();
   say(`[before] ${PLANNED_ONLY.join(' / ')}`);
 
@@ -156,7 +164,7 @@ try {
   const timesAfter = times();
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   say(`[after] ${WITH_ADDED.join(' / ')}`);
-  say('[after] every planned product\'s entry and everything else both reads say, for all 204 jobs, as before');
+  say('[after] every planned product\'s entry and everything else both reads say, for all 208 jobs, as before');
   const perRead = Object.keys(READS).map((name, i) => `${name} ${timesBefore[i]} and ${timesAfter[i]}`);
   say(`[time] in ms before and after: ${perRead.join('; ')}`);
   timesAfter.forEach((ms, i) => assert.ok(ms <= 2 * timesBefore[i] + 100, perRead[i]));
@@ -204,6 +212,12 @@ try {
   const TAKEN_OUT = ['Alpha 2.5+Gamma 1 then Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5+Gamma 1 then Beta 2.5 | last mix Beta 2.5'];
   assert.deepEqual(lists().slice(0, 2), TAKEN_OUT);
   say(`[after] taken out again by a correction: ${TAKEN_OUT.join(' / ')}`);
+  // A planned product corrected to 0 stays listed, with 0, as before this change.
+  const also = JSON.parse(ok(ask(ADMIN, `public.get_field_load('${alsoTank}'::uuid)`))).revisions.at(-1).inputs;
+  const saved = (job, id) => ({ saved_input_id: also.find((i) => i.product_id === id && i.originating_job_id === job).input_id });
+  call(ADMIN, `public.correct_field_load('${alsoTank}'::uuid, '${revision(alsoTank)}'::uuid, 'not used', ${json([{ ...also1.row, amount: 0, ...saved(also1.job, ALPHA) }, { ...also2.row, ...saved(also2.job, BETA) }, { ...added(3, BETA), ...saved(null, BETA) }])}, 'tlp-zero-${alsoTank}')`);
+  assert.equal(lists()[6], 'Alpha 2.5+Beta 3 then Alpha 0+Beta 3 | last mix Alpha 0+Beta 3');
+  say(`[after] a planned product corrected to 0: ${lists()[6]}`);
   say('\nTANK_LISTS_SHOW_ADDED_PRODUCTS_PROOF_PASS');
 } finally {
   if (process.env.KEEP_CONTAINER !== '1') removeContainer();

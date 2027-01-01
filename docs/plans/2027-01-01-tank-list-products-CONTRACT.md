@@ -1,22 +1,26 @@
 # The tank lists name what was added at the tank
 
-One migration, `20270505240000_tank_lists_show_added_products`, with its own undo. It re-creates two reads, `get_job_field_loads` (the applicator phone's list of a job's tanks) and `get_mixable_jobs` (the mixer's "Last mix" line), with one condition changed in each. No stored row, price, stock or permission changes.
+One migration, `20270505240000_tank_lists_show_added_products`, with its own undo. It re-creates two reads, `get_job_field_loads` (the applicator phone's list of a job's tanks) and `get_mixable_jobs` (the mixer's "Last mix" line), with one condition changed in each. Two screens word the new rows. No stored row, price, stock or permission changes.
 
 ## Rules
 
-1. Both lists name the products planned on that job, as before, and every product added at the tank that is on no job's plan.
+1. Both lists name the rows tied to that job, as before, and every row tied to no job. The mixer makes such a row with "Add a product". It is usually a product on no job's plan, but it can also be one that a job on the tank plans.
 2. Such a product is in the whole tank, so each job on that tank lists it, for every mix that holds it. The spray record and the bill already had it.
-3. A product planned on another job of the same tank still does not show on this one.
-4. An added product that a correction took out again (0) does not show for that mix.
-5. The amounts are what went into the tank, not this job's part. That is how planned products read already.
-6. Who may read the lists, and everything else in them, stay.
+3. A row tied to another job of the same tank still does not show on this one. So when two jobs plan the same product, each lists its own row only.
+4. An added product that a correction took out again (0) does not show for that mix. A planned product corrected to 0 still shows, with 0, as before.
+5. **Amounts.** A planned row's amount is this job's part. An added row's amount is for the whole tank. The phone says so: "Gamma 1 gal added to the whole tank" beside "Alpha 2.5 gal mixed, 0.25 gal/ac". It knows from the tank's own read, which it already asks for its size. A missing rate is not enough to go by, because a planned line can have no rate. When the tank cannot be read (a job on it is billed), the phone says "mixed" for both.
+6. The mixer's "Last mix" line gives a planned product's rate, as before. A product with no rate now shows the amount that went in, where it showed a bare name.
+7. What a tank carried in from the one before is in neither list, as before.
+8. Who may read the lists, and everything else in them, stay.
 
 ## Proof
 
 `node scripts/smoke/prove-tank-lists-show-added-products-real-schema.mjs` (Docker, network off), on tanks mixed and corrected with the app's own functions:
 
-- a tank for two jobs, a product added after the first mix, a tank with planned products only, and an added product taken out again;
-- each before the apply, after it, after the undo and after applying it again (the taken-out one at the end), with everything else both reads say compared;
+- a tank for two jobs, a product added after the first mix, a tank with planned products only, two jobs that plan the same product, a product added by hand that the other job plans, and products corrected to 0;
+- each before the apply, after it, after the undo and after applying it again (the corrected ones at the end), with everything else both reads say compared;
 - who may read them;
 - the apply and the undo refuse, and change nothing, when either function's body, mode, owner, setting or grants are not as expected; the undo also refuses while a later migration is in the ledger;
-- the time of both reads with 204 open jobs and a job with 40 tanks, beside the earlier bodies.
+- the time of both reads with 208 open jobs and a job with 40 tanks, beside the earlier bodies.
+
+The screens: `applicatorPhoneApi.test.ts` and `MixerJobList.test.tsx`.

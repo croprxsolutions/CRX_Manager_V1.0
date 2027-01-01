@@ -22,7 +22,7 @@ BEGIN
     RAISE EXCEPTION 'ADDED_PRODUCTS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF (SELECT count(*) FROM (VALUES
-        ('public.get_job_field_loads(uuid)', '1d4eb0a744dc99e3faf17c85a826d9bc'),
+        ('public.get_job_field_loads(uuid)', '859e48382a53f4928ddb8c4451ea0d1e'),
         ('public.get_mixable_jobs()', 'b0e06efb830be42c51a5aa78b05326b4')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole

@@ -14,7 +14,7 @@ The same order holds everywhere a field's latest pass is asked for or passes are
 
 The pass form's note about acres left goes by the order of the job page's list while the edited pass keeps its start and finish, so there it is the database's order. For a new pass, or one whose times were changed in the form, it compares start, then finish. The form does not know when a pass was first saved, so when a finish is missing or the same it goes by id, and takes a new pass as the last one. It is a note only, and stops nothing.
 
-Everything else the six functions say stays, also the products added at the tank in the mixer's list (`20270505240000`).
+Everything else the six functions say stays, also the products added at the tank in the mixer's list (`20270507000000`).
 
 ## Proof
 

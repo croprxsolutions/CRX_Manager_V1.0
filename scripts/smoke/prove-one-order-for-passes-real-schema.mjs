@@ -34,7 +34,7 @@ const runFile = (name) => { const r = docker(['exec', '-i', NAME, 'psql', '-U', 
   { input: readFileSync(path.join(ROOT, 'scripts', 'smoke', name), 'utf8').replaceAll('\r\n', '\n'), allowFailure: true }); return r.status === 0 ? 'done' : tail(r); };
 const undo = () => runFile('one-order-for-passes-reverse.sql');
 const smoke = () => runFile('smoke-one-order-for-passes.sql');
-/** The mixer's list keeps what 20270505240000 gave it: products added at the tank. */
+/** The mixer's list keeps what 20270507000000 gave it: products added at the tank. */
 const addedStillListed = () => assert.equal(runFile('smoke-tank-lists-show-added-products.sql'), 'SMOKE_PASS_ROLLBACK');
 const NAMES = ['_field_job_close_checks', 'close_field_remaining_acres', 'get_field_job_work', 'get_mixable_jobs', '_job_pre_notice_fields', 'get_field_spray_record', '_field_job_file_records', 'get_job_field_loads'];
 /** Body, mode, settings, owner, grants, arguments and columns of the six, and of the two beside them that stay. */

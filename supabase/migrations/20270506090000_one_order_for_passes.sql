@@ -11,7 +11,7 @@
 -- get_field_spray_record (an open job's; a finished job's filed records stay listed by date). _field_job_file_records keeps its order: there it decides only which of two spray
 -- records gets the lower number. No argument, answer, owner, grant or setting changes, and no row.
 --
--- NEEDS FIRST: 20270505240000 (get_mixable_jobs) and 20270506020000 (_job_pre_notice_fields). A function that is not the body known here stops this file, and nothing changes.
+-- NEEDS FIRST: 20270507000000 (get_mixable_jobs) and 20270507020000 (_job_pre_notice_fields). A function that is not the body known here stops this file, and nothing changes.
 -- idempotency-body-check: exempt -- close_field_remaining_acres keeps its key check and receipt; only an ORDER BY inside it changes.
 -- caller-analysis: _field_job_close_checks :: called only by close_field_job and finish_field_job_correction; EXECUTE stays with the owner
 -- caller-analysis: close_field_remaining_acres :: the job page calls it signed in; same arguments and answer, grants untouched

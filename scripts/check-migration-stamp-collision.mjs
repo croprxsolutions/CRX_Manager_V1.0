@@ -47,8 +47,14 @@ const mine = added.split("\n").map((p) => p.trim())
   }));
 if (mine.length === 0) process.exit(0);
 
-const isDraft = (name) => ["origin/staging", "origin/main", DEV_BASE].every((ref) =>
-  git(["ls-tree", "--full-tree", "--name-only", ref, "--", `${DIR}/${name}`])?.trim() === "");
+const drafts = new Map(); // asked once per file, however many worktrees hold it
+const isDraft = (name) => {
+  if (!drafts.has(name)) {
+    drafts.set(name, ["origin/staging", "origin/main", DEV_BASE].every((ref) =>
+      git(["ls-tree", "--full-tree", "--name-only", ref, "--", `${DIR}/${name}`])?.trim() === ""));
+  }
+  return drafts.get(name);
+};
 
 const self = normPath(top.trim());
 let collisions = 0;

@@ -164,7 +164,7 @@ import type { Database, Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
-import { isJobMoneyKey, jobMoneyEdit, jobTotalUnknown, NO_UNREADABLE_MONEY, dollarsTextFromCents, unreadableMoneyDefect } from '../lib/jobPriceEntry';
+import { isJobMoneyKey, jobMoneyEdit, NO_UNREADABLE_MONEY, dollarsTextFromCents, unreadableMoneyDefect } from '../lib/jobPriceEntry';
 import { JobChemicalPriceBox, JobChemicalPriceNotice } from '../components/jobs/JobChemicalPriceBox';
 import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, jobChemicalCostFromRecord, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {

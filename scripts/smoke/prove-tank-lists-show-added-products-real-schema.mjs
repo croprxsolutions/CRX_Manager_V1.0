@@ -76,7 +76,7 @@ try {
     call(ADMIN, `public.confirm_field_load('${load}'::uuid, '${rigId}'::uuid, '[UNDO] Applicator', 200, 100, NULL, NULL, ARRAY[${jobs.map((j) => `'${j.job}'::uuid`).join(', ')}], ${json(inputs)}, 'tlp-mix-${load}')`); return load; };
   const revision = (load) => scalar(`SELECT current_revision_id FROM public.field_loads WHERE id = '${load}';`);
 
-  // One tank for two jobs with an added product; a tank where it was added afterwards; a tank with planned products only; one for two jobs
+  // One tank for two jobs with an added product; a tank where a correction added it; a tank with planned products only; one for two jobs
   // that plan the same product; and one where the product added by hand is one that the other job plans.
   const [sharedRig, laterRig, plainRig, sameRig, alsoRig] = [rig(), rig(), rig(), rig(), rig()];
   const [one, other, later, plain] = [planned(MILLER, ALPHA, sharedRig), planned(OLSON, BETA, sharedRig), planned(MILLER, ALPHA, laterRig), planned(MILLER, ALPHA, plainRig)];
@@ -85,7 +85,9 @@ try {
   same2.row.amount = 4; // each job's own part of the product both plan
   const sharedTank = mix(sharedRig, [one, other], [one.row, other.row, added(1)]);
   const laterTank = mix(laterRig, [later], [later.row]);
-  call(ADMIN, `public.add_to_field_load('${laterTank}'::uuid, '${revision(laterTank)}'::uuid, ${json([added(2)])}, 'tlp-add-${laterTank}')`);
+  // A mixed tank takes no more product; one that was forgotten goes in by a correction.
+  const first = JSON.parse(ok(ask(ADMIN, `public.get_field_load('${laterTank}'::uuid)`))).revisions.at(-1).inputs[0].input_id;
+  call(ADMIN, `public.correct_field_load('${laterTank}'::uuid, '${revision(laterTank)}'::uuid, 'forgotten', ${json([{ ...later.row, saved_input_id: first }, added(2)])}, 'tlp-add-${laterTank}')`);
   mix(plainRig, [plain], [plain.row]);
   mix(sameRig, [same1, same2], [same1.row, same2.row, added(1)]);
   const alsoTank = mix(alsoRig, [also1, also2], [also1.row, also2.row, added(3, BETA)]);

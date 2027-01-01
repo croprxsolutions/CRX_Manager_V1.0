@@ -17,7 +17,7 @@ One migration, `20270505240000_tank_lists_show_added_products`, with its own und
 
 `node scripts/smoke/prove-tank-lists-show-added-products-real-schema.mjs` (Docker, network off), on tanks mixed and corrected with the app's own functions:
 
-- a tank for two jobs, a product added after the first mix, a tank with planned products only, two jobs that plan the same product, a product added by hand that the other job plans, and products corrected to 0;
+- a tank for two jobs, a product added later by a correction, a tank with planned products only, two jobs that plan the same product, a product added by hand that the other job plans, and products corrected to 0;
 - each before the apply, after it, after the undo and after applying it again (the corrected ones at the end), with everything else both reads say compared;
 - who may read them;
 - the apply and the undo refuse, and change nothing, when either function's body, mode, owner, setting or grants are not as expected; the undo also refuses while a later migration is in the ledger;

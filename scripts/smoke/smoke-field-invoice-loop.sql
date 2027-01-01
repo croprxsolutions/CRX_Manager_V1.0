@@ -103,6 +103,10 @@ BEGIN
     v_admin,
     '[SMOKE] pricing-apply-' || v_sfx
   );
+  -- Since 20270507100000 the bill is each payer's price level on the spray day, so the list has had these prices since before then.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.cost_history SET changed_at = changed_at - interval '1 year' WHERE product_id IN (v_prod_a, v_prod_b);
+  SET LOCAL session_replication_role = origin;
 
   v_field := public.save_field(
     NULL,

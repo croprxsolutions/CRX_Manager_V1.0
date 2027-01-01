@@ -1,6 +1,6 @@
--- Undo of 20270506050000_farm_own_price_level.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
+-- Undo of 20270507100000_farm_own_price_level.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
 --
--- Puts back the fourteen bodies it replaced and drops its nine new functions, so a field job is billed the job's price again, a quote prices
+-- Puts back the fourteen bodies it replaced and drops its ten new functions, so a field job is billed the job's price again, a quote prices
 -- a field bill at any level until its expiry date, and a quote that names no field prices nothing. It changes no row but its own in the migration ledger: invoices and billing records made since stay as
 -- they are. "Usage changed" on a job billed since then compares every payer at one price again, so it can show a difference that nobody made.
 BEGIN;
@@ -10,43 +10,44 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text; v_wrong text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270506050000_farm_own_price_level') THEN
-    RAISE EXCEPTION 'FARM_PRICE_REVERSE: 20270506050000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507100000_farm_own_price_level') THEN
+    RAISE EXCEPTION 'FARM_PRICE_REVERSE: 20270507100000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270506050000_farm_own_price_level' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507100000_farm_own_price_level' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FARM_PRICE_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f'),
-      ('public._sent_section_sets_price(uuid,text,date)', '7d86b38a7f4f8cbc6610f9ed22c61b44'),
+      ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77'),
+      ('public._sent_section_sets_price(uuid,text,date)', '6ef10265725a8512e0371e976c11c5de'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '3eaf45513077b2d3650adb5a9666b1ea'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '19a0917d457af6736d38454c3e04d88b'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda'),
       ('public._job_farm_prices(uuid)', '1069a9e2cc783ea1e5d5ffbb1d50b983'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', 'ba8b6c7cfa75f046a176a2f553f23758'),
-      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '96343715b6917b24e7da068cdac7dec7'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '52d34816deac30789941d7ea859adace'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', 'b9161b456448f1ae2243347875e0b9e6'),
+      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '0cac0f08ed40fd466f993f47260fb36c'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'd844436b5a013d125bd8f4df2792a867'),
       ('public._field_job_price_options(uuid)', '5e946d70620a5235a2ba7fe8bd1801bd'),
       ('public._field_job_prices(uuid)', '12899041290be597209631021cc82169'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b'),
       ('public._field_job_bill_basis(uuid)', '111f9f9076ad21a77ac2b78bc84b2e20'),
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'dea7a81e01db6697ef14b040f8a9a4b3'),
-      ('public._field_job_billing_answer(uuid)', '90a524b4efa8fec340c1f9e7814ec249'),
-      ('public._field_job_as_billed(uuid,jsonb)', 'b96bd5109410c1943d50c7f5d3f08df3'),
-      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '37795b4dd528ac3744104f63f5ab2961'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '74c0e83b282eea7fe73ecef44c55cf7a')) AS pin(sig, body_md5)
+      ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd'),
+      ('public._field_job_as_billed(uuid,jsonb)', '1ae831b985a9f58a5947f641461f6759'),
+      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'e9620183fae2f8f2464f2331ba0d5516'),
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'e238385df3fc34a8f3b3504214b096fd')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
-  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as 20270506050000 left it: %. Find out what changed it first.', v_wrong; END IF;
+  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as 20270507100000 left it: %. Find out what changed it first.', v_wrong; END IF;
 END
 $reverse_preflight$;
 
@@ -3243,6 +3244,7 @@ DROP FUNCTION public._field_job_payer_prices(uuid);
 DROP FUNCTION public._farm_quote_prices(uuid,uuid,uuid[],date);
 DROP FUNCTION public._farm_level_price(integer,numeric,numeric,numeric);
 DROP FUNCTION public._sent_section_sets_price(uuid,text,date);
+DROP FUNCTION public._quote_line_units_agree(uuid,numeric,text);
 DROP FUNCTION public._quote_section_sets_price(public.quote_sections,date);
 
 DO $reverse_postflight$
@@ -3266,9 +3268,9 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proacl::text IS DISTINCT FROM pin.acl OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];
-  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as it was before 20270506050000: %', v_wrong; END IF;
+  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as it was before 20270507100000: %', v_wrong; END IF;
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270506050000_farm_own_price_level';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507100000_farm_own_price_level';
 COMMIT;

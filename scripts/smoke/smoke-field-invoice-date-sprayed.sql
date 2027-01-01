@@ -46,7 +46,7 @@ BEGIN
   INSERT INTO inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES (v_prod, 'Main Warehouse', 'Gal', 1000, 0, 0);
   INSERT INTO app_settings (setting_key, setting_value) VALUES ('per_line_split_billing_enabled', 'true') ON CONFLICT (setting_key) DO UPDATE SET setting_value = 'true';
   SET LOCAL session_replication_role = origin;
-  -- Since 20270506050000 a job bills the list price of the day it was sprayed, so the price is dated before then.
+  -- Since 20270507100000 a job bills the list price of the day it was sprayed, so the price is dated before then.
   SET LOCAL session_replication_role = replica;
   UPDATE cost_history SET changed_at = changed_at - interval '1 year' WHERE product_id = v_prod;
   SET LOCAL session_replication_role = origin;

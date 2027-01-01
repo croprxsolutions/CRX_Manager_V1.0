@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270506050000_farm_own_price_level: every farm that pays for a field job pays its own price.
+ * Disposable real-schema proof for 20270507100000_farm_own_price_level: every farm that pays for a field job pays its own price.
  * Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md. The numbers in the case names are its proof cases.
  *
  *   node scripts/smoke/prove-farm-own-price-level-real-schema.mjs
@@ -20,7 +20,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-farm-price-${process.pid}-${Date
 const { applyAsOneMessage, asUser, attempt, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270506050000_farm_own_price_level';
+const STEM = '20270507100000_farm_own_price_level';
 const { admin: ADMIN, applicator: APP, rep: REP } = USERS;
 const TAG = randomUUID().slice(0, 8);
 const say = (text) => console.log(text);
@@ -381,8 +381,9 @@ try {
     ['two at one price', (s, p) => { quote(NORTH, s, p, 22.5); quote(NORTH, s, p, 22.5); }, QUOTED],
     ['two at two prices', (s, p) => { quote(NORTH, s, p, 22.5); quote(NORTH, s, p, 23); }, 'asks'],
     ['one per pound', (s, p) => quote(NORTH, s, p, 22.5, { unit: 'Lb' }), 'asks'],
-    // The field invoice screen reads the line's own unit only, as before.
-    ['one per gallon with "per quart" printed beside the price', (s, p) => quote(NORTH, s, p, 22.5, { label: 'Qt' }), 'asks', '2250'],
+    ['one per gallon with "per quart" printed beside the price', (s, p) => quote(NORTH, s, p, 22.5, { label: 'Qt' }), 'asks'],
+    ['one per gallon with "per gallon" printed beside it', (s, p) => quote(NORTH, s, p, 22.5, { label: 'gal' }), QUOTED],
+    ['one taken off after it was sent, its section renamed', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
     ['one sent per quart', (s, p) => quote(NORTH, s, p, 22.5, { sent: { unit: 'Qt' } }), 'asks'],
     ['one whose price changed since it was sent', (s, p) => quote(NORTH, s, p, 22.5, { sent: { price: 25 } }), 'asks'],
     ['one sent for another field', (s, p) => quote(NORTH, s, p, 22.5, { sent: { spot: randomUUID() } }), 'asks'],
@@ -440,6 +441,20 @@ try {
   each(case15, (J, kind) => same(`15 ${kind}: a quote that names no field`, linesOf(bill(J)), QUOTED));
   for (const [name, run] of Object.entries(otherBills)) same(`15 ${name}`, run(spot15, P15), 'Home 3000, North 2250');
   same('15 blend ticket: a job made from a quote that names no field', otherBills['blend ticket'](spot15b, P15b, quote15b), 'Home 2800, North 2400');
+  // A quote line with two units, 28.00 per gallon and per quart, stops every one of them, and a blend ticket of a job made from that quote.
+  {
+    const [p, spot] = [product(), sharedField()]; const id = quote(NORTH, null, p, 22.5, { label: 'Qt' });
+    for (const name of ['invoice by hand', 'split bill', 'blend ticket']) { assert.match(otherBills[name](spot, p), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/, name); checks += 1; say(`PASS 6 ${name}: two units on the quote line refuse`); }
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
+    const own = quote(HOME, null, p, 28, { label: 'Qt' });
+    assert.match(otherBills['blend ticket'](spot, p, own), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 6 blend ticket of a job made from it: two units refuse');
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${own}';`);
+  }
+  // A line that comes to no cents at anybody's price, and whose cost does too, is on no bill, so nobody is asked for a below-cost reason.
+  {
+    const [p, tiny] = [product(), product({ from: [0.02, 0.02, 0.01], cost: 0.03 })]; const J = HALVES([line(p, 3000), line(tiny, 2, 0.1)])('tank');
+    same('7: a line on nobody\'s bill needs no reason', `${preview(J).lines.find((l) => l.product_id === tiny).below_cost} ${linesOf(bill(J))}`, `false ${OWN}`);
+  }
   // Cases 20 and 22 there: the same sent quote as Maybe, as Just quoting, Firm by an expiry date 5 days ago, and Firm only after it.
   for (const [name, level, days, expires, want] of [['20: as Maybe', 'maybe', 9, null, 2400], ['20: as Just quoting', null, 8, null, 2400], ['20: as Firm', 'firm', 7, null, 2250],
     ['22: Firm by the expiry date', 'firm', 6, 5, 2250], ['22: Maybe on the expiry date', 'maybe', 5, 5, 2400], ['22: Firm only after it', 'firm', 4, 5, 2400],

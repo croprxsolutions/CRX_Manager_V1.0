@@ -47,13 +47,16 @@ Not in scope: new screens, new settings. One plain line on the job page is allow
 - **A product with no list price on the first spray day** cannot be billed with Create Invoice, also when the list price was set later: the job's typed price no longer helps. It is billed from the field invoice screen, or by typing the price on a tank job's Billing tab.
 - **A price below cost on an ordinary job cannot be approved anywhere,** also when an admin approved it on the Firm quote. The field invoice screen takes a price that covers the cost and refuses a lower one from everyone, as before. A tank job's Make invoices and a blend ticket do take a reason.
 - **One changed line holds the whole quote.** The sent-price check covers every line of a quote. A line added or repriced in a Maybe section and not sent again stops that quote's Firm prices too, until it is sent again.
-- **A Firm line taken off a quote after it was sent** still stops the bill, as before (KI-81). While its section is on the quote and is Firm, it does so for as long as that section sets a price, so until the season ends. When the whole section was taken off, up to the quote's expiry date, or with none the last day of its season. The sent version names the section but not its level, so it is matched by section name.
+- **A Firm line taken off a quote after it was sent** still stops the bill, as before (KI-81). While its section is on the quote and is Firm, it does so for as long as that section sets a price, so until the season ends. When the whole section was taken off, up to the quote's expiry date, or with none the last day of its season. The sent version names the section but not its level, so it is matched by section name, or by the name it had when its level was set.
 - **Until the office chooses a quantity,** an off-plan product on a tank job is shared by acres, so a farm that got none of it can still raise a price question. It goes when the quantity used is chosen. Billed at the plan, the product is shared by acres and that farm does pay.
 - **A quote of $0** marked Firm asks on a tank job, as if there were no price.
 - **The preview of a field invoice made by hand** can show a quote price that Save then refuses: the quote changed since it was sent, is in another unit, or is for only some of the fields.
 - **A blend ticket of a job made from a Firm quote** bills that quote's price without asking about another Firm quote of the same farm, and is refused when that quote is for a field the ticket does not bill.
 - **Create Invoice reads the prices just before it holds the products.** A stock unit changed in that moment is not noticed.
+- **A product whose stock unit was changed between the spray day and Create Invoice** is billed the spray day's list price per the new unit, because the price log stores no unit. The app refuses a unit change once a product has any stock, order or hold, so only a product with no history can get there. A tank job asks.
+- **"Save all prices" no longer shows,** because the job screen's price sets no bill, so there is none to save.
 - **A tiny line at two prices.** Where the whole line rounds to no cents at one farm's price, that farm has no line, and its share of the quantity is on no invoice.
+- **A farm with a share too small to come to a cent at another farm's price** but not at its own can have its few ten-thousandths of a unit counted on two bills. The money is right to the cent.
 - **The 50-cent rounding check of an ordinary job** is made at each price, not on the two together.
 
 ## Paths
@@ -63,7 +66,7 @@ Not in scope: new screens, new settings. One plain line on the job page is allow
 - **Shared quote match:** `_field_app_quote_eligible`, `_field_app_sent_quote_price_cents`, `_preview_field_app_invoice_split_impl_20260908`, `create_invoice_from_blend_ticket`, and two new private checks they share, `_quote_section_sets_price` and `_sent_section_sets_price`.
 - **Screen:** the job page's bill preview, only where it assumes one price per product.
 
-One new migration (`20270506050000`), a reverse file, no new table. Re-created functions start from their newest body and pin its hash.
+One new migration (`20270507100000`), a reverse file, no new table. Re-created functions start from their newest body and pin its hash.
 
 ## Proof cases
 
@@ -103,4 +106,4 @@ Each of 1, 6, 7 and 15 is first shown to fail on the version before.
 
 Mason's instruction for this work (2026-12-30) is one Astra check at the end of the batch, a second only if the first finds something serious. The check is run on this contract and the code together. First check, 2026-12-31: 15 findings. Fixed: a farm that got none of a product (1), the other split's total (2), Firm on the expiry date (3), whose quote is offered (10, 15), the farm's name in the below-cost refusal (12). Checked and left: the ordinary job's spray day, which is the one its invoice prints (4), and a product first used on a later day (5, Mason 2026-12-06). Reworded: 8 and proof case 6. In the known limits: 6, 7, 9, 11, 13, 14. Second and last check, 2026-12-31, on the fixes: 10 findings, none billing or blocking a normal job wrongly, so no code change. Checked and dropped: the ordinary job's spray day again (one record per job), a product decided not to be billed (it never asks), and a line moved out of its Firm section (P3: the level is the section's level now). Noted, not built: a lapsed "free" answer in the other split's total, two cases of which expired quotes the choices list, one unreadable sent quote holding up a farm's other products, a blank saved unit, and two cases of a line too small to bill.
 
-**Move to `Dev`, 2027-01-01.** `Dev` had two later fixes in bodies this file writes again, and they are kept: a payer's fields are only those their lines come from, and a quote whose two units disagree is not offered as a price. The same quote is now also never billed by itself (P8).
+**Move to `Dev`, 2027-01-01.** `Dev` had two later fixes in bodies this file writes again, and they are kept: a payer's fields are only those their lines come from, and a quote whose two units disagree is not offered as a price. The same quote is now also never billed by itself on any field bill (P8): a job asks, and a field invoice made by hand, Split Billing and a blend ticket refuse. The review there also found that a line taken off a renamed section was billed at the level without a question; it asks now.

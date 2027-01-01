@@ -31,7 +31,7 @@ BEGIN
       ('public._field_job_bill_basis(uuid)', '111f9f9076ad21a77ac2b78bc84b2e20', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'dea7a81e01db6697ef14b040f8a9a4b3', '{postgres=X/postgres}'),
-      ('public._field_job_as_billed(uuid,jsonb)', '1ae831b985a9f58a5947f641461f6759', '{postgres=X/postgres}')) AS pin(sig, body_md5, acl)
+      ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', '{postgres=X/postgres}')) AS pin(sig, body_md5, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proacl::text IS DISTINCT FROM pin.acl;
@@ -188,7 +188,7 @@ AS $function$
         'one_price', l.one_price OR l.only_rate IS NOT NULL,
         'below_cost', CASE WHEN NOT l.unsaved THEN l.below END, 'shared_by',
         CASE WHEN EXISTS (SELECT 1 FROM by_tank b WHERE b.product_id = l.product_id AND b.cs = l.cs) THEN 'tank' ELSE 'acres' END)
-        -- Each payer at their own rate. Missing on a bill made before 20270507220000 or at a rate the office set: one rate for everyone.
+        -- Each payer at their own rate. Missing on a bill made before each farm paid its own rate or at a rate the office set: one rate for everyone.
         || CASE WHEN l.kind = 'service' AND jsonb_array_length(p_basis->'own_rates') > 0 THEN '{"own_rates": true}'::jsonb ELSE '{}'::jsonb END
         ORDER BY l.kind, l.product_name, l.product_id, l.cs) FROM summed l), '[]'::jsonb),
     -- Payers with no usable price of their own. unclear: their quotes do not give one.
@@ -304,7 +304,7 @@ AS $function$
       CROSS JOIN LATERAL public._field_job_line_amounts(p_job_id, t.product_id, t.cs, t.unit, t.billed_as, t.qty, r.price) a
      WHERE t.kind = 'service' OR (t.cs AND t.qty IS NOT NULL AND NOT EXISTS (SELECT 1 FROM was b WHERE b.cs AND b.product_id = t.product_id AND b.unit <> lower(btrim(t.unit))))
   ), one_price AS MATERIALIZED (
-    -- Billed at one price for everybody: every product on a bill made before 20270507210000 (its lines have no one_price), and one the office picked.
+    -- Billed at one price for everybody: every product on a bill made before each farm paid its own price (its lines have no one_price), and one the office picked.
     SELECT to_jsonb(w.product_id) AS product_id FROM billed w WHERE w.price_cents IS NOT NULL AND (NOT p_billed->'lines' @? '$[*].one_price'
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_billed->'prices') r WHERE r->>'product_id' = w.product_id::text AND jsonb_typeof(r->'pick') = 'object'))
   ), own AS (
@@ -365,9 +365,9 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._field_job_payer_rates(uuid)', 'bec0d80c30d29a9bd8600fae6fca103f', 's', '{postgres=X/postgres}'),
       ('public._field_job_bill_basis(uuid)', '8edbe51c8d18a74cfb415723708f6e0e', 's', '{postgres=X/postgres}'),
-      ('public._field_job_split_bill(jsonb,uuid)', '40ce27a62a2de7a5cf118c0e678b1ddd', 's', '{postgres=X/postgres}'),
+      ('public._field_job_split_bill(jsonb,uuid)', '245c77f9e78a13a4061f64858dd5204e', 's', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'ca232297dabaa89ddeea770e3006a3c4', 'i', '{postgres=X/postgres}'),
-      ('public._field_job_as_billed(uuid,jsonb)', 'da71624ab9eda334783e8f7d5a7d16b6', 's', '{postgres=X/postgres}')) AS pin(sig, body_md5, volatile, acl)
+      ('public._field_job_as_billed(uuid,jsonb)', '4a4be0a5440ebc51f396a6bac732f5f8', 's', '{postgres=X/postgres}')) AS pin(sig, body_md5, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR NOT p.prosecdef OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

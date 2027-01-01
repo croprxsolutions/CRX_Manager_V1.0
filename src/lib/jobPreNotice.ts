@@ -4,7 +4,7 @@
  */
 import { assertRpcResult, hasRpcCode, RpcErrorCodes, supabase } from './db';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection } from './idempotency';
-import { NoticeUnread, READ_LIMIT_MS, within } from './jobPostNotice';
+import { markSent, NoticeUnread, READ_LIMIT_MS, within } from './jobPostNotice';
 import { pageRefusal } from './pageRefusal';
 import type { PreNoticeList, PreNotificationTemplate } from './preNotification';
 
@@ -52,6 +52,20 @@ export async function readPreNoticeList(jobId: string, emailed: boolean): Promis
     return await within(READ_LIMIT_MS, askForList(jobId));
   } catch (error) {
     throw new NoticeUnread(preNoticeRefusal(error) ?? `We couldn't check who would be told, so nothing ${emailed ? 'more ' : ''}was sent. Try again.`, error);
+  }
+}
+
+/** An email that is out while its line in the log still says Failed. text: null when an earlier press sent it. */
+export interface OwedMark { notificationId: string; text: { subject: string; body: string } | null }
+/** Marks what an earlier press could not, whatever became of its try. What still fails stays for the next press. */
+export async function markOwed(owed: { current: OwedMark[] }, performedBy: string | undefined, report: (error: unknown) => void): Promise<void> {
+  for (const one of [...owed.current]) {
+    try {
+      await markSent(one.notificationId, one.text, performedBy);
+      owed.current = owed.current.filter((other) => other !== one);
+    } catch (error) {
+      report(error);
+    }
   }
 }
 

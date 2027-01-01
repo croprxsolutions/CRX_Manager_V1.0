@@ -836,6 +836,23 @@ describe('a try that did not finish', () => {
     expect(keyOf(1) === keyOf(0)).toBe(sameTry);
   });
 
+  it('an email that went out but could not be recorded is recorded at the next press, also when the list changed meanwhile', async () => {
+    await openPage();
+    await press();
+    const answer = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string, args: Record<string, string>) => (fn === 'confirm_job_notification_sent' ? Promise.resolve(no('PAGE_ACCESS_DENIED: off')) : answer(fn, args)));
+    await sayYes();
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByLabelText('Job Date *')).toBeEnabled());
+    mockRpc.mockImplementation(answer);
+    mockRpc.mockClear();
+    db.date = '2026-12-16';
+    await press();
+    await theWindow();
+    expect(calls('confirm_job_notification_sent')).toHaveLength(2);
+    expect(mockSend).toHaveBeenCalledTimes(2);
+  });
+
   it('one farm was emailed and one was not, then the list changed: the first is named as told, the other as unsure', async () => {
     mockSend.mockImplementation((email: { to: string }) => (email.to === west.email ? Promise.reject(new Error('no answer')) : Promise.resolve({ success: true })));
     await openPage();

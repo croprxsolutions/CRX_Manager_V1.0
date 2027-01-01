@@ -214,6 +214,7 @@ describe('useJobPostNotice', () => {
     await act(() => result.current.press());
     expect(m.mark).toHaveBeenLastCalledWith('n-A', owedA[0].text, 'rep-1');
     expect(m.toast).toHaveBeenLastCalledWith('success', 'The email that went out is recorded: Farm A.');
+    expect(result.current.owes).toBe(false);
     await sendOnce(result);
     expect(inputs(1)).toMatchObject({ key: inputs(0).key, unmarked: owedA, onlyMark: false });
   });

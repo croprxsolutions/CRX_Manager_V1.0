@@ -1,6 +1,6 @@
 # The before-spraying notice: only the farms with work still expected
 
-Status: fourth version, settled, after the reviews of the built database part. The database part is built and proven on a throwaway database (`scripts/smoke/prove-before-spraying-notice-farms-real-schema.mjs`), on top of "the after piece" (`2026-12-29-notice-farms-and-days-CONTRACT.md`); the screens are built (`JobDetail.tsx`, `src/lib/jobPreNotice.ts`, `src/lib/preNotification.ts`) and tested on the real page with faked answers; their browser walk (`scripts/local-app/e2e/prenotice-farms.spec.ts`) has not been run; gpt-6.3-astra read them at `82d12e7758` (0 BLOCKER, 0 HIGH, 7 MED, 3 LOW) and at `4bbf79665f` (0 BLOCKER, 0 HIGH, 5 MED, 2 LOW), and all seventeen are fixed; nothing is applied anywhere. Read at `fdf1654491`. Live data UNVERIFIED. Farm names are invented. "Tank-stock job": `jobs.stock_path = 'batch'`. "Ordinary job": stock is taken at completion.
+Status: fourth version, settled, after the reviews of the built database part. The database part is built and proven on a throwaway database (`scripts/smoke/prove-before-spraying-notice-farms-real-schema.mjs`), on top of "the after piece" (`2026-12-29-notice-farms-and-days-CONTRACT.md`); the screens are built (`JobDetail.tsx`, `src/lib/jobPreNotice.ts`, `src/lib/preNotification.ts`) and tested on the real page with faked answers; their browser walk (`scripts/local-app/e2e/prenotice-farms.spec.ts`) passes on the local test copy since 2027-01-01; gpt-6.3-astra read them at `82d12e7758` (0 BLOCKER, 0 HIGH, 7 MED, 3 LOW) and at `4bbf79665f` (0 BLOCKER, 0 HIGH, 5 MED, 2 LOW), and all seventeen are fixed; nothing is applied anywhere. Read at `fdf1654491`. Live data UNVERIFIED. Farm names are invented. "Tank-stock job": `jobs.stock_path = 'batch'`. "Ordinary job": stock is taken at completion.
 
 ## Today
 
@@ -161,7 +161,7 @@ After `20270506200000`, and after the after piece and its screens. **This migrat
 
 **Luna (gpt-6-luna), 2027-01-01, read at `325c427c6a`:** 0 BLOCKER, 0 HIGH, 1 MED, 1 LOW. An email the service had already sent is now marked without a text, so the log never gives words the farm did not get. Changed wording cannot be sent under an old key: the saved text carries a mark of the wording, so the server refuses it. A farm renamed between two tries keeps its first name in that try, because one key stands for one text.
 
-**Taken over from Sol's reviews of the notice after spraying, 2027-01-01:** the list is read again before each further email, and the rest waits when the farms, the date or the job's status changed; an email without a clear answer is tried again, not "recorded", and the message says so; the migration takes back a default grant on its three new functions.
+**Taken over from Sol's reviews of the notice after spraying, 2027-01-01:** the list is read again before each further email, and the rest waits when the farms or the date changed, or when the job can no longer be told (finished, cancelled or deleted); an email without a clear answer is tried again, not "recorded", and the message says so; the migration takes back a default grant on its three new functions.
 
 **Sol, round 2, read at `239fae8600`: clean. 0 BLOCKER, 0 HIGH, 5 MED, 1 LOW.**
 
@@ -170,3 +170,9 @@ After `20270506200000`, and after the after piece and its screens. **This migrat
 - **MED, fixed:** a worker protection notice of several files marks the job printed only after the person says that all files arrived.
 - **MED, refuted:** the tank job's own closing is not held while the notice is sent. The phone can close the job at any time too, so the send does not rest on the page being held: it looks at the job's status again before the recording and before each email, and stops.
 - **LOW, refuted:** the window counts every farm on the list and then says that the last try is finished and that anyone it already emailed is not emailed again.
+
+**Sol, round 3, read at `ec43e0a4d1`: clean. 0 BLOCKER, 0 HIGH, 4 MED, 3 LOW.** The pull request's bot review found the first one too.
+
+- **MED, fixed:** an email that went out but could not be marked is marked at the next press of the button, also when the list or the date changed; the invoice no longer offers to record an email that is recorded; the notice list read after "Send Proof" has a time limit.
+- **MED, accepted:** the question after several worker notice files can be answered after somebody deleted the job; its print mark is then saved, as for any print from a page that was already open. Nothing is billed or sent on it.
+- **LOW, fixed:** two messages no longer say that nothing was sent after part of a try went out; this contract now says that the browser walk ran, and which change of status stops the rest. A scheduled job that starts does not: it takes this notice until it is finished.

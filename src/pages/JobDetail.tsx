@@ -199,7 +199,7 @@ import {
   sendAgainWords,
   sendCounts,
 } from '../lib/preNotification';
-import { PRE_NOTICE_TOO_LATE, preNoticeLogText, preNoticeRef, preNoticeRefusal, preNoticeStopNow, preNoticeTryIsOver, readPreNoticeList, savedAsConfirmed } from '../lib/jobPreNotice';
+import { markOwed, PRE_NOTICE_TOO_LATE, preNoticeLogText, preNoticeRef, preNoticeRefusal, preNoticeStopNow, preNoticeTryIsOver, readPreNoticeList, savedAsConfirmed, type OwedMark } from '../lib/jobPreNotice';
 import {
   describeJobNoticeSend,
 } from '../lib/postNotification';
@@ -1263,6 +1263,7 @@ export default function JobDetail() {
   // The try the next Send finishes: its key, the list it stands on, and whether an email may have left under it.
   const preTry = useRef<{ key: string; ref: string; emailed: boolean } | null>(null);
   const silentPreKeys = useRef<string[]>([]);
+  const preOwed = useRef<OwedMark[]>([]);
   const retirePreTry = useCallback(() => {
     if (preTry.current && !preTry.current.emailed) silentPreKeys.current.push(preTry.current.key);
     preTry.current = null;
@@ -1337,6 +1338,7 @@ export default function JobDetail() {
   const openPreNotice = async () => {
     if (isNew || !id || preNoticeNeedsSave()) return;
     setSendingPreNotice(true);
+    await markOwed(preOwed, profile?.id, (error) => Sentry.captureException(toSentryError(error), { extra: { context: 'mark_pre_notification_sent', jobId: id } }));
     const seen = await lookAtPreNotice();
     if (seen) setAskedPreNotice({ ...seen, changed: '' });
     setSendingPreNotice(false);
@@ -1373,7 +1375,7 @@ export default function JobDetail() {
         .from('app_settings')
         .select('setting_value')
         .eq('setting_key', 'pre_application_notice_template')
-        .maybeSingle(), () => new Error('Could not load the pre-notification message in time, so nothing was sent. Try again.'));
+        .maybeSingle(), () => new Error(`Could not load the pre-notification message in time, so nothing ${emailedBefore ? 'more ' : ''}was sent. Try again.`));
       if (tplErr) throw new Error(`Could not load the pre-notification message: ${tplErr.message}`);
       const template = parsePreNotificationTemplate((tplRow as { setting_value?: string } | null)?.setting_value ?? null);
 
@@ -1389,7 +1391,7 @@ export default function JobDetail() {
         p_message: logText.message,
         p_performed_by: profile?.id ?? undefined,
         p_idempotency_key: key,
-      }), () => new Error('The server did not answer in time, so no email was sent. Try again.'));
+      }), () => new Error(`The server did not answer in time, so no ${emailedBefore ? 'other ' : ''}email was sent. Try again.`));
       // Throw the RPC error FIRST so the machine-readable code (INSUFFICIENT_ROLE /
       // JOB_NOT_PRE_NOTIFIABLE) reaches the hasRpcCode branches below — asserting a
       // null data on a raise would otherwise swallow it as a generic no-data error
@@ -1442,7 +1444,7 @@ export default function JobDetail() {
           Sentry.captureMessage('job pre-notification recipient missing email_idempotency_key', { level: 'warning', extra: { jobId: id, customerId: r.customer_id } });
           continue;
         }
-        let wentOut = false;
+        let out: OwedMark | null = null;
         try {
           const rendered = renderPreNotification(template, {
             customer: r.farm_name ?? 'Customer',
@@ -1463,17 +1465,19 @@ export default function JobDetail() {
           thisTry.emailed = true;
           // Sent by an earlier press: what it said then is not known here, so the log keeps the text it was saved with.
           const wentBefore = (await emailInTime(payload)).deduplicated === true;
-          wentOut = true;
           // Flip THIS row failed -> sent now that the email actually went out, and
           // store the EXACT per-recipient text that was emailed so the audit row
           // matches what the (co-billed) customer received.
-          await markSent(r.notification_id, wentBefore ? null : rendered, profile?.id);
+          out = { notificationId: r.notification_id, text: wentBefore ? null : rendered };
+          await markSent(out.notificationId, out.text, profile?.id);
           emailedOk += 1;
         } catch (sendErr) {
           pageOff ??= pageRefusal(sendErr);
           // The row stays 'failed' until it is marked. Keep the action key so a retry de-dupes.
-          if (wentOut) notRecorded += 1;
-          else if (sendErr instanceof EmailUnconfirmedError) unclear += 1;
+          if (out) {
+            notRecorded += 1;
+            preOwed.current.push(out);
+          } else if (sendErr instanceof EmailUnconfirmedError) unclear += 1;
           else emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'send_pre_notification_email', jobId: id, customerId: r.customer_id } });
         }

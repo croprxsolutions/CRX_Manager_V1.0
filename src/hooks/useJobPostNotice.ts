@@ -47,6 +47,8 @@ function leftOpen(mine: OpenTry, { stopped, unmarked, failed, unconfirmed, untri
   return { ...mine, ref: recorded ? '' : mine.ref, unmarked, onlyMark: !recorded && failed.length + unconfirmed.length + untried.length === 0 };
 }
 
+const isOwed = (open: OpenTry | undefined) => open?.unmarked.some((one) => !one.recorded) === true;
+
 const changedWords = (now: NoticeFarm[], before: NoticeFarm[]) => (JSON.stringify(now) === JSON.stringify(before) ? NOTICE_CHANGED.other : NOTICE_CHANGED.farms);
 
 /**
@@ -148,22 +150,21 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
 
   /** Emails of an open try that are out are marked also when nothing can be read. The try stays as it is: the next press finishes the rest. */
   const markOut = async (was: OpenTry) => {
-    const results = await Promise.allSettled(was.unmarked.map((one) => markSent(one.notificationId, one.text, profile?.id)));
-    const bad = results.flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
-    bad.forEach((reason) => Sentry.captureException(toSentryError(reason), { extra: { context: 'mark_post_notification_sent', jobId } }));
-    if (bad.length === 0 && was.onlyMark) {
-      resetKey();
-      keepTry(null);
-    }
-    const names = was.unmarked.map((one) => one.farm).join(', ');
-    const says = bad.length === 0 ? `The email that went out is recorded: ${names}.` : `The email that went out is still not recorded: ${names}. Try again.`;
-    toast(bad.length === 0 ? 'success' : 'error', onScreen.current === visit ? says : `Job ${was.jobNumber}: ${says}`);
+    const owed = was.unmarked.filter((one) => !one.recorded);
+    const results = await Promise.allSettled(owed.map((one) => markSent(one.notificationId, one.text, profile?.id)));
+    const bad = new Set(owed.filter((_, i) => results[i].status === 'rejected'));
+    results.forEach((result) => { if (result.status === 'rejected') Sentry.captureException(toSentryError(result.reason), { extra: { context: 'mark_post_notification_sent', jobId } }); });
+    if (bad.size === 0 && was.onlyMark) resetKey();
+    keepTry(bad.size === 0 && was.onlyMark ? null : { ...was, unmarked: was.unmarked.map((one) => (bad.has(one) ? one : { ...one, recorded: true })) });
+    const names = owed.map((one) => one.farm).join(', ');
+    const says = bad.size === 0 ? `The email that went out is recorded: ${names}.` : `The email that went out is still not recorded: ${names}. Try again.`;
+    toast(bad.size === 0 ? 'success' : 'error', onScreen.current === visit ? says : `Job ${was.jobNumber}: ${says}`);
     await log.read(true);
   };
   /** A look that gave nothing to send on. What is out already is marked all the same. */
   const lookOrMark = async (was: OpenTry | null): Promise<Seen | null> => {
     const seen = await look(was);
-    if (!seen && was && was.unmarked.length > 0 && onScreen.current === visit) await markOut(was);
+    if (!seen && was && isOwed(was) && onScreen.current === visit) await markOut(was);
     return seen;
   };
 
@@ -243,7 +244,7 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
   };
 
   const close = useCallback(() => setAsked(null), []);
-  const owes = (tries[attempt]?.unmarked.length ?? 0) > 0;
+  const owes = isOwed(tries[attempt]);
   const recordSent = () => alone('Recording the email that went out…', async () => {
     const was = tries[attempt];
     if (was) await markOut(was);

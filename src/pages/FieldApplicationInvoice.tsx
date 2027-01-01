@@ -1774,14 +1774,14 @@ export default function FieldApplicationInvoice() {
     setJobNotificationsLoaded(false);
     setJobNotificationsError(false);
     try {
-      const { data, error } = await supabase
+      const { data, error } = await within(READ_LIMIT_MS, supabase
         .from('job_notifications')
         .select('id, job_id, notification_type, customer_id, recipient_email, channel, subject, message, status, sent_at, sent_by, idempotency_key, created_at, customer:customers(farm_name)')
         .eq('job_id', reqId)
         // Order by created_at (NOT NULL on every row), NOT sent_at — a failed/unsent
         // row has sent_at=NULL and Postgres sorts NULLS FIRST, floating failed rows
         // above real sends (the #40 LOW fix).
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false }));
       // A newer invoice/job load superseded this one — drop the stale result so we
       // never compute the new job's Send control off the old log (Codex P2).
       if (jobNotifLoadReqRef.current !== reqId) return;

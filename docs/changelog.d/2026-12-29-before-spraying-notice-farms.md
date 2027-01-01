@@ -16,7 +16,8 @@ New migration `20270507020000_before_spraying_notice_farms.sql` (not applied any
 - The list and the earlier notices are read at the button and again at Send, and what the server saved is compared before the first email. If a farm was added or removed, a farm got its first email address or lost it, or the date changed, nothing is sent and the window shows the new list; the same when only a warning changed. While that runs, the form and Save, Cancel Job, Start Job and Complete Job are held. One address replaced by another is not noticed. A slow or failed check sends nothing, and a step that never answers lets the page go again; the next press finishes the same try.
 - The email gives the job's saved date, not the one on the form.
 - A farm name with a `$` in it is written as it is.
-- The list is read again before each further email; the rest waits when the farms, the date or the job's status changed.
+- An email that went out but could not be marked as sent is marked at the next press of the button, also when the list changed meanwhile.
+- The list is read again before each further email; the rest waits when the farms or the date changed, or when the job can no longer be told.
 
 **Left over from the notice after spraying:** an email that went out is recorded also when the list or the job cannot be read; "Send Proof" reads the notice list before the filed figures, and reads the notice log again after a lost answer. The worker protection notice is not printed for a farm whose name the page does not show, and a notice of several files marks the job printed only after the person says that all files arrived.
 

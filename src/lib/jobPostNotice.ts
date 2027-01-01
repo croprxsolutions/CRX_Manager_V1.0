@@ -61,6 +61,8 @@ export interface Unmarked {
   email: string;
   /** That email no longer says what this farm would be told now, so the farm gets a new one. */
   outdated?: boolean;
+  /** Marked by itself since. It stays in its try, so its farm is not emailed again. */
+  recorded?: boolean;
 }
 /** What one farm is told. */
 const textOf = (farm: NoticeFarm, jobNumber: string, template: PostNotificationTemplate): EmailText =>

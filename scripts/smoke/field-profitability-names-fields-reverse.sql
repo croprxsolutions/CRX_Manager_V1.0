@@ -10,6 +10,8 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
+  -- No apply can write its ledger row between this check and the end. Run it while no apply is in progress.
+  LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505210000_field_profitability_names_fields') THEN
     RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: 20270505210000 is not in the ledger, so what came later is unknown';
   END IF;

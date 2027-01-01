@@ -1399,6 +1399,13 @@ describe('ApplicatorPhone', () => {
     expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledWith('applicator-1', 'applicator');
   });
 
+  it("does not offer Job done on another applicator's job whose fields could not be read", async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, othersMarkDone: null, fields: null }]);
+    renderPhone('/applicator-phone?job=job-1');
+    expect((await screen.findAllByText(/J-101/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Job done' })).not.toBeInTheDocument();
+  });
+
   it('does not claim nothing changed when Job done fails unclearly, and reloads the list', async () => {
     mocks.markApplicatorJobDone.mockRejectedValue(new Error('network dropped'));
     renderPhone();

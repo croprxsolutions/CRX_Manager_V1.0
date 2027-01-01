@@ -66,8 +66,8 @@ export interface ApplicatorPhoneJob {
   /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
   entries: ApplicatorWorkEntrySummary[];
-  /** Another applicator's job, sent to this person only in part: the database refuses their Job done. */
-  othersMarkDone: boolean;
+  /** Another applicator's job, sent to this person only in part: the database refuses their Job done. Null when its fields could not be read. */
+  othersMarkDone: boolean | null;
 }
 
 export interface ApplicatorLoadChoice extends TankSize {
@@ -386,6 +386,9 @@ interface SentFields {
   all: Set<string>;
 }
 
+/** An extra field is on the job only through a pass on it, and has no planned acres. A planned field can have none either. */
+const inPlan = (field: ApplicatorPhoneField) => !!field.plannedAcres || !field.sprayedAcres;
+
 /** What was sent to the signed-in applicator, by job, as the database decides it (get_dispatched_list). */
 async function loadSentFields(): Promise<Map<string, SentFields>> {
   const { data, error } = await fetchAllRows<unknown>((from, to) => pageWithList(supabaseUntyped
@@ -463,11 +466,11 @@ export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRo
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      // Only a planned field needs its own assignment: the database takes a pass on an extra field under any open one.
-      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: !!field.plannedAcres && !sent.open.has(field.fieldId) })) : fields,
+      // Only a field of the plan needs its own assignment: the database takes a pass on an extra field under any open one.
+      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: inPlan(field) && !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
       // As the database decides it: every planned field. An extra field somebody recorded does not count.
-      othersMarkDone: sent !== undefined && fields !== null && !fields.every((field) => !field.plannedAcres || sent.all.has(field.fieldId)),
+      othersMarkDone: sent !== undefined && (fields && !fields.every((field) => !inPlan(field) || sent.all.has(field.fieldId))),
     };
   });
 }

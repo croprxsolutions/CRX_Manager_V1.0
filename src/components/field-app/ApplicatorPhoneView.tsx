@@ -132,7 +132,7 @@ function JobSummary({ job, showJobDone, markingDoneJobId, onMarkJobDone }: {
       {showJobDone && !job.readyForReview && job.othersMarkDone && (
         <p className="mt-3 text-sm text-secondary">You were sent to part of this job. Its applicator or the office marks the whole job done.</p>
       )}
-      {showJobDone && !job.readyForReview && !job.othersMarkDone && (
+      {showJobDone && !job.readyForReview && !job.othersMarkDone && job.othersMarkDone !== null && (
         <Button
           variant="secondary"
           className="mt-4 min-h-11 w-full"

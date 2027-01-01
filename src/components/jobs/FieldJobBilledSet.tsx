@@ -59,7 +59,7 @@ function Earlier({ sets }: { sets: EarlierSet[] }) {
       <h5 className="text-sm font-medium text-nav-dark">Billed before ({sets.length})</h5>
       <ul className="space-y-2">
         {sets.map((set) => (
-          <li key={set.invoice_group_id} className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm text-nav-dark">
+          <li key={set.invoice_group_id ?? set.billed_at} className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm text-nav-dark">
             <p><span className="font-medium">{when(set.billed_at)}{set.billed_by_name ? `, ${set.billed_by_name}` : ''}</span>{set.hidden || set.total_cents === null ? '' : `: ${formatCents(set.total_cents)} on ${set.invoice_numbers.join(', ')}`}</p>
             {set.sent_back_at && <p>Sent back {when(set.sent_back_at)}{set.sent_back_by_name ? ` by ${set.sent_back_by_name}` : ''}: {set.sent_back_reason}</p>}
             <NoLongerBilled gone={set.not_billed} />

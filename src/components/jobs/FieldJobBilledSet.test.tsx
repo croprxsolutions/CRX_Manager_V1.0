@@ -115,8 +115,8 @@ describe('a billed job', () => {
   });
 
   it('says only who billed it and when, to a rep who may not see the invoices, and why it was sent back', () => {
-    show({ set: { hidden: true, invoice_group_id: 'G1', billed_at: '2026-12-02T15:00:00Z', billed_by_name: 'Olive Office', can_post: false, can_send_back: false },
-      earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Olive Office', hidden: true, total_cents: null, sent_back_at: '2026-12-01T18:00:00Z',
+    show({ set: { hidden: true, billed_at: '2026-12-02T15:00:00Z', billed_by_name: 'Olive Office', can_post: false, can_send_back: false },
+      earlier_sets: [{ invoice_group_id: null, billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Olive Office', hidden: true, total_cents: null, sent_back_at: '2026-12-01T18:00:00Z',
         sent_back_reason: 'Wrong acres', sent_back_by_name: 'Olive Office', not_billed: [], invoice_numbers: [] }] });
     expect(screen.getByText(/by Olive Office\. Only an admin, or the rep these invoices are under, can see them\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Sent back .* by Olive Office: Wrong acres$/)).toBeInTheDocument();

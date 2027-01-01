@@ -77,6 +77,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.idempotency_keys'::regclass
        AND t.tgname = 'keep_safe_save_receipt_30_days' AND t.tgenabled = 'O'
+       AND t.tgfoid = 'public._keep_safe_save_receipt_30_days()'::regprocedure
        AND pg_get_triggerdef(t.oid) LIKE '%WHEN ((new.operation = ANY (ARRAY[''save_blend_recipe''::text, ''create_delivery_with_items''::text])))%'
   ) THEN
     RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_PREFLIGHT: the 30-day receipt trigger is not the one from 20270502130000';

@@ -346,6 +346,7 @@ async function main() {
     assert.ok(over(drift(name), MIGRATION).includes(`re-check: ${name}`), name);
   }
   assert.match(over(retrigger('ARRAY[', "ARRAY['allocate_payment'::text, "), MIGRATION), /receipt trigger is not the one/);
+  assert.match(over(retrigger('_keep_safe_save_receipt_30_days()', '_guard_idempotency_key_insert()'), MIGRATION), /receipt trigger is not the one/, 'same name and condition, another function');
   for (const operation of [ADD, RELEASE, RETIRE]) {
     assert.match(over(retrigger(`'${operation}'::text, `, '', 'require_bound_replay_receipt_20261015'), MIGRATION), /names no person or request/, operation);
   }

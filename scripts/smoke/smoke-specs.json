@@ -3337,6 +3337,24 @@
         "regression"
       ]
     },
+    "one_order_for_passes": {
+      "chain": "smoke-one-order-for-passes.sql",
+      "container_only": true,
+      "container_prover": "prove-one-order-for-passes-real-schema.mjs",
+      "description": "REQUIRES 20270507040000. Two passes started in the same minute on each of two invented fields; the later to finish left none, with the lower id on one field and the higher on the other. Neither field says acres are left. Self-seeding, terminal rollback. The prover enters real passes in ten combinations and reads the job page, closing, closing acres, the notice, the mixer list and the undo.",
+      "covers": [
+        "get_field_job_work",
+        "_field_job_close_checks",
+        "close_field_remaining_acres",
+        "get_mixable_jobs",
+        "_job_pre_notice_fields",
+        "get_field_spray_record"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "field_page_locks": {
       "chain": "smoke-field-page-locks.sql",
       "container_only": true,

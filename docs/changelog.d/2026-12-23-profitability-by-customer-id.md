@@ -9,4 +9,4 @@ replayed: one merged row before, separate rows with the right amounts after, sam
 for this report moves to the new body.
 
 Not verified: nothing was applied to staging or production, and the screen was not opened with this data. The Gross Sales
-report has the same fault and is logged in `docs/manual/known-issues.d/2026-12-23-gross-sales-same-farm-name.md`.
+report has the same fault and is on Mason's private findings list.

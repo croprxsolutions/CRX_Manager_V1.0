@@ -1,4 +1,4 @@
--- 20270502180000: Reports > Profitability > By Customer keeps customers that share a farm name apart (#2970).
+-- 20270509100000: Reports > Profitability > By Customer keeps customers that share a farm name apart (#2970).
 --
 -- WHY: _get_profitability_report_cost_impl_20261019 grouped 'customer' rows by COALESCE(c.farm_name, 'Unknown').
 --   Farm names are not unique, so two accounts both called "Smith Farms" showed as one combined row (revenue,

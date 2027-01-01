@@ -158,6 +158,15 @@ it('keeps a field filed at 0 acres and its farm, and says so beside the name', a
   expect(screen.getByText('Record Z')).toBeInTheDocument();
 });
 
+it('offers an inactive farm too, so its records can still be found', async () => {
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? [customers[0], { ...customers[1], is_active: false }] : records));
+  render(<ApplicationRecords />);
+  await screen.findByRole('option', { name: 'Farm B (inactive)' });
+  selectCustomer('b');
+  expect(await screen.findByText('Record B')).toBeInTheDocument();
+  expect(screen.queryByText('Record A')).not.toBeInTheDocument();
+});
+
 it('names every field and every farm of a record, finds it under each farm, and exports the same', async () => {
   const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
   const shared = {

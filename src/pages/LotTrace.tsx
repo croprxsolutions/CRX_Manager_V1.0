@@ -15,17 +15,22 @@ import { toSentryError } from '../lib/sentryError';
 import { parseLocalDate } from '../lib/dateUtils';
 import type { LotApplicationTraceRow } from '../types';
 
+/** The rows as one text, whatever their order: equal rows come back in any order. */
+const asText = (rows: LotApplicationTraceRow[]) => rows.map((row) => JSON.stringify(row)).sort().join();
+
 /**
  * The trace names only the job's customer; in a recall every farm that owns a field of the record must be thought of too. One
- * whose field was filed at 0 acres says so: that can mean not sprayed or left blank. `complete` is false when an owner may be missing. A row whose lot a correction cleared keeps the job's customer: its field is the one filed
- * before, and the record may hold others now.
+ * whose field was filed at 0 acres says so: that can mean not sprayed or left blank. A row whose lot a correction cleared keeps the
+ * job's customer: its field is the one filed before, and the record may hold others now. `complete` is false when an owner may be
+ * missing, also because a correction came in between the two reads.
  */
-async function withFieldOwners(rows: LotApplicationTraceRow[]): Promise<{ rows: LotApplicationTraceRow[]; complete: boolean }> {
+async function traceWithFieldOwners(lot: string): Promise<{ rows: LotApplicationTraceRow[]; complete: boolean }> {
+  const rows = await traceLot(lot);
   const live = rows.filter((row) => !row.lot_cleared);
   if (live.length === 0) return { rows, complete: true };
   try {
     const fields = await readRecordFields(live.map((row) => row.application_record_id));
-    let complete = true;
+    let complete = asText(await traceLot(lot)) === asText(rows);
     const named = rows.map((row) => {
       if (row.lot_cleared) return row;
       const own = fields.get(row.application_record_id) ?? [];
@@ -81,7 +86,7 @@ export default function LotTrace() {
     setSearched(false);
     setRows([]);
     try {
-      const result = await withFieldOwners(await traceLot(lot));
+      const result = await traceWithFieldOwners(lot);
       if (reqId !== reqIdRef.current) return; // superseded by a newer search — ignore stale rows
       setRows(result.rows);
       setOwnersComplete(result.complete);
@@ -214,7 +219,7 @@ export default function LotTrace() {
             )}
             {!ownersComplete && (
               <p role="alert" className="mb-3 text-sm text-red-600">
-                The owners of some fields could not be read, so a farm may be missing under Customer. Trace the lot again, or check who owns each field.
+                The owners of some fields could not be read, or a record changed just now, so Customer may not name every farm. Trace the lot again, or check who owns each field.
               </p>
             )}
             <DataTable

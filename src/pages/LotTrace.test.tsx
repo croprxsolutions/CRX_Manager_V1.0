@@ -102,6 +102,14 @@ describe('LotTrace', () => {
     expect(screen.getByText(/1 spray record used lot/)).toHaveTextContent('A correction cleared the lot from 1 row below. Check those fields too, and who owns them');
   });
 
+  it('warns when a correction changed the lot between reading the trace and the owners', async () => {
+    mockTraceLot.mockResolvedValueOnce([ROW]).mockResolvedValueOnce([{ ...ROW, lot_cleared: true }]);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('a record changed just now');
+  });
+
   it('counts different application records separately', async () => {
     const secondApplicationRow = {
       ...ROW,
@@ -154,9 +162,8 @@ describe('LotTrace', () => {
     const rowA = { ...ROW, product_name: 'Alpha Herb', lot_number: 'LOT-A' };
     const rowB = { ...ROW, product_name: 'Beta Chem', lot_number: 'LOT-B' };
     let resolveSecond: (v: Array<typeof ROW>) => void = () => {};
-    mockTraceLot
-      .mockResolvedValueOnce([rowA])
-      .mockReturnValueOnce(new Promise<Array<typeof ROW>>((r) => { resolveSecond = r; }));
+    const second = new Promise<Array<typeof ROW>>((r) => { resolveSecond = r; });
+    mockTraceLot.mockImplementation((lot: string) => (lot === 'lot-a' ? Promise.resolve([rowA]) : second));
 
     render(<LotTrace />);
 
@@ -190,9 +197,9 @@ describe('LotTrace', () => {
     const rowB = { ...ROW, product_name: 'Beta Chem', lot_number: 'LOT-B' };
     let resolveA: (v: Array<typeof ROW>) => void = () => {};
     let resolveB: (v: Array<typeof ROW>) => void = () => {};
-    mockTraceLot
-      .mockReturnValueOnce(new Promise<Array<typeof ROW>>((r) => { resolveA = r; }))
-      .mockReturnValueOnce(new Promise<Array<typeof ROW>>((r) => { resolveB = r; }));
+    const first = new Promise<Array<typeof ROW>>((r) => { resolveA = r; });
+    const second = new Promise<Array<typeof ROW>>((r) => { resolveB = r; });
+    mockTraceLot.mockImplementation((lot: string) => (lot === 'lot-a' ? first : second));
 
     const { container } = render(<LotTrace />);
     const form = container.querySelector('form') as HTMLFormElement;

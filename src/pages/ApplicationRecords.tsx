@@ -63,18 +63,17 @@ export default function ApplicationRecords() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
-  const [customers, setCustomers] = useState<{ id: string; farm_name: string }[]>([]);
+  const [customers, setCustomers] = useState<{ id: string; farm_name: string; is_active: boolean | null }[]>([]);
   const filterKey = JSON.stringify([startDate, endDate, customerFilter]);
   const currentLoad = load?.filterKey === filterKey ? load : null;
   const records = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
   const canExport = records.length > 0;
 
   const fetchCustomers = useCallback(async () => {
-    const { data, error } = await fetchAllRows<{ id: string; farm_name: string }>((from, to) =>
+    const { data, error } = await fetchAllRows<{ id: string; farm_name: string; is_active: boolean | null }>((from, to) =>
       supabase
         .from('customers_crew')
-        .select('id, farm_name', { count: 'exact' })
-        .eq('is_active', true)
+        .select('id, farm_name, is_active', { count: 'exact' })
         .order('farm_name')
         .order('id')
         .range(from, to),
@@ -83,7 +82,7 @@ export default function ApplicationRecords() {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_record_customers' } });
       toast('error', 'Failed to load the customer filter list');
     }
-    setCustomers((data || []) as { id: string; farm_name: string }[]);
+    setCustomers(data || []);
   }, [toast]);
 
   // A long "All" read can finish after a narrower filter's; only the latest
@@ -348,7 +347,7 @@ export default function ApplicationRecords() {
             >
               <option value="">All Customers</option>
               {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.farm_name}</option>
+                <option key={c.id} value={c.id}>{c.farm_name}{c.is_active === false ? ' (inactive)' : ''}</option>
               ))}
             </select>
           </div>

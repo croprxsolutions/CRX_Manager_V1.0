@@ -489,7 +489,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   // Newest first, down to the migration this one starts from: every migration this checkout has, so one that is not listed here fails.
   const REVERSES = {
-    '20270505160000': 'field-page-locks', '20270505080000': 'field-rig-carry-in', '20270505070000': 'field-before-stock-switch',
+    '20270505160000': 'field-page-locks', '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
+    '20270505080000': 'field-rig-carry-in', '20270505070000': 'field-before-stock-switch',
   };
   const chain = val("SELECT string_agg(left(name,14),',' ORDER BY left(name,14) DESC) FROM supabase_migrations.schema_migrations WHERE left(name,14) BETWEEN '20270505070000' AND '20270505160000';").split(',');
   const steps = chain.map((stamp) => {

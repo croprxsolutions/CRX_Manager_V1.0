@@ -99,17 +99,21 @@ CREATE FUNCTION public._sent_section_sets_price(p_quote_id uuid, p_name text, p_
 RETURNS boolean
 LANGUAGE sql STABLE SET search_path = public, pg_temp
 AS $function$
+  WITH sent AS MATERIALIZED (
+    -- Whether no section has the sent name now, and the names that were sent. So a section renamed since, however often, is the one whose own
+    -- name was not sent: the one on the quote, or as it was called when it was removed.
+    SELECT NOT EXISTS (SELECT 1 FROM public.quote_sections n WHERE n.quote_id = p_quote_id AND n.section_name = p_name) AS gone,
+           ARRAY(SELECT x.value->>'section_name' FROM (SELECT v.snapshot_data->'sections' AS sections FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) l
+             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.sections) = 'array' THEN l.sections ELSE '[]'::jsonb END) x(value) WHERE x.value->>'section_name' IS NOT NULL) AS names
+  )
   SELECT EXISTS (SELECT 1 FROM public.quote_sections s
-                  WHERE s.quote_id = p_quote_id AND public._quote_section_sets_price(s, p_on) AND (p_name IS NULL OR s.section_name = p_name
-                    -- Renamed since, however often: no section has the sent name now, and this one has a name that was not sent.
-                    OR (NOT EXISTS (SELECT 1 FROM public.quote_sections n WHERE n.quote_id = p_quote_id AND n.section_name = p_name)
-                      AND NOT EXISTS (SELECT 1 FROM (SELECT v.snapshot_data->'sections' AS sections FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) l
-                        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.sections) = 'array' THEN l.sections ELSE '[]'::jsonb END) x(value) WHERE x.value->>'section_name' = s.section_name))))
+                  WHERE s.quote_id = p_quote_id AND public._quote_section_sets_price(s, p_on) AND (p_name IS NULL OR s.section_name = p_name OR (t.gone AND s.section_name <> ALL (t.names))))
       OR EXISTS (SELECT 1 FROM public.quote_section_confidence_changes c
-                  WHERE c.quote_id = p_quote_id AND (p_name IS NULL OR c.section_name = p_name) AND c.from_level = 'firm' AND c.to_level IS NULL
+                  WHERE c.quote_id = p_quote_id AND (p_name IS NULL OR c.section_name = p_name OR (t.gone AND c.section_name <> ALL (t.names))) AND c.from_level = 'firm' AND c.to_level IS NULL
                     AND NOT EXISTS (SELECT 1 FROM public.quote_sections s WHERE s.id = c.section_id)
                     AND EXISTS (SELECT 1 FROM public.quotes q WHERE q.id = p_quote_id AND p_on <= COALESCE(q.expires_at,
                       public.season_end_date(COALESCE(q.season, public.compute_season((q.created_at AT TIME ZONE 'America/Chicago')::date))))))
+    FROM sent t
 $function$;
 REVOKE ALL ON FUNCTION public._sent_section_sets_price(uuid,text,date) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -2240,8 +2244,9 @@ AS $function$
            CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost,
            COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved, COALESCE(pr.no_cost, false) AS no_cost,
            -- Its price is a question however the job is split. A payer without one price of their own is found by the sharing, for each split.
-           -- An earlier answer of the office that no longer holds stays a question under the other split too.
-           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why) OR (pr.status <> 'ok' AND pr.pick_lapsed), false) AS asked
+           -- A $0 the office gave that no longer holds stays a question under the other split too.
+           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why) OR (pr.status <> 'ok' AND pr.pick_lapsed
+             AND (SELECT c.value_cents FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id ORDER BY c.decided_at DESC, c.id DESC LIMIT 1) = 0), false) AS asked
       FROM public._field_job_usage_lines(p_job_id) l
       LEFT JOIN prices pr ON pr.product_id = l.product_id AND NOT l.customer_supplied
       LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
@@ -2725,7 +2730,7 @@ BEGIN
   -- Exact, before any rounding: the agreed amount must cover the cost of the whole quantity. Never states the cost
   -- (cost is admin-only, 2026-10-15). No override (Mason, 2026-11-21); the field-application editor has none either.
   IF o_exact_cents < v_cost_cents * o_exact_qty THEN
-    RAISE EXCEPTION 'JOB_LINE_BELOW_COST: The price of % is below cost. Nothing was invoiced; invoice this job from the field-application editor, at a price that covers the cost.', v_name USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'JOB_LINE_BELOW_COST: The price of % is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost.', v_name USING ERRCODE = 'P0001';
   END IF;
   -- At or above cost exactly, so the nearest whole cent per sold unit is too (the cost is whole cents).
   o_unit_price_cents := round(o_exact_cents / o_exact_qty)::bigint;
@@ -2944,7 +2949,7 @@ BEGIN
     INTO v_unpriced, v_farm_prices
     FROM public._job_farm_prices(p_job_id) o JOIN customers c ON c.id = o.customer_id;
   IF v_unpriced IS NOT NULL THEN
-    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; fix the quote, or invoice this job from the field-application editor, where the price can be typed.', v_unpriced USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; fix the quote, or bill this job in Split Billing: choose it there as the source job and type the price.', v_unpriced USING ERRCODE = 'P0001';
   END IF;
 
   SELECT count(DISTINCT s.customer_id) INTO v_n_owners FROM public._job_sprayed_shares_20270418(p_job_id) s;
@@ -3628,7 +3633,7 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f', false, 's', '{postgres=X/postgres}'),
       ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77', false, 's', '{postgres=X/postgres}'),
-      ('public._sent_section_sets_price(uuid,text,date)', '1b8970e54774deb6d3bf6f26ea18fdbe', false, 's', '{postgres=X/postgres}'),
+      ('public._sent_section_sets_price(uuid,text,date)', '443185b311f62126a1e8c50d07627d6e', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
       ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '19a0917d457af6736d38454c3e04d88b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209', true, 's', '{postgres=X/postgres}'),
@@ -3643,13 +3648,13 @@ BEGIN
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),
-      ('public._field_job_bill_basis(uuid)', 'bb8b39787c506f03b7f21875aa00fa22', true, 's', '{postgres=X/postgres}'),
+      ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', '9e3c562ee16acd5a55db2164fffce9db', true, 'i', '{postgres=X/postgres}'),
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
-      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'd1020435537098aa97c4d4e150e9a6f7', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '22cf4e6bea90ab20fd96dbe6c59da3cb', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '547d4c9c9eef6606f7c6b291fdbe496a', false, 'v', '{postgres=X/postgres}'),
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '28eb81d7dbdb57f518bd3409e0d40234', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

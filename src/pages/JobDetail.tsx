@@ -765,6 +765,11 @@ function costWhenBillableAgain(
   { costIsTyped, wasSupplied }: { costIsTyped: boolean; wasSupplied: boolean },
 ): Pick<ChemRow, 'cost_per_unit_cents' | 'cost_from_catalog'> {
   const rawCost = row.cost_per_unit_cents.trim();
+  // An ordinary customer-supplied line may be saved at $0 for want of a cost, and save_job would reuse that $0
+  // over the catalog cost. So an admin types the cost it bills at; a cost typed just now (0 too) stands.
+  if (!batchJob && wasSupplied && costIsTyped && !row.cost_manually_entered && isBlankOrZeroAmount(rawCost)) {
+    return { cost_per_unit_cents: '', cost_from_catalog: false };
+  }
   if (!batchJob || row.cost_manually_entered || (!product && !wasSupplied) || !isBlankOrZeroAmount(rawCost)) {
     return { cost_per_unit_cents: row.cost_per_unit_cents };
   }
@@ -2706,8 +2711,10 @@ export default function JobDetail() {
       // that has already lost precision before any arithmetic runs. Refusing above 2^53
       // keeps every cents amount that reaches the total exactly representable.
       ] as const).find(([side, raw]) => {
-        // Ordinary Customer lines retain a cost for when they become billable again.
-        if (side === 'price' && raw === '' && customerSuppliedForBilling) return false;
+        // Ordinary Customer lines retain a cost for when they become billable again. A product with no
+        // catalog cost has none to retain: it saves as $0, and costWhenBillableAgain asks for it then.
+        if (raw === '' && customerSuppliedForBilling
+            && (side === 'price' || (lineProduct != null && lineProduct.current_cost == null))) return false;
         return !isExactDecimalText(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 0;
       });
       if (badCents) {

@@ -3315,6 +3315,19 @@
         "security"
       ]
     },
+    "job_cost_skips_supplied_zero": {
+      "chain": "smoke-job-cost-skips-supplied-zero.sql",
+      "container_only": true,
+      "container_prover": "prove-job-cost-skips-supplied-zero-real-schema.mjs",
+      "description": "REQUIRES 20270507230000. An invented job line saved at $0 while the customer supplied it is costed from the catalog when a sales rep saves it as supplied by CRX; one that kept a real cost keeps it. Self-seeding, terminal rollback. The prover adds an old tab, typed costs, no catalog cost, every batch and ordinary line across both bodies, who may run it, and the undo.",
+      "covers": [
+        "save_job"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "double_bill_counts_a_split_once": {
       "chain": "smoke-double-bill-counts-a-split-once.sql",
       "container_only": true,

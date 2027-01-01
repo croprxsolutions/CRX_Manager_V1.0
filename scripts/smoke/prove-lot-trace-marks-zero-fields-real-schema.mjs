@@ -84,7 +84,8 @@ try {
   trace("one field of a name another farm's field has too", filed(MILLER, [[E1, 25]]), 'North Eighty');
   const [T1, T2] = [field(MILLER, 'Home'), field(MILLER, 'Home')];
   seedSql(`UPDATE public.fields SET created_at = now() - interval '2 days' WHERE id = '${T1}';`);
-  const [HOME1, HOME2] = [1, 2].map((n) => `Home (IA, 80 ac field, no. ${n} in setup order)`);
+  // Alike in every detail: it says so, and gives no number that a later job could move.
+  const HOME1 = 'Home (IA, 80 ac field, another field has the same name and details)', HOME2 = HOME1;
   trace('two of one farm', filed(MILLER, [[T1, 30], [T2, 20]]), 'Home, Home', `${HOME1}, ${HOME2}`);
   trace('one field whose owner has another of its name', filed(MILLER, [[T1, 30]]), 'Home', HOME1);
   trace('two of one farm, one of them at 0', filed(MILLER, [[T1, 30], [T2, 0]]), 'Home, Home', `${HOME1}, ${HOME2} (0 ac)`);

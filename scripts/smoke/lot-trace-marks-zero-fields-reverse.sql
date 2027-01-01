@@ -10,6 +10,8 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
+  -- No apply can come in between this check and the end.
+  LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
   IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505230000_lot_trace_marks_zero_fields') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: 20270505230000 is not in the ledger, so what came later is unknown';
   END IF;
@@ -21,7 +23,7 @@ BEGIN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = 'b2f76fa3c0294bf8ef956e51abd31539' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = 'f9c2ec7cf9b2d37b2cf15be824e957ba' AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: Lot Trace is not the body, mode, owner, setting or grants 20270505230000 left. Find out what changed it first.';
@@ -145,7 +147,7 @@ $function$;
 DO $reverse_postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '14030617fd0a454b4ea520e74c49df3d' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = '14030617fd0a454b4ea520e74c49df3d' AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: Lot Trace is not as 20270505070000 left it';

@@ -199,7 +199,7 @@ test('a tank-stock job is billed, posted, sent back and billed again; a rep sees
     let panel = await openBilling(page, main);
     await expect(panel.getByText('Before this job can be billed')).toBeVisible();
     await expect(panel.getByText(`${main.weedName}: choose the amount to bill.`)).toBeVisible();
-    await expect(panel.getByText(`${main.weedName}: choose the price, because the Firm quotes of ${main.home} do not give one price.`)).toBeVisible();
+    await expect(panel.getByText(`${main.weedName}: fix or resend the quote, or choose one price for everyone on the job, because the Firm quotes of ${main.home} do not give one price.`)).toBeVisible();
     await expect(panel.getByText(`${main.wetName}: no price. Set one, or confirm that there is no charge.`)).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
     await expect(panel.getByText(/[A-Z]{3,}_[A-Z]/)).toHaveCount(0);

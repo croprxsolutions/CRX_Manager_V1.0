@@ -1,6 +1,6 @@
 import { useEffect, useState , useCallback, useMemo, useRef } from 'react';
 import { Download, CheckCircle2, FileText, Sprout, AlertTriangle } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import Card from '../components/ui/Card';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
@@ -15,13 +15,14 @@ import { generateIdempotencyKey, getIdempotencyBindingRejection } from '../lib/i
 import { logActivity } from '../lib/activityLogger';
 import { unavailableReasonText } from '../lib/historicalBalanceReasons';
 import { exportToCSV, fmtCSV, fmtDateCSV, formatProductMoneyCSV } from '../lib/csvExport';
-import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
+import { formatCents, formatExactUSD, formatUnitUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
 import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
+import { receivedText, submittedText, withReceivedDates, type PurchaseLine, type PurchaseRow } from '../lib/purchaseReceipts';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -167,10 +168,13 @@ export default function Reports() {
   const isAdmin = role === 'admin';
 
   // ─── Category / sub-tab state ───────────────────────────────
-  const [category, setCategory] = useState<Category>('profitability');
+  // ?report=chemical_history (the link on Sales Reports) opens that report; anything else opens as usual.
+  const [searchParams] = useSearchParams();
+  const opensChemHistory = searchParams.get('report') === 'chemical_history';
+  const [category, setCategory] = useState<Category>(opensChemHistory ? 'operational' : 'profitability');
   const [profitTab, setProfitTab] = useState<ProfitTab>(() => (isAdmin ? 'customer' : 'commission'));
   const [financialTab, setFinancialTab] = useState<FinancialTab>(() => (isAdmin ? 'pnl' : 'customer_balance'));
-  const [operationalTab, setOperationalTab] = useState<OperationalTab>(() => (isAdmin ? 'inventory_cost' : 'chemical_history'));
+  const [operationalTab, setOperationalTab] = useState<OperationalTab>(() => (isAdmin && !opensChemHistory ? 'inventory_cost' : 'chemical_history'));
 
   // ─── Date range ─────────────────────────────────────────────
   const [startDate, setStartDate] = useState('');
@@ -271,7 +275,7 @@ export default function Reports() {
     && commissionAsOfDate === commissionRequestedAsOf;
 
   // ─── OPERATIONAL data ───────────────────────────────────────
-  const [chemHistoryData, setChemHistoryData] = useState<ChemicalHistoryRow[]>([]);
+  const [chemHistoryData, setChemHistoryData] = useState<PurchaseRow[]>([]);
   const [chemProductId, setChemProductId] = useState('');
   const [chemProductName, setChemProductName] = useState('');
   // M15: Sales (billed, get_chemical_sale_history) or Purchases (today's get_chemical_history, purchase rows only).
@@ -624,15 +628,24 @@ export default function Reports() {
       .order('total_amount')
       .order('notes')
       .range(from, to));
+    // When each purchase line came in, from its receiving records. Without them the report would look
+    // unreceived, so a failed read fails the report. No purchases, no read.
+    const lines = !error && data?.some((r) => r.transaction_type === 'Purchase') ? await fetchAllRows<PurchaseLine>((from, to) => supabase
+      .from('purchase_order_items')
+      .select('id, quantity_received, unit_size, purchase_orders(po_number, submitted_date), receiving_records(received_at)', { count: 'exact' })
+      .eq('product_id', chemProductId)
+      .order('id')
+      .range(from, to)) : null;
     if (seq !== reportLoadSeq.current) return;
-    if (error) {
+    const failure = error ?? lines?.error;
+    if (failure) {
       setChemHistoryData([]);
       markReportFailed('operational:chemical_history');
-      toast('error', `Chemical history failed: ${error.message}`);
+      toast('error', `Chemical history failed: ${failure.message}`);
       return;
     }
     // M15: Sales lives in its own view (billed lines); Purchases keeps only this report's purchase rows.
-    setChemHistoryData(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history').filter((r) => r.transaction_type === 'Purchase'));
+    setChemHistoryData(withReceivedDates(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history'), lines?.data ?? []));
     reportLoaded('operational:chemical_history');
   }, [chemProductId, startDate, endDate, toast, reportLoaded, markReportFailed]);
 
@@ -1290,15 +1303,19 @@ export default function Reports() {
     if (!isAdmin && ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab)) return;
     if (operationalTab === 'chemical_history') {
       exportToCSV(chemHistoryData as unknown as Record<string, unknown>[], [
-        { key: 'transaction_date', header: 'Date', format: fmtDateCSV },
+        { key: 'transaction_date', header: 'Submitted', format: (_, r) => submittedText(r as unknown as PurchaseRow) },
+        { key: 'first_received', header: 'First Received', format: fmtDateCSV },
+        { key: 'last_received', header: 'Last Received', format: fmtDateCSV },
+        { key: 'received_note', header: 'Received Note' },
         { key: 'transaction_type', header: 'Type' },
         { key: 'reference_number', header: 'Reference' },
         { key: 'customer_name', header: 'Customer/Vendor' },
         { key: 'quantity', header: 'Qty' },
         { key: 'unit', header: 'Unit' },
         // Blank, not $0.00, where a non-admin's purchase price is withheld.
-        { key: 'unit_price', header: 'Price', format: (v) => (v == null ? '' : fmtCSV(v)) },
-        { key: 'total_amount', header: 'Total', format: (v) => (v == null ? '' : fmtCSV(v)) },
+        { key: 'unit_price', header: 'Price', format: (v) => (v == null ? '' : formatUnitUSD(Number(v), false)) },
+        // Rounded like the screen: fmtCSV turns half a unit at $7.21 into $3.60, not $3.61.
+        { key: 'total_amount', header: 'Total', format: (v) => (v == null ? '' : formatUSD(Number(v)).replace(/,/g, '')) },
       ], 'chemical_history');
     } else if (operationalTab === 'inventory_cost') {
       // Left-out rows carry no value, so the column sums to the total on screen (KI-135).
@@ -1477,14 +1494,15 @@ export default function Reports() {
     { key: 'settled_amount', header: 'Settled', sortable: true, render: (r) => <span className="font-mono font-medium">{formatExactUSD(r.settled_amount)}</span> },
   ];
 
-  const chemHistoryCols: Column<ChemicalHistoryRow>[] = [
-    { key: 'transaction_date', header: 'Date', sortable: true, render: (r) => new Date(r.transaction_date + 'T00:00:00').toLocaleDateString() },
+  const chemHistoryCols: Column<PurchaseRow>[] = [
+    { key: 'transaction_date', header: 'Submitted', sortable: true, render: submittedText },
+    { key: 'last_received', header: 'Received', sortable: true, render: receivedText },
     { key: 'transaction_type', header: 'Type', render: (r) => <Badge variant={r.transaction_type === 'Sale' ? 'success' : 'info'}>{r.transaction_type}</Badge> },
     { key: 'reference_number', header: 'Reference', render: (r) => <span className="font-medium text-nav-dark">{r.reference_number}</span> },
     { key: 'customer_name', header: 'Customer/Vendor', sortable: true },
     { key: 'quantity', header: 'Qty', sortable: true, render: (r) => `${r.quantity} ${r.unit || ''}` },
-    { key: 'unit_price', header: 'Unit Price', render: (r) => <span className="font-mono">{r.unit_price == null ? '—' : fmt(r.unit_price)}</span> },
-    { key: 'total_amount', header: 'Total', sortable: true, render: (r) => <span className="font-mono">{r.total_amount == null ? '—' : fmt(r.total_amount)}</span> },
+    { key: 'unit_price', header: 'Unit Price', render: (r) => <span className="font-mono">{r.unit_price == null ? '—' : formatUnitUSD(r.unit_price)}</span> },
+    { key: 'total_amount', header: 'Total', sortable: true, render: (r) => <span className="font-mono">{r.total_amount == null ? '—' : formatUSD(r.total_amount)}</span> },
   ];
 
   const inventoryCostCols: Column<InventoryCostRow>[] = [
@@ -1964,7 +1982,7 @@ export default function Reports() {
               {isAdmin && operationalTab === 'stale_costs' && <DataTable data={staleCostData} columns={staleCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No stale costs" emptyDescription="Every active product's cost changed within the selected age." loading={loading} />}
               {isAdmin && operationalTab === 'near_cost' && <DataTable data={nearCostData} columns={nearCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No near-cost prices" emptyDescription="No active product with a saved cost has a tier price at 1% margin or less." loading={loading} />}
               {isAdmin && operationalTab === 'inventory_cost' && <DataTable data={inventoryCostData as unknown as Record<string, unknown>[]} columns={inventoryCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'location']} emptyTitle="No inventory data" loading={loading} />}
-              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders received for this product in the date range show here.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
+              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders submitted in the date range show here, with the quantity and date received.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
               {operationalTab === 'posted_applications' && <DataTable data={postedAppsData} columns={postedAppsCols} searchable searchKeys={['customer_name', 'record_number']} emptyTitle="No posted applications" loading={loading} />}
               {operationalTab === 'price_list' && <DataTable data={priceListData} columns={priceListCols} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'vendor']} emptyTitle="No products" loading={loading || priceListPending} />}
             </div>

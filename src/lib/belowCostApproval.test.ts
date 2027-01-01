@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { belowCostRefusal,
   createBelowCostReasonMemo,
   parseBelowCostApprovalError,
   reasonBoundToShownList,
@@ -203,5 +203,15 @@ describe('createBelowCostReasonMemo', () => {
     reasonFor('k1', 'First');
     expect(reasonFor('k1', 'Second')).toBe('Second');
     expect(reasonFor('k1', null)).toBe('Second');
+  });
+});
+
+describe('belowCostRefusal', () => {
+  it('says which product is below cost and what to correct, without the code, the cost or the shortfall', () => {
+    const said = belowCostRefusal({ message: 'BELOW_COST_CONTEXT_REQUIRED:{"product_name":"Mix","unit_price_cents":2250,"locked_unit_cost_cents":2400}' });
+    expect(said).toBe("Nothing was saved. The price of Mix is below cost. Correct the farm's quote or price, or the product's cost if that is wrong, then save again.");
+  });
+  it.each(['BELOW_COST_REASON_REQUIRED:{}', 'BELOW_COST_ADMIN_REQUIRED:{}', 'QUOTE_RESEND_REQUIRED: x', ''])('leaves %s to the screens that handle it', (message) => {
+    expect(belowCostRefusal({ message })).toBeNull();
   });
 });

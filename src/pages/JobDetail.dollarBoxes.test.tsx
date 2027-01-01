@@ -169,9 +169,21 @@ describe('a job line priced in dollars', () => {
   it('shows a saved price in dollars per its unit', async () => {
     await openJob();
     expect(screen.getByLabelText('Price $/Gal')).toHaveValue('27.00');
-    expect(screen.getByText('An estimate. Each farm is billed its own quote or price level.')).toBeInTheDocument();
+    expect(screen.getByText('An estimate. Each farm is billed its own Firm quote or price level.')).toBeInTheDocument();
     expect(screen.getByText('Total Price: $540.00')).toBeInTheDocument();
     expect(screen.queryByText(/¢/)).toBeNull();
+  });
+
+  it('still says the price is an estimate once the job is completed and the box is locked', async () => {
+    await openJob({ ...JOB, status: 'completed' });
+    expect(screen.getByLabelText('Price $/Gal')).toBeDisabled();
+    expect(screen.getByText('An estimate. Each farm is billed its own Firm quote or price level.')).toBeInTheDocument();
+  });
+
+  it.each(['invoiced', 'cancelled'])('does not call the price an estimate on a job that is %s', async (status) => {
+    await openJob({ ...JOB, status });
+    expect(screen.getByLabelText('Price $/Gal')).toBeDisabled();
+    expect(screen.queryByText(/^An estimate\./)).toBeNull();
   });
 
   it.each([

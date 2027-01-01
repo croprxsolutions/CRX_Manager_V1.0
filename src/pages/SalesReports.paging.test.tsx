@@ -13,7 +13,7 @@ import { MemoryRouter } from 'react-router-dom';
 type Row = Record<string, unknown>;
 
 const H = vi.hoisted(() => ({
-  auth: { role: 'sales_rep' as 'admin' | 'sales_rep' },
+  auth: { role: 'sales_rep' as 'admin' | 'sales_rep', deniedPages: [] as string[] },
   tables: {} as Record<string, Row[]>,
   functions: {} as Record<string, Row[]>,
   // JSON replies (not paged), by function name.
@@ -144,7 +144,7 @@ describe('Sales Reports past the 1,000-row server cap', () => {
 
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent(String(TOTAL)));
     // 1,500 lines at $10.00: a read stopped at 1,000 would show $10,000.00 and 1,000 orders.
-    expect(card('Total Revenue')).toHaveTextContent('$15,000');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$15,000');
     expect(card('Orders')).toHaveTextContent('1,500');
   });
 
@@ -174,7 +174,7 @@ describe('Sales Reports past the 1,000-row server cap', () => {
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
     expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
@@ -194,18 +194,18 @@ describe('Sales Reports grouped Orders card', () => {
 
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
     expect(card('Orders')).toHaveTextContent(/^Orders1$/);
-    expect(card('Total Revenue')).toHaveTextContent('$20');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$20');
 
     fireEvent.change(screen.getByLabelText('Table search'), { target: { value: 'Atrazine' } });
     expect(card('Orders')).toHaveTextContent('Unavailable for filtered groups');
-    expect(card('Total Revenue')).toHaveTextContent('$10');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$10');
     fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
     fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
-    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toEqual([group('Atrazine', 'p2')]);
-    expect(H.pdf.mock.calls[0][0].data).toEqual([group('Atrazine', 'p2')]);
+    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toMatchObject([group('Atrazine', 'p2')]);
+    expect(H.pdf.mock.calls[0][0].data).toMatchObject([group('Atrazine', 'p2')]);
     // #4196: a search-filtered download says so in the file name, PDF and export line.
     expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product_filtered');
-    expect(H.pdf.mock.calls[0][0].subtitle).toBe('Search filtered by "Atrazine"');
+    expect(H.pdf.mock.calls[0][0].subtitle).toMatch(/^Ordered amounts: .* · Search filtered by "Atrazine"$/);
     expect(H.pdf.mock.calls[0][0].footerNote).toContain('filtered by "Atrazine"');
     expect(screen.getByText(/Export includes .* · filtered by "Atrazine"/)).toBeInTheDocument();
   });
@@ -216,14 +216,14 @@ describe('Sales Reports grouped Orders card', () => {
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
 
     fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' ' } });
-    expect(card('Total Revenue')).toHaveTextContent('$20');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$20');
     fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
     expect(vi.mocked(exportToCSV).mock.calls[0][0]).toHaveLength(2);
     expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product');
 
     fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' Atrazine ' } });
     fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
-    expect(vi.mocked(exportToCSV).mock.calls[1][0]).toEqual([group('Atrazine', 'p2')]);
+    expect(vi.mocked(exportToCSV).mock.calls[1][0]).toMatchObject([group('Atrazine', 'p2')]);
     expect(vi.mocked(exportToCSV).mock.calls[1][2]).toBe('sales_by_product_filtered');
   });
 
@@ -275,22 +275,22 @@ describe('Sales Reports screen fixes', () => {
       return Promise.resolve(reply(30));
     };
     render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
-    await waitFor(() => expect(card('Total Revenue')).toHaveTextContent('$10'));
+    await waitFor(() => expect(card('Total Ordered Revenue')).toHaveTextContent('$10'));
 
     const [first, second] = seasonValues();
     fireEvent.change(screen.getByLabelText('Season'), { target: { value: first } });
     await waitFor(() => expect(calls).toBe(2));
     // The $10 belongs to the old filter: it is not shown while the new report loads.
-    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue—$/);
+    expect(card('Total Ordered Revenue')).toHaveTextContent(/^Total Ordered Revenue—$/);
     expect(card('Orders')).toHaveTextContent(/^Orders—$/);
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText('Season'), { target: { value: second } });
-    await waitFor(() => expect(card('Total Revenue')).toHaveTextContent('$30'));
+    await waitFor(() => expect(card('Total Ordered Revenue')).toHaveTextContent('$30'));
     // The older request answers last; its figures must not replace the newer report.
     pending[0](reply(99));
     await new Promise((r) => setTimeout(r, 0));
-    expect(card('Total Revenue')).toHaveTextContent('$30');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$30');
   });
 
   it('#3826: refuses a Sales Detail total with a fraction of a cent', async () => {
@@ -299,7 +299,7 @@ describe('Sales Reports screen fixes', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load: a line amount is not in whole cents');
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
   });
@@ -317,7 +317,7 @@ describe('Sales Reports screen fixes', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load: a line has cost figures that do not add up');
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -330,7 +330,7 @@ describe('Sales Reports screen fixes', () => {
 
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(card('Total Revenue')).toHaveTextContent('$20.00');
+    expect(card('Total Ordered Revenue')).toHaveTextContent('$20.00');
     expect(screen.queryByText('Total Profit') !== null).toBe(showsProfit);
   });
 
@@ -351,14 +351,14 @@ describe('Sales Reports screen fixes', () => {
     H.functions.get_sales_detail_report = Array.from({ length: 10 }, (_, i) => ({ ...line(i), unit_price: 0.05, total_price: 0.05 }));
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('10'));
-    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue\$0\.50$/);
+    expect(card('Total Ordered Revenue')).toHaveTextContent(/^Total Ordered Revenue\$0\.50$/);
   });
 
   it('#3487: a detail reply with no list, no error and no count shows the load error, not an empty report', async () => {
     H.noList = 'get_sales_detail_report';
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
   });
 
   it('#3518: a detail read that throws shows the load error and stops loading', async () => {
@@ -491,7 +491,7 @@ describe('Sales Reports screen fixes', () => {
     fireEvent.change(screen.getByLabelText('Sales Rep'), { target: { value: 'r' } });
     fireEvent.click(screen.getByRole('button', { name: /Customer View/ }));
     expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
     const csv = screen.getByRole('button', { name: 'CSV' });
     expect(csv).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Customer'), { target: { value: 'Farm 0001' } });

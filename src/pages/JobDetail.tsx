@@ -900,6 +900,9 @@ const jobPricePlaceholder = (row: ChemRow) => (row.product_id ? undefined : 'Pic
 
 /** Locked until there is a product, so picking one never replaces a typed price or cost (Mason, 2026-12-23). */
 const moneyLocked = (row: ChemRow, canEdit: boolean) => !canEdit || !row.product_id;
+/** Not for a line we do not bill, or a job already billed or called off. */
+const estimateHint = (row: ChemRow, status: JobStatus) => (row.customer_supplied || status === 'invoiced' || status === 'cancelled'
+  ? undefined : 'An estimate. Each farm is billed its own Firm quote or price level.');
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
   if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
@@ -935,8 +938,8 @@ async function rereadJobDetailWhenVersionChanges(args: {
 
 const BELOW_COST_NOTICE = {
   // The job's price sets no bill (docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md, P2).
-  noPrice: <><strong>No price on this job.</strong> The price here sets no bill: each farm is billed its own quote or price level.</>,
-  lowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It is an estimate: each farm is billed its own quote or price level.</>,
+  noPrice: <><strong>No price on this job.</strong> The price here sets no bill: each farm is billed its own Firm quote or price level.</>,
+  lowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It is an estimate: each farm is billed its own Firm quote or price level.</>,
 };
 
 /** Shown to admins while the job can still be edited: what billing will do with this line's price. Never blocks the save. */
@@ -4525,7 +4528,7 @@ export default function JobDetail() {
         toast('error', 'A blend ticket for this job has already been billed. Invoicing the job as well would double-charge the customer — void that blend-ticket invoice first if you meant to re-bill here.');
       } else if (hasRpcCode(err, RpcErrorCodes.SPLIT_OVERRIDE_UNSUPPORTED)) {
         // U7: a multi-owner job with per-field $/acre price overrides can't be percentage-split.
-        toast('error', 'This job has more than one field owner AND per-field $/acre pricing, which the automatic split does not support. Bill it as a single invoice, or price each owner in the field-application invoice editor.');
+        toast('error', 'This job has more than one field owner AND per-field $/acre pricing, which the automatic split does not support. Ask an admin.');
       } else if (hasRpcCode(err, RpcErrorCodes.FIELD_SPLIT_NOT_100)) {
         toast('error', 'One of this job’s fields has ownership splits that don’t add up to 100%. Fix the field billing splits, then transfer again.');
       } else if (hasRpcCode(err, RpcErrorCodes.SPLIT_NO_ACRES)) {
@@ -6037,7 +6040,7 @@ export default function JobDetail() {
                       )}
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
-                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" hint="An estimate. Each farm is billed its own quote or price level." unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
+                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" hint={estimateHint(c, status)} unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
                           placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
                       </div>
                       )}

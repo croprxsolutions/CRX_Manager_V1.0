@@ -3345,7 +3345,7 @@
       "chain": "smoke-farm-own-price-level.sql",
       "container_only": true,
       "container_prover": "prove-farm-own-price-level-real-schema.mjs",
-      "description": "REQUIRES 20270507240000. An invented finished job on two farms' fields, the farms on price levels 1 and 3: Create Invoice bills each farm its share at its own level. Uses invoice numbers. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's price, then runs both job kinds: three payers and odd cents, one level for all, another or no price on the job, a changed list price, quotes in every state (Firm, Maybe, Just quoting, drafts, before and after the expiry date, with and without a field), one payer who is not the job customer, below cost as an admin and a rep, one field split two ways, a level changed between the preview and the bill, records made before, send back and bill again, and the undo. The same quotes also price a field invoice made by hand and its preview, a split bill and a blend ticket.",
+      "description": "REQUIRES 20270508160000. An invented finished job on two farms' fields, the farms on price levels 1 and 3: Create Invoice bills each farm its share at its own level. Uses invoice numbers. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's price, then runs both job kinds: three payers and odd cents, one level for all, another or no price on the job, a changed list price, quotes in every state (Firm, Maybe, Just quoting, drafts, before and after the expiry date, with and without a field), one payer who is not the job customer, below cost as an admin and a rep, one field split two ways, a level changed between the preview and the bill, records made before, send back and bill again, and the undo. The same quotes also price a field invoice made by hand and its preview, a split bill and a blend ticket.",
       "covers": [
         "transfer_job_to_invoice",
         "preview_field_job_invoices",
@@ -3451,6 +3451,25 @@
       ],
       "area": [
         "inventory",
+        "billing",
+        "regression"
+      ]
+    },
+    "commission_follows_returns": {
+      "chain": "smoke-commission-follows-returns.sql",
+      "container_only": true,
+      "container_prover": "prove-commission-follows-credited-returns-real-schema.mjs",
+      "description": "REQUIRES 20270508150000. A credited return takes its share of the sale's commission back, in the rows and in the profit reports, and voiding the credit restores it; a closed month, a paid row and a sale with no return do not move. Self-seeding, terminal rollback. The prover adds the before state, roles, both reports as an admin, races, every commission writer, refused paths, re-apply and rollback.",
+      "covers": [
+        "_settle_order_commission_20270306",
+        "_report_commission_cents_20270203",
+        "_commission_return_ledger_20270420",
+        "issue_return_credit",
+        "void_invoice",
+        "get_bottom_line_pnl",
+        "get_monthly_summary"
+      ],
+      "area": [
         "billing",
         "regression"
       ]

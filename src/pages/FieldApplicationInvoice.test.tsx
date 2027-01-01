@@ -808,6 +808,43 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
     expect(screen.queryByTitle(/Early-pay discount earned/i)).not.toBeInTheDocument();
   });
 
+  it.each([true, false])('says why a preview was refused only while the form is the one it was asked for (changed since: %s)', async (changed) => {
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    await waitFor(() => expect(mockRpc.mock.calls.some((c) => c[0] === 'derive_customer_shares_from_fields')).toBe(true));
+    const routeRpc = mockRpc.getMockImplementation()!;
+    let refuse!: (value: unknown) => void;
+    mockRpc.mockImplementation((name: string, args: unknown) => (name === 'preview_field_app_invoice_split' ? new Promise((resolve) => { refuse = resolve; }) : routeRpc(name, args)));
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => expect(typeof refuse).toBe('function'));
+    const date = screen.getByText('Transaction Date').parentElement!.querySelector('input[type="date"]')!;
+    if (changed) fireEvent.change(date, { target: { value: '2026-10-01' } });
+    await act(async () => { refuse({ data: null, error: { message: 'QUOTE_RESEND_REQUIRED: the quote price of Mix is below cost.' } }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Preview$/i })).toBeEnabled());
+    const said = mockToast.mock.calls.filter(([, text]) => String(text).startsWith('Preview failed')).map(([, text]) => text);
+    expect(said).toEqual(changed ? [] : ['Preview failed: The quote price of Mix is below cost.']);
+  });
+
+  it('takes an earlier breakdown off the screen when a new preview is refused', async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    await waitFor(() => expect(mockRpc.mock.calls.some((c) => c[0] === 'derive_customer_shares_from_fields')).toBe(true));
+    const routeRpc = mockRpc.getMockImplementation()!;
+    let answer: unknown = { data: {
+      per_customer: [{ customer_id: 'cust-1', customer_name: 'Customer 1', subtotal_cents: 123400, chemicals_cents: 123400, service_cents: 0, total_cents: 123400, early_pay_discount_cents: 0, line_count: 1, lines: [] }],
+      grand_total_cents: 123400, customer_count: 1, shares_detail: { rows: [], customers: [], total_applied_acres: 40, field_count: 1, fallback_used_field_ids: [] },
+    }, error: null };
+    mockRpc.mockImplementation((name: string, args: unknown) => (name === 'preview_field_app_invoice_split' ? Promise.resolve(answer) : routeRpc(name, args)));
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => expect(screen.queryAllByText(/1,234\.00/).length).toBeGreaterThan(0));
+    answer = { data: null, error: { message: 'FIELD_APP_QUOTE_PRICE_CONFLICT: Mix is quoted at more than one price for these fields.' } };
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => expect(mockToast.mock.calls.some(([, text]) => String(text).startsWith('Preview failed'))).toBe(true));
+    expect(screen.queryAllByText(/1,234\.00/)).toHaveLength(0);
+  });
+
   it('discards a rendered preview when every location is cleared', async () => {
     // deriveShares returns EARLY on an empty field list. A success-only invalidation never runs
     // on that path, so the breakdown for the removed locations stayed on screen.
@@ -2455,7 +2492,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
   it('MONEY: a Save that changed only another farm\'s price names that farm, since Post sends both', async () => {
     setupGroup(['draft', 'draft']);
     const groupFrom = mockFrom.getMockImplementation()!;
-    let north = 2250; let itemReads = 0;
+    let north = 2250; let itemReads = 0; const reads: [number, number][] = [];
     const item = (invoice_id: string, unit_price_cents: number) => ({
       id: `item-${invoice_id}`, invoice_id, product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz', quantity: 10, unit_size: 'Gal',
       unit_price_cents, extended_cents: unit_price_cents * 10, cost_cents: 0, sort_order: 0, price_source: 'tier', is_application_fee: false,
@@ -2463,10 +2500,12 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     mockFrom.mockImplementation((table: string) => {
       if (table !== 'invoice_items' && table !== 'products') return groupFrom(table);
       if (table === 'invoice_items') itemReads += 1;
-      return makeFromMock({
+      const chain = makeFromMock({
         invoice_items: { data: [item('inv-grp-1', 3000), item('inv-grp-2', north)] },
         products: { data: [{ id: 'product-1', inventory_unit: 'Gal', product_form: 'liquid' }] },
       })(table);
+      chain.range = vi.fn((from: number, to: number) => { reads.push([from, to]); return chain; });
+      return chain;
     });
     mockRpc.mockImplementation(async (name: string) => {
       if (name === 'save_field_app_invoice') north = 4000;
@@ -2480,6 +2519,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('Example chemical for Farm 2 was $22.50 per Gal and is now $40.00 per Gal.'), { sticky: true }));
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('Farm 1'), expect.anything());
+    expect(reads).toContainEqual([0, 999]); // read in pages, so a long split is never compared in part
   });
 
   it('renders the sibling banner when the group has 2+ members', async () => {

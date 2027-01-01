@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCostDateCache } from '../../lib/costDates';
-import { CostAgeDot } from './CostAgeDot';
+import { parseLocalDate } from '../../lib/dateUtils';
+import { CostAgeBadge, CostAgeDot } from './CostAgeDot';
 
 const auth: { profile: { id: string; role: string; is_active: boolean } | null } = { profile: null };
 const rpc = vi.fn();
@@ -31,6 +32,19 @@ describe('CostAgeDot', () => {
     expect(screen.getByText('No cost date')).toBeTruthy();
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(rpc).toHaveBeenCalledWith('get_product_cost_dates', { p_product_ids: [A, B] });
+  });
+
+  it('formats the local calendar date as UTC noon for the shared short date formatter', () => {
+    const date = parseLocalDate('2026-11-01');
+    const utcDate = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+    const utcShortDateFormatter = new Intl.DateTimeFormat(undefined, {
+      month: 'numeric', day: 'numeric', year: '2-digit', timeZone: 'UTC',
+    });
+
+    render(<CostAgeBadge costUpdatedDate="2026-11-01" utcShortDateFormatter={utcShortDateFormatter} />);
+
+    expect(screen.getByText((text) => text.startsWith(utcShortDateFormatter.format(utcDate)))).toBeTruthy();
+    expect(screen.getByTitle(new RegExp(`Cost last changed ${date.toLocaleDateString()}`))).toBeTruthy();
   });
 
   it('shows nothing, and does not ask, for roles that do not sell', async () => {

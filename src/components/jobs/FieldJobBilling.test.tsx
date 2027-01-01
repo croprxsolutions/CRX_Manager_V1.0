@@ -100,7 +100,7 @@ describe('what a job would bill', () => {
     preview = billPreview({ ready: false, complete: false, lines: [billLine({ unit_price_cents: null, amount_cents: null, price_source: null, one_price: false })],
       reasons: [{ code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm', 'Mill Farm'] }] });
     show();
-    expect(await screen.findByText('Weedout: choose the price, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
+    expect(await screen.findByText('Weedout: fix or resend the quote, or choose one price for everyone on the job, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
     expect(screen.queryByText(/By payer/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Choose price: Weedout' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('Price for everyone on the job: Weedout');
@@ -157,7 +157,7 @@ describe('what a job would bill', () => {
       { code: 'SERVICE_RATE_NEEDED', service_id: 'S1', service_name: 'Ground' },
     ] });
     show();
-    expect(await screen.findByText('Weedout: choose the price, because the customer was quoted a different price.')).toBeInTheDocument();
+    expect(await screen.findByText('Weedout: choose one price for everyone on the job, because the customer was quoted a different price.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Choose price: Weedout' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open product' })).toHaveAttribute('href', '/products/P2');
     expect(screen.getByRole('link', { name: 'Open field' })).toHaveAttribute('href', '/fields/F9');
@@ -181,7 +181,7 @@ describe('what a job would bill', () => {
     preview = billPreview({ ready: false, complete: false, first_spray_day: '2026-10-31', reasons });
     const { unmount } = show();
     expect(await screen.findByText(/first sprayed before the field billing start date/)).toBeInTheDocument();
-    expect(screen.queryByText(/choose the price/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/one price for everyone on the job, because/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Change price/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
     expect(setNeverBilled).toHaveBeenLastCalledWith(true);
@@ -190,7 +190,7 @@ describe('what a job would bill', () => {
     view = jobInvoices({ earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: null, hidden: false, total_cents: 1, sent_back_at: null,
       sent_back_reason: null, sent_back_by_name: null, not_billed: [], invoice_numbers: ['INV-0'] }] });
     show();
-    expect(await screen.findByText(/choose the price/)).toBeInTheDocument();
+    expect(await screen.findByText(/one price for everyone on the job, because/)).toBeInTheDocument();
     expect(screen.queryByText(/before the field billing start date/)).not.toBeInTheDocument();
   });
 
@@ -288,6 +288,16 @@ describe('what a job would bill', () => {
     expect(screen.getByText('Job total: Hill Farm $200.00, Lake Farm $200.00')).toBeInTheDocument();
     press("Use the job's split on North");
     await waitFor(() => expect(sent('choose_field_job_billing')[0]).toMatchObject({ p_kind: 'split', p_target_id: 'F1', p_value: 'job_split' }));
+  });
+
+  it('shows what each farm would owe under the other split when only that one is settled', async () => {
+    const share = { customer_id: 'C2', name: 'Lake Farm' };
+    preview = billPreview({ ready: false, complete: false, splits: [{ field_id: 'F1', field_name: 'North', using: 'field_setup', differs: true, can_use_job_split: true, pick: null, pick_lapsed: false,
+      job_split: [{ ...share, percent: 100 }], field_setup: [{ ...share, spray_day: '2026-12-01', product_percent: 100, application_percent: 100 }],
+      payer_totals: [{ ...share, total_cents: 30000 }], payer_totals_other: [{ ...share, total_cents: 20000 }] }] });
+    show();
+    expect(await screen.findByText('Job total: Lake Farm $200.00')).toBeInTheDocument();
+    expect(screen.queryByText('Job total: Lake Farm $300.00')).toBeNull();
   });
 
   it('a failed read says so, and tries again', async () => {

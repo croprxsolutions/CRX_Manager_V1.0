@@ -8,4 +8,4 @@ A spray record on the fields of two farms was missing from the second farm's By 
 - **Exports** round acres, volume and product amounts to four decimals, and a PDF keeps a record's lines together on one page when they fit (every report table).
 - By Field keeps one field with its own acres, and the Field Dashboard does not change. Records with no field list keep their one field and farm. Who may open a logbook is unchanged, and no stored record changes.
 
-New migration `20270505060000_logbooks_name_every_farm.sql` (not applied live; goes after `20270503140000`). Proof: `scripts/smoke/prove-logbooks-name-every-farm-real-schema.mjs`.
+New migration `20270506100000_logbooks_name_every_farm.sql` (not applied live; goes after `20270503140000`). Proof: `scripts/smoke/prove-logbooks-name-every-farm-real-schema.mjs`.

@@ -31,7 +31,7 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 6. **Other logbooks.** One row per record, total acres unchanged. Field names in the job's field order, separated by commas; two fields with one name are both listed. Legal descriptions as "field: description", leaving out fields with none. On the FAA logbook, fields all in one county and state show the two values as before; otherwise the county column lists each place once as "county state", with whichever of the two is on file, and the state column is blank. The county list covers every field on the record, 0-acre fields too; the names beside it say which had 0 acres. A one-field record reads as today, except that the FAA county and state lose any spaces typed around them. A record with no field at all still lists, with a blank field.
 7. **Marks.** `being_corrected`, reversed records (the reversal deletes them) and invoice numbers behave as today (invoice numbers: until the second part below).
 
-## Second part: every farm, its acres and its invoices (`20270505060000`)
+## Second part: every farm, its acres and its invoices (`20270506100000`)
 
 Found by the field click-through of 2026-12-30: a record on the fields of two farms was missing from the second farm's logbook. Built on the rules above; rules 1 to 5 and the Field Dashboard do not change, apart from that wording.
 

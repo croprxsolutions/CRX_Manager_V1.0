@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270505060000_logbooks_name_every_farm.sql` (canonical LF SQL sha256: `375ca087f94456dee21de1dc410797bd78bd8725fbe9ca3a3787ba1ac11375c5`). Replaces the bodies of `get_logbook_by_customer`, `get_logbook_by_field`, `get_logbook_by_applicator` and `get_logbook_faa` (from `20270503140000`, pinned by md5). It adds no function, table or policy.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270506100000_logbooks_name_every_farm.sql` (canonical LF SQL sha256: `fc0b6bc432285b28ef680fd9f652813923410fa7af895166fcdd800148168960`). Replaces the bodies of `get_logbook_by_customer`, `get_logbook_by_field`, `get_logbook_by_applicator` and `get_logbook_faa` (from `20270503140000`, pinned by md5). It adds no function, table or policy.
 
 - `get_logbook_by_customer` also finds a record that lists a field the customer owns. One row for each record, as before.
 - `customer_name` is the record's customer and every other farm that owns a listed field. `invoice_number` is every invoice of the bill (`invoice_group_id`) that is not deleted, voided or cancelled; when none is left, the one the record points at.

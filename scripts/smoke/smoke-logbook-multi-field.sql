@@ -5,7 +5,7 @@
 --   c. the FAA logbook shows it once, naming every field and county.
 -- Fails before the migration: the second field shows nothing. The full cases (completed jobs, unsprayed fields, older
 -- records, every role, undo) are in prove-logbook-multi-field-real-schema.mjs.
--- The acres 20270505060000 puts beside each name are left out here; smoke-logbooks-name-every-farm.sql checks those.
+-- The acres 20270506100000 puts beside each name are left out here; smoke-logbooks-name-every-farm.sql checks those.
 -- Run as ONE statement; it ALWAYS ends with SMOKE_PASS_ROLLBACK (pass) or another error (fail). Nothing is kept.
 DO $smoke$
 DECLARE

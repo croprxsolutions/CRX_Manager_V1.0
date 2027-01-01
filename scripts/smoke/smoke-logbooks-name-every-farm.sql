@@ -1,4 +1,4 @@
--- SMOKE TEST (rolled back by design) for 20270505060000_logbooks_name_every_farm.
+-- SMOKE TEST (rolled back by design) for 20270506100000_logbooks_name_every_farm.
 -- One invented aerial record on the fields of two farms, billed to both on one bill, read as a real active admin under RLS:
 -- it is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each, with both farms and both invoice
 -- numbers. Every logbook but By Field puts each field's acres beside its name. Before the migration the second farm's is empty.

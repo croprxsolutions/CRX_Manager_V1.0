@@ -1,7 +1,7 @@
 -- Undo for supabase/migrations/20270503140000_logbook_multi_field_records.sql (#3807).
 -- Puts back the five earlier reads (20270502010000) exactly. No stored value changes either way: after this a job on
 -- several fields shows under its first field only, with the whole job's acres, as it did before.
--- Undo 20270505060000 (logbooks-name-every-farm-reverse.sql) first.
+-- Undo 20270506100000 (logbooks-name-every-farm-reverse.sql) first.
 -- Refuses unless all five functions are exactly the ones that migration created. To undo Field 2.5 lite as well
 -- (field-25-lite-reverse.sql), run this one first: that file refuses while these newer bodies are in place.
 BEGIN;

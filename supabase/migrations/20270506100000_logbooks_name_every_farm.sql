@@ -1,4 +1,4 @@
--- 20270505060000_logbooks_name_every_farm
+-- 20270506100000_logbooks_name_every_farm
 -- The four Application Logbooks name every farm of a spray record, each field's acres and every invoice of the bill.
 -- Contract: docs/plans/2026-12-25-logbook-multi-field-CONTRACT.md, "Second part". Apply status: docs/reference/migrations.d/.
 --

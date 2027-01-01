@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for supabase/migrations/20270505060000_logbooks_name_every_farm.sql.
+ * Real-schema proof for supabase/migrations/20270506100000_logbooks_name_every_farm.sql.
  * Contract: docs/plans/2026-12-25-logbook-multi-field-CONTRACT.md, "Second part".
  *
  * Builds the production baseline and every earlier migration in a container with no network, files invented spray records, reads the
@@ -17,7 +17,7 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-logbook-farms-${process.pid}-${Date.now().toString(36)}`;
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
-const STEM = '20270505060000_logbooks_name_every_farm';
+const STEM = '20270506100000_logbooks_name_every_farm';
 const FUNCTIONS = ['get_logbook_by_customer', 'get_logbook_by_field', 'get_logbook_by_applicator', 'get_logbook_faa', 'get_field_dashboard'];
 const DAY = '2027-04-06', RANGE = `'${DAY}', '${DAY}'`, TAG = randomUUID().slice(0, 8);
 const seed = (sql) => psql(`SET session_replication_role = replica;\n${sql}`);

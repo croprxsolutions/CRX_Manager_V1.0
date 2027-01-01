@@ -644,7 +644,7 @@ try {
     saving.stdin.end(`SET application_name = 'fp-save-quote'; SET session_replication_role = replica; BEGIN; SELECT 1 FROM public.quotes WHERE id = '${id}' FOR UPDATE;
       UPDATE public.quote_items SET price_per_unit = 10 WHERE quote_id = '${id}'; SELECT pg_sleep(6); COMMIT;`);
     const asleep = () => scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'fp-save-quote' AND wait_event = 'PgSleep';");
-    for (const until = Date.now() + 30000; asleep() !== '1';) assert.ok(Date.now() < until, 'the quote save never started');
+    for (const until = Date.now() + 30000; asleep() !== '1';) { assert.ok(Date.now() < until, 'the quote save never started'); await new Promise((next) => { setTimeout(next, 200); }); }
     same('Create Invoice waits for a quote that is being saved, then bills what it says', linesOf(bill(J)), 'North 10 x 1000 = 10000');
     assert.equal(await saved, 0);
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);

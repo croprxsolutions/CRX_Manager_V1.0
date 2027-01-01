@@ -375,6 +375,37 @@ describe('a job field with no saved split', () => {
     }
   });
 
+  it.each([
+    ['a planned job with one farm saved that the start passes over: the owner only', 'scheduled', [], ['Jones Farm']],
+    ['the same and a split in Field Setup: that split, and the owner', 'scheduled', [{ field_id: 'north', customer_id: 'jones', split_pct: 100, is_primary: true }], ['Jones Farm']],
+    ['a started job: the farm saved pays, so it gets its copy', 'in_progress', [], ['Smith Farm', 'Jones Farm']],
+  ])('the WPS notice a crew member prints, with %s', async (_name, status, setup, farms) => {
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    const saved = [{ field_id: 'north', customer_id: 'smith', split_pct: 100, is_primary: true }];
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows(setup) : table === 'job_field_shares_crew' ? rows(saved)
+      : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    await openJob({ status });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
+  });
+
+  it('while a WPS notice is being made, the job can be neither started nor completed', async () => {
+    answer = () => north();
+    let finish = () => {};
+    wpsNotice.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await openJob({ job_chemicals: [WEEDOUT_LINE] });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    const held = () => ['Start Job', 'Complete Job'].map((name) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled);
+    expect(held()).toEqual([true, true]);
+    finish();
+    await settled();
+    expect(held()).toEqual([false, false]);
+  });
+
   it('a WPS notice is never made out to a farm the page cannot name', async () => {
     auth.role = 'applicator';
     auth.profile = { ...auth.profile, role: 'applicator' };
@@ -598,6 +629,18 @@ describe('what counts as changed after Try again', () => {
     expect(percents()).toEqual(['50', '50']);
     expect(screen.queryByText(NOT_READ)).toBeNull();
     expect(unsaved.dirty).toBe(false);
+  });
+
+  it.each([['no answer came: it may have started, so the page reads the job again', { message: 'Failed to fetch' }, 2], ['it was refused: the page stays', { code: 'P0001', message: 'refused' }, 1]])('Start Job, when %s', async (_what, error, reads) => {
+    answer = () => north();
+    await openJob();
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string, ...rest: unknown[]) => (fn === 'start_job' ? Promise.resolve({ data: null, error }) : reply(fn, ...rest)));
+    const loads = () => mockFrom.mock.calls.filter(([table]) => table === 'jobs').length;
+    const before = loads();
+    await press('Start Job');
+    await settled();
+    expect(loads() > before).toBe(reads === 2);
   });
 
   it('leaves an untouched page untouched, so Start is not refused', async () => {

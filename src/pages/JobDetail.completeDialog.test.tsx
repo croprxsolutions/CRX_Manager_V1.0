@@ -370,6 +370,9 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
 
   it('the form started the job and was then left: the page reads the job again, and the weather typed is still there', async () => {
     answer(() => ({ data: null, error: { code: 'P0001', message: 'refused' } }));
+    // The start saves the time it began, with every other detail empty.
+    const start = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => { if (fn === 'start_job') current = { ...current, applied_info: { actual_start_time: '2026-08-19T14:00:00Z', wind_speed: null, notes: null } }; return start(fn); });
     const dialog = await openOn(thirtyOfEighty(), 'scheduled');
     fireEvent.change(within(dialog).getByLabelText('Wind Speed (mph)'), { target: { value: '7' } });
     await submitAndConfirm(dialog);

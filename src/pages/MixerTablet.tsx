@@ -115,7 +115,7 @@ const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3
 
 /** Said before mixing for another rep's job: the first load starts it, and the start settles who pays. */
 const startsJobs = (kind: string) => (kind === 'mix'
-  ? "A job that has not started yet starts now. It then bills each field by Field Setup, or to the field's owner, also where another farm was picked by hand." : '');
+  ? "A job that has not started yet starts now. A field where one farm was picked to pay for all of it then bills by Field Setup, or to its owner." : '');
 
 function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();

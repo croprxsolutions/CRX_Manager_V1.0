@@ -857,8 +857,8 @@ INSERT INTO public.job_field_owners (job_id, field_id, owner_id)
 SELECT k.job_id, k.field_id, f.customer_id
   FROM (SELECT jf.job_id, jf.field_id FROM public.job_fields jf
         UNION
+        -- Every pass, also one the office removed: its field may be off the plan now and come back after a sale.
         SELECT r.job_id, rf.field_id FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id = r.id
-         WHERE rf.extra_field
         UNION
         -- Sprayed, and taken off the plan of an ordinary job since: the notice after spraying reads it from the filed record.
         SELECT ar.source_id, arf.field_id FROM public.application_records ar JOIN public.application_record_fields arf ON arf.application_record_id = ar.id

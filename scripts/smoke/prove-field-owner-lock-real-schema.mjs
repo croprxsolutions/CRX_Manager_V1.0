@@ -217,6 +217,8 @@ async function cases(x) {
     const told1 = before(J); finish(J); return { J, seen: `${told1} | ${after(J)} | ${bill(J)} | ${seasonOf(J)}`, proof: proof(J) }; };
   const lateDay0 = BREAK ? null : [TOMORROW, "'2026-11-01'"].map(lateSplit);
 
+  const remove = (record) => call(ADMIN, `public.review_field_work_pass('${record}'::uuid,'removed','wrong field',${version(record)},'remove-${nid()}')`, 'remove');
+
   // Jobs that are there when the file is applied.
   const oldPlan = saved('ordinary', [field(JONES)]); const oldPlanSaved = saved('ordinary', [field(JONES)]);
   const oldTank = quoted('tank', [field(JONES)]); START.load(oldTank); const oldTankSaved = quoted('tank', [field(JONES)]); START.load(oldTankSaved);
@@ -228,6 +230,8 @@ async function cases(x) {
   const oldTankPlan = saved('tank', [field(JONES)]); pageSave(oldTankPlan, [whole(oldTankPlan, EAST)]);
   // Sprayed and completed, then the field taken off the plan.
   const oldOff = quoted('ordinary', [field(JONES), field(SMITH)]); START['Start button'](oldOff); finish(oldOff); const offField = oldOff.fields[0]; psql(`DELETE FROM public.job_fields WHERE job_id='${oldOff.job}' AND field_id='${offField}';`);
+  // A planned field whose only pass the office removed, and which then came off the plan.
+  const oldRemoved = saved('tank', [field(SMITH), field(JONES)]); START.load(oldRemoved); const [keptField, goneField] = oldRemoved.fields; remove(entry(oldRemoved, goneField, 5, { left: 15 })); pageSave(oldRemoved, null, [keptField]);
   // What each reader answers for each job: who is told before and after, the bill, who it is billed to, and each farm's proof.
   psql(`CREATE FUNCTION public._ol_answers() RETURNS TABLE(job uuid, what text, said text) LANGUAGE plpgsql AS $$
     DECLARE x uuid; BEGIN
@@ -402,7 +406,6 @@ async function cases(x) {
   pageSave(E4, [{ field_id: back, customer_id: JONES, split_pct: 100, is_primary: true }], [own, back]); pageSave(E4, null, [own]); sell(back, WEST); START.load(E4); pageSave(E4, null, [own, back]);
   same('X4', 'A field saved, taken off and sold before the start, then put back after it: the owner when it came back', 'West | Smith+West', `${lock(E4, back)} | ${before(E4)}`);
 
-  const remove = (record) => call(ADMIN, `public.review_field_work_pass('${record}'::uuid,'removed','wrong field',${version(record)},'remove-${nid()}')`, 'remove');
   const offAndBack = (passes) => {
     // A planned field with a pass cannot be taken off. One the crew added and sprayed, and the office then planned, can.
     const crews = passes === 'live'; const [stays, goes] = [field(SMITH), field(JONES)]; const J = saved('tank', crews ? [stays] : [stays, goes]); START.load(J);
@@ -455,6 +458,8 @@ async function cases(x) {
 
   const O3 = `${lock(oldTankOpen)} ${shares(oldTankOpen)}`; sell(oldTankOpen.fields[0], WEST); pageSave(oldTankOpen); const o3Told = before(oldTankOpen); finish(oldTankOpen);
   same('O3', 'A tank job started before the apply with no split saved: applied, sold, opened and saved on the page: Jones everywhere', 'Jones none | Jones 100 | Jones | Jones | Jones 20000 | Jones', `${O3} | ${shares(oldTankOpen)} | ${o3Told} | ${after(oldTankOpen)} | ${bill(oldTankOpen)} | ${proof(oldTankOpen)}`);
+  const o4 = lock(oldRemoved, goneField); sell(goneField, WEST); pageSave(oldRemoved, null, [keptField, goneField]);
+  same('O4', 'A field whose only pass the office removed, off the plan when the file is applied, then sold and put back: Jones, as it was', 'Jones | Jones Jones+Smith', `${o4} | ${lock(oldRemoved, goneField)} ${before(oldRemoved)}`);
 
   // --- At the same moment ----------------------------------------------------------------------------------------------------------------------------
   const said = (race) => race.results.map((r) => (/RACE_RESULT\|ok/.test(r.stderr) ? 'ok' : (r.stderr.match(/RACE_RESULT\|([^\r\n]*)/)?.[1] ?? `exit:${r.code} ${r.stderr.slice(0, 200)}`))).concat(race.waited ? 'waited' : 'no wait').join(' ');

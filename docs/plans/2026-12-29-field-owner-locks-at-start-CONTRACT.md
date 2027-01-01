@@ -138,3 +138,17 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **MED, put off:** a tank job invoiced before the apply, then sold, then sent back to be billed again has no lock; its note speaks of the owner at the start.
 - **MED, older, on Mason's list:** an ordinary job already started with no split anywhere cannot make its invoice.
 - **LOW and the 2 older:** as in rounds 3 and 4.
+
+**Sol, round 6 (approved by Mason), read at `ce76159e26`: 0 BLOCKER, 1 HIGH, 9 MED, 2 LOW, 4 older.**
+
+- **HIGH, fixed:** on a planned job the crew's page still took one farm saved for a whole field as who pays, so the WPS notice a crew member printed had a copy for a farm that the start passes over. The crew's page now goes by Field Setup, like the office's. Where Field Setup has no split the saved farm is still shown, but it gets no copy; the field's owner does.
+- **MED, fixed (second time raised):** the apply now locks the field of every pass, also one the office removed, so a field taken off and put back after a sale keeps its farm. Proof case O4.
+- **MED, fixed:** details typed in the Complete form stay when the start behind it saved empty ones.
+- **MED, fixed:** Complete Job waits while a WPS notice is being made, and Start Job reads the job again when no answer came.
+- **LOW, fixed:** the Mixer Tablet's question speaks only of a field where one farm was picked for all of it.
+- **MED, not from this change (second time raised):** the few minutes after midnight, see round 4. The same save stores the same split and bills by it without this file.
+- **MED, put off:** an office page left open over the apply, on a job already started with no split saved, can save the owner it showed when the field was sold in between. The app and this file go live together, and a page opened after that is right.
+- **MED, put off:** a Field Setup split that adds up to 99.99% is taken as it stands, as every other reader does; an ordinary job then bills 0.01% less.
+- **MED, put off:** an unsaved program pick at Start, and the note of a tank job invoiced before the apply, see round 5. Neither changes a saved record or a bill.
+- **MED, no change needed:** the undo script refuses while later migrations are in, on purpose. This file gets the newest number when it lands.
+- **LOW and the 4 older:** the pinned entry for `get_job_proof_data`, see round 3; the older ones are on Mason's private findings list.

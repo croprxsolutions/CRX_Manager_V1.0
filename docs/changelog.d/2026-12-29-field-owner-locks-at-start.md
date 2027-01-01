@@ -13,5 +13,6 @@ New migration `20270507030000_field_owner_locks_at_start.sql` (not applied to st
 - **Jobs under way when it is applied** are locked to the owner of that day, unless they are invoiced. No job, split or bill changes at the apply; the notice before spraying of a planned job with another farm saved names the owner from then on.
 - **On another rep's job** the Mixer Tablet's question says that a first tank starts the job and settles who pays. The two customer notice buttons on the job page now ask "This is Rep A's job. Go ahead anyway?" first, like every other change there.
 - **After Complete Job started a job and then stopped,** the page reads the job again and shows who pays now. Weather typed in the form stays.
+- **The WPS notice a crew member prints for a planned job** goes to the farm that owns the field and the farms in Field Setup, not to another farm picked by hand for the whole field.
 
 Contract: `docs/plans/2026-12-29-field-owner-locks-at-start-CONTRACT.md`. Proof: `scripts/smoke/prove-field-owner-lock-real-schema.mjs`, on a disposable database, and unit tests for the job page. Not verified: staging or production.

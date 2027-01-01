@@ -536,11 +536,13 @@ const unsplitFieldIds = (job: JobDbRow, shares: ShareRow[]) => (job.job_fields |
   .map((field) => field.field_id)
   .filter((fieldId) => fieldId && !shares.some((share) => share.field_id === fieldId));
 
+/** On a planned job one farm saved for a whole field decides nothing: the start takes Field Setup's split, or the owner. So does the page. */
+const passedOver = (job: JobDbRow, saved: ShareRow[]) => new Set(!job.deleted_at && job.status === 'scheduled' ? paidByOne(saved) : []);
+
 /** The office's rows: what is saved, and for a field with nothing saved Field Setup's split, else its owner. Never the job's customer. */
 async function fetchOfficeShares(job: JobDbRow, saved: ShareRow[]) {
   const live = !job.deleted_at;
-  // On a planned job one farm saved for a whole field decides nothing: the start takes Field Setup's split, or the owner. So does the page.
-  const paidByOneFarm = new Set(live && job.status === 'scheduled' ? paidByOne(saved) : []);
+  const paidByOneFarm = passedOver(job, saved);
   const shares = saved.filter((share) => !paidByOneFarm.has(share.field_id));
   const fieldIds = unsplitFieldIds(job, shares);
   if (fieldIds.length === 0) return { shares, defaultsError: null, unreadFieldIds: [], unreadSavedRows: [] };
@@ -555,18 +557,20 @@ async function fetchOfficeShares(job: JobDbRow, saved: ShareRow[]) {
 }
 
 async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
-  const shares: ShareRow[] = (job.job_field_shares || []).map((share) => ({
+  const saved: ShareRow[] = (job.job_field_shares || []).map((share) => ({
     field_id: share.field_id,
     customer_id: share.customer_id,
     split_pct: share.split_pct?.toString() || '',
     is_primary: share.is_primary,
     payerLabel: savedPayerName(share.payer),
   }));
-  if (office) return fetchOfficeShares(job, shares);
+  if (office) return fetchOfficeShares(job, saved);
+  const paidByOneFarm = passedOver(job, saved);
+  const shares = saved.filter((share) => !paidByOneFarm.has(share.field_id));
   const fieldsNeedingSeed = unsplitFieldIds(job, shares);
   if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null, unreadFieldIds: [], unreadSavedRows: [] };
 
-  // Crew see names only: Field Setup's payers, else the job's customer.
+  // Crew see names only: Field Setup's payers, else the one farm saved, else the job's customer.
   const { data: defaults, error: defaultsError } = await supabase.from('field_billing_defaults_crew')
     .select(FIELD_BILLING_DEFAULT_CREW_COLUMNS).in('field_id', fieldsNeedingSeed);
   if (defaultsError) return { shares, defaultsError, unreadFieldIds: [], unreadSavedRows: [] };
@@ -580,13 +584,16 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
   }
   for (const fieldId of fieldsNeedingSeed) {
     const entries = defaultsByField.get(fieldId);
+    const oneFarm = saved.find((share) => share.field_id === fieldId);
     if (entries?.length) {
-      entries.forEach((entry) => shares.push({
+      shares.push(...keepSavedRow(entries.map((entry) => ({
         field_id: fieldId, customer_id: entry.customer_id,
         split_pct: entry.split_pct?.toString() ?? '', is_primary: entry.is_primary,
-      }));
+      })), saved));
+    } else if (oneFarm) {
+      shares.push({ ...oneFarm, not_known_to_pay: true });
     } else if (job.customer_id) {
-      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true, job_customer: true });
+      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true, not_known_to_pay: true });
     }
   }
   return { shares, defaultsError, unreadFieldIds: [], unreadSavedRows: [] };
@@ -1642,7 +1649,7 @@ export default function JobDetail() {
         return {
           id: f.field_id,
           ownerId: fld?.customer_id ?? null,
-          payerIds: shareRows.filter((s) => s.field_id === f.field_id && !s.job_customer).map((s) => s.customer_id),
+          payerIds: shareRows.filter((s) => s.field_id === f.field_id && !s.not_known_to_pay).map((s) => s.customer_id),
           line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
         };
       }), customerId, farmName);
@@ -4317,6 +4324,8 @@ export default function JobDetail() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'start_job' } });
       // A refusal that lands after the user opened another job names the job it belongs to (jobNumber is the clicked job's).
       toast('error', stillOnThisJob() ? sanitizeError(err) : `Job ${jobNumber}: ${sanitizeError(err)}`);
+      // No usable answer: it may have started, and then others can pay than this page shows.
+      if (stillOnThisJob() && !isDefinitiveRpcRejection(err)) await fetchJob();
     }
     setStarting(false);
   };
@@ -4372,14 +4381,15 @@ export default function JobDetail() {
     return undefined;
   };
 
-  // The start can have changed who pays, so the page reads the job again. What was typed in the form stays for the next try: a read
-  // replaces it only with saved details.
+  // The start can have changed who pays, so the page reads the job again. What was typed in the form stays for the next try, also
+  // over the empty details a start saves.
   const leaveCompleteForm = () => {
     closeCompleteForm();
     if (!startedInForm.current) return;
     startedInForm.current = false;
     setLoading(true); // nothing can be typed that the answer would overwrite
-    void fetchJob();
+    const typed = Object.fromEntries(Object.entries(appliedInfo).filter(([, value]) => value.trim() !== ''));
+    void fetchJob().then((read) => { if (read) setAppliedInfo((now) => ({ ...now, ...typed })); });
   };
   const closeCompleteForm = () => {
     completionAcres.close();
@@ -5377,7 +5387,8 @@ export default function JobDetail() {
                 if (!unansweredCompletion) void completionAcres.load();
               }}
               // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
-              disabled={starting || sendingPreNotice}
+              // Completing starts a planned job, which can change who the WPS notice being made goes to.
+              disabled={starting || sendingPreNotice || printingWps}
             >
 
               Complete Job

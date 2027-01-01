@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
-// A closed tank-stock job with three products, as a sales rep in a real browser. Until 20270507100000 a rep had to save each of the
+// A closed tank-stock job with three products, as a sales rep in a real browser. Until 20270507093000 a rep had to save each of the
 // job screen's prices before billing it, with Save price or Save all prices. Now the farm pays its own price and the job's is an
 // estimate, so there is nothing to save: the bill has the list prices, and the one below cost is marked at once. Neither button can
 // show; their lost answers and interruptions are in FieldJobSaveAllPrices.test.tsx. Invented data only; the local login plays the

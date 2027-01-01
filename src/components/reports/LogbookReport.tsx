@@ -14,6 +14,7 @@ import ReportShell from './ReportShell';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
+import { filedProductText } from '../../lib/filedProductText';
 import { correctionStatusColumn, markedRecordNumber } from '../../lib/beingCorrected';
 import { fetchAllRows } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
@@ -37,7 +38,7 @@ function plainAmount(value: unknown): string {
 
 function formatProducts(products: ApplicationProduct[]): string {
   if (!products || !Array.isArray(products)) return '';
-  return products.map((p) => `${p.product_name} (${plainAmount(p.quantity)} ${p.unit})`).join(', ');
+  return products.map((p) => filedProductText(p, `${plainAmount(p.quantity)} ${p.unit}`)).join(', ');
 }
 
 function formatWeather(w: LogbookRow['weather_conditions']): string {

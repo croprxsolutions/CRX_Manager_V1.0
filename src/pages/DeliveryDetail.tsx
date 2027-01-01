@@ -70,6 +70,7 @@ import { billSplitCompletion, billSplitFailedMessage, createdInvoicesMessage } f
 import { ORDER_ITEM_COLUMNS } from '../lib/costFields';
 import { toSentryError } from '../lib/sentryError';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { useDeliveryEntryDraft } from '../hooks/useDeliveryEntryDraft';
 import { useDeliveryBrands } from '../components/deliveries/useDeliveryBrands';
 import { DeliveryBrandsPanel } from '../components/deliveries/DeliveryBrandPicker';
 import CorrectBrandsModal from '../components/deliveries/CorrectBrandsModal';
@@ -349,6 +350,11 @@ export default function DeliveryDetail() {
   // Billing staff (admin or office, M8) read every invoice, so they see what is left to bill and Bill the rest.
   const canBill = isAdmin || role === 'office';
   const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
+  // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
+  const { restore: restoreEntry, clear: clearEntry } = useDeliveryEntryDraft({
+    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
+    entry: { quantities: deliveryQtys, issueType: driverIssueType, issueNotes: driverIssueNotes },
+  });
   // A sales rep edits, takes or cancels only on their own order or one with no rep (Mason, 2026-12-22; the server
   // refuses the rest with DELIVERY_OTHER_REP). Unknown while the order has not loaded: the server decides.
   const otherRepsOrder = role === 'sales_rep' && !!profile && parentOrder?.id === delivery?.order_id
@@ -504,9 +510,19 @@ export default function DeliveryDetail() {
         }
         const loadedItems = (itemsRes.data || []) as unknown as DeliveryItem[];
         setItems(loadedItems);
-        const initQtys: Record<string, number> = {};
-        loadedItems.forEach((item) => { initQtys[item.id] = keptQuantity(keepQtys, item.id, item.quantity); });
-        setDeliveryQtys(initQtys);
+        const stillOpen = del.status === 'scheduled' || del.status === 'in_progress';
+        if (!stillOpen) clearEntry(del.id);
+        if (keepQtys || !stillOpen) {
+          setDeliveryQtys(Object.fromEntries(loadedItems.map((item) => [item.id, keptQuantity(keepQtys, item.id, item.quantity)])));
+        } else {
+          const kept = restoreEntry(del.id, loadedItems);
+          setDeliveryQtys(kept.quantities);
+          if (kept.notice) {
+            setDriverIssueType(kept.issueType);
+            setDriverIssueNotes(kept.issueNotes);
+            toast(kept.notice.type, kept.notice.message);
+          }
+        }
         setAddress(addrRes.data as CustomerAddress | null);
         setDriver(driverRes.data as Profile | null);
         if (photoSeq === photoSeqRef.current) setPhotos((photosRes.data || []) as DeliveryPhoto[]);
@@ -679,7 +695,7 @@ export default function DeliveryDetail() {
     setLoadFailedId(null);
     setLoading(false);
     setLoadedSeq(seq);
-  }, [id, toast, loadAsDriver]);
+  }, [id, toast, loadAsDriver, restoreEntry, clearEntry]);
 
   // fetchDelivery takes its load number before its first await, so this lock waits for exactly that load.
   const refreshAfterEdit = () => {
@@ -1512,6 +1528,7 @@ export default function DeliveryDetail() {
     // The success path: toasts, activity, notifications and the receipt. Also run after a lost reply
     // whose identical replay returned the saved result.
     const finishCompleted = async (completeResult: unknown) => {
+      clearEntry(deliveryId);
       // The signature image went up before the call; the server recorded signature_url itself.
       // Reload first, so the status and the invoices it drafted show at once. The follow-ups below
       // (notifications, the no-proof reason read) never hold the page on the old state.

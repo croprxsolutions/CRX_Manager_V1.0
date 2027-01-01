@@ -45,6 +45,7 @@ import { deliveryPhotoPath } from '../lib/privatePhotos';
 import { toSentryError } from '../lib/sentryError';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { useDeliveryEntryDraft } from '../hooks/useDeliveryEntryDraft';
 import { useDeliveryBrands } from '../components/deliveries/useDeliveryBrands';
 import { DeliveryBrandsPanel } from '../components/deliveries/DeliveryBrandPicker';
 import { brandWarnings } from '../lib/deliveryBrands';
@@ -220,6 +221,12 @@ export default function FieldStop() {
     setPaperDeliveredOn(todayInBusinessTz()); setPhotos([]); setEmailOnComplete(true); setDoneBilling(null);
     setIssueType('none'); setIssueNotes('');
   }, [id]);
+  const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
+  // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
+  const { restore: restoreEntry, clear: clearEntry } = useDeliveryEntryDraft({
+    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
+    entry: { quantities: deliveryQtys, issueType, issueNotes },
+  });
   // Brand PR B (B-2): which brand went off the truck, saved before completion. Never blocks a completion.
   const brandState = useDeliveryBrands(id, !!delivery && delivery.id === id && (delivery.status === 'scheduled' || delivery.status === 'in_progress'));
   // Tied to the stop that raised it: on another stop it never shows, so its Complete anyway cannot act there.
@@ -311,6 +318,7 @@ export default function FieldStop() {
     else if (del.status === 'in_progress') setStep('verify');
     else {
       dropTodaySnapshot(stopSnapshotKey(id), userIdRef.current);
+      clearEntry(del.id);
       toast('info', `This stop is ${del.status} — opening full detail`);
       navigate(`/deliveries/${del.id}`);
       return;
@@ -325,9 +333,17 @@ export default function FieldStop() {
       toast('error', 'Could not load delivery items — refresh before completing');
     }
     setItems(loaded);
-    const initQtys: Record<string, number> = {};
-    loaded.forEach((it) => { initQtys[it.id] = keptQuantity(keepQtys, it.id, it.quantity); });
-    setDeliveryQtys(initQtys);
+    if (keepQtys || itemErr) {
+      setDeliveryQtys(Object.fromEntries(loaded.map((it) => [it.id, keptQuantity(keepQtys, it.id, it.quantity)])));
+    } else {
+      const kept = restoreEntry(del.id, loaded);
+      setDeliveryQtys(kept.quantities);
+      if (kept.notice) {
+        setIssueType(kept.issueType);
+        setIssueNotes(kept.issueNotes);
+        toast(kept.notice.type, kept.notice.message);
+      }
+    }
 
     let stopAddress = { line: farmAddress, coords: null as StopCoords | null, loaded: true };
     if (del.delivery_address_id) {
@@ -347,7 +363,7 @@ export default function FieldStop() {
     }
     await fetchPhotos();
     setLoading(false);
-  }, [id, navigate, toast, fetchPhotos, loadAsDriver, userIdRef]);
+  }, [id, navigate, toast, fetchPhotos, loadAsDriver, userIdRef, restoreEntry, clearEntry]);
 
   useEffect(() => { activeStopIdRef.current = id; fetchStop(); }, [id, fetchStop]);
   // Leaving the screen ends this stop, so a slow reply (e.g. Next Stop) can no longer navigate the driver.
@@ -698,6 +714,7 @@ export default function FieldStop() {
     // The success path: toasts, activity, notifications and the receipt. Also run after a lost reply
     // whose identical replay returned the saved result.
     const finishCompleted = async (result: unknown) => {
+      clearEntry(delivery.id);
       // The signature image went up before the call; the server recorded signature_url itself.
       const autoInvoice = result as { auto_invoice?: { invoice_number?: string } } | null;
       // A Bill Split drafts one invoice per payer and no auto_invoice; name them all.

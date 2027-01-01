@@ -1,6 +1,8 @@
 # The Watchdog reads the spray record of a job finished with Complete Job
 
-Found in the field work's own list on 2026-12-30. One migration, `20270507170000_watchdog_reads_the_spray_record.sql`, with its own undo. It changes no stored row, price, stock or who may do what. Both warnings stay warnings. The check runs when somebody opens the Watchdog page, the Office Cockpit, or a job or invoice with its banner.
+Found in the field work's own list on 2026-12-30. One migration, `20270507170000_watchdog_reads_the_spray_record.sql`, with its own undo. It changes no stored row, price, stock or who may do what. Both warnings stay warnings. The check of all jobs runs when somebody presses "Run sweep" on the Watchdog page or posts all clean invoices in the Office Cockpit; the check of one job runs when its page opens. Opening the Watchdog page or the Cockpit only reads the warnings on file.
+
+**What an open warning holds back, as today:** the Office Cockpit leaves a job's invoice out of "post all clean" while the job has any open warning. So a new warning, also a false one, keeps its invoice out until somebody looks and dismisses it. The invoice can still be posted on its own page.
 
 A job's acres and a day are on the spray record that Complete Job files. As-applied entries may be there too, and may cover only part of the job, or none of it. A tank job has no such record: its passes are its record, and it reads as before.
 
@@ -45,7 +47,7 @@ So the record only ever adds a warning. It takes none away, and it takes no warn
 - Re-entry warnings, for jobs whose record days are close though their schedules were not. Some will be false. The ordinary case: two jobs on one field, sprayed weeks apart, and both recorded late on one day.
 - Every other warning reads as before, word for word.
 
-This counts them before an apply. It only reads. Open the Watchdog page first, so that the warnings on file are today's. The first number is exact. The second is an upper limit, because it goes by whole days and counts dismissed lines too. The proof runs it on its own data and compares it with what comes.
+This counts them before an apply. It only reads. Press "Run sweep" on the Watchdog page first, so that the warnings on file are today's. The first number is exact. The second is an upper limit, because it goes by whole days and counts dismissed lines too. The proof runs it on its own data and compares it with what comes.
 
 ```sql
 WITH filed AS (
@@ -94,6 +96,8 @@ SELECT (SELECT count(*) FROM acres) AS acre_warnings, (SELECT count(*) FROM entr
 - Two jobs with the same scheduled day and time, and the same record day, give no line: nothing says which came first. That is how it works today too.
 - Complete Job files one record for a job. Should a job have two, the earliest one that kept the sprayed acres is read, and the bill refuses such a job.
 - An entry dated some hundred thousand years ahead still stops the check of all jobs, as it does today. It can also stop the check of one job beside it, depending on the order in which the database joins today's query. The added query never stops on it.
+- The times are compared as local clock times. Across the night the clocks go forward, two sprays 23 hours apart count as 24, as they do today.
+- A finished job whose only entry is the weather and whose record is an older one has neither a day nor a schedule to add a line by. It reads by today's rule alone.
 - The start and end times on the completion (`job_applied_info`) are not read, only the record's day.
 - A mark on the record that somebody confirmed the day could later let a typed day take a warning away. That is a follow-up, not part of this change.
 

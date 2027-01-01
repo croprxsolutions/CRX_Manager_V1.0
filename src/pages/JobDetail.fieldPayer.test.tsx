@@ -9,8 +9,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const { mockFrom, mockRpc, mockToast, unsaved, auth, stockPath, wpsNotice } = vi.hoisted(() => ({
-  wpsNotice: vi.fn(),
+const { mockFrom, mockRpc, mockToast, unsaved, auth, stockPath, wpsNotice, stamped } = vi.hoisted(() => ({
+  wpsNotice: vi.fn(), stamped: vi.fn(),
   mockFrom: vi.fn(), mockRpc: vi.fn(), mockToast: vi.fn(), unsaved: { dirty: false },
   // null: the page is told nothing about the job's stock, so the Field Setup comparison (last describe) stays off.
   stockPath: { path: null as 'at_completion' | 'batch' | 'unknown' | null },
@@ -44,6 +44,7 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
 vi.mock('../lib/wpsNoticePdf', () => ({ generateWpsNoticePdf: wpsNotice }));
+vi.mock('../lib/printStamp', () => ({ stampJobPrinted: stamped }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 // Loads late and reports its own errors; nothing here is about loader worksheets.
 vi.mock('../components/jobs/LoaderWorksheetsPanel', () => ({ LoaderWorksheetsPanel: () => null }));
@@ -321,6 +322,15 @@ describe('a job field with no saved split', () => {
     await waitFor(() => expect(wpsNotice).toHaveBeenCalledWith(expect.objectContaining({
       farms: [{ farm_name: 'Smith Farm', fields: [expect.objectContaining({ field_name: 'North 40' })] },
         { farm_name: 'Jones Farm', fields: [expect.objectContaining({ field_name: 'North 40' })] }] })));
+    const answerArrived = async (name: string) => {
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Did every WPS file arrive?' })).getByRole('button', { name }));
+      await settled();
+    };
+    await answerArrived('Not all');
+    expect(stamped).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await answerArrived('All 2 arrived');
+    expect(stamped).toHaveBeenCalledTimes(1);
   });
 
   it('a WPS notice waits for every payer, so no farm is left without its copy', async () => {
@@ -349,6 +359,20 @@ describe('a job field with no saved split', () => {
       expect(wpsNotice).not.toHaveBeenCalled();
       expect(errors()).toContain('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
     }
+  });
+
+  it('a WPS notice is never made out to a farm the page cannot name', async () => {
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    listedCustomers = LISTED_CUSTOMERS.filter((customer) => customer.id !== 'jones');
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    await openJob();
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    expect(errors()).toContain('The WPS notice was not printed: this page does not show which farm to make it out to for North 40. Ask the office to print it.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
   });
 
   it('tells two fields with the same name apart', async () => {

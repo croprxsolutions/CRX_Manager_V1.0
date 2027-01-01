@@ -43,7 +43,7 @@ An ordinary job has one completion record, so one day for everyone.
 ## Database: `20270507010000_notice_farms_and_days.sql`
 
 1. **`_job_post_notice_farms(p_job_id uuid)`**, private, STABLE: the one place that decides. It refuses a missing, unfinished or being-corrected job with today's codes. One row per farm: id, name, email, account number, whether it is the job's customer, day, where the day came from (`spray_record`, `job_start` or `job_date`) and field ids. A field is in a farm's list only when that farm pays on **every** kept pass of the field. The list is NULL when the record does not say which fields were sprayed.
-2. **`preview_job_post_notice(p_job_id uuid) RETURNS jsonb`**, STABLE, read only, with sending's own sign-in, role and page checks. Per farm: id, name, day, where the day came from, "has an email", and an account number only when two farms on the list share a name. No addresses, amounts, fields or invoices. Nobody to tell is an empty list.
+2. **`preview_job_post_notice(p_job_id uuid) RETURNS jsonb`**, STABLE, read only, with sending's own sign-in, role and page checks. Per farm: id, name, day, where the day came from, "has an email", its field ids as in 1 (the screens compare them before each email), and an account number only when two farms on the list share a name. No addresses, amounts or invoices. Nobody to tell is an empty list.
 3. **`_record_job_post_notifications_replay_impl_20261015`**, same signature: takes its farms from 1 and adds `spray_day` and `field_ids` to each farm in the answer. A saved first answer comes back as it was stored, less a farm that no longer qualifies, as today, with one change: where a farm in it has `field_ids`, only the stored fields it still pays for are kept, so a field that went to another farm meanwhile is not shown. A field that came to the farm meanwhile is not added: it may have been sprayed on another day than the stored one. Not known then or now: null. The days stay as stored.
 
 All `SECURITY DEFINER`, `search_path = public, pg_temp`, owner postgres. 1 and 3: no login may call them; 2: `authenticated`. The preflight pins the replaced body, its wrapper and every function that decides the answer. Undo: `scripts/smoke/notice-farms-and-days-reverse.sql`. Tables, stored rows, bills, stock, commissions, spray records, who may send, and `send-email` do not change.
@@ -195,3 +195,10 @@ Fix the before-spraying notice next? **Recommended: yes.** Asked 2026-12-29; thi
 - **MED** an email that had not left when the page gave up could still leave later: it does not any more.
 - **MED** recording an email that went out no longer waits for the log or the wording in Settings.
 - **LOW** the window promised a second email to farms that are not on the list any more: it names them apart.
+
+**Sol, round 3, read at `c5281f8c61`: clean. 0 BLOCKER, 0 HIGH, 7 MED, 1 LOW.** That piece went to `Dev` as reviewed; these are settled in the next one (notice before spraying).
+
+- **MED, fixed:** an email that went out is marked also when its job or invoice cannot be read; "Send Proof" reads the notice list again after a lost answer; a worker protection notice is not printed for a farm whose name the page does not show; the message about several files asks to check that all arrived; a private value with an address-like piece in it leaves error reports whole.
+- **MED, refuted:** the window closes when the list cannot be read before a later email. The message names who was not tried and says to press Send again, the button stays, and the same try is finished. Opening the window again needs the read that just failed.
+- **MED, settled at the merge:** the migration number is older than the newest in `Dev`; it gets its final number right before the merge.
+- **LOW, fixed:** this contract now says that the preview gives field ids.

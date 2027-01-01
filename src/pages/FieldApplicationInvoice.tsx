@@ -1774,14 +1774,14 @@ export default function FieldApplicationInvoice() {
     setJobNotificationsLoaded(false);
     setJobNotificationsError(false);
     try {
-      const { data, error } = await supabase
+      const { data, error } = await within(READ_LIMIT_MS, supabase
         .from('job_notifications')
         .select('id, job_id, notification_type, customer_id, recipient_email, channel, subject, message, status, sent_at, sent_by, idempotency_key, created_at, customer:customers(farm_name)')
         .eq('job_id', reqId)
         // Order by created_at (NOT NULL on every row), NOT sent_at — a failed/unsent
         // row has sent_at=NULL and Postgres sorts NULLS FIRST, floating failed rows
         // above real sends (the #40 LOW fix).
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false }));
       // A newer invoice/job load superseded this one — drop the stale result so we
       // never compute the new job's Send control off the old log (Codex P2).
       if (jobNotifLoadReqRef.current !== reqId) return;
@@ -3053,8 +3053,9 @@ export default function FieldApplicationInvoice() {
       const draft = proofDraft ?? (await loadProofDraft());
       if (!draft) throw new Error('Could not build the proof for this job.');
       // Read again before anything is logged or sent: the preview may be older than a correction.
-      const sprayDays = await readProofSprayDays(jobId);
+      // The list first: a correction after it is seen before each email, and one before it is in the filed figures.
       const farmsNow = await readNoticeFarms(jobId);
+      const sprayDays = await readProofSprayDays(jobId);
 
       // The application date + job number live on the draft (from the source job — the
       // proof tells the customer when the application happened, not the billing date).
@@ -3212,8 +3213,8 @@ export default function FieldApplicationInvoice() {
       if (err instanceof ProofOutdated || refusal?.newKey) {
         endTry();
         setShowProofPreview(false); // it shows the old days and fields; the next press builds a new one
-        await loadJobNotifications();
       } else if (!refusal && fault !== undefined) Sentry.captureException(toSentryError(fault), { extra: { context: 'invoice_send_post_notification', jobId } });
+      await loadJobNotifications(); // also after a lost answer: the server may have added rows
     } finally {
       setSendingPostNotice(false);
     }

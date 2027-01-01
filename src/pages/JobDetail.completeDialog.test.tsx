@@ -195,11 +195,13 @@ describe('JobDetail — office Complete Job (#3439)', () => {
       : Promise.resolve({ data: null, error: null })));
     mountAt('/jobs/job-x');
     await screen.findByRole('heading', { name: 'J-0001' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send Pre-Notification' })).toBeEnabled());
     const dialog = await openDialog();
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(within(dialog).getByLabelText('Wind Speed (mph)')).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Send Pre-Notification' })).toBeDisabled();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'Complete Job' })).toBeInTheDocument();
     await act(async () => { reply({ data: { record_number: 'AR-8' }, error: null }); });
@@ -1245,8 +1247,9 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       serveJob(makeJob({ status, started_at: '2026-08-03T15:00:00Z', completed_at: '2026-08-03T16:00:00Z' }));
       mountAt('/jobs/job-x');
       await screen.findByRole('heading', { name: 'J-0001' });
-      mockRpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'preview_job_post_notice' ? { farms: [alpha] } : /^record_job_/.test(name) ? {
-        recipients_with_email: 1, recipients_without_email: 0,
+      const list = { job_date: '2026-08-01', marked_done: false, no_fields: false, double_entry_fields: [], unlinked_acres: 0, farms: [alpha], split_only_farms: [] };
+      mockRpc.mockImplementation(async (name: string) => ({ error: null, data: /^preview_job_/.test(name) ? list : /^record_job_/.test(name) ? {
+        job_date: list.job_date, recipients_with_email: 1, recipients_without_email: 0,
         recipients: [{ ...alpha, field_ids: null, email: 'grower@example.invalid', notification_id: 'notice-1', email_idempotency_key: 'notice-key' }],
       } : { success: true } }));
       // The email function's own answer, read by the app's real mail client.
@@ -1354,10 +1357,10 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       mockRpc.mockResolvedValue({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } });
       const open = await screen.findByRole('button', { name: /Pre-Notification/ });
       await waitFor(() => expect(open).toBeEnabled());
-      await act(async () => { fireEvent.click(open); });
-      await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').at(-1)!); });
+      await act(async () => { fireEvent.click(open); }); // read at the button, so no window opens
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
-      expect(calls('record_job_pre_notifications')).toHaveLength(1);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(calls('record_job_pre_notifications')).toHaveLength(0);
     });
   });
 });

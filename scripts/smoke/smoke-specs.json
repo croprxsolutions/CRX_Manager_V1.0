@@ -2038,6 +2038,22 @@
         "regression"
       ]
     },
+    "before_spraying_notice_farms": {
+      "chain": "smoke-before-spraying-notice-farms.sql",
+      "container_prover": "prove-before-spraying-notice-farms-real-schema.mjs",
+      "description": "REQUIRES 20270507020000. Who the notice before spraying tells: on a tank-stock job the farms on the Field Setup split in force on the job's date, or today once that has passed, of each field with work still expected, also one the crew added with acres left, and not a farm whose field is finished or that is only on the job's own split; on an ordinary job the owner of a field with no split. Preview and saved notice agree, with the job's date; the preview gives every item it should and no address, and adds up the acres left on spots with no field linked. A sales rep needs Job Schedule. Needs an active admin, terminal rollback. The prover asks every example before and after the apply, days around Central midnight, the farms billing names once the expected work is sprayed, retries made before it, who may ask, and the undo.",
+      "covers": [
+        "preview_job_pre_notice",
+        "_job_pre_notice_farms",
+        "_job_pre_notice_fields",
+        "record_job_pre_notifications",
+        "_record_job_pre_notifications_replay_impl_20261015"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "notice_farms_and_days": {
       "chain": "smoke-notice-farms-and-days.sql",
       "container_prover": "prove-notice-farms-and-days-real-schema.mjs",

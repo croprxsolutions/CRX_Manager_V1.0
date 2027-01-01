@@ -4,6 +4,8 @@
 const TOKENS = [
   /eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g, // a whole JWT: header, payload and signature
   /\bBearer\s+[^\s"',;]+/gi,
+  // A value with an address-like piece in it goes whole, up to the next parameter: cut at the address, the rest of a secret would stay.
+  /(?!['"])[^\s<>"(),;:@=]{0,191}=[^\s<>"(),;:@]{0,191}(?:@|%40)[^\s"',;&#]*/gi,
   // An email address, plain or encoded: an email provider's refusal can name the customer. Before name=value, which would take only
   // part of one with an = in it. The limits keep a long message fast; before the @ it fits the longest valid name, fully encoded.
   // It ends at the next parameter, which name=value then takes whole, and has no limit there: a limit would leave the rest of a secret.

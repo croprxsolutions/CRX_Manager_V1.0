@@ -31,6 +31,12 @@ export default function InvoiceJobNotice({ notice, blocked, className = '' }: {
           </div>
         )}
         {state === 'changed' && <p role="alert" className="mt-2 text-sm text-amber-800">This invoice or its job changed. Reload the page to see whether its notice can be sent.</p>}
+        {(state === 'failed' || state === 'changed') && notice.owes && (
+          <div className="mt-3">
+            <p className="text-sm text-secondary">An email went out but is not recorded yet.</p>
+            <Button size="sm" variant="secondary" className="mt-2 min-h-11" onClick={() => void notice.recordSent()} disabled={busy || blocked}>Record the sent email</Button>
+          </div>
+        )}
         {state === 'ready' && (
           <>
             {told.length === 0

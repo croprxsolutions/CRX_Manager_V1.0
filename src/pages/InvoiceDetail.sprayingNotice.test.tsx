@@ -184,6 +184,21 @@ describe('the spraying notice on a job\'s invoice', () => {
     expect(await screen.findByText(/This invoice or its job changed\. Reload the page/)).toBeInTheDocument();
     expect(said()).toEqual(['1 sent. Not tried: Farm B, because the list changed.']);
   });
+  it('an email went out, then neither its marking nor the log works: it can still be recorded from the card', async () => {
+    const answer = m.rpc.getMockImplementation()!;
+    m.rpc.mockImplementation(async (fn: string, args: Record<string, string>) => (fn === 'confirm_job_notification_sent' ? { data: null, error: { message: 'PAGE_ACCESS_DENIED: off' } } : answer(fn, args)));
+    m.sendEmail.mockImplementationOnce(async () => { m.down.add('job_notifications'); return { success: true }; });
+    await open();
+    await press();
+    await go();
+    await screen.findByText("We couldn't check previous notices. Try again before sending.");
+    const record = await button('Record the sent email');
+    m.rpc.mockImplementation(answer);
+    await act(async () => { fireEvent.click(record); });
+    await waitFor(() => expect(said()).toContain('The email that went out is recorded: Farm A.'));
+    expect(m.tables.job_notifications.map((row) => row.status)).toEqual(['sent', 'failed']);
+    expect(m.sendEmail).toHaveBeenCalledTimes(1);
+  });
   it('stopped after one email while neither the job nor the log can be read: the old list does not stay', async () => {
     m.sendEmail.mockImplementationOnce(async () => { sprayed.B = '2026-12-27'; m.down.add('jobs'); return { success: true }; });
     m.toast.mockImplementationOnce(() => { m.down.add('job_notifications'); }); // from the result on

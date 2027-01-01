@@ -54,11 +54,11 @@ describe('wpsNoticeCopies', () => {
   it('gives the job customer no copy of fields that are all somebody else\'s', () => {
     expect(copies(['creek', 'b', []])).toEqual(['Jones Farm: creek']);
   });
-  it('a farm without a name still gets its own copy', () => {
-    expect(copies(['home', 'a', []], ['far', 'gone', []], ['hill', 'gone too', []])).toEqual(['Smith Farm: home', 'Customer: far', 'Customer: hill']);
+  it('a farm without a name still has its own copy, and is not given one', () => {
+    expect(copies(['home', 'a', []], ['far', 'gone', []], ['hill', 'gone too', []])).toEqual(['Smith Farm: home', 'null: far', 'null: hill']);
   });
   it('a field the page does not list is on no other farm\'s copy', () => {
-    expect(copies(['home', 'a', []], ['lost', null, []], ['lost too', null, ['b']])).toEqual(['Smith Farm: home', 'Customer: lost', 'Jones Farm: lost too', 'Customer: lost too']);
+    expect(copies(['home', 'a', []], ['lost', null, []], ['lost too', null, ['b']])).toEqual(['Smith Farm: home', 'null: lost', 'Jones Farm: lost too', 'null: lost too']);
   });
   it('a job without fields has one copy for its customer', () => {
     expect(copies()).toEqual(['Smith Farm: ']);

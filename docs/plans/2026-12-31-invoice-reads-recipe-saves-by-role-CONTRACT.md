@@ -37,7 +37,8 @@ No screen, table, column, function name, grant or index changes. The only rows t
 - **Role changes** take effect on the next statement, as with every other row rule.
 - **Saved replies:** a completion running at the moment of the apply can still save one older reply, so the release re-counts them
   afterwards (expected 0).
-- **Rollout:** database only; works with the app already deployed. The two files can be applied separately.
+- **Rollout:** database only; works with the app already deployed. The two files do not depend on each other. On live they follow the two
+  held crew-price files with lower stamps, or are re-stamped.
 - **Undo:** correct forward, keeping the role test. The reverse scripts are for the proof's throwaway database.
 
 ## 3. Proof cases (real migrated schema, each user as `authenticated`)

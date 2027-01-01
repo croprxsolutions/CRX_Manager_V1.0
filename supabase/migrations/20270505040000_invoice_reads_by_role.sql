@@ -54,7 +54,7 @@ BEGIN
        IS DISTINCT FROM 'bbe9c44f7ade7d12f86bfe1c039d16ac' THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: get_invoice_early_pay or the completion body is not the reviewed text';
   END IF;
-  -- The table's own check refuses such a row only at commit; say so here instead.
+  -- The table's own check would refuse such a complete_delivery row only at commit; stop here instead, for both operations.
   IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE operation IN ('complete_delivery', 'start_and_complete_delivery')
                AND (request_actor_id IS NULL OR request_fingerprint IS NULL)
                AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, '$.bill_split_invoices[*].total_cents'))) THEN

@@ -31,6 +31,11 @@ describe('page off locks migration', () => {
     expect(migration).toContain(`WHEN '${page}' THEN ARRAY['${page}', '${alias}']`);
   });
 
+  it('answers from the off list of the person who asks, and only an active one', () => {
+    expect(migration).toContain('WHERE p.id = auth.uid() AND p.is_active');
+    expect(migration).toContain('WHERE NOT COALESCE(p.denied_pages && CASE asked.page');
+  });
+
   it('has the one other name these pages have today', () => {
     expect(ours).toEqual([{ alias: 'field-season-reports', page: 'jobs' }]);
   });

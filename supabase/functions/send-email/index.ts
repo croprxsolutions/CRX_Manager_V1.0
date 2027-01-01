@@ -361,6 +361,7 @@ Deno.serve(async (req: Request) => {
       const { data: pageAnswer, error: pageErr } = await callerClient.rpc("my_page_is_on", { p_pages: noticePages });
       const pageOn = pageErr || pageAnswer === null || pageAnswer === undefined ? null : assertRpcResult<unknown>(pageAnswer, "my_page_is_on");
       if (typeof pageOn !== "boolean") {
+        console.warn("send-email: page access check gave no answer, nothing sent", { code: pageErr?.code, message: pageErr?.message });
         return jsonResponse({ success: false, error: "Page access could not be checked, so nothing was sent" }, 503);
       }
       if (!pageOn) {

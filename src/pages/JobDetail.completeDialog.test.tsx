@@ -51,7 +51,7 @@ vi.mock('../lib/db', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
   return {
     ...actual,
-    supabase: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
+    supabase: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() }, auth: { getSession: async () => ({ data: { session: { access_token: 'test' } }, error: null }) } },
     supabaseUntyped: { from: mockFrom, rpc: mockRpc },
     checkMutationResult: vi.fn(),
     assertRpcResult: vi.fn((d) => d),
@@ -1267,6 +1267,35 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       expect(contexts.some((hint) => hint?.includes('"send_post_notification"'))).toBe(reported);
       // Nobody to tell is a definite answer, so the next try has a new key. A try that failed, or has to wait, keeps its key.
       expect(keyResets.record_job_post_notifications).toHaveBeenCalledTimes(newKeys);
+    });
+
+    it.each([
+      ['before', 'scheduled', /Pre-Notification/, 'jobs'],
+      ['after', 'completed', /Post-Notification/, 'jobs, field-invoices'],
+    ])('a notice %s spraying whose email is refused because the page went off says so, and is not marked as sent', async (_when, status, button, pages) => {
+      who.role = 'sales_rep';
+      dbStatus = status;
+      serveJob(makeJob({ status, started_at: '2026-08-03T15:00:00Z', completed_at: '2026-08-03T16:00:00Z' }));
+      mountAt('/jobs/job-x');
+      await screen.findByRole('heading', { name: 'J-0001' });
+      mockRpc.mockImplementation(async (name: string) => ({ error: null, data: /^record_job_/.test(name) ? {
+        recipients_with_email: 1, recipients_without_email: 0,
+        recipients: [{ customer_id: 'cust-1', has_email: true, email: 'grower@example.invalid', notification_id: 'notice-1', email_idempotency_key: 'notice-key' }],
+      } : { success: true } }));
+      // The email function's own answer, read by the app's real mail client.
+      const refuse = vi.fn(async () => new Response(JSON.stringify({ error: `PAGE_ACCESS_DENIED: ${pages}` }), { status: 403 }));
+      vi.stubGlobal('fetch', refuse);
+      try {
+        const open = await screen.findByRole('button', { name: button });
+        await waitFor(() => expect(open).toBeEnabled());
+        await act(async () => { fireEvent.click(open); });
+        await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').at(-1)!); });
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 email(s) failed. You do not have access to this page. Ask an administrator if you need access'));
+        expect(refuse).toHaveBeenCalledOnce();
+        expect(calls('confirm_job_notification_sent')).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('the notice before spraying says when Job Schedule was switched off', async () => {

@@ -46,10 +46,7 @@ The screens send some saves as more than one request, and the database can only 
 | The bulk tag window | The tags already added or removed stay so | The page message, not which tags were saved |
 | Sending a notice | The notice is recorded; if its email went out, it stays marked as failed | The page message |
 
-Accepted, because closing it means making each of these one save in the database, which is a separate later item. The proof states each of these end states instead of only checking for a refusal. Two smaller limits of the same kind, also accepted:
-
-- The email function asks about the page once, just before it prepares a job notice. A page switched off in the moments after that does not stop that one email.
-- File storage can issue an upload link that works by itself until it expires. One issued while the page was on is not withdrawn when the page goes off. The app issues none for job attachments.
+Accepted, because closing it means making each of these one save in the database, which is a separate later item. The proof states each of these end states instead of only checking for a refusal. One smaller limit of the same kind, also accepted: the email function asks about the page once, just before it prepares a job notice. A page switched off in the moments after that does not stop that one email.
 
 ## Not changed
 
@@ -96,5 +93,5 @@ With the page off, both requests of selecting a worksheet are refused, and so ar
 - **One save each** for selecting a worksheet, bulk tags, and uploading or deleting an attachment, so neither a dropped connection nor a page switched off halfway leaves a half-done change.
 - **A notice that went out but is shown as failed.** Both notice screens count "sent, but could not be marked as sent" as a failed email, so somebody may send it again. Older behavior; a page switched off between the email and the marking is a new, rare way to get there.
 - The bulk tag window can overstate how many jobs changed, and can report a failure when a colleague added the same tag at the same moment. Older behavior.
-- **Reads** of jobs, job products, grower shares and spray records. Many other screens read these rows, so a person with only Job Schedule off would get empty or wrong screens there. It needs its own plan.
-- Other Job Schedule saves outside the five items (for example starting and completing a job, as-applied entries, batches and ground crews). Trace and lock them as a second change before the first regular rep.
+- **Reading** follows the roles, as today. Many other screens read the same rows, so a change there needs its own plan.
+- Work beyond the five items is a second change, on Mason's private list.

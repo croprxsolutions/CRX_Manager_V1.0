@@ -418,17 +418,27 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('Cost: deleting 200 tags reads the page once', 'ok|200 rows, 1 page read(s)', calls);
 
   // A page switched off while a save is running waits for that save.
-  const running = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'pipe', 'pipe'] });
-  let said = ''; let failed = '';
-  running.stdout.on('data', (d) => { said += d; }); running.stderr.on('data', (d) => { failed += d; });
-  const ended = new Promise((resolve) => { running.on('close', resolve); });
-  running.stdin.end(`BEGIN; ${H.claims(REP)} SET LOCAL ROLE authenticated; SELECT public.record_job_pre_notifications('${AHEAD}','Soon','We plan to spray',NULL,'pl-held');
-    RESET ROLE; SELECT 'SAVED_AND_WAITING'; SELECT pg_sleep(4); ROLLBACK;`);
-  for (let i = 0; i < 100 && !said.includes('SAVED_AND_WAITING'); i += 1) await new Promise((r) => { setTimeout(r, 100); });
-  assert.ok(said.includes('SAVED_AND_WAITING'), `the held save did not run: ${failed}`);
-  const held = container(`SET lock_timeout='500ms'; UPDATE public.profiles SET denied_pages=denied_pages WHERE id='${REP}';`);
-  same('A page change waits while a notice is being saved', true, /lock timeout/.test(held.stderr));
-  await ended;
+  const WAITING = nid();
+  const lotsVersion = val(`SELECT public._application_record_lots_version('${RECORD}');`);
+  for (const [what, statement, first = ''] of [
+    ['a notice before spraying', `public.record_job_pre_notifications('${AHEAD}','Soon','We plan to spray',NULL,'pl-held')`],
+    ['a notice after spraying', `public.record_job_post_notifications('${DONE}','Done','We sprayed',NULL,'pl-held')`],
+    ['marking a notice sent', `public.confirm_job_notification_sent('${WAITING}','Sent','Sent text',NULL,'pl-held')`,
+      `INSERT INTO public.job_notifications(id,job_id,notification_type,customer_id,recipient_email,status) VALUES ('${WAITING}','${AHEAD}','pre','${CUST}','pl-grower@example.invalid','failed');`],
+    ['a lot number', `public.set_application_record_lots('${RECORD}','[{"product_id":"${PRODUCT}","lot_number":"PL-1"}]'::jsonb,'${REP}','{}'::jsonb,'pl-held','${lotsVersion}')`],
+  ]) {
+    const running = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let said = ''; let failed = '';
+    running.stdout.on('data', (d) => { said += d; }); running.stderr.on('data', (d) => { failed += d; });
+    const ended = new Promise((resolve) => { running.on('close', resolve); });
+    running.stdin.end(`BEGIN; ${H.claims(REP)} ${first} SET LOCAL ROLE authenticated; SELECT ${statement};
+      RESET ROLE; SELECT 'SAVED_AND_WAITING'; SELECT pg_sleep(4); ROLLBACK;`);
+    for (let i = 0; i < 100 && !said.includes('SAVED_AND_WAITING'); i += 1) await new Promise((r) => { setTimeout(r, 100); });
+    assert.ok(said.includes('SAVED_AND_WAITING'), `the held save did not run (${what}): ${failed}`);
+    const held = container(`SET lock_timeout='500ms'; UPDATE public.profiles SET denied_pages=denied_pages WHERE id='${REP}';`);
+    same(`A page change waits while this is being saved: ${what}`, true, /lock timeout/.test(held.stderr));
+    await ended;
+  }
 
   // --- Undo, forward again -------------------------------------------------------------------------------------------------
   const olderFirst = container(lf(smoke('field-before-stock-switch-reverse.sql')));

@@ -1,6 +1,6 @@
 -- A credited return takes back its share of the sale's commission, in the commission rows and in the profit reports.
 -- STATUS: NOT APPLIED. Apply status is tracked only in
--- docs/reference/migrations.d/20270507070000_commission_follows_credited_returns.md. Re-read the live ledger first.
+-- docs/reference/migrations.d/20270507120000_commission_follows_credited_returns.md. Re-read the live ledger first.
 --
 -- ORIGIN: designed and first written by Muhammad Taha Khan (branch taha/commission-credited-returns at 4304769aba,
 -- 2026-12-10, never opened as a PR). Carried onto current Dev on 2027-01-01 with the changes listed in the contract,
@@ -85,7 +85,7 @@ BEGIN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: needs M4 (20270308140000) and A2 (20270409110000)';
   END IF;
   -- The two functions re-emitted below, and the M4 functions they rest on, exactly as Dev has them (read 2027-01-01 from
-  -- the replay of 0053522e6e).
+  -- the replay of f3e7441de2).
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
       ('public._settle_order_commission_20270306(uuid)', 'cab4541d7dfad65ba21d183c9795653e', true,

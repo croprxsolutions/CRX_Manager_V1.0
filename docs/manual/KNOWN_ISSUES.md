@@ -959,7 +959,7 @@ days)", and have `save_customer` refuse terms the parser would default.
 ### KI-13 — Returns never reduce already-earned commission; commission rules unbuilt
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Mason decision · plan W2-21. Clawback overlaps KI-184 (profit reports) and To-Do 8.3; whole-cent commission columns still open.
-> **2027-01-01:** Return part built on `Dev` in `20270507070000` (not applied live yet); contract `docs/plans/2027-01-01-credited-return-commission-CONTRACT.md`.
+> **2027-01-01:** Return part built on `Dev` in `20270507120000` (not applied live yet); contract `docs/plans/2027-01-01-credited-return-commission-CONTRACT.md`.
 
 **MED · OPEN · money · Mason decision exists (2026-08-09), not built**
 Commission clawback on returns has no function or migration on `main`. Also open: `commission_payments.total_amount`
@@ -972,7 +972,7 @@ can make old splits refuse to save (LOW-MED).
 ### KI-184 — Profit reports do not take commission back when product is returned
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-22 · #2149 (follow-up).
-> **2027-01-01:** Fix built on `Dev` in `20270507070000` (not applied live yet); contract `docs/plans/2027-01-01-credited-return-commission-CONTRACT.md`.
+> **2027-01-01:** Fix built on `Dev` in `20270507120000` (not applied live yet); contract `docs/plans/2027-01-01-credited-return-commission-CONTRACT.md`.
 
 **MED · OPEN (follow-up to KI-125; Mason 2026-11-21 "ship without, log as a follow-up") · money/reports · found 2026-11-21 (#2149 Sol round 5)**
 After KI-125's fix, Bottom Line P&L and Month-End Close count an order's commission by the share of it billed, but a

@@ -3427,7 +3427,7 @@
       "chain": "smoke-commission-follows-returns.sql",
       "container_only": true,
       "container_prover": "prove-commission-follows-credited-returns-real-schema.mjs",
-      "description": "REQUIRES 20270507070000. A credited return takes its share of the sale's commission back, in the rows and in the profit reports, and voiding the credit restores it; a closed month, a paid row and a sale with no return do not move. Self-seeding, terminal rollback. The prover adds the before state, roles, both reports as an admin, races, every commission writer, refused paths, re-apply and rollback.",
+      "description": "REQUIRES 20270507120000. A credited return takes its share of the sale's commission back, in the rows and in the profit reports, and voiding the credit restores it; a closed month, a paid row and a sale with no return do not move. Self-seeding, terminal rollback. The prover adds the before state, roles, both reports as an admin, races, every commission writer, refused paths, re-apply and rollback.",
       "covers": [
         "_settle_order_commission_20270306",
         "_report_commission_cents_20270203",

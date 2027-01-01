@@ -5,4 +5,4 @@
 - Voiding the credit puts the commission back.
 - Commission already paid, or in a payout batch, is not changed on the commission row. Recovering it waits for the payout work (M16).
 - Sales that already have a credited return are corrected once, when the database change is applied.
-- Checked in a local database with invented sales, before and after the change: part billing, price changes, discounts, shared commission, split bills, closed months, two people working at once, and undo. Not checked against live data. Database change `20270507070000`, not applied yet. Built on Muhammad Taha Khan's design.
+- Checked in a local database with invented sales, before and after the change: part billing, price changes, discounts, shared commission, split bills, closed months, two people working at once, and undo. Not checked against live data. Database change `20270507120000`, not applied yet. Built on Muhammad Taha Khan's design.

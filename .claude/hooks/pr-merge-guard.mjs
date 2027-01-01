@@ -33,7 +33,7 @@ import {
   createHardGateBudget,
   expandNestedCommands,
   ghApiMergeRequest,
-  ghApiMutates,
+  sanitizeForMessage,
   mentionsMergePullRequest,
   rawMergeEndpointCount,
   nestedTooDeepDenial,
@@ -133,9 +133,15 @@ const toolInput = payload.tool_input || {};
 // keeps that loop the single, pinned call site codex-bot-review-lib.test.mjs
 // measures the advisory ordering against.
 const requests = [];
-let changesPullRequest = false;
-const PR_EDIT_RE = /\bgh(?:\.exe)?\b.*\bpr\s+(?:-\S+\s+\S+\s+)*edit\b/is;
-const RAW_PULL_RE = /\b(?:curl|wget|Invoke-RestMethod|Invoke-WebRequest|irm|iwr|fetch)\b.*\/pulls\/\d+(?![\d/])/is;
+let stepBesideMerge = "";
+// The only steps that may share a command with a merge: reading, moving folder, printing. A list of the steps that could
+// change a pull request always missed one (security review and Luna, 2026-12-31), so anything not named here is refused.
+const HARMLESS_STEP_RE = new RegExp([
+  "#.*",
+  "(?:cd|Set-Location|echo|Write-Output|printf|true|exit|date|head|tail|cat|grep|wc|jq)(?:\\s.*)?",
+  "git(?:\\s+-C\\s+\\S+)?\\s+(?:fetch|status|log|rev-parse)(?:\\s+(?:-q|--quiet|--prune|-sb?|--short|--oneline|-\\d+|\\w[\\w./-]*))*(?:\\s+\\d?>\\S+)*",
+  "gh(?:\\s+(?:-R|--repo)\\s+\\S+)?\\s+pr\\s+(?:view|checks|list|status|diff)(?:\\s.*)?",
+].map((step) => `^(?:${step})$`).join("|"), "is");
 const collectedRequestKeys = new Set();
 function addRequest(request) {
   if (!request) return;
@@ -187,15 +193,6 @@ if (GITHUB_MERGE_TOOL.test(toolName)) {
   for (const scanned of scannedCommands) collectMergeRequests(scanned);
 }
 if (requests.length === 0) passthrough();
-// The pull request is read before the command runs, so a step beside the merge that changes one (its base above all) would
-// act after this check: a PR checked as going into Dev could land in staging (security review, 2026-12-31).
-if (changesPullRequest) {
-  deny(
-    "PR MERGE GATE: this command also changes something on GitHub beside the merge (a pull request edit or another API write), " +
-    "and this check reads the pull request before the command runs, so that step would act after it. Run the edit on its own " +
-    "first, then the plain merge command alone."
-  );
-}
 
 // Collects every merge request one command's text carries, denying on any
 // unresolvable form. Called for the command itself and for each nested command.
@@ -263,7 +260,7 @@ function collectMergeRequests(scanned) {
     }
     // `--disable-auto` is gated like any merge; see ghMergeRequest for why.
     if (found) { addRequest(found); continue; }
-    if (ghApiMutates(segment) || PR_EDIT_RE.test(segment.replace(/["'`\\^]/g, "")) || RAW_PULL_RE.test(segment)) changesPullRequest = true;
+    if (segment.trim() && !HARMLESS_STEP_RE.test(segment.trim())) stepBesideMerge ||= segment.trim();
   }
 }
 
@@ -284,6 +281,17 @@ if (requests.some((request) => request?.admin)) {
     "exact-SHA Sol proof (or a documentation-only diff) merges without `--admin`. If a review asked for " +
     "changes, resolve it first — fix what it found and push. If the merge is still blocked, hand the PR " +
     "to Mason and say why."
+  );
+}
+
+// The pull request is read before the command runs, so a step beside the merge that changes one (its base above all) would
+// act after this check: a PR checked as going into Dev could land in staging.
+if (stepBesideMerge) {
+  deny(
+    `PR MERGE GATE: this command runs something else beside the merge (${sanitizeForMessage(stepBesideMerge, 60)}), and this ` +
+    "check reads the pull request before the command runs, so that step could change it afterwards. Run the other step on its own " +
+    "first, then the merge alone. Only cd, git fetch, echo and reading the pull request may share the command, and text for the " +
+    "merge that holds ; & or | goes in a --body-file."
   );
 }
 

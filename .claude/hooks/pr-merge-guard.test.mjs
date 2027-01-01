@@ -1259,12 +1259,15 @@ ok(
   for (const step of ["gh pr edit 999999 --base staging", "gh pr edit 999999 -B staging", "gh -R o/r pr edit 999999 --base staging",
     "gh api -X PATCH repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -f base=staging", "gh api repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 --input b.json",
     "curl -X PATCH https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -d @b.json",
-    "INVOKE-RESTMETHOD -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -Body $b"]) {
+    "INVOKE-RESTMETHOD -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -Body $b",
+    "curl https://api.github.com/graphql -d '{\"query\":\"mutation{updatePullRequest{clientMutationId}}\"}'", "curl $URL -d $BODY",
+    "node retarget.mjs", "./retarget.sh", "python -c 'import retarget'", "git -c alias.x=!retarget x", "git push origin HEAD", "alias cd=retarget",
+    "hub api repos/o/r/pulls/999999 --input b.json", "gh pr ready 999999", "GH_HOST=x true"]) {
     for (const command of [`${step} && ${MERGE}`, `${step}; ${MERGE}`, `${MERGE} & ${step}`]) {
-      ok(/Run the edit on its own first/.test(run({ files: [LANE] }, command)), `a merge chained with a PR change is refused: ${command.slice(0, 90)}`);
+      ok(/Run the other step on its own first/.test(run({ files: [LANE] }, command)), `a merge beside another step is refused: ${command.slice(0, 90)}`);
     }
   }
-  for (const command of [`git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);
+  for (const command of [`git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`, `cd /c/x && ${MERGE} 2>&1 | tail -5; echo "exit $?"`, `git -C /c/x fetch -q origin Dev; ${MERGE} && gh pr view 999999 --json state`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);
   const MONEY = ["src/pages/Quotes.tsx", "src/pages/InvoiceDetail.tsx"];
   for (const files of [MONEY, ["supabase/migrations/20270501000000_drop_invoices.sql"]]) {
     const why = run({ files });

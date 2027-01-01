@@ -6,7 +6,7 @@ Rule: `docs/manual/decision-log.d/2026-12-31-dev-needs-no-taha-approval.md`.
 - **`.github/` changes into `Dev`:** still refused, and the message now names Max's Approve and a person's merge instead of Taha's.
 - **`npm run pr-readiness`:** a pull request into `Dev` prints a `GUARD FILES` line instead of the `TAHA LANE` line, and never waits on a `ready-for-taha` label.
 - **Asking Taha after a clean Sol** (`taha-ready-after-sol.mjs`): skipped for a pull request into `Dev`.
-- **One merge per command:** a merge that shares its command with a change to a pull request is refused, for every branch. Run the edit on its own first.
+- **A merge runs alone:** a merge may share its command only with harmless steps (`cd`, `git fetch`, `echo`, reading the pull request). Anything else beside it is refused, for every branch, because the check reads the pull request before the command runs.
 - **Taha's own work:** a pull request into `Dev` from a `taha/` branch counts as his, whoever opened it, so a person merges it.
 - **Not changed:** required checks, the Sol proof, change requests, unanswered teammate comments, Taha's own pull requests, and everything about `staging` and `main`.
 

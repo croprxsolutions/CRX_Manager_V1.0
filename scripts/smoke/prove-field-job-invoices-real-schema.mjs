@@ -864,8 +864,8 @@ async function cases(x) {
 
   });
   const mkThree = () => { const J = ready({ split: THIRDS }).J; make(J); return J; };
-  const canPostNow = (J, uid = ADMIN) => { const s = look(J, uid).set; const members = val(`SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id))::text FROM public.invoices i WHERE i.job_id='${J.job}' AND i.deleted_at IS NULL AND i.invoice_group_id='${s.invoice_group_id}';`);
-    const r = rpc(uid, `public.post_invoice_group('${s.invoice_group_id}'::uuid,'${uid}'::uuid,${q(members)}::jsonb,'post-${nid()}')`, { commit: false }); return `${s.can_post} ${s.hidden ? 'hidden' : s.post_blocked_by ?? '-'} ${r.startsWith('ok|') ? 'posts' : 'refused'}`; };
+  const canPostNow = (J, uid = ADMIN) => { const s = look(J, uid).set; const group = look(J).set.invoice_group_id; const members = val(`SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id))::text FROM public.invoices i WHERE i.job_id='${J.job}' AND i.deleted_at IS NULL AND i.invoice_group_id='${group}';`);
+    const r = rpc(uid, `public.post_invoice_group('${group}'::uuid,'${uid}'::uuid,${q(members)}::jsonb,'post-${nid()}')`, { commit: false }); return `${s.can_post} ${s.hidden ? 'hidden' : s.post_blocked_by ?? '-'} ${r.startsWith('ok|') ? 'posts' : 'refused'}`; };
   part('N2', () => {
   // Who may post, and what stops posting: the reader says what posting then answers.
   const VA = mkThree(); const vaFree = canPostNow(VA); const vaOther = canPostNow(VA, REP2); voidOne(memberIds(VA)[1]); const vaVoid = canPostNow(VA); const vaBack = look(VA).set.can_send_back;

@@ -24,6 +24,13 @@ const REVIEW_CHANGED_MESSAGE =
 const readFailure = (err: unknown) =>
   err instanceof CompletionAcresUnreadableError ? err.message : `The acres could not be loaded. ${sanitizeError(err)}`;
 
+const startedSince = (shown: CompletionReview | null, next: CompletionReview, ownStart: boolean) =>
+  ownStart && shown?.status === 'scheduled' && next.status === 'in_progress';
+
+/** The start itself writes who pays (20270507030000), so after this form's own Start only the rest has to be the same. */
+const isSameJob = (shown: CompletionReview | null, next: CompletionReview, ownStart: boolean) =>
+  shown?.signature === next.signature && (shown.payers === next.payers || startedSince(shown, next, ownStart));
+
 /**
  * What the Complete Job form shows and confirms (#3269). The caller renders `review` with CompletionAcresFields and calls
  * `prepare` right before complete_job, so the acres sent are the ones reviewed against the job as it is now.
@@ -89,8 +96,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   }, [jobId]);
 
   /** Typed acres stay while the job still matches what they were typed against. */
-  const install = useCallback((next: CompletionReview) => {
-    const kept = reviewRef.current?.signature === next.signature;
+  const install = useCallback((next: CompletionReview, ownStart: boolean) => {
+    const kept = isSameJob(reviewRef.current, next, ownStart);
     reviewRef.current = next;
     setReview(next);
     if (!kept) {
@@ -112,7 +119,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       const next = await readCompletionReview(jobId, office);
       if (readRef.current !== read) return;
       const touched = touchedRef.current;
-      const kept = install(next);
+      const kept = install(next, startUnansweredRef.current);
       setFirstSuggestion((first) => first ?? next.suggestedDate);
       setDraft(touched ? (kept ? 'kept' : 'replaced') : null);
     } catch (err) {
@@ -147,9 +154,9 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     if (next.status !== 'scheduled' && next.status !== 'in_progress') {
       throw new CompletionReviewChangedError(`This job is already ${next.status}. Nothing was completed here.`, true);
     }
-    const started = ownStart && shown?.status === 'scheduled' && next.status === 'in_progress';
-    const same = next.signature === shown?.signature && (started || (next.status === shown.status && next.updatedAt === shown.updatedAt));
-    if (here() && readRef.current === read) install(next);
+    const same = isSameJob(shown, next, ownStart)
+      && (startedSince(shown, next, ownStart) || (next.status === shown?.status && next.updatedAt === shown.updatedAt));
+    if (here() && readRef.current === read) install(next, ownStart);
     if (!same) throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
     return next;
   };

@@ -1,0 +1,15 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507030000_field_owner_locks_at_start.sql` (canonical LF SQL sha256: `9e417cdb7f3285827dd7fa509f3b048ec2faf3aac2409651506513aba9bd47ef`). A job bills the field's owner at the moment it starts, unless Field Setup has a split that day or the job has a split between farms. That lock never moves and is never dropped.
+
+- New private table `job_field_owners` (job, field, owner, locked when): RLS on, a deny-all policy, nothing granted. Its rows go with the job, the field or the customer. Filled once, at the end of the file, for started and completed jobs with no live invoice.
+- New trigger `zz_lock_job_field_owners` on `jobs`: when the status leaves `scheduled` for the work, it locks each field's owner. One farm saved for a whole field becomes Field Setup's split of that day, or the owner; a program linked to a farm that no longer pays is removed, with a row in `job_payer_program_link_events`. On an ordinary job a planned field with nothing saved gets the same.
+- New trigger `zz_lock_joining_field_owner` on `job_fields` and `job_applied_record_fields`: locks a field that joins a started job for the first time.
+- New private `_job_locked_owner(uuid, uuid)`, `_job_field_owner(uuid, uuid)` and `_job_one_farm_fields(uuid)`. New for the job page: `get_job_page_payers(uuid)`, read only.
+- Replaces the bodies of `resolve_line_split_vector` (from `20261013220000`), `_field_job_setup_payers` (from `20270504080000`), `_field_work_extra_payer`, `_field_work_extra_eligible` and `get_job_proof_data` (from `20270417120000`), `_job_post_notice_farms` (from `20270507010000`), `_job_pre_notice_farms` and `preview_job_pre_notice` (from `20270507020000`): the locked owner in place of the owner of now, or in the proof of the job's customer.
+
+It changes no row of any other table, and no grant or signature of what was there. The preflight pins the eight replaced bodies and two functions it reads, by md5, settings and grants. **Order:** after `20270507020000`. The job page goes in the same step: it asks for `get_job_page_payers`. Apply it with the migration runner: the undo needs its ledger row.
+
+A start writes rows whose foreign keys take a key-share lock on the field, so it can deadlock with an acres or boundary save of the same field at the same moment. One of the two is undone whole, and a retry works.
+
+Contract: `docs/plans/2026-12-29-field-owner-locks-at-start-CONTRACT.md`. Proof: `node scripts/smoke/prove-field-owner-lock-real-schema.mjs` (Docker, network off). Rollback: the job page, then `scripts/smoke/field-owner-locks-at-start-reverse.sql` (one transaction, as postgres; refuses while a later migration is in the ledger). It goes before `before-spraying-notice-farms-reverse.sql`. Splits written when a job was started stay; a farm a start replaced and a program link it removed do not come back.
+
+After the live apply: a `get_job_proof_data` entry in `scripts/db-invariant-sweeps/allowlist.json` pins an earlier body, so `npm run db-sweeps:live` flags it until that pin is reviewed and refreshed.

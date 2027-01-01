@@ -2232,6 +2232,31 @@
         "regression"
       ]
     },
+    "field_owner_locks_at_start": {
+      "chain": "smoke-field-owner-locks-at-start.sql",
+      "container_prover": "prove-field-owner-lock-real-schema.mjs",
+      "description": "REQUIRES 20270507030000. Who pays for a field with no split in Field Setup when the field is sold: sold before the start the new owner, sold after it the owner at the start. An ordinary job gets the owner saved at 100% when it starts, one farm saved for a whole field, the earlier owner or one picked by hand, becomes the owner of now, a tank-stock job started by Job done keeps its first owner in the notice before spraying, cancelling writes nothing, and a signed-in admin cannot read the table. Needs an active admin, terminal rollback. The prover works whole jobs through every way of starting, before and after the apply: who is told before and after, who is billed and how much, whose proof shows the field; also later saves, fields added later or by the crew, linked programs, a sale and a start at the same moment, deletes, who may read it, and the undo.",
+      "covers": [
+        "_job_field_owner",
+        "_job_one_farm_fields",
+        "_lock_joining_field_owner",
+        "_lock_job_field_owners",
+        "resolve_line_split_vector",
+        "_job_locked_owner",
+        "get_job_page_payers",
+        "_field_job_setup_payers",
+        "_field_work_extra_payer",
+        "_field_work_extra_eligible",
+        "_job_post_notice_farms",
+        "preview_job_pre_notice",
+        "_job_pre_notice_farms",
+        "get_job_proof_data"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "before_spraying_notice_farms": {
       "chain": "smoke-before-spraying-notice-farms.sql",
       "container_prover": "prove-before-spraying-notice-farms-real-schema.mjs",

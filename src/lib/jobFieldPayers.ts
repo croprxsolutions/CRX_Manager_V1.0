@@ -1,4 +1,5 @@
-import { supabase } from './db';
+import { assertRpcResult, supabase } from './db';
+import { READ_LIMIT_MS, within } from './jobPostNotice';
 import { fetchAllRowsForIds, pageWithList } from './pagedRead';
 import type { JobStatus } from '../types';
 
@@ -13,6 +14,8 @@ export interface ShareRow {
   owner_filled_in?: true;
   /** Crew only: the job's customer, shown because no split was found. It is not known to pay for the field. */
   job_customer?: true;
+  /** Its customer or percent was set by hand since the page loaded, or a payer beside it was taken off. Only for a line on the page. */
+  picked?: true;
 }
 
 /** Who pays for a field when the job has no split saved for it. */
@@ -73,27 +76,54 @@ function parseFieldPayers(row: unknown, order: number): FieldPayers | null {
   return { setupSplit, ownerId: row.customer_id, ownerName: farmName(row.owner) ?? null, order };
 }
 
-/** Each field's owner and Field Setup split, in one read. A field missing from `payers` was not read. */
-export async function readFieldPayers(fieldIds: string[]): Promise<{ payers: Map<string, FieldPayers>; error: unknown }> {
+type Farm = { ownerId: string; ownerName: string | null };
+
+/** The owners locked for the fields of a started job. */
+async function readLockedOwners(jobId: string): Promise<Map<string, Farm>> {
+  const { data, error } = await supabase.rpc('get_job_page_payers', { p_job_id: jobId });
+  if (error) throw error;
+  const answer = assertRpcResult<{ started: boolean; fields: { field_id: string; customer_id: string; customer: unknown }[] }>(data, 'get_job_page_payers');
+  if (!answer.started) throw new Error('The job is no longer started');
+  return new Map(answer.fields.map((field) => [field.field_id, { ownerId: field.customer_id, ownerName: savedPayerName(field.customer) ?? null }]));
+}
+
+/**
+ * Each field's owner and Field Setup split, in one read. A field missing from `payers` was not read. On a started job the owner is
+ * the one locked for the field; one the job does not have yet takes the owner of now, whom the save will lock.
+ */
+export async function readFieldPayers(fieldIds: string[], startedJobId?: string): Promise<{ payers: Map<string, FieldPayers>; error: unknown }> {
   const payers = new Map<string, FieldPayers>();
   const order = (readsStarted += 1);
   try {
-    const { data, error } = await fetchAllRowsForIds(fieldIds, (ids, from, to) => pageWithList<unknown>(supabase
+    const locked = startedJobId ? readLockedOwners(startedJobId) : new Map<string, Farm>();
+    const [{ data, error }, owners] = await within(READ_LIMIT_MS, Promise.all([fetchAllRowsForIds(fieldIds, (ids, from, to) => pageWithList<unknown>(supabase
       .from('fields')
       .select('id, customer_id, owner:customers!fields_customer_id_fkey(farm_name), billing_defaults:field_billing_defaults(customer_id, split_pct, is_primary, payer:customers!field_billing_defaults_customer_id_fkey(farm_name))', { count: 'exact' })
       .in('id', ids)
       .order('id')
-      .range(from, to)));
+      .range(from, to))), locked]));
     if (error) return { payers, error };
     for (const row of data ?? []) {
       const parsed = parseFieldPayers(row, order);
-      if (parsed && isObject(row) && typeof row.id === 'string') payers.set(row.id, parsed);
+      if (parsed && isObject(row) && typeof row.id === 'string') payers.set(row.id, { ...parsed, ...owners.get(row.id) });
     }
     const unread = fieldIds.filter((id) => !payers.has(id)).length;
     return { payers, error: unread > 0 ? new Error(`Field Setup billing splits not read for ${unread} job field(s)`) : null };
   } catch (error) {
     return { payers: new Map(), error };
   }
+}
+
+/** Fields paid by one customer alone. On a planned job that customer decides nothing: the start takes Field Setup's split, or the owner. */
+export function paidByOne(shares: { field_id: string; split_pct: number | string }[]): string[] {
+  const once = shares.filter((share) => shares.filter((other) => other.field_id === share.field_id).length === 1);
+  return once.filter((share) => Math.round(Number(share.split_pct) * 100) === 10_000).map((share) => share.field_id);
+}
+
+/** The one farm saved for a field is who pays: its own row stays, and there is nothing to say about it. */
+export function keepSavedRow(rows: ShareRow[], saved: ShareRow[]): ShareRow[] {
+  const own = rows.length === 1 && saved.find((share) => share.field_id === rows[0].field_id && share.customer_id === rows[0].customer_id);
+  return own ? [own] : rows;
 }
 
 /** Whether the office can still save this job's fields and shares. */
@@ -128,7 +158,7 @@ export function withFieldShares(all: ShareRow[], fieldId: string, rows: ShareRow
 }
 
 /** For the page's "changed" comparison: a payer's name is only shown, so having it is no change. */
-export const withoutPayerNames = (key: string, value: unknown) => (key === 'payerLabel' ? undefined : value);
+export const withoutPayerNames = (key: string, value: unknown) => (key === 'payerLabel' || key === 'picked' ? undefined : value);
 
 /**
  * The page's "changed" comparison after Try again filled in a loaded field. Only that field's rows are added, and only

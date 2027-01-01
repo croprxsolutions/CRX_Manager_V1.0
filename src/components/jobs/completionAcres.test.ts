@@ -252,11 +252,15 @@ describe('what counts as a change', () => {
     ['the day of a pass', { job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }], 30, '2026-12-01')] }],
     ['the notes', { notes: 'Skip the creek side' }],
     ['the job date', { job_date: '2026-12-01' }],
-    ['the main payer', { job_field_shares: [{ id: 's1', is_primary: true }] }],
     ['a pass moved to another field', { job_applied_records: [pass('p1', [{ field_id: 'b', applied_acres: 30 }], 30)] }],
     ['a pass replaced by one with the same acres', { job_applied_records: [pass('p9', [{ field_id: 'a', applied_acres: 30 }], 30)] }],
   ])('%s does', async (_name, change) => {
     expect((await review({ ...base, ...change })).signature).not.toBe((await review(base)).signature);
+  });
+  it('the main payer does, on its own: starting a job may write it', async () => {
+    const other = await review({ ...base, job_field_shares: [{ id: 's1', is_primary: true }] });
+    expect(other.payers).not.toBe((await review(base)).payers);
+    expect(other.signature).toBe((await review(base)).signature);
   });
   it('a print stamp or row order does not', async () => {
     const other = await review({ ...base, updated_at: 't2', job_fields: [...base.job_fields].reverse() });

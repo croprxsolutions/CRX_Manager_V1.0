@@ -276,7 +276,8 @@ function whoWasTold({ list, rows, openKey, silentKeys }: PreNoticeWindow) {
   const mine = customersOf(pre.filter((row) => under(row, openKey)), list);
   const told = customersOf(others.filter((row) => row.status === 'sent'), list);
   const emailedNow = (farm: NamedFarm) => list.farms.some((one) => one.customerId === farm.customerId && one.hasEmail);
-  const again = told.filter(emailedNow);
+  const doneNow = customersOf(pre.filter((row) => under(row, openKey) && row.status === 'sent'), list);
+  const again = told.filter((farm) => emailedNow(farm) && !doneNow.some((one) => one.customerId === farm.customerId));
   const gone = told.filter((farm) => !list.farms.some((one) => one.customerId === farm.customerId));
   // An email that went out after the failed try, also by the open one, settles it. By the time it was sent: an older line can be sent later.
   const toldSince = (row: PreNoticeRow) => pre.some((one) => one.status === 'sent' && one.customer_id !== null && one.customer_id === row.customer_id

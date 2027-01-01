@@ -88,6 +88,8 @@ export interface CompletionReview {
   plannedTotal: number;
   /** Everything the person is confirming against; a print stamp or status is not part of it. */
   signature: string;
+  /** Who pays each field. Apart from the rest, because starting a job may write it. */
+  payers: string;
 }
 
 export type TypedAcres = Record<string, string>;
@@ -241,10 +243,11 @@ function buildReview(job: JobRead): CompletionReview {
     signature: JSON.stringify([
       job.customer_id, job.application_service_id, job.applicator_id, job.ground_crew_id, job.vehicle_id, job.total_acres, fields,
       job.job_date, job.notes, job.season, job.carrier_rate_gpa, job.application_service_bills_customer, job.application_service_vendor_id,
-      byId(job.job_chemicals), byId(job.job_field_shares), byId(job.job_location_dispatches),
+      byId(job.job_chemicals), byId(job.job_location_dispatches),
       passes.map((p) => [p.id, p.application_date, p.applied_acres, [...(p.job_applied_record_fields ?? [])]
         .sort((a, b) => String(a.field_id).localeCompare(String(b.field_id))).map((l) => [l.field_id, l.applied_acres])]),
     ]),
+    payers: JSON.stringify(byId(job.job_field_shares)),
   };
 }
 

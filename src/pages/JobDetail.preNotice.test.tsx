@@ -745,6 +745,7 @@ describe('a try that did not finish', () => {
     mockToast.mockClear();
     await act(async () => { letGo(); });
     await said(says);
+    expect(mockSend).toHaveBeenCalledTimes(sent ? 2 : 0);
     expect(mockToast.mock.calls.every(([, text]) => String(text).startsWith('Job J-0001: '))).toBe(true);
   });
 

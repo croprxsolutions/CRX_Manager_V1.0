@@ -113,6 +113,10 @@ function jobIdsOf(view: View): string[] {
 /** Only a real id from the link may be looked up or become part of the way back. */
 const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
 
+/** Said before mixing for another rep's job: the first load starts it, and the start settles who pays. */
+const startsJobs = (kind: string) => (kind === 'mix'
+  ? "A job that has not started yet starts now. It then bills each field by Field Setup, or to the field's owner, also where another farm was picked by hand." : '');
+
 function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
   const mixer = useMixerJobs();
@@ -188,7 +192,8 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           )}
         </>
       )}
-      {choices && <OtherRepNotice warning={otherRep} tank />}
+      {choices && <OtherRepNotice warning={otherRep} tank
+        asked={startsJobs(view.kind)} />}
       {choices && view.kind === 'mix' && (
         <MixerLoadForm
           key={view.loadId}

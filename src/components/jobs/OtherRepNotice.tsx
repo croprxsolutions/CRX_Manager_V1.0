@@ -25,11 +25,13 @@ function keepTab(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 /** The strip that says whose job or tank this is, and the question `ask` raises. Nothing when it is the rep's own. */
-export default function OtherRepNotice({ warning, tank = false, more = '' }: {
+export default function OtherRepNotice({ warning, tank = false, more = '', asked = '' }: {
   warning: ReturnType<typeof useOtherRepWarning>;
   tank?: boolean;
   /** Added to the strip only: what this rep can and cannot do here. */
   more?: string;
+  /** Added to the question only: what going ahead also does to the job. */
+  asked?: string;
 }) {
   if (!warning.others) return null;
   const text = tank ? tankText(warning.others) : jobText(warning.others);
@@ -47,7 +49,7 @@ export default function OtherRepNotice({ warning, tank = false, more = '' }: {
             onClose={warning.goBack}
             onConfirm={warning.goAhead}
             title="Check whose job this is"
-            message={`${text} Go ahead anyway?`}
+            message={`${text} ${asked ? `${asked} ` : ''}Go ahead anyway?`}
             confirmLabel="Go ahead"
             cancelLabel="Go back"
             variant="info"

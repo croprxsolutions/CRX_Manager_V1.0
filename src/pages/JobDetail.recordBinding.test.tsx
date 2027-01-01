@@ -182,7 +182,7 @@ function makeJob(overrides: Record<string, unknown>) {
   };
 }
 
-/** Job A carries a field whose split is saved, so its saves need no payer read. */
+/** Job A carries a field split between two farms, so its saves need no payer read. */
 const JOB_A = makeJob({
   id: 'job-a',
   job_number: 'J-AAAA-1001',
@@ -198,7 +198,7 @@ const JOB_A = makeJob({
     pests: '',
     sort_order: 0,
   }],
-  job_field_shares: [{ field_id: 'field-1', customer_id: 'cust-1', split_pct: 100, is_primary: true }],
+  job_field_shares: [{ field_id: 'field-1', customer_id: 'cust-1', split_pct: 60, is_primary: true }, { field_id: 'field-1', customer_id: 'cust-2', split_pct: 40, is_primary: false }],
 });
 const JOB_B = makeJob({ id: 'job-b', job_number: 'J-BBBB-2002', job_date: '2026-07-15', notes: 'B notes' });
 

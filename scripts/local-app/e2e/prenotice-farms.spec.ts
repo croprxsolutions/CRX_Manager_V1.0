@@ -3,7 +3,7 @@
  * Invented data on the local test copy. The copy runs no email service and every email request is caught here, so none is sent.
  * Needs 20270507020000. The walk sets the two settings it needs and puts them back.
  *  1. A tank job of Smith: Smith's field is finished, Jones's is open, the crew added West's field with 25 acres left, and Lake is only
- *     on the job's own split. Jones and West are told. The job's date moves while the window is open.
+ *     on the job's own split, with Jones. Jones and West are told. The job's date moves while the window is open.
  *  2. An ordinary job of Smith on a field of Jones with no split anywhere: a list that cannot be read, a lost answer, and a server
  *     answer without the date. Jones is told once.
  */
@@ -76,7 +76,7 @@ function makeTankJob() {
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, applicator_id, vehicle_id, total_acres, carrier_rate_gpa, created_by, season)
       VALUES ('${job}', '${number}', '${c.smith.id}', '${planned}', 'scheduled', '${actor}', '${rig}', 35, 10, '${actor}', public.compute_season('${planned}'));
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${north}', 25, 0), ('${job}', '${south}', 10, 1);
-    INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ('${job}', '${south}', '${c.lake.id}', 100, true);
+    INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ('${job}', '${south}', '${c.lake.id}', 60, true), ('${job}', '${south}', '${c.jones.id}', 40, false);
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
       VALUES ('${line}', '${job}', '${product}', 3.5, 'gal', 0.1, 'gal', false, 500, 1200, 0, 'Main Warehouse');`);
   expect(localSql(`SELECT stock_path FROM public.jobs WHERE id = '${job}';`)).toBe('batch');

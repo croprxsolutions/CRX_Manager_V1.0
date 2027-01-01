@@ -25,14 +25,24 @@ const asOwner = (sql: string) => localSql(`BEGIN; SET LOCAL session_replication_
 const setRole = (actor: string, role: string) => asOwner(`UPDATE public.profiles SET role = '${role}' WHERE id = '${actor}';`);
 
 interface Job { job: string; number: string; load: string; weed: string; weedName: string; wetName: string; service: string; north: string; south: string; home: string; lake: string }
-interface Shape { day: number; weedCents?: number; questions?: boolean; dry?: boolean }
+interface Shape { day: number; weedList?: number; questions?: boolean; dry?: boolean }
+
+/** A quote sent Nov 1, 2026, with one Firm section that names no field, so it is for all of the farm's fields. */
+function firmQuote(actor: string, name: string, farm: string, product: string, price: number) {
+  const [quote, section, item] = [randomUUID(), randomUUID(), randomUUID()];
+  const sent = JSON.stringify({ quote: { customer_id: farm }, sections: [{ section_name: 'Spray', field_id: null, items: [{ quote_item_id: item, product_id: product, price_per_unit: price, unit_size: 'Gal' }] }] });
+  asOwner(`INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,created_at,sent_at) VALUES ('${quote}','${name}','${farm}','${actor}','sent','2026-11-01T15:00:00Z','2026-11-01T15:00:00Z');
+    INSERT INTO public.quote_sections(id,quote_id,section_name,confidence) VALUES ('${section}','${quote}','Spray','firm');
+    INSERT INTO public.quote_items(id,quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${item}','${quote}','${section}','${product}',${price},'Gal','Gal');
+    INSERT INTO public.quote_versions(quote_id,version_number,sent_by,sent_at,restore_trusted_at,snapshot_data) VALUES ('${quote}',1,'${actor}','2026-11-01T15:00:00Z','2026-11-01T15:00:00Z','${sent}'::jsonb);`);
+}
 
 /** 40 ac on two fields. North, 30 ac, is Home Farm's; South, 10 ac, is split 25/75 with Lake Farm in Field Setup. Weedout is
- *  planned at 0.15 gal/ac = 6 gal. With `questions` the tank took 8 gal, a quote lists Weedout at another price, Wetter has no
- *  price anywhere, and South is split 50/50 on the job itself. A `dry` job had its tank mixed and was then ended unsprayed. */
-function makeJob(actor: string, tag: string, { day, weedCents = 1200, questions = false, dry = false }: Shape): Job {
+ *  planned at 0.15 gal/ac = 6 gal, at $12.00 on the job screen, which is only an estimate: a farm without a Firm quote pays the list price.
+ *  With `questions` the tank took 8 gal, Home Farm has two Firm quotes for Weedout at two prices, Wetter has no price anywhere, and South is split 50/50 on the job itself. A `dry` job had its tank mixed and was then ended unsprayed. */
+function makeJob(actor: string, tag: string, { day, weedList = 12, questions = false, dry = false }: Shape): Job {
   const id = { home: randomUUID(), lake: randomUUID(), north: randomUUID(), south: randomUUID(), weed: randomUUID(), wet: randomUUID(), rig: randomUUID(),
-    job: randomUUID(), weedLine: randomUUID(), wetLine: randomUUID(), load: randomUUID(), crew: randomUUID(), service: randomUUID(), split: randomUUID(), quote: randomUUID() };
+    job: randomUUID(), weedLine: randomUUID(), wetLine: randomUUID(), load: randomUUID(), crew: randomUUID(), service: randomUUID(), split: randomUUID() };
   const [number, home, lake] = [`FB-${tag}`, `Home Farm ${tag} (invented)`, `Lake Farm ${tag} (invented)`];
   const [weedName, wetName, service] = [`Weedout ${tag}`, `Wetter ${tag}`, `Ground spray ${tag}`];
   asOwner(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.home}','${home}',true,1),('${id.lake}','${lake}',true,1);
@@ -42,7 +52,7 @@ function makeJob(actor: string, tag: string, { day, weedCents = 1200, questions 
     INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES
       ('${id.split}','${id.home}',25000000,25000000),('${id.split}','${id.lake}',75000000,75000000);
     INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
-      VALUES ('${id.weed}','${weedName}','liquid','Gal','Gal','gal',5,12,13,14,true,false),('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,0,0,0,true,false);
+      VALUES ('${id.weed}','${weedName}','liquid','Gal','Gal','gal',5,${weedList},13,14,true,false),('${id.wet}','${wetName}','liquid','Gal','Gal','gal',5,0,0,0,true,false);
     INSERT INTO public.application_services(id,name,default_rate_per_acre_cents,cost_per_acre_cents,is_active,bills_customer) VALUES ('${id.service}','${service}',875,500,true,true);
     INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Billing Test Rig ${tag}','ground','active');
     INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Billing Test Crew ${tag}','${actor}');
@@ -54,12 +64,11 @@ function makeJob(actor: string, tag: string, { day, weedCents = 1200, questions 
       VALUES ('${id.job}','${number}','${id.home}',current_date,'scheduled','${actor}','${id.rig}',40,6.5,'${actor}',public.compute_season(current_date),'${id.service}');
     INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${id.job}','${id.north}',30,0),('${id.job}','${id.south}',10,1);
     INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse)
-      VALUES ('${id.weedLine}','${id.job}','${id.weed}',6,'gal',0.15,'gal',false,500,${weedCents},0,'Main Warehouse')
+      VALUES ('${id.weedLine}','${id.job}','${id.weed}',6,'gal',0.15,'gal',false,500,1200,0,'Main Warehouse')
       ${questions ? `,('${id.wetLine}','${id.job}','${id.wet}',2,'gal',0.05,'gal',false,500,0,1,'Main Warehouse')` : ''};`);
   if (questions) {
-    asOwner(`INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct) VALUES ('${id.job}','${id.south}','${id.home}',50),('${id.job}','${id.south}','${id.lake}',50);
-      INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,created_at,sent_at) VALUES ('${id.quote}','FBQ-${tag}','${id.home}','${actor}','sent','2026-11-01T15:00:00Z','2026-11-01T15:00:00Z');
-      INSERT INTO public.quote_items(quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${id.quote}','${randomUUID()}','${id.weed}',11.4,'Gal','Gal');`);
+    asOwner(`INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct) VALUES ('${id.job}','${id.south}','${id.home}',50),('${id.job}','${id.south}','${id.lake}',50);`);
+    for (const [name, price] of [[`FBQ-${tag}`, 11.4], [`FBQ-${tag}-2`, 11.6]] as const) firmQuote(actor, name, id.home, id.weed, price);
   }
   const inputs = JSON.stringify([{ product_id: id.weed, amount: questions ? 8 : 6, unit: 'gal', job_id: id.job, job_chemical_id: id.weedLine },
     ...(questions ? [{ product_id: id.wet, amount: 2, unit: 'gal', job_id: id.job, job_chemical_id: id.wetLine }] : [])]);
@@ -168,7 +177,7 @@ test('a tank-stock job is billed, posted, sent back and billed again; a rep sees
     if (fresh) asOwner(`UPDATE public.app_settings SET setting_value='', updated_at=now() WHERE setting_key='field_billing_start_date';`);
     const main = makeJob(actor, `${run}-A`, { day: 8, questions: true });
     const early = makeJob(actor, `${run}-B`, { day: 1, questions: true });
-    const cheap = makeJob(actor, `${run}-C`, { day: 9, weedCents: 400 });
+    const cheap = makeJob(actor, `${run}-C`, { day: 9, weedList: 4 });
     const dry = makeJob(actor, `${run}-D`, { day: 9, dry: true });
 
     await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
@@ -190,7 +199,7 @@ test('a tank-stock job is billed, posted, sent back and billed again; a rep sees
     let panel = await openBilling(page, main);
     await expect(panel.getByText('Before this job can be billed')).toBeVisible();
     await expect(panel.getByText(`${main.weedName}: choose the amount to bill.`)).toBeVisible();
-    await expect(panel.getByText(`${main.weedName}: choose the price, because the customer was quoted a different price.`)).toBeVisible();
+    await expect(panel.getByText(`${main.weedName}: fix or resend the quote, or choose one price for everyone on the job, because the Firm quotes of ${main.home} do not give one price.`)).toBeVisible();
     await expect(panel.getByText(`${main.wetName}: no price. Set one, or confirm that there is no charge.`)).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
     await expect(panel.getByText(/[A-Z]{3,}_[A-Z]/)).toHaveCount(0);
@@ -412,16 +421,16 @@ test('a tank-stock job is billed, posted, sent back and billed again; a rep sees
     await page.getByRole('button', { name: 'Billing', exact: true }).click();
     await expect(billing(page).getByRole('heading', { name: 'Billing' })).toBeInViewport({ timeout: 30_000 });
 
-    // ---- A sales rep: a price nobody saved, below cost, and a set with someone else's invoice in it ----
+    // ---- A sales rep: below cost, and a set with someone else's invoice in it. The job says $12.00, but both farms pay the list's $4.00, under the $5.00 cost ----
     setRole(actor, 'sales_rep');
     await expectHeld(page, early, dry);
     panel = await openBilling(page, cheap);
-    await expect(panel.getByRole('button', { name: `Save price: ${cheap.weedName}` })).toBeVisible();
-    await expect(panel.getByText('Below cost')).toHaveCount(0);
-    await shoot(page, panel, out, '15-rep-save-price');
-    await panel.getByRole('button', { name: `Save price: ${cheap.weedName}` }).click();
-    await expect(panel.getByRole('button', { name: 'Make 2 invoices' })).toBeEnabled({ timeout: 30_000 });
     await expect(panel.getByText('Below cost').first()).toBeVisible();
+    // The price is not the job screen's, so there is none to save first. 6 gal at $4.00 = $24.00 and 40 ac at $8.75 = $350.00.
+    await expect(panel.getByRole('button', { name: /^Save (price|all)/ })).toHaveCount(0);
+    await expect(panel.getByText('All payers').locator('..')).toContainText('$374.00');
+    await expect(panel.getByRole('button', { name: 'Make 2 invoices' })).toBeEnabled({ timeout: 30_000 });
+    await shoot(page, panel, out, '15-rep-below-cost-marked');
     await panel.getByRole('button', { name: 'Make 2 invoices' }).click();
     dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Make 2 invoices' }).click();

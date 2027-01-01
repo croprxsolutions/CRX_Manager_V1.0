@@ -51,13 +51,13 @@ function seedTicket(admin: string, products: Array<{ id: string; name: string }>
   return ticketId;
 }
 
-// A completed job whose sent quote prices `free` at $0 (the version the customer was sent, so the price lock passes).
+// A completed job whose sent quote, marked Firm, prices `free` at $0 (the version the customer was sent, so the price lock passes).
 function seedQuotedJob(admin: string): string {
   const jobId = randomUUID(), quoteId = randomUUID(), sectionId = randomUUID(), itemId = randomUUID();
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    INSERT INTO public.quotes (id, quote_number, customer_id, status, created_at, created_by)
-      VALUES ('${quoteId}', 'Q-2743-${run}', '${customerId}', 'sent', now() - interval '2 days', '${admin}');
-    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order, field_id) VALUES ('${sectionId}', '${quoteId}', 'Invented', 0, '${fieldId}');
+    INSERT INTO public.quotes (id, quote_number, customer_id, status, created_at, created_by, season)
+      VALUES ('${quoteId}', 'Q-2743-${run}', '${customerId}', 'sent', now() - interval '2 days', '${admin}', public.compute_season(current_date));
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order, field_id, confidence) VALUES ('${sectionId}', '${quoteId}', 'Invented', 0, '${fieldId}', 'firm');
     INSERT INTO public.quote_items (id, quote_id, section_id, product_id, price_per_unit, unit_size, sort_order)
       VALUES ('${itemId}', '${quoteId}', '${sectionId}', '${free.id}', 0, 'Gal', 1);
     INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data, restore_trusted_at, sent_by)
@@ -143,7 +143,7 @@ test('an admin approves blend lines priced below cost (#2743)', async ({ page })
   await expect(approvalDialog(page).getByText(below.name)).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('5-mixed-window-3-all.png'), fullPage: true });
   await approve(page, 'walkthrough all lines');
-  await expect(page).toHaveURL(/\/invoices\//, { timeout: 20_000 });
+  await expect(page).toHaveURL(/\/(field-)?invoices\//, { timeout: 20_000 });
   await page.screenshot({ path: test.info().outputPath('6-mixed-invoice.png'), fullPage: true });
   expect(localSql(`SELECT count(*) FROM public.invoices WHERE blend_ticket_id = '${mixed}';`)).toBe('1');
   expect(approvals(mixed)).toBe('walkthrough all lines|0|1000|10,walkthrough all lines|800|1000|10');

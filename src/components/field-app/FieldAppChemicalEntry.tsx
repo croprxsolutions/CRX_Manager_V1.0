@@ -625,6 +625,7 @@ export default function FieldAppChemicalEntry({
                       </span>
                     )}
                   </div>
+                  {line.manual_override && <p className="mt-0.5 text-[11px] text-gray-600">For every farm on this invoice</p>}
                   {/* Early warning only: the database refuses this line on save (INVOICE_PRICE_MISSING) */}
                   {line.tier_prices && isTierPriceMissing(line.tier_prices, primaryCustomerTier) && !line.manual_override && !readOnly && (
                     <p role="status" className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-800">

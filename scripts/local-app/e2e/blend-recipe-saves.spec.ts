@@ -52,7 +52,7 @@ async function hold(page: Page, url: string) {
   };
 }
 
-test('The recipe editor locks while saving, keeps the typing after a failure, and saves what it shows', async ({ page }) => {
+test('The recipe editor locks while saving, stays locked with the typing when the save is lost, and Try again saves what it shows', async ({ page }) => {
   const { row, dialog, name, rate, save, saved, tag } = await openRecipes(page);
   await row.click();
   await expect(rate).toHaveValue('1');
@@ -70,14 +70,16 @@ test('The recipe editor locks while saving, keeps the typing after a failure, an
 
   await page.keyboard.press('Tab');
   await request.fail();
-  await expect(save).toBeFocused();
-  await expect(name).toBeEnabled();
+  // Nobody knows yet whether it saved: the same request can be sent again, but not a different one.
+  const again = dialog.getByRole('button', { name: 'Try again' });
+  await expect(again).toBeFocused({ timeout: 20_000 });
+  await expect(name).toBeDisabled();
   await expect(name).toHaveValue(`Renamed ${tag}`);
   await expect(rate).toHaveValue('3');
   expect(saved()).toBe(`Recipe ${tag}|1`);
 
   await request.release();
-  await save.click();
+  await again.click();
   await expect(dialog).toHaveCount(0);
   expect(saved()).toBe(`Renamed ${tag}|3`);
   await page.reload();
@@ -95,9 +97,9 @@ test('A save whose reply is lost still shows the saved details when the recipe i
   // The save reaches the database, but its reply never reaches the screen.
   await page.route('**/rpc/save_blend_recipe', async (route) => { await route.fetch(); await route.abort(); });
   await save.click();
-  await expect.poll(saved).toBe(`Renamed ${tag}|3`);
-  await expect(name).toBeEnabled();
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  // The screen asks the server, hears that it saved, and closes by itself.
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  expect(saved()).toBe(`Renamed ${tag}|3`);
   await row.click();
   await expect(name).toHaveValue(`Renamed ${tag}`);
   await expect(rate).toHaveValue('3');
@@ -107,7 +109,7 @@ test('A recipe says its products are loading, and a lost read closes it with a m
   const { row, dialog, name, rate } = await openRecipes(page);
   const read = await hold(page, '**/rest/v1/blend_recipe_items?*');
   await row.click();
-  await expect(dialog.getByRole('status')).toHaveText(/Loading this recipe’s products/);
+  await expect(dialog.getByRole('status').filter({ hasText: /Loading this recipe’s products/ })).toBeVisible();
   await expect(name).toBeDisabled();
   await page.screenshot({ path: test.info().outputPath('loading.png') });
   await expect.poll(() => read.held.length).toBeGreaterThan(0);

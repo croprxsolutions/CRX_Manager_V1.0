@@ -64,7 +64,8 @@ A job sticks with the field's owner when it was started. When a job starts it al
 - Before the start, the Jobs list, worksheets, Split Billing and what the crew may add still read the saved row.
 - Program Tracker counts the acres of a field with nothing saved for its owner of now, also after the start. As before.
 - **The start is when the app is told.** Work written on paper and entered after the field was sold starts under the new owner. As before. (To put to Mason.)
-- A Field Setup split that adds up to 99.99 (three times 33.33) is copied as it is. It bills, but the next save of the job asks for the total to be made 100, as for every job with that split today.
+- A Field Setup split that adds up to 99.99 (three times 33.33) is written on the job as a whole 100%: the main payer takes the rest.
+- Each farm pays its own price (`20270508160000`): the price goes with the farm that pays. So after a sale the owner at the start pays by its own quote for the field, or its own price level, not by the buyer's.
 - What a start replaced (a farm picked by hand) is not kept anywhere.
 - A farm that Field Setup lets pay only for the application is not on a job's saved split, so its program cannot be linked there and the proof of a job with a saved split leaves it out. As for every saved split.
 - Between midnight and the nightly refresh the page and the notice before spraying can still show yesterday's split; the start takes today's. The page of a completed tank job with nothing saved shows Field Setup's split of now. As before.
@@ -79,7 +80,7 @@ A job sticks with the field's owner when it was started. When a job starts it al
 
 ## Proof
 
-On a throwaway database with the real schema (`scripts/smoke/prove-field-owner-lock-real-schema.mjs`): every way to make and start a job, sold before and after the start, before and after the apply: who is told before and after, whose bill and how much, whose proof. Every reader's answer for every job, right before and right after the apply. One farm picked by hand, with and without a split in Field Setup, of today, of tomorrow and added after the start; a real split between farms; a page left open over a sale or a new split; linked programs that stay and that go; fields added later, taken off and put back, or added by the crew under its own login; cancel, a second press of Start, a sale, an acres save and a boundary save at the same moment as a start; deletes, who may read what, and the undo. Protections taken out one at a time must make a case fail. The browser walk is `scripts/local-app/e2e/field-owner-lock.spec.ts`.
+On a throwaway database with the real schema (`scripts/smoke/prove-field-owner-lock-real-schema.mjs`): every way to make and start a job, sold before and after the start, before and after the apply: who is told before and after, whose bill and how much, whose proof. Every reader's answer for every job, right before and right after the apply. One farm picked by hand, with and without a split in Field Setup, of today, of tomorrow and added after the start; a real split between farms; a page left open over a sale or a new split; linked programs that stay and that go; each farm's own price, by level and by Firm quote, after a sale (M1 to M4); fields added later, taken off and put back, or added by the crew under its own login; cancel, a second press of Start, a sale, an acres save and a boundary save at the same moment as a start; deletes, who may read what, and the undo. Protections taken out one at a time must make a case fail. The browser walk is `scripts/local-app/e2e/field-owner-lock.spec.ts`.
 
 ## Reviews for the move onto `Dev`, 2027-01-01
 

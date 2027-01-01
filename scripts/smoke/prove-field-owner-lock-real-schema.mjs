@@ -60,7 +60,8 @@ async function cases(x) {
   const refusal = (raw) => raw.replace(/^[^|]*\|/, '').match(/^[A-Z_]+/)?.[0] ?? raw;
 
   // --- Making and working jobs, through the real functions ------------------------------------------------------------------
-  const PRODUCT = mkProduct();
+  // At every level what the jobs themselves say, $10: these cases are about who pays. Each farm's own price has cases of its own (M1 to M4).
+  const PRODUCT = mkProduct({ price: 10 });
   const batchSwitch = (on) => psql(`UPDATE public.app_settings SET setting_value='${on}' WHERE setting_key='field_batch_stock_enabled';`);
   let no = 0;
   function field(owner, split = null, acres = 20) {
@@ -80,15 +81,15 @@ async function cases(x) {
     psql(`SELECT public._refresh_field_billing_defaults_copy_20270303('${f}');`);
   }
   /** Smith's scheduled job with nothing saved about who pays, as a job made from a quote has it. Written directly: no quote is made here. */
-  function quoted(kind, fields) {
+  function quoted(kind, fields, product = PRODUCT) {
     const job = nid(); const line = nid(); no += 1;
     batchSwitch(kind === 'tank');
     psql(`INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,created_by,total_acres,carrier_rate_gpa,season) VALUES ('${job}','OL-${no}','${SMITH}','${DAY}','scheduled','${APP}','${V}','${ADMIN}',${fields.length * 20},10,public.compute_season('${DAY}'));
       ${fields.map((f, i) => `INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${job}','${f}',20,${i});`).join('')}
-      INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse,customer_supplied) VALUES ('${line}','${job}','${PRODUCT}',${fields.length * 20},'gal',1,'gal',500,1000,0,'Main Warehouse',false);`);
+      INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse,customer_supplied) VALUES ('${line}','${job}','${product}',${fields.length * 20},'gal',1,'gal',500,1000,0,'Main Warehouse',false);`);
     batchSwitch(true);
     assert.equal(val(`SELECT stock_path FROM public.jobs WHERE id='${job}';`), kind === 'tank' ? 'batch' : 'at_completion');
-    return { job, kind, fields, lines: [line] };
+    return { job, kind, fields, lines: [line], product };
   }
   const rows = (job, table, cols) => JSON.parse(val(`SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (SELECT ${cols} FROM public.${table} WHERE job_id='${job}' ORDER BY id) x;`));
   /** What the page's own read says the job takes for each field, as "field farm"; or why it does not say. */
@@ -127,7 +128,7 @@ async function cases(x) {
   psql(`CREATE FUNCTION public._ol_sell(f uuid, c uuid, acres numeric DEFAULT NULL) RETURNS text LANGUAGE sql AS $$ UPDATE public.fields SET customer_id=c, total_acres=COALESCE(acres,total_acres) WHERE id=f RETURNING 'sold' $$; GRANT EXECUTE ON FUNCTION public._ol_sell(uuid,uuid,numeric) TO authenticated;`);
   const version = (record) => `(SELECT entry_version FROM public.job_applied_records WHERE id='${record}')`;
   /** A tank with just what these acres take, so the bill has nothing left over to ask about. */
-  const mix = (J, acres) => { J.load = tank(J, [{ product: PRODUCT, amount: acres, line: J.lines[0] }], { acres }); J.unsprayed = acres; };
+  const mix = (J, acres) => { J.load = tank(J, [{ product: J.product, amount: acres, line: J.lines[0] }], { acres }); J.unsprayed = acres; };
   let minute = 360;
   function entry(J, f, acres, { left = null, by = ADMIN, edit = null } = {}) {
     if (acres > 0) { if (!(J.unsprayed >= acres)) mix(J, acres); J.unsprayed -= acres; }
@@ -492,6 +493,37 @@ async function cases(x) {
   same('R4', 'The real acres save and the real boundary save, crossed with a start: at most one is undone, whole, and a retry gives the right owner', Object.keys(SAVES).map((name) => `${name}: one or both went through, no error but a deadlock, nothing half done, then in_progress Jones 100 Jones, acres saved`).join(' | '), crossed.join(' | '));
   const [fa, fb] = [field(JONES), field(SMITH)]; const R5 = quoted('ordinary', [fa, fb]); const R6 = quoted('ordinary', [fb, fa]); const r5 = await raceInOrder(starting(R5), ADMIN, starting(R6, APP), APP, 'two-starts');
   same('R3', 'Two jobs on the same two fields started at once (the second waits for the first, as it did before)', 'ok ok waited | Jones 100 Smith 100 | Smith 100 Jones 100', `${said(r5)} | ${shares(R5)} ${shares(R5, 1)} | ${shares(R6)} ${shares(R6, 1)}`);
+
+  // --- Each farm pays its own price (20270508160000): the price goes with the farm that pays, so the owner at the start pays the owner's ------------
+  const [FIRST, BUYER] = [nid(), nid()]; Object.assign(FARMS, { [FIRST]: 'First', [BUYER]: 'Buyer' });
+  const LEVELS = mkProduct({ price: 10 });
+  asFixture(`INSERT INTO public.customers(id,farm_name,email,is_active,assigned_tier) VALUES ('${FIRST}','First','first@example.invalid',true,2),('${BUYER}','Buyer','buyer@example.invalid',true,3);
+    UPDATE public.products SET tier2_price=9,tier3_price=8 WHERE id='${LEVELS}';`);
+  /** A quote that was sent, Firm, with one price for one field. */
+  function firmQuote(farm, f, product, price) {
+    const [quote, section, item] = [nid(), nid(), nid()]; const on = "'2026-11-01T12:00:00-05:00'";
+    asFixture(`INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,season,created_at,sent_at) VALUES ('${quote}','OL-F-${quote.slice(-6)}','${farm}','${ADMIN}','sent',public.compute_season('${DAY}'),${on},${on});
+      INSERT INTO public.quote_sections(id,quote_id,section_name,field_id,confidence) VALUES ('${section}','${quote}','S','${f}','firm');
+      INSERT INTO public.quote_items(id,quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${item}','${quote}','${section}','${product}',${price},'Gal','Gal');
+      INSERT INTO public.quote_section_confidence_changes(quote_id,section_id,section_name,to_level,changed_at,source) VALUES ('${quote}','${section}','S','firm',${on},'save');
+      INSERT INTO public.quote_versions(quote_id,version_number,sent_by,sent_at,restore_trusted_at,snapshot_data) VALUES ('${quote}',1,'${ADMIN}',${on},${on},${q(JSON.stringify({ quote: { customer_id: farm },
+        sections: [{ section_name: 'S', field_id: f, items: [{ quote_item_id: item, product_id: product, price_per_unit: price, unit_size: 'Gal', price_unit: 'Gal' }] }] }))}::jsonb);`);
+  }
+  /** A job of Smith's on First's field: prepared, then sold to Buyer before or after the start, sprayed, closed and billed. */
+  function priced(kind, { soldFirst = false, split = null, product = LEVELS, prepare = () => {} } = {}) {
+    const J = quoted(kind, [field(FIRST, split)], product); prepare(J);
+    if (soldFirst) sell(J.fields[0], BUYER);
+    START[kind === 'tank' ? 'load' : 'Start button'](J);
+    if (!soldFirst) sell(J.fields[0], BUYER);
+    return bill(finish(J));
+  }
+  const KINDS = ['ordinary', 'tank']; const each = (how) => KINDS.map((kind) => priced(kind, how(kind))).join(' | ');
+  same('M1', 'Sold after the start: the owner at the start pays its own level, $9, not the buyer\'s $8; sold before the start the buyer pays $8. Ordinary and tank job', 'First 18000 | First 18000 || Buyer 16000 | Buyer 16000',
+    `${each(() => ({}))} || ${each(() => ({ soldFirst: true }))}`);
+  const withQuotes = (soldFirst) => () => { const product = mkProduct({ price: 10 }); return { soldFirst, product, prepare: (J) => { firmQuote(FIRST, J.fields[0], product, 8.5); firmQuote(BUYER, J.fields[0], product, 7.5); } }; };
+  same('M2', 'Both farms have a Firm quote for the field: the one of the farm that pays counts, also once the field is no longer its own', 'First 17000 | First 17000 || Buyer 15000 | Buyer 15000', `${each(withQuotes(false))} || ${each(withQuotes(true))}`);
+  same('M3', 'East picked by hand for the whole field before the start, at $10: the owner at the start pays, at its own $9', 'First 18000 | First 18000', each(() => ({ prepare: (J) => pageSave(J, [whole(J, EAST)]) })));
+  same('M4', 'Half First and half Smith in Field Setup, sold after the start: each half at its own price, nothing for the buyer', 'First 9000+Smith 10000 | First 9000+Smith 10000', each(() => ({ split: { [FIRST]: 50, [SMITH]: 50 } })));
 
   // --- Deletes, and who may reach the table -------------------------------------------------------------------------------------------------------------
   const D = quoted('tank', [field(SMITH), field(EAST)]); START.load(D); const gone = D.fields[1]; pageSave(D, null, [D.fields[0]]); const NEWFARM = nid(); asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${NEWFARM}','Newfarm',true,1);`);

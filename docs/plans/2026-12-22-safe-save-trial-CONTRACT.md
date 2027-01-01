@@ -69,6 +69,7 @@ The server stays the authority. The screen sends a key and content; the server d
 - The same goes for a delivery cancelled within the 10 minutes: exactly the same one again in that tab returns the cancelled delivery. The screen opens it, so its status shows.
 - Closing the recipe editor while a save is unclear asks nothing, as today; opening it again says what became of the save. New Delivery warns from the moment Schedule is pressed, and says the delivery may or may not be saved.
 - This tab remembers one unconfirmed save per form. If "Save anyway" is itself left unconfirmed, the save before it is no longer remembered.
+- Someone who signs out mid-save and back in as the same person in the same tab before the answer lands still gets its activity line or its refusal note. Both are true and are theirs; a different person gets neither.
 - Someone who leaves mid-save and is already back on the form when the answer lands keeps seeing "may have gone through" until they save or reopen it. That errs on the safe side.
 
 **Existing rows** are not touched. The app already deployed never calls the lookup.

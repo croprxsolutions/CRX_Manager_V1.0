@@ -1,6 +1,6 @@
 ## 2027-01-01 — A credited return takes its share of the commission back
 
-- When a return is credited, the sale's pending commission drops by the returned share, for each rep. Before, the full commission stayed pending. Example: 20 gallons sold, 2.5 returned, $19.00 commission becomes $16.62. Other sales do not move. A return is counted in units, so a price changed on the invoice does not change the share taken.
+- When a return is credited, the sale's pending commission drops by the returned share, for each rep. Before, the full commission stayed pending. Example: 20 gallons sold, 2.5 returned, $19.00 commission becomes $16.62. Other sales do not move. A return is counted in units, so a price changed on the invoice does not change what a rep's commission gives up.
 - The Bottom Line P&L, Monthly Summary and month close take the same amount off, in the month the credit is made. A closed month does not change.
 - Voiding the credit puts the commission back.
 - Commission already paid, or in a payout batch, is not changed on the commission row. Recovering it waits for the payout work (M16).

@@ -48,6 +48,9 @@
 --      $320.00 it earned); the other 50 returned: nothing left on the rows or in the P&L
 --   AB Billed in full above the booking (100 at $12): 16 returned, $201.60 / $134.40 on $336.00, P&L $336.00
 --   AC Three reps at 70/15/15 on 68¢, an eighth returned: 41¢ / 9¢ / 9¢, and the P&L earns their 59¢ exactly
+--   AD P's discounted sale, 20 back, then the 60% row paid at $144.00, then 10 more back: the 40% row $84.00, P&L $210.00
+--   AE Two lines of 2.5 gal at $7.91 (each rounded up to $19.78), everything returned: nothing left, P&L $0
+--   AF Two lines booked at $10, one billed at $8; that one returned whole: $176.00 left and the P&L earns $176.00
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -861,9 +864,93 @@ BEGIN
     v_fails := v_fails || ' (AC) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AD: a row paid after one return, then another return: the row still pending gives up its own share of both.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'ad-' || v_suffix);
+    UPDATE customers SET standing_discount_pct = 10 WHERE id = v_customer;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'ad-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ad-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 20, 'ad-' || v_suffix);
+    UPDATE commissions SET status = 'paid' WHERE order_id = v_order AND split_percentage = 60;  -- fixture (payouts are off)
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 10, 'ad2-' || v_suffix);
+    v_got := (SELECT string_agg(to_char(commission_amount, 'FM999990.00'), '/' ORDER BY split_percentage DESC)
+                FROM commissions WHERE order_id = v_order AND deleted_at IS NULL AND status <> 'cancelled')
+             || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '144.00/84.00 earned 21000' THEN
+      v_fails := v_fails || ' (AD) 20 back, paid, 10 more back: want 144.00/84.00 earned 21000, got ' || v_got || ';';
+    END IF;
+    UPDATE customers SET standing_discount_pct = 0 WHERE id = v_customer;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AD) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- AE: line totals rounded up to the cent: everything back still leaves nothing.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 60, v_rep2, 40) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ae-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+          'quantity', 2.5, 'price_per_unit', 7.91, 'unit_cost', 6, 'unit_size', 'Gal'),
+        jsonb_build_object('product_id', v_product2, 'product_name', '[SMOKE] Commission follows returns 2',
+          'quantity', 2.5, 'price_per_unit', 7.91, 'unit_cost', 6.96, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ae-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 2.5, 'ae-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ae-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 2.5, 'ae-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '0.00/0.00|0.00 earned 0' THEN
+      v_fails := v_fails || ' (AE) rounded lines, all back: want 0.00/0.00|0.00 earned 0, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AE) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- AF: one of two lines billed below its booked price, and that one returned whole: the reports earn what the other line
+  -- alone would.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 60, v_rep2, 40) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT af-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+          'quantity', 50, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'Gal'),
+        jsonb_build_object('product_id', v_product2, 'product_name', '[SMOKE] Commission follows returns 2',
+          'quantity', 50, 'price_per_unit', 10, 'unit_cost', 6.96, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-af-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 50, 'af-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', CASE WHEN ii.product_id = v_product THEN 800 ELSE ii.unit_price_cents END,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: repriced',
+          'extended_cents', round(ii.quantity * CASE WHEN ii.product_id = v_product THEN 800 ELSE ii.unit_price_cents END)::bigint,
+          'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-af-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'af-' || v_suffix);
+    v_ret := (create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 50, 'condition', 'unopened', 'restock', false))
+         FROM order_items oi WHERE oi.order_id = v_order AND oi.product_id = v_product), 'smk-crt-ret-af-' || v_suffix) ->> 'return_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM approve_return(v_ret, v_admin, 'smk-crt-ap-af-' || v_suffix);
+    PERFORM receive_return(v_ret, v_admin, 'smk-crt-rc-af-' || v_suffix);
+    PERFORM issue_return_credit(v_ret, v_admin, 'smk-crt-ic-af-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '105.60/70.40|176.00 earned 17600' THEN
+      v_fails := v_fails || ' (AF) the cheaper-billed line back: want 105.60/70.40|176.00 earned 17600, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AF) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AC)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AF)';
 END
 $smoke$;

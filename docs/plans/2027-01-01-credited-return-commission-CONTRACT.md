@@ -58,18 +58,21 @@ basis of a credit cannot move under it.
 
 ## 2. State and failure
 
-**Basis.** Commission is worked out on the booked sale, so a return is measured in units at their **booked** price.
+**Basis.** Commission is worked out on the booked sale, so the rows measure a return in units at their **booked** price.
 
-- `booked` = the sale's `total_price`. `billed units` = units on its posted product lines, each at its order line's price.
-- `returned units` = for each posted credit line, the units it credits on the sale line it names, at the same order line's
-  price. The credit's own cents are never used, because they carry tax, discount and the invoice price.
-- `kept` = min(max(billed units − returned units, 0), booked). `take` = min(billed units, booked) − kept.
-- A line with no order line counts at its own price, on both sides.
+- `booked` = the sale's `total_price`. `billed units` = units on its posted product lines, each at its part of its order
+  line's own total (so a line total rounded to the cent adds up).
+- `returned units` = for each posted credit line, the units it credits on the sale line it names, at the same price. The
+  credit's own cents are never used, because they carry tax and discount.
+- `take` = min(billed units, booked) − min(max(billed units − returned units, 0), booked).
+- A line belongs to its order line's sale, else to its invoice's (M4's rule), so a credit on an older invoice that names no
+  sale still counts. A line with no order line counts at its own price, on both sides.
 
-So 10 ordered, 6 billed, 2 returned takes 2 of 10 off, whatever the invoice charged. The earlier branch valued a return at
-the invoice price (Taha, 8 December). On a sale billed below its booking that left commission behind after everything came
-back ($80.00 of $400.00 on 100 gal booked at $10 and billed at $8), and billing above the booking could absorb a return
-entirely, which KI-184 rules out. Where the invoice charges the booked price, both give the same cents.
+So 10 ordered, 6 billed, 2 returned takes 2 of 10 off a row, whatever the invoice charged. The earlier branch valued a
+return at the invoice price (Taha, 8 December) everywhere. That stays for the reports, which earn by invoiced cents. For
+the rows it left commission behind on a sale billed below its booking after everything came back ($80.00 of $400.00 on
+100 gal booked at $10 and billed at $8), and billing above the booking could absorb a return entirely, which KI-184 rules
+out. Where the invoice charges the booked price, both give the same cents.
 
 **Rules that always hold**
 
@@ -77,25 +80,27 @@ entirely, which KI-184 rules out. Where the invoice charges the booked price, bo
 2. The pending rows of a sale together lose exactly `round(their total × take ÷ booked)` cents, split by largest
    remainder. The cents taken are rounded, never the cents left. No row goes below zero.
 3. `order_profit` drops by the same rounding, so a 100% split adds up to it. A row whose writer priced it on some other
-   base keeps that base, through the return and its void; only its amount moves.
-4. The profit reports earn the billed part of a row, as today, times the share of the billed units the customer kept. Once
-   a sale is billed in full at or above its booking, that is exactly the pending rows, to the cent. It is zero when
-   everything billed came back. A sale billed below its booking earns its lower billed share in the reports, with or
-   without a return, as today.
+   base keeps that base, through the return and its void; only its amount moves. A row whose
+   amount is within five cents of its share counts as being on the sale's base, so on a very small share a slightly
+   different stored base can be replaced; its amount is right either way.
+4. The profit reports give back what they earned on the returned units, at the price those were invoiced. Once a sale is
+   billed in full at or above its booking, they earn exactly the pending rows, to the cent. They earn zero when everything
+   billed came back. A sale billed below its booking earns its lower billed share in the reports, with or without a
+   return, as today.
 5. Take-back entries are never edited or deleted. Each change is a new entry. It is dated with the billing or credit it
    belongs to while that month is open, and otherwise today (America/Chicago). So a credit dated last month and voided
    this month nets to zero in last month, where its sales figures move too. An entry is the difference to the right total
    for that day, not a mirror of an older entry, so a void after a later repricing still lands on the right amount.
 6. Nothing is ever written into a closed month. When today's own month is closed, a credit or void that would change a
-   take-back is refused and rolls back whole.
+   take-back is refused and rolls back whole. The same when a past month closes at that very moment; the retry lands today.
 7. A sale that never had a return credit gets exactly M4's result.
 
 **What can still move a closed month.** The billed side of the commission is worked out from today's booked total and
 profit, as it has been since `20270206110000`. A later discount, or a Cancel Remaining on a mixed-margin sale, can change
 it. That is not new and not fixed here (follow-up). The take-backs added here do not move.
 
-**Existing rows.** Every sale with a live credited return is settled once by the migration. A take-back lands in its credit's month while that is open, else on the day it runs.
-No closed month moves. No writer before this one reduced commission for a return, so nothing is reduced twice. Credits
+**Existing rows.** Every sale with a live credited return is settled once by the migration. A take-back lands in its
+credit's month while that is open, else on the day it runs. No closed month moves. No writer before this one reduced commission for a return, so nothing is reduced twice. Credits
 that name no sale line take nothing back; they cannot be valued. `returned_cents` defaults to 0, which means "no return
 has reduced this row". Code already deployed never reads or writes it.
 
@@ -103,9 +108,9 @@ has reduced this row". Code already deployed never reads or writes it.
 credit on one sale end as if run one after the other. A replay with the same key adds nothing: the settle writes only
 differences. A post that meets a credit on the same order line is refused at once by the existing guard, as today.
 
-**Undo and history.** Each take-back entry names the signed-in person whose action made it. The credit memo and its void keep their existing actors and audit rows. A void restores rows from
-`returned_cents` and adds an opposite entry. A sale or commission row with a take-back on record cannot be hard-deleted;
-cancel or void it.
+**Undo and history.** Each take-back entry names whoever was signed in when it was written. The credit memo and its void
+keep their existing actors and audit rows. A void restores rows from `returned_cents` and adds an opposite entry. A sale
+or commission row with a take-back on record cannot be hard-deleted; cancel or void it.
 
 **Paid or batched rows.** Kept as they are. The reports still take their share back, so until M16 recovers it they show
 less commission cost than was paid. Voiding the payout makes the row pending and settles it.
@@ -122,11 +127,14 @@ does this.
 **Accepted cents.** With three or more people on a sale, a further return can move one cent between them (largest
 remainder), and a tie goes by row id. The sale's total is always exact.
 
+**Accepted edge.** A product line billed without its order line, above its booked price, can absorb part of another line's
+return on the rows. Today's screens always link the line; older data may not.
+
 ## 3. What this adds to the earlier branch
 
 1. **One rounding, not two.** In the reproduction below the earlier SQL wrote a $16.62 row, a $16.63 base, and a P&L
    take-back of $2.37 against the row's $2.38. Rules 2 to 4 remove that.
-2. **Units at the booked price**, not the invoice price (section 2, Basis), and take-backs dated in the credit's own month
+2. **The rows measure a return at the booked price**, not the invoice price (section 2, Basis), and take-backs dated in the credit's own month
    while it is open.
 3. **Returns are a separate step after M4's arithmetic.** The earlier SQL mixed the two, so on a discounted sale with one
    row already paid, or a row with its own base, a return or its void could leave a stale amount or base.
@@ -157,8 +165,9 @@ Each runs as a real caller through the real functions, in a disposable database 
   earns $16.62. A second sale with $166.40 pending does not move. Voiding the credit restores $19.00 in both places.
 - Reproduction with two reps at 50/50: $8.31 each.
 - 100 gal, $400 profit, 60/40, 60 billed, 20 returned: $192 / $128, P&L $160; the other 40 billed: P&L $320.
-- Standing discount; billed in full below and above the booking; over-billing fully returned with other product kept; two partial
-  returns; a return after payment.
+- Standing discount; billed in full below and above the booking; two lines repriced differently; line totals rounded to the
+  cent; over-billing fully returned with other product kept; two partial returns; a return after payment; a row paid
+  between two returns.
 - Cancel Remaining after a return, including when it writes the same dollars.
 - A row paid before the return keeps its amount, and the P&L takes the share back.
 - A discounted sale with one row paid: the pending row gives up its share; the void restores it.
@@ -167,7 +176,8 @@ Each runs as a real caller through the real functions, in a disposable database 
 - Today's month closed: the credit is refused and nothing moves.
 - Rows replaced by Fix Delivery; a hard delete refused.
 - A row an older writer priced on another base is reduced in proportion and keeps its base, both ways.
-- Cents: three reps whose rows and reports agree to the cent; a 5-cent sale split three ways never goes negative; a 10-cent sale returned in parts to nothing leaves nothing.
+- Cents: three reps whose rows and reports agree to the cent; a 5-cent sale split three ways never goes
+  negative; a 10-cent sale returned in parts to nothing leaves nothing.
 - Part-billed and everything billed returned: the P&L earns zero.
 - After a credited return, an order edit, an order void and a void of the credited invoice are refused.
 - The Bottom Line P&L and Monthly Summary, run by a signed-in admin, each charge the returned share less.

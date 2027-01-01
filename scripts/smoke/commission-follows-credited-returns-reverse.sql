@@ -44,7 +44,7 @@ BEGIN
                      'public._credit_settles_source_sales_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM '2d6794e3fd0158cf6cc5b4c362bbe7c2,765a291a152c67c3f656584342ad4242,8688cff3fbbc6f17b8113f967a8479de,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,21085898342ebe19e837cabbe23fb084,674eb00e2ced20aaa132a56f2f546219,9e626d96b931c8b34c4da7aafd0b8a0f,75d7ab5e04adeac8ca3d250d49a95397,dd460299a198450663876573163a3ebf,eece92d34cb1129d4ff0c41e60c503fb' THEN
+     IS DISTINCT FROM '530b7cf3fa737b2ef3c66fae6ee09726,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,f5acdbfc79b6bfd18ef0659a3b8515a3,9e626d96b931c8b34c4da7aafd0b8a0f,6cafd324fe4c76ed02b564e01753c93d,dd460299a198450663876573163a3ebf,5494a04c4549e1008dbf1407519ef40d' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270507120000';
   END IF;
   -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
@@ -58,7 +58,7 @@ BEGIN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: %', v_bad;
   END IF;
   -- A row paid or batched after a return carries the cents it gave up; dropping them would move the months it was billed
-  -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: put it back by hand first.
+  -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: writing its amount again, even unchanged, clears it.
   SELECT string_agg(c.id::text, ', ' ORDER BY c.id) INTO v_bad FROM public.commissions c
               WHERE c.returned_cents <> 0
                 AND (c.status <> 'pending' OR c.deleted_at IS NOT NULL
@@ -67,7 +67,7 @@ BEGIN
                                  WHERE cpi.commission_id = c.id AND cp.status <> 'voided'))
                 AND NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id);
   IF v_bad IS NOT NULL THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; set a cancelled or hidden row back to pending and visible', v_bad;
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; write the amount of a cancelled or hidden row again, unchanged, to clear it', v_bad;
   END IF;
 END
 $preflight$;

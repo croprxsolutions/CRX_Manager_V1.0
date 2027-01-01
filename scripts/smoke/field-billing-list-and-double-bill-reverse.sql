@@ -21,9 +21,12 @@ BEGIN
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_LIST_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
-  IF (SELECT count(*) FROM (VALUES ('public.refresh_watchdog_flags(uuid,numeric,numeric,text)', '06c932d609b35787671628365e7ea8b5'), ('public.get_field_jobs_on_hold()', 'cb7dd4e788995dca564d7d69d657b3c2')) AS pin(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig) WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5) <> 2 THEN
-    RAISE EXCEPTION 'FIELD_BILLING_LIST_REVERSE: a function is not the body 20270507080000 wrote. Find out what changed it first.';
+  IF (SELECT count(*) FROM (VALUES ('public.refresh_watchdog_flags(uuid,numeric,numeric,text)', '06c932d609b35787671628365e7ea8b5', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
+               ('public.get_field_jobs_on_hold()', 'cb7dd4e788995dca564d7d69d657b3c2', 'authenticated=X/postgres postgres=X/postgres')) AS pin(sig, body_md5, grants)
+        JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
+       WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5
+         AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.grants) <> 2 THEN
+    RAISE EXCEPTION 'FIELD_BILLING_LIST_REVERSE: a function is not the body, or has not the grants, 20270507080000 wrote. Find out what changed it first.';
   END IF;
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names FROM pg_proc p
    WHERE p.prosrc || ' ' || COALESCE(pg_get_function_sqlbody(p.oid), '') ~ '\mget_field_jobs_on_hold\M';
@@ -611,8 +614,9 @@ DROP FUNCTION public.get_field_jobs_on_hold();
 
 DO $reverse_postflight$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.refresh_watchdog_flags(uuid,numeric,numeric,text)'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = '28cb36c17f3107a153ebd13febda8d8b') THEN
-    RAISE EXCEPTION 'FIELD_BILLING_LIST_REVERSE: refresh_watchdog_flags is not 20270504070000''s body again';
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.refresh_watchdog_flags(uuid,numeric,numeric,text)'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = '28cb36c17f3107a153ebd13febda8d8b'
+      AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_LIST_REVERSE: refresh_watchdog_flags is not 20270504070000''s body and grants again';
   END IF;
 END
 $reverse_postflight$;

@@ -4,7 +4,7 @@ Read at `origin/Dev` `6841202170`. Business rule (Mason's request, 2026-12-25): 
 
 ## Outcome
 
-When one job or blend ticket covers several fields, its filing is still one record. The By Field logbook and the Field Dashboard show that record under each of its fields, with that field's own acres. The By Customer, By Applicator and FAA logbooks still list it once with its total acres and now name every field. Read-only: no stored value, permission, table, function name, input or returned column changes.
+When one job or blend ticket covers several fields, its filing is still one record. The By Field logbook and the Field Dashboard show that record under each of its fields, with that field's own acres. The By Customer, By Applicator and FAA logbooks still list it once with its total acres and now name every field (By Customer: only the chosen farm's own part since `20270507110000`). Read-only: no stored value, permission, table, function name, input or returned column changes.
 
 Files: one migration that re-creates five existing functions, its reverse, its proof, and a column heading in `src/components/reports/LogbookReport.tsx`.
 
@@ -34,6 +34,8 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 ## Second part: every farm, its acres and its invoices (`20270506100000`)
 
 Found by the field click-through of 2026-12-30: a record on the fields of two farms was missing from the second farm's logbook. Built on the rules above; rules 1 to 5 and the Field Dashboard do not change, apart from that wording.
+
+**Since `20270507110000` the By Customer logbook no longer names every farm** (Mason, 2027-01-01). It still finds the same records, but on a shared one it shows only the chosen farm's name, fields, acres, invoices and part of the amounts: `2027-01-01-logbook-one-farm-CONTRACT.md`. What follows about customer, field names, acres and invoices stands for the other three.
 
 - **By Customer** also finds the records that list a field the customer owns, fields recorded with 0 acres too. One row for each record, with the record's total acres.
 - **Customer**, in all four: the record's own, then every other farm that owns one of its fields, in the record's field order. The owner is the field's owner now, as in Field Setup, so a one-field record whose field another farm owns names both.

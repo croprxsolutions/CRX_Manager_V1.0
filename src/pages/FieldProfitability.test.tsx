@@ -91,6 +91,26 @@ describe('Field Profitability', () => {
       .toEqual(['8', '$31.10', '$45.06', '-$13.96', '-$1.74']);
   });
 
+  it('says why a row does not divide out and the total can be higher than every row', async () => {
+    // 300 and 400 cents per acre on 2 acres each, beside 1,000 and 200 cents of margin on chemical-only bills.
+    await renderReport([
+      { ...bravo, total_acres_applied: '2', margin_cents: '1600', margin_per_acre_cents: '300' },
+      { ...alpha, total_acres_applied: '2', margin_cents: '1000', margin_per_acre_cents: '400' },
+    ]);
+
+    expect(screen.getByRole('row', { name: /Farm A10 Bravo/ })).toHaveTextContent(/\$16\.00\$3\.00$/);
+    expect(totalCells()[5].textContent).toBe('$6.50');
+    expect(screen.getByText('A row\'s margin per acre leaves out bills that show no acres on that field, such as chemical only. The total divides all field margin by all acres.')).toBeInTheDocument();
+  });
+
+  it('does not show that line without a table', async () => {
+    mockRpc.mockImplementation(() => pagedRpcReply({ data: [], error: null }));
+    render(<FieldProfitability />);
+
+    expect(await screen.findByText('No field profitability data')).toBeInTheDocument();
+    expect(screen.queryByText(/margin per acre leaves out/)).not.toBeInTheDocument();
+  });
+
   it('shows zero without a minus sign when a loss is less than one cent per acre', async () => {
     await renderReport([{ ...delta, revenue_cents: '2504', margin_cents: '-1', margin_per_acre_cents: '0' }]);
 

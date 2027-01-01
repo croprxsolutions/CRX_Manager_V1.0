@@ -511,6 +511,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // both intentionally share the wrapper's single 'save_field_app_split_invoice' cache
   // namespace, exactly like the save_purchase_order pair above.
   _save_field_app_split_invoice_impl: ['save_field_app_split_invoice'],
+  // 20270507090000 moved the body of refresh_watchdog_flags to this private name; only that wrapper calls it.
+  _refresh_watchdog_flags_impl_20270503: ['refresh_watchdog_flags'],
   // Direct EXECUTE is revoked from anon/authenticated/service_role (postflight
   // in mig 20260721014858 asserts it). This IS the original public
   // complete_delivery body: migration 20260716173342 renamed it with

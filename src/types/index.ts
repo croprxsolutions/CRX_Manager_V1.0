@@ -4019,7 +4019,8 @@ export interface CustomerApplicationRate {
 export interface ApplicationProduct {
   product_id: string;
   product_name: string;
-  quantity: number;
+  /** Null only in the By Customer logbook: one farm's part of a shared record that cannot be worked out (20270507110000). */
+  quantity: number | null;
   unit: string;
   rate_per_acre: number | null;
   rate_unit: string | null;
@@ -4883,6 +4884,12 @@ export interface FieldJobInvoicesView {
     not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
     invoice_numbers: string[];
   }[];
+}
+
+/** get_field_jobs_on_hold: completed, unbilled tank-stock jobs that field billing does not take. */
+export interface FieldJobsOnHold {
+  start_date: string | null;
+  jobs: { job_id: string; first_spray_day: string | null; hold: 'BEFORE_START_DATE' | 'NOTHING_SPRAYED' }[];
 }
 
 export interface FieldJobLabelNote {

@@ -1,7 +1,6 @@
 // Planned vs actual for a batch field job: what each product bills, the office's choice on a flagged product, the
-// no-charge confirmation, and why the job is not ready to bill yet. Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md.
+// no-charge confirmation. What the job bills is in FieldJobBilling. Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md.
 import { useState, type ReactNode } from 'react';
-import { CheckCircle2 } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import DataTable, { type Column } from '../ui/DataTable';
@@ -11,7 +10,7 @@ import Modal from '../ui/Modal';
 import ReasonModal from '../ui/ReasonModal';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import {
-  decisionText, differenceText, productKey, quantity, readyReasonText, typedQuantityProblem,
+  decisionText, differenceText, productKey, quantity, typedQuantityProblem,
   type DecisionChoice, type FieldJobUsage, type UsageProduct,
 } from './fieldJobUsageModel';
 import type { Names } from './fieldWorkReviewModel';
@@ -63,7 +62,7 @@ function RowActions({ product: p, busy, onAsk }: { product: UsageProduct; busy: 
         </Button>
       )}
       {needsPrice(p) && (
-        <Button size="sm" variant="secondary" className="min-h-11 whitespace-nowrap" disabled={busy} aria-label={`Confirm ${p.product_name} is free of charge`} onClick={() => ask('free')}>Confirm no charge</Button>
+        <Button size="sm" variant="secondary" className="min-h-11 whitespace-nowrap" disabled={busy} aria-label={`Confirm no charge: ${p.product_name}`} onClick={() => ask('free')}>Confirm no charge</Button>
       )}
     </div>
   );
@@ -83,7 +82,8 @@ function PhoneRow({ product: p, waitingText, actions }: { product: UsageProduct;
   );
 }
 
-function DecisionDialog({ usage, product: p, names, busy, send, onClose }: {
+/** The amount one product bills; the Billing part opens it too. */
+export function DecisionDialog({ usage, product: p, names, busy, send, onClose }: {
   usage: FieldJobUsage; product: UsageProduct; names: Names; busy: boolean; send: Send; onClose: () => void;
 }) {
   const current = p.decision?.current ? p.decision : null;
@@ -144,31 +144,10 @@ function DecisionDialog({ usage, product: p, names, busy, send, onClose }: {
   );
 }
 
-function ReadyToBill({ usage }: { usage: FieldJobUsage }) {
-  if (usage.ready_reasons.length === 0) {
-    return (
-      <p className="flex items-center gap-2 text-sm font-medium text-nav-dark">
-        <CheckCircle2 className="h-4 w-4 text-crx-green" aria-hidden="true" />Ready to bill
-      </p>
-    );
-  }
-  if (usage.invoiced) return <p className="text-sm font-medium text-nav-dark">Already invoiced. The invoice does not change when this job is corrected.</p>;
-  return (
-    <div className="rounded-lg border border-gray-200 p-3 text-sm">
-      <p className="font-medium text-nav-dark">Not ready to bill</p>
-      <ul className="mt-1 list-disc space-y-1 pl-5 text-nav-dark">
-        {/* A product can have one question twice, for the customer's own supply and for ours: said once. */}
-        {[...new Map(usage.ready_reasons.map((reason) => [`${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`, readyReasonText(reason)]))]
-          .map(([key, text]) => <li key={key}>{text}</li>)}
-      </ul>
-    </div>
-  );
-}
-
 export default function FieldJobUsagePanel({ usage, names, closed, canDecide, busy, send }: PanelProps) {
   const [ask, setAsk] = useState<Ask | null>(null);
-  // Amounts that moved while a dialog was open withdraw it: saving against the older state is refused anyway.
-  const asked = ask ? usage.products.find((p) => productKey(p) === ask.key && p.state === ask.state) : undefined;
+  // Amounts that moved while a dialog was open withdraw it: saving against the older state is refused anyway. So does a job that takes none.
+  const asked = ask && canDecide ? usage.products.find((p) => productKey(p) === ask.key && p.state === ask.state) : undefined;
   const actions = (p: UsageProduct) => (canDecide && !p.customer_supplied ? <RowActions product={p} busy={busy} onAsk={setAsk} /> : null);
   // An invoiced job, or a reader, cannot choose here: say what is missing without asking for it.
   const decidable = canDecide ? 'Choose an amount' : 'Not decided';
@@ -184,7 +163,7 @@ export default function FieldJobUsagePanel({ usage, names, closed, canDecide, bu
   const confirmFree = (p: UsageProduct, reason: string) => {
     void send('confirm_field_job_zero_price', async (key) => { const r = await supabaseUntyped.rpc('confirm_field_job_zero_price',
       { p_job_id: usage.job_id, p_product_id: p.product_id, p_state: p.state, p_reason: reason, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'confirm_field_job_zero_price'); },
-      ['confirm_field_job_zero_price', usage.job_id, p.product_id, p.state, reason], 'Confirmed free of charge.').then((ok) => { if (ok) setAsk(null); });
+      ['confirm_field_job_zero_price', usage.job_id, p.product_id, p.state, reason], 'No charge confirmed.').then((ok) => { if (ok) setAsk(null); });
   };
   return (
     <div className="space-y-3">
@@ -197,7 +176,6 @@ export default function FieldJobUsagePanel({ usage, names, closed, canDecide, bu
       </div>
       <DataTable data={usage.products} columns={columns} emptyTitle="No product to compare yet"
         mobileRow={(p) => <PhoneRow product={p} waitingText={waitingText} actions={actions(p)} />} />
-      {closed && <ReadyToBill usage={usage} />}
       {ask?.kind === 'decide' && asked && (
         <DecisionDialog key={asked.state} usage={usage} product={asked} names={names} busy={busy} send={send} onClose={() => { if (!busy) setAsk(null); }} />
       )}
@@ -206,7 +184,7 @@ export default function FieldJobUsagePanel({ usage, names, closed, canDecide, bu
         onClose={() => { if (!busy) setAsk(null); }}
         onConfirm={(reason) => { if (asked) confirmFree(asked, reason); }}
         title="Confirm no charge?"
-        message={asked ? `${asked.product_name} has no price on this job. This records that ${quantity(asked.billable, asked.unit)} goes to the customer free of charge.` : ''}
+        message={asked ? `${asked.product_name} has no price on this job. This records that ${quantity(asked.billable, asked.unit)} goes to the customer at no charge.` : ''}
         confirmLabel="Confirm no charge"
         variant="info"
         loading={busy}

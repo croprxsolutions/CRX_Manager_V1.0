@@ -29,9 +29,10 @@ vi.mock('../lib/db', async (orig) => ({
 }));
 vi.mock('../lib/jobPostNotice', async (orig) => ({ ...(await orig<Record<string, unknown>>()),
   get RECORD_LIMIT_MS() { return limits.record; } }));
-// What the field work on this page tells it when it closed the job. Its own rules are in FieldWorkReview.test.tsx.
-const fieldWork = vi.hoisted(() => ({ on: false, closed: null as (() => void) | null }));
-vi.mock('../components/jobs/FieldWorkReview', () => ({ default: (props: { onJobClosed: () => void }) => { fieldWork.closed = props.onJobClosed; return null; } }));
+// What the field work on this page tells it when it closed the job, or read it as changed. Its own rules are in FieldWorkReview.test.tsx.
+type Tells = (jobId: string, status: string) => void;
+const fieldWork = vi.hoisted(() => ({ on: false, writes: null as Tells | null, reads: null as Tells | null }));
+vi.mock('../components/jobs/FieldWorkReview', () => ({ default: (props: { onWritten: Tells; onRead: Tells }) => { fieldWork.writes = props.onWritten; fieldWork.reads = props.onRead; return null; } }));
 vi.mock('../lib/emailService', async (orig) => ({ ...(await orig<Record<string, unknown>>()), sendEmail: mockSend }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'user-1', role: who.role, full_name: 'Test User' }, role: who.role }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
@@ -367,19 +368,21 @@ describe('nothing is sent when the list cannot be read', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('the field work on the page closes the tank job while the last check is under way: nothing is sent', async () => {
+  it.each([
+    ['closes the tank job', () => fieldWork.writes!('job-x', 'completed'), 'A pre-notification can only be sent on a scheduled or in-progress job.'],
+    ['reads the tank job as completed', () => fieldWork.reads!('job-x', 'completed'), 'The job was changed somewhere else, so the notice was not sent. Reload the job and check the list.'],
+  ])('the field work on the page %s while the last check is under way: nothing is sent', async (_what, tells, says) => {
     fieldWork.on = true;
     await openPage();
-    await waitFor(() => expect(fieldWork.closed).not.toBeNull());
+    await waitFor(() => expect(fieldWork.writes).not.toBeNull());
     await press();
     let letGo!: () => Promise<void>;
     db.beforeRecord = () => { letGo = hold('preview_job_pre_notice'); };
     await sayYes();
     db.status = 'completed';
-    await act(async () => { fieldWork.closed!(); });
-    await screen.findByText('completed');
+    act(() => tells());
     await letGo();
-    await said('A pre-notification can only be sent on a scheduled or in-progress job.');
+    await said(says);
     expect(mockSend).not.toHaveBeenCalled();
   });
 

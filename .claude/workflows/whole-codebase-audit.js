@@ -180,7 +180,7 @@ const DIMENSIONS = [
   {
     key: 'doc-drift',
     prompt:
-      'Audit DOCUMENTATION DRIFT. Compare counts claimed in docs/reference/* against reality: pages (count src/pages + `lazy(` occurrences in src/App.tsx), migrations (count supabase/migrations/*.sql), RPCs (live pg_proc count in public), tables (live count), tests. Report every stale number as claimed-vs-actual, and flag any volatile count added to always-loaded AGENTS.md or CLAUDE.md. Also flag reference docs (migration-history.md, rpc-functions.md, pages-routes.md, database-schema.md) that are missing entries for recent additions.',
+      'Audit DOCUMENTATION DRIFT. Compare counts claimed in docs/reference/* against reality: pages (count src/pages + `lazy(` occurrences in src/App.tsx), migrations (count supabase/migrations/*.sql), RPCs (live pg_proc count in public), tables (live count), tests. Report every stale number as claimed-vs-actual, and flag any volatile count added to always-loaded AGENTS.md or CLAUDE.md. Also flag reference docs (pages-routes.md, database-schema.md) that are missing entries for recent additions, a recent migration with no record in docs/reference/migrations.d/, and a recent function described neither in its migration\'s record there nor in rpc-functions.md. rpc-functions.md and migration-history.md take no new entries.',
   },
   {
     key: 'deps-cve',

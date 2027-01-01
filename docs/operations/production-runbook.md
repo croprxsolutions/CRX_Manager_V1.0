@@ -401,7 +401,7 @@ See §3.2 — write a forward-fix migration, never edit history.
 | `docs/workflows/DATABASE_CHANGE_CHECKLIST.md` | Step-by-step for schema changes |
 | `docs/changelog.d/` | One file per change (new entries); `docs/CHANGELOG.md` is the history up to 2026-08-26 |
 | `docs/reference/migrations.d/` and the frozen `docs/reference/migration-history.md` | Every migration with description |
-| `docs/reference/rpc-functions.md` | All RPCs + signatures |
+| `docs/reference/rpc-functions.md` | Older RPCs + signatures; newer ones are in their `docs/reference/migrations.d/` record |
 | `docs/reference/database-schema.md` | All tables + RLS matrix |
 | `docs/audits/` | Codex audit findings (current and past) |
 

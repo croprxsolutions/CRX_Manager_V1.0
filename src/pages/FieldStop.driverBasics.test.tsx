@@ -77,6 +77,7 @@ vi.mock('react-router-dom', async () => {
 });
 
 import FieldStop from './FieldStop';
+import { ENTRY_KEPT_MESSAGE } from '../lib/deliveryEntryDraft';
 
 const baseStop = {
   id: 'del-1', delivery_number: 'DEL-00005', status: 'scheduled', updated_at: null, customer_id: 'cust-1',
@@ -186,6 +187,19 @@ describe('FieldStop: Signed by', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Complete Delivery/ }));
     await screen.findByText('Delivery complete');
     expect(mockRpc).toHaveBeenCalledWith('complete_delivery', expect.objectContaining({ p_signed_by: 'J. Hollow' }));
+  });
+});
+
+describe('FieldStop: a page reload in the middle of the stop', () => {
+  it('keeps the short amount and says so', async () => {
+    tables.data.deliveries = [{ ...baseStop, status: 'in_progress' }];
+    render(<MemoryRouter><FieldStop /></MemoryRouter>);
+    fireEvent.change(await screen.findByLabelText('Delivered quantity for Test Chem'), { target: { value: '1' } });
+    cleanup();
+    render(<MemoryRouter><FieldStop /></MemoryRouter>);
+    expect(await screen.findByLabelText('Delivered quantity for Test Chem')).toHaveValue(1);
+    expect(screen.getByRole('button', { name: /Continue with Partial/ })).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith('info', ENTRY_KEPT_MESSAGE);
   });
 });
 

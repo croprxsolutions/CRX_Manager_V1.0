@@ -31,6 +31,7 @@ import {
   recentPushedHeads,
   countSolRounds,
   nextSolRound,
+  recordSolRound,
   solRoundLine,
   solRoundGate,
   solRoundStatusLine,
@@ -2565,15 +2566,81 @@ if (part(3)) {
 not json
 {"head_sha":"${h4}"}
 {"head_sha":"${h2}"}
-`, [h1, h2]), 2, "rounds: only this branch's heads count");
+`, [h1, h2]).counted, 2, "rounds: only this branch's heads count, and a line with no verdict counts");
     // Reruns of one head count once (Mason, 2026-11-17, #1929).
     const reruns = [h1, h1, h1, h1, h2].map((sha) => JSON.stringify({ head_sha: sha })).join("\n");
-    assert.equal(countSolRounds(reruns, [h1, h2, h3]), 2, "rounds: four runs of one head count once");
-    assert.equal(nextSolRound(reruns, [h1, h2, h3], h3), 3, "rounds: a new head is the next round");
-    assert.equal(nextSolRound(reruns, [h1, h2], h2), 2, "rounds: rerunning an already-reviewed head keeps its round");
-    assert.equal(nextSolRound("", [h1], h1), 1, "rounds: the first run is round 1");
-    assert.equal(solRoundLine(2, 1524), "Sol round 2 on PR #1524.", "rounds: plain line");
-    assert.match(solRoundLine(3, null), /^Sol round 3 on this branch \(no PR yet\)\. .*ask Mason the business trade-off/, "rounds: round 3 points at the stop rule");
+    assert.equal(countSolRounds(reruns, [h1, h2, h3]).counted, 2, "rounds: four runs of one head count once");
+    assert.deepEqual(nextSolRound(reruns, [h1, h2, h3], h3), { round: 3, counted: 3 }, "rounds: a new head is the next round");
+    assert.deepEqual(nextSolRound(reruns, [h1, h2], h2), { round: 2, counted: 2 }, "rounds: rerunning an already-reviewed head keeps its round");
+    assert.deepEqual(nextSolRound("", [h1], h1), { round: 1, counted: 1 }, "rounds: the first run is round 1");
+    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 6 needs Mason).", "rounds: plain line");
+    assert.match(solRoundLine({ round: 3, counted: 1, prNumber: null }), /^Sol round 3 on this branch \(no PR yet\) \(counted round 1 .*ask Mason the business trade-off/, "rounds: the third real round points at the stop rule, clean rounds or not");
+    // A round that ended clean does not count; every other ending does (Mason, 2027-01-01).
+    {
+      const stateDir = tempDir("crx-sol-rounds-");
+      try {
+        const shas = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(40));
+        let files = 0;
+        // Each run is [sha, verdict]; no verdict is a run that started and never ended with one (timeout, unreadable reply, killed).
+        let runs = 0;
+        const ledgerOf = (...list) => {
+          const ledger = path.join(stateDir, `rounds-${files += 1}.jsonl`);
+          for (const [sha, verdict] of list) {
+            const run = `run-${files}-${runs += 1}`;
+            recordSolRound(ledger, sha, 1, run);
+            if (verdict) recordSolRound(ledger, sha, 1, run, verdict);
+          }
+          return readFileSync(ledger, "utf8");
+        };
+        const count = (...runs) => countSolRounds(ledgerOf(...runs), shas);
+        const [a, b, c, d, e, f, g, next] = shas;
+        assert.deepEqual(count([a, "clean"], [b, "clean"]), { round: 2, counted: 0 }, "clean rounds: they do not count");
+        assert.deepEqual(count([a, "clean"], [b, "blockers"]), { round: 2, counted: 1 }, "clean rounds: a blocked round counts");
+        assert.deepEqual(count([a, "clean"], [b]), { round: 2, counted: 1 }, "clean rounds: a round that ended with no verdict counts");
+        assert.equal(count([a, "blockers"], [a, "clean"]).counted, 0, "clean rounds: a head blocked, then clean, does not count");
+        assert.equal(count([a, "clean"], [a, "blockers"]).counted, 1, "clean rounds: a head clean, then blocked, counts");
+        assert.equal(count([a, "clean"], [a]).counted, 1, "clean rounds: a rerun that timed out counts again");
+        // Two runs overlap on one head, from one folder or two: the newer one decides, whichever ends last.
+        const overlap = (newer, older) => {
+          const ledger = path.join(stateDir, `rounds-${files += 1}.jsonl`);
+          for (const run of ["older", "newer"]) recordSolRound(ledger, a, 1, run);
+          if (newer) recordSolRound(ledger, a, 1, "newer", newer);
+          recordSolRound(ledger, a, 1, "older", older);
+          return countSolRounds(readFileSync(ledger, "utf8"), shas).counted;
+        };
+        assert.equal(overlap("blockers", "clean"), 1, "clean rounds: an older run's late clean does not hide the newer run's blockers");
+        assert.equal(overlap(null, "clean"), 1, "clean rounds: an older run's clean does not clear a newer run still going");
+        assert.equal(overlap("clean", "blockers"), 0, "clean rounds: an older run's late blockers do not undo the newer clean");
+        const oldLines = [a, b].map((sha) => JSON.stringify({ head_sha: sha, pr: 1, at: "2026-12-20T00:00:00.000Z" })).join("\n");
+        assert.deepEqual(countSolRounds(`${oldLines}\n${ledgerOf([c, "clean"])}`, shas), { round: 3, counted: 2 }, "clean rounds: lines from before the change still count");
+        for (const verdict of ["CLEAN", "clean ", true, ["clean"], null]) {
+          assert.equal(countSolRounds(JSON.stringify({ head_sha: a, verdict }), shas).counted, 1, `clean rounds: ${JSON.stringify(verdict)} is not the recorded word`);
+        }
+        const stop = (...runs) => {
+          const rounds = nextSolRound(ledgerOf(...runs), shas, next);
+          return { ...rounds, ...solRoundGate({ ...rounds, prNumber: 1653, decisionLog: "", today: "2026-11-09" }) };
+        };
+        const fifth = stop([a, "clean"], [b, "clean"], [c, "clean"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
+        assert.deepEqual([fifth.round, fifth.counted, fifth.refuse], [8, 5, false], "clean rounds: three clean and four others leave a fifth counted round");
+        const sixth = stop([a, "clean"], [b, "clean"], [c, "blockers"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
+        assert.deepEqual([sixth.round, sixth.counted, sixth.refuse], [8, 6, true], "clean rounds: the sixth counted round still refuses");
+        assert.match(sixth.message, /Sol round 8 on PR #1653 and counted round 6 \(a round that ended clean does not count\), so no Sol tokens were spent/, "clean rounds: the stop names both numbers");
+        assert.match(solRoundStatusLine({ round: 8, counted: 5, prNumber: 1653, decisionLog: "", today: "2026-11-09" }), /round 8 on PR #1653 and counted round 5 unless it ends clean/, "clean rounds: the status line names both numbers");
+      } finally {
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+      // Wired in: one line before Sol runs, "clean" only where the proof is written, "blockers" only from the strict verdict parser.
+      const source = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8").replace(/\r\n/g, "\n");
+      const body = source.slice(source.indexOf("export function run("));
+      const at = (text) => { const i = body.indexOf(text); assert.ok(i > 0 && body.indexOf(text, i + 1) < 0, `clean rounds: run() has one ${text}`); return i; };
+      const started = at("recordSolRound(ledger, headBefore, gatePr, runToken);");
+      const proofWritten = at("const proofPath = writeCodexPushProof(");
+      const clean = at("recordSolRound(ledger, headBefore, gatePr, runToken, verdict);");
+      assert.ok(started < at("codexRun = runCodexWithSandboxFallback("), "clean rounds: the round is counted before Sol runs");
+      assert.ok(at("if (verdict && proofBase) {") < proofWritten && proofWritten < clean && clean < at("askTahaAfterCleanSol("), "clean rounds: clean is recorded only once the proof is written");
+      assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolRound(ledger, headBefore, gatePr, runToken, \"blockers\");"), "clean rounds: a blocked run records blockers");
+      assert.equal(body.split("recordSolRound(").length - 1, 3, "clean rounds: run() records nowhere else");
+    }
     // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";
     const logWith = (heading, body) => `# Decision Log\n\n## ${heading}\n\n${body}\n\n## 2026-11-01 — older\n\nPR #1653 old note.\n`;
@@ -2763,13 +2830,13 @@ not json
     // The printed round is the gating round (Mason, 2026-11-17; #1916 approved "up to 7" from a stale count).
     {
       const ledgerText = [h1, h2, h3, h4, "5".repeat(40)].map((sha) => JSON.stringify({ head_sha: sha, pr: null })).join("\n");
-      const round = nextSolRound(ledgerText, [h1, h2, h3, h4, "5".repeat(40), head], head);
-      const status = solRoundStatusLine({ round, prNumber: 1916, decisionLog: "", today });
-      const gate = solRoundGate({ round, prNumber: 1916, decisionLog: "", today });
+      const { round, counted } = nextSolRound(ledgerText, [h1, h2, h3, h4, "5".repeat(40), head], head);
+      const status = solRoundStatusLine({ round, counted, prNumber: 1916, decisionLog: "", today });
+      const gate = solRoundGate({ round, counted, prNumber: 1916, decisionLog: "", today });
       assert.equal(Number(status.match(/would be round (\d+) on PR #1916/)?.[1]), round, "round line: prints the round the stop uses");
       assert.equal(Number(gate.message.match(/Sol round (\d+) on PR #1916/)?.[1]), round, "round line: the stop names the same round");
       assert.equal(round, 6, "round line: pre-PR runs count");
-      assert.match(status, /rounds 1-5 run freely; from round 6 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
+      assert.match(status, /counted rounds 1-5 run freely; from counted round 6 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
       assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: logWith("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
       assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\)/, "round line: no PR yet");
     }

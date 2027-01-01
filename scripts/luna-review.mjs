@@ -641,7 +641,7 @@ function lunaCapStop(rounds, solList) {
     console.log(`STOP: ${rounds.luna} whole-branch Luna rounds on this Sol-list change (${solList}); its Luna budget is `
       + `${rounds.lunaLimit} (Mason, 2026-12-09).`);
     console.log("Next: fix every BLOCKER/HIGH from the last round, fix, refute or defer each MED/LOW, commit, then run Sol "
-      + "(/codex-review Step 3B). Fix what Sol finds and rerun Sol until it is clean; from round 6 Sol needs Mason's decision.");
+      + "(/codex-review Step 3B). Fix what Sol finds and rerun Sol until it is clean; the sixth Sol round that did not end clean needs Mason's decision.");
     console.log("No flag buys more Luna rounds on a Sol-list change. If the design itself keeps drawing findings, ask Mason the business rule (AGENTS.md stop rule).");
     console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds ${rounds.target} (exit ${EXIT_FINDINGS}). Codex was not called.`);
     return EXIT_FINDINGS;

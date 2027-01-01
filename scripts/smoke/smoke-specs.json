@@ -2959,8 +2959,14 @@
     },
     "logbooks_name_every_farm": {
       "chain": "smoke-logbooks-name-every-farm.sql",
-      "description": "REQUIRES 20270506100000. As a real active admin under RLS: one invented aerial record on the fields of two farms, billed to both, is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each, with both farms and both invoice numbers; every logbook but By Field names each field with its acres. Fails before the migration (the second farm's logbook is empty). Self-seeding, terminal rollback.",
+      "description": "REQUIRES 20270506100000. As a real active admin under RLS: one invented aerial record on the fields of two farms, billed to both, is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each; all but the farms' own name both farms and both invoice numbers, and the applicator's and aerial one name each field with its acres. What a farm's own logbook says is in logbook_one_farm. Fails before the migration (the second farm's logbook is empty). Self-seeding, terminal rollback.",
       "covers": ["get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_logbook_faa"],
+      "area": ["regression"]
+    },
+    "logbook_one_farm": {
+      "chain": "smoke-logbook-one-farm.sql",
+      "description": "REQUIRES 20270507110000. As a real active admin under RLS: one invented 30-acre record on the fields of two farms (20 and 10 acres), billed to both, is once in each farm's By Customer logbook with only that farm's name, field, legal description, acres, invoice and part of the gallons and product by acres; By Applicator still names both farms. Fails before the migration (the first farm's logbook names both). Self-seeding, terminal rollback.",
+      "covers": ["get_logbook_by_customer", "get_logbook_by_applicator"],
       "area": ["regression"]
     },
     "vehicle_logbook_registration": {
@@ -3268,6 +3274,19 @@
         "security"
       ]
     },
+    "field_profitability_names_fields": {
+      "chain": "smoke-field-profitability-names-fields.sql",
+      "container_only": true,
+      "container_prover": "prove-field-profitability-names-fields-real-schema.mjs",
+      "description": "REQUIRES 20270507180000. A job billed to two farms is in Field Profitability on each farm's own fields and acres, to the cent, not under (unassigned field). Self-seeding, terminal rollback. The prover adds the app's own billing functions, tank bills, Split Billing, every case that stays as it was, access, 8,000 bills in one season, and the undo.",
+      "covers": [
+        "get_field_profitability"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "field_billing_list_and_double_bill": {
       "chain": "smoke-field-billing-list-and-double-bill.sql",
       "container_only": true,
@@ -3294,6 +3313,45 @@
       "area": [
         "billing",
         "security"
+      ]
+    },
+    "job_cost_skips_supplied_zero": {
+      "chain": "smoke-job-cost-skips-supplied-zero.sql",
+      "container_only": true,
+      "container_prover": "prove-job-cost-skips-supplied-zero-real-schema.mjs",
+      "description": "REQUIRES 20270507230000. An invented job line saved at $0 while the customer supplied it is costed from the catalog when a sales rep saves it as supplied by CRX; one that kept a real cost keeps it. Self-seeding, terminal rollback. The prover adds an old tab, typed costs, no catalog cost, every batch and ordinary line across both bodies, who may run it, and the undo.",
+      "covers": [
+        "save_job"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
+    "double_bill_counts_a_split_once": {
+      "chain": "smoke-double-bill-counts-a-split-once.sql",
+      "container_only": true,
+      "container_prover": "prove-double-bill-one-split-real-schema.mjs",
+      "description": "REQUIRES 20270507130000. Two farms' invoices of one split of an invented job are not flagged as billed twice; with an invoice of its own beside them all three are. Self-seeding, terminal rollback. The prover adds real splits (draft, posted, a split transfer), two splits, loose invoices, a tank billing, every other flag word for word, who may run it, the time over 6,000 more jobs, and the undo.",
+      "covers": [
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
+    "watchdog_reads_the_spray_record": {
+      "chain": "smoke-watchdog-reads-the-spray-record.sql",
+      "container_only": true,
+      "container_prover": "prove-watchdog-spray-record-real-schema.mjs",
+      "description": "REQUIRES 20270507170000. An invented job finished with Complete Job on 60 of 80 acres, a day after another on the same field, gets both the acre and the re-entry warning, though it was scheduled 30 days after it. Self-seeding, terminal rollback. The prover finishes real jobs, adds as-applied entries for all or part of a job, a tank job, fields filed at 0, scheduled times, late and early record days, acres nobody typed, two jobs recorded on one day, several jobs before with their own re-entry times, 1,200 random jobs and 600 random acres, every line of the earlier body, a dismissed record line beside a real one, days that cannot be right, deleted, invoiced and unfinished jobs, another limit, 60 jobs one by one, the contract's count, every other flag word for word, who may run it, the time over 4,000 more jobs, and the undo.",
+      "covers": [
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
       ]
     },
     "job_split_one_writer": {

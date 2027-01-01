@@ -254,6 +254,7 @@ export async function fetchChemicalApplicationReportData(
     fields: sprayedFields(sprayed, plannedFields),
     products: sprayedProducts(sprayed, products),
     filedPasses: sprayed?.batch?.passes,
+    filedAcres: sprayed?.sprayedAcres,
     filedApplication,
     loader_comment: strict ? null : r.loader_comment ?? null,
   });

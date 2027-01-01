@@ -12,8 +12,8 @@ describe('sanitizeError', () => {
       .toBe('Job J-12 takes its stock from tanks. Use Send back on the job instead.');
     expect(sanitizeError({ code: 'P0001', message: "FIELD_BILLING_BUSY: Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment." }))
       .toBe("Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment.");
-    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_COMMISSION_SPLIT: The commission on the invoice for Two\u202E Rivers\n Farm is too small to share.' }))
-      .toBe('The commission on the invoice for Two Rivers Farm is too small to share.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_OWN_PAGE: The invoice for Two\u202E Rivers\n Farm is saved on its own page.' }))
+      .toBe('The invoice for Two Rivers Farm is saved on its own page.');
     expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_DATE_IN_FUTURE: The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.' }))
       .toBe('The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.');
     expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_INVOICE_DELETED: This invoice was deleted after you opened it. Nothing was saved. Go back to the job to see its invoices.' }))

@@ -14,7 +14,7 @@ import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import RecordNumber from '../components/reports/RecordNumber';
 import { correctionStatusColumn } from '../lib/beingCorrected';
-import { RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, type RecordWithFields } from '../lib/recordFarms';
+import { RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, recordForFarm, type RecordField, type RecordWithFields } from '../lib/recordFarms';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -25,6 +25,7 @@ type AppRecordRow = ApplicationRecord & {
   /** The record's customer, then every other farm that owns one of its fields. */
   customer_name: string;
   farm_ids: string[];
+  record_fields: RecordField[];
   applicator_name: string;
   /** Every field of the record. */
   field_name: string;
@@ -165,6 +166,7 @@ export default function ApplicationRecords() {
       ...r,
       customer_name: farms.names,
       farm_ids: farms.ids,
+      record_fields: fields,
       applicator_name: r.applicator_name || (r.applicator_id ? applicatorMap[r.applicator_id] || '-' : '-'),
       field_name: recordFieldNames(fields) || '-',
       vehicle_name: r.vehicle?.vehicle_name || '-',
@@ -210,8 +212,18 @@ export default function ApplicationRecords() {
     // takes over the load, and then nothing is exported.
     const fresh = await fetchRecords();
     if (!fresh?.length) return;
+    // One customer's file can go to that customer, so it leaves the other farms out. The screen still names them.
+    const farm = customerFilter ? { id: customerFilter, name: customers.find((c) => c.id === customerFilter)?.farm_name ?? '' } : null;
+    const rows = !farm ? fresh : fresh.flatMap((r) => {
+      const own = recordForFarm({ fields: r.record_fields, total_acres: r.total_acres, passId: r.job_applied_record_id }, farm);
+      return own ? [{ ...r, ...own }] : [];
+    });
+    if (rows.length === 0) {
+      toast('info', 'These records are all on fields this customer does not own, so there is nothing to export.');
+      return;
+    }
     exportToCSV(
-      fresh as unknown as Record<string, unknown>[],
+      rows as unknown as Record<string, unknown>[],
       [
         { key: 'record_number', header: 'Record #' },
         correctionStatusColumn,
@@ -219,14 +231,17 @@ export default function ApplicationRecords() {
         { key: 'customer_name', header: 'Customer' },
         { key: 'field_name', header: 'Field' },
         { key: 'applicator_name', header: 'Applicator' },
-        { key: 'total_acres', header: 'Acres' },
+        { key: 'total_acres', header: farm ? 'Acres (part, if shared)' : 'Acres' },
         { key: 'product_count', header: 'Products' },
         { key: 'vehicle_name', header: 'Vehicle' },
         { key: 'source_type', header: 'Source' },
       ],
-      'application_records'
+      farm ? `application_records_${farm.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}` : 'application_records'
     );
-    toast('success', 'Application records exported');
+    const leftOut = fresh.length - rows.length;
+    toast('success', leftOut > 0
+      ? `Application records exported, without ${leftOut} on fields this customer does not own`
+      : 'Application records exported');
   };
 
   const columns: Column<AppRecordRow>[] = [
@@ -380,6 +395,12 @@ export default function ApplicationRecords() {
             </Button>
           </div>
         </div>
+        {customerFilter && (
+          <p className="mt-3 text-xs text-secondary">
+            The CSV for one customer names only that customer. On a spray shared with another farm it holds only this customer&apos;s fields
+            and acres. A spray filed for this customer on fields it does not own is shown whole.
+          </p>
+        )}
       </Card>
 
       <Card padding={false}>

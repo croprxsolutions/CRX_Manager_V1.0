@@ -6,7 +6,7 @@
  * change is confirmed before admin_update_profile is called. Uses the REAL data router and blocker.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 
 // Same module copy for the page's useNavigate and the hook's useBlocker.
@@ -112,6 +112,19 @@ describe('SettingsPage — per-part Save', () => {
     fireEvent.click(saveButton('Save defaults'));
     await waitFor(() => expect(saveButton('Save defaults')).toBeDisabled());
     expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ setting_key: 'ar_reminder_days', setting_value: '45' }));
+  });
+
+  it('warns before leaving with a start date that is not saved', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'field_billing_start_date', setting_value: '2026-12-01', updated_at: '2026-12-02T10:00:00Z' },
+    ]));
+    const router = createMemoryRouter([{ path: '/settings', element: <SettingsPage /> }, { path: '/jobs', element: <p>Jobs page</p> }], { initialEntries: ['/settings'] });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear date' }));
+    await act(async () => { await router.navigate('/jobs'); });
+    expect(screen.queryByText('Jobs page')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    expect(await screen.findByText('Jobs page')).toBeInTheDocument();
   });
 
   it('keeps Save on when the save fails', async () => {
@@ -449,10 +462,21 @@ describe('SettingsPage — concurrent edits and retries', () => {
     mockRpc.mockResolvedValue({ data: { success: true }, error: null });
   });
 
+  /** The next read of the users list gets this answer. By table, not by call order: another part of the page may still be making its first read. */
+  const answerNextUsersRead = (answer: () => unknown) => {
+    let waiting = true;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'profiles') return chain([]);
+      if (!waiting) return chain(USERS);
+      waiting = false;
+      return answer();
+    });
+  };
+
   it('hides stale edits until a delayed refresh succeeds, including after a retry', async () => {
     await renderPage();
     const refresh = Promise.withResolvers<{ data: null; error: Error }>();
-    mockFrom.mockImplementationOnce(() => Object.assign(chain([]), { order: () => refresh.promise }));
+    answerNextUsersRead(() => Object.assign(chain([]), { order: () => refresh.promise }));
     changePhone(openUser('Sam Rep'), '555-0200');
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
     expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
@@ -460,7 +484,7 @@ describe('SettingsPage — concurrent edits and retries', () => {
     refresh.resolve({ data: null, error: new Error('offline') });
     const retry = await screen.findByRole('button', { name: /try again/i });
     expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
-    mockFrom.mockImplementationOnce(() => chain([{ ...USERS[0], phone: '555-0200' }]));
+    answerNextUsersRead(() => chain([{ ...USERS[0], phone: '555-0200' }]));
     fireEvent.click(retry);
     await screen.findAllByRole('button', { name: 'Edit Sam Rep' });
     expect(openUser('Sam Rep').getByLabelText('Phone')).toHaveValue('555-0200');

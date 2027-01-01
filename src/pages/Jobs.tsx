@@ -28,6 +28,8 @@ import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
 import { generateLoaderWorksheetBatchPdf, generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchApplicatorSheetData, fetchChemicalApplicationReportData } from '../lib/chemicalApplicationReportFetch';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
+import { useReportFarmChoice } from '../hooks/useReportFarmChoice';
+import { farmOfReport } from '../lib/reportFarms';
 import { generateApplicatorSheetPdf } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
 import { loadApplicatorPrintOptions } from '../lib/applicatorPrintOptions';
@@ -290,6 +292,7 @@ export default function Jobs() {
   // Original applicator-sheet print state for the selection action.
   const [sheetExporting, setSheetExporting] = useState(false);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
+  const reportFarm = useReportFarmChoice();
   // Chemical Application Reports that downloaded without their Printed update (#3483).
   const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
   const clearUnstampedReport = (jobId: string) =>
@@ -1212,13 +1215,16 @@ export default function Jobs() {
         toast('error', 'This job has no chemicals/fields to report — add them before printing.');
         return;
       }
-      await generateChemicalApplicationReportPdf(data);
+      const reportData = await reportFarm.choose(data);
+      if (!reportData) return;
+      await generateChemicalApplicationReportPdf(reportData);
       let stamped = true;
       const idempotencyKey = generateIdempotencyKey('stamp_job_printed', profile?.id ?? 'unknown');
       const savedBefore = stampsSaved.current.get(jobId);
       try {
         await markPrinted(jobId, idempotencyKey);
-        fetchJobs();
+        // The filters may have changed since the click.
+        void latestFetchJobs.current();
       } catch (err) {
         // Another print may have stamped the job while this attempt was failing.
         stamped = stampsSaved.current.get(jobId) !== savedBefore;
@@ -1229,7 +1235,7 @@ export default function Jobs() {
       }
       // Audit the compliance-document print in the activity feed (mirrors the
       // JobDetail single-job path) so a row-action print isn't invisible (Codex P2).
-      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
+      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${data.job_number}${farmOfReport(reportData)}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
       if (stamped) toast('success', 'Chemical application report generated');
       else toast('warning', `Report downloaded, but job ${data.job_number} could not be marked Printed. Use Mark as Printed at the top of the page.`);
     } catch (err) {
@@ -1916,7 +1922,7 @@ export default function Jobs() {
             />
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canBulkAction && (
             <>
               <Button
@@ -1975,6 +1981,8 @@ export default function Jobs() {
           </Button>
         </div>
       </div>
+
+      {reportFarm.dialog}
 
       <PrintedStampRetryNotice
         reports={unstampedReports}

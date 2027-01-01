@@ -24,6 +24,8 @@ import {
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
 import { isUnderOwnName } from '../lib/myRecords';
+import TankJobInvoiceNotice from '../components/invoices/TankJobInvoiceNotice';
+import { POSTING_DECIDES, readTankJobPosting } from '../components/invoices/tankJobPosting';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -152,6 +154,15 @@ const creditSavedText = (saved: AppliedCredit | null, cents: number, where: stri
 /** Far longer than the database lets one request run (8 seconds), so an earlier send has ended by then. */
 const CREDIT_START_OVER_WAIT_MS = 60_000;
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
+
+/** What the Post question adds for a split: posting one of its invoices posts them all. */
+function alsoPostsText(others: Array<{ number: string | null; farm: string | undefined }>): string {
+  if (others.length === 0) return '';
+  const names = others.every((o) => o.number)
+    ? others.map((o) => (o.farm ? `${o.number} (${o.farm})` : o.number)).join(', ')
+    : 'the other invoices of this split';
+  return ` This also posts ${names}: the invoices of a split are posted together.`;
+}
 
 /** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
 function dollarsToCents(value: unknown): number | null {
@@ -332,14 +343,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // Field job billing (20270507023000): a tank-stock job's invoice. Its lines are locked and its save carries the loaded version.
   const [tankJobInvoice, setTankJobInvoice] = useState(false);
   // Whose name a tank-stock job's invoice is under, as loaded: the server lets a rep save only their own, and post only a set that is all theirs.
-  const [tankJobOwn, setTankJobOwn] = useState({ save: true, post: true });
+  const [tankJobOwn, setTankJobOwn] = useState(true);
+  const [tankJobPosting, setTankJobPosting] = useState(POSTING_DECIDES);
   // Split-billing invoices are managed only from the Split Billing editor; keep this
   // generic page strictly read-only for them so a save can't cascade away their line
   // shares (Codex P1 #6). Paired with the hard guard in handleSave.
   const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
   // The server refuses office a field invoice's save and post.
   const canEdit = isAdminOrRep || (isOffice && invoice.invoice_type !== 'field_application');
-  const editable = canEdit && tankJobOwn.save && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  const editable = canEdit && tankJobOwn && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
   const linesEditable = editable && !tankJobInvoice;
   // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
   const rowEditable = (item: LineItem) => linesEditable && !isComputedChargeLine(item.charge_type);
@@ -528,6 +540,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [rupPostWarning, setRupPostWarning] = useState<string | null>(null);
   // Brand PR B-3: brand warnings on the same confirm ("Post anyway"); never a gate.
   const [brandPostWarning, setBrandPostWarning] = useState<string | null>(null);
+  // The other unposted invoices of a split, which the same press posts.
+  const [alsoPosts, setAlsoPosts] = useState('');
 
   // ── Post binds the saved, reviewed invoice (Goal 3, migration 20261022022000) ──────────────
   // post_invoice / post_invoice_group post what is SAVED, and refuse if the saved invoice (or a
@@ -612,6 +626,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const checkedFor = activeInvoiceIdRef.current;
     postIdem.resetKey();
     let warning: string | null = null;
+    let others = '';
     // Brand PR B-3: the saved lines' delivered brands. With no unsaved edits (checked above) `items` is the saved copy.
     let brandLines: BrandWarningLine[] = items.map((it) => ({
       label: it.product_name || it.description || 'line',
@@ -652,6 +667,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
+        others = alsoPostsText((grp as Array<{ id: string; invoice_number: string | null; customer_id: string | null }>)
+          .filter((m) => m.id !== id && ['draft', 'unposted'].includes(groupStatuses[m.id]))
+          .map((m) => ({ number: m.invoice_number, farm: customers.find((c) => c.id === m.customer_id)?.farm_name })));
         const parts: string[] = [];
         for (const inv of grp as GroupMemberRupInput[]) {
           // Missing lines, products with no customer, or a failed read: the check did not run.
@@ -716,6 +734,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (activeInvoiceIdRef.current !== checkedFor) return;
     setRupPostWarning(warning);
     setBrandPostWarning(brandWarning);
+    setAlsoPosts(others);
     setShowPostConfirm(true);
   };
 
@@ -849,8 +868,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       tankJob = !job || job.stock_path === 'batch';
     }
     setTankJobInvoice(tankJob);
-    const ownTankJob = !tankJob || isAdmin || isUnderOwnName(data, profile?.id);
-    let ownSet = ownTankJob;
+    setTankJobOwn(!tankJob || isAdmin || isUnderOwnName(data, profile?.id));
+    const posting = tankJob && isAdminOrRep && ['draft', 'unposted'].includes(data.status || '') ? await readTankJobPosting(data.job_id, invoiceId) : POSTING_DECIDES;
+    if (isStale()) return;
+    setTankJobPosting(posting);
 
     let salesman: { full_name: string } | null = null;
     const salesmanId = (data as { salesman_id?: string | null }).salesman_id;
@@ -993,7 +1014,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (data.invoice_group_id) {
       const { data: members, error } = await supabase
         .from(INVOICES_POSTABLE)
-        .select(`id, status, salesman_id, created_by, ${INVOICE_POST_VERSION_COLUMNS}`)
+        .select(`id, status, ${INVOICE_POST_VERSION_COLUMNS}`)
         .eq('invoice_group_id', data.invoice_group_id)
         .is('deleted_at', null);
       if (isStale()) return;
@@ -1004,11 +1025,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       for (const m of members) {
         if (m.id && m.id !== invoiceId) groupVersions[m.id] = m.invoice_post_version ?? null;
         if (m.id && m.status) statuses[m.id] = m.status;
-        if (tankJob && !isAdmin && !isUnderOwnName(m, profile?.id)) ownSet = false;
       }
     }
     setGroupStatuses(statuses);
-    setTankJobOwn({ save: ownTankJob, post: ownSet });
 
     // Fetch items
     const { data: rawItemData, error: itemError } = await supabase
@@ -1157,7 +1176,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setLoading(false);
     // The screen now matches the saved invoice: take a new unsaved-edit baseline.
     setLoadVersion((v) => v + 1);
-  }, [toast, navigate, routeArea, isAdmin, profile?.id]);
+  }, [toast, navigate, routeArea, isAdmin, isAdminOrRep, profile?.id]);
 
   // Any failed read (or a reply with no list) shows "could not be loaded" with Try again in place
   // of the editor, instead of "Invoice not found", an endless spinner, or a form whose Save could
@@ -1934,7 +1953,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         fetchInvoice(id);
       }
       Sentry.captureException(toSentryError(err), { extra: { context: 'transfer_invoice_to_job' } });
-      toast('error', sanitizeError(err));
+      // One of several farms' invoices from the same job: the server refuses each of them, so say what does work.
+      toast('error', invoice.invoice_group_id && (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP) || /no longer points at this invoice/.test(String((err as Error)?.message)))
+        ? 'This job was billed to more than one farm, so one invoice cannot go back on its own. Change the amounts here, or have an admin post the invoices and void each one. Voiding the last one opens the job again.'
+        : sanitizeError(err));
     }
     setTransferringToScheduling(false);
   };
@@ -2519,7 +2541,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       bill_split_on_load: isBillSplitInvoice(invoice),
       items: groupReturnCreditDisplayItems(invoice.invoice_type, enrichedItems.map(mapInvoicePdfItem)),
       total_amount_cents: printedTotalCents,
-      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : Math.round(i.cost_cents * i.quantity)), 0),
+      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : centsTimesQuantity(i.cost_cents, i.quantity)), 0),
       paid_amount_cents: invoice.paid_amount_cents ?? 0,
       prepay_applied_cents: invoice.prepay_applied_cents ?? 0,
       // Review #1873: the PDF's rows add up to the balance only with the write-off and the credit applied.
@@ -2706,6 +2728,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // - Otherwise mirror save_invoice DELTA-E: a machine-fee line stores its EXACT extended cost
   //   (its quantity is acres, not a multiplier), so add it as-is; product lines store a per-unit
   //   cost -> x quantity. Using x quantity for the fee line would inflate Total Cost by acres.
+  //   A field invoice (a job's bill) saves each line rounded to a whole cent before adding them (safe_cents_qty),
+  //   so this adds the same rounded lines: adding first and rounding last is a cent off on two half cents.
+  const lineCostCents = (i: LineItem) => (i.is_application_fee ? i.cost_cents
+    : invoice.invoice_type === 'field_application' ? centsTimesQuantity(i.cost_cents, i.quantity) : i.cost_cents * i.quantity);
   const isProtectedReturnCredit = invoice.invoice_type === 'credit_memo'
     && !editable
     && items.some((item) => item.return_credit_source_item_id != null || item.return_credit_cogs_cents != null);
@@ -2713,7 +2739,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     ? Number(storedTotalCostCents ?? 0)
     : isProtectedReturnCredit && storedTotalCostCents != null
       ? Number(storedTotalCostCents)
-      : items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : i.cost_cents * i.quantity), 0);
+      : items.reduce((s, i) => s + lineCostCents(i), 0);
   const displayItems = editable
     ? items
     : groupReturnCreditDisplayItems(invoice.invoice_type, items);
@@ -2826,12 +2852,12 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         {/* Every action keeps today's condition and handler; the bar only groups them. */}
         <InvoiceActionsBar
           save={editable ? { onClick: handleSave, loading: saving, disabled: addingProduct || postFlowBusy } : undefined}
-          post={!isNew && editable && tankJobOwn.post && (isAdminOrRep || isOffice)
+          post={!isNew && editable && tankJobPosting.canPost && (isAdminOrRep || isOffice)
             ? { onClick: () => void openPostConfirm(), loading: postFlowBusy, dirty: hasUnsavedChanges }
             : undefined}
           // #27: reverse Transfer to Scheduling — only for an editable (draft/unposted) field invoice that came
-          // from a job. Pushes the invoice back to the job.
-          transfer={!isNew && editable && invoice.invoice_type === 'field_application' && invoice.job_id
+          // from a job. Pushes the invoice back to the job. A tank-stock job's is sent back on the job instead.
+          transfer={!isNew && editable && invoice.invoice_type === 'field_application' && invoice.job_id && !tankJobInvoice
             ? { onClick: () => setShowTransferToSchedulingModal(true), loading: transferringToScheduling, disabled: transferringToScheduling }
             : undefined}
           print={!isNew ? { onClick: () => setShowPrintDialog(true) } : undefined}
@@ -3234,17 +3260,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               Read-only: this per-line split invoice is managed from the Split Billing editor.
             </p>
           )}
-          {tankJobInvoice && canEdit && ['draft', 'unposted'].includes(invoice.status || '') && !tankJobOwn.post && (
-            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {tankJobOwn.save
-                ? 'Another invoice of this job is under another sales rep’s name, so an admin posts the set.'
-                : 'This invoice is under another sales rep’s name, so only they or an admin can change or post it.'}
-            </p>
-          )}
-          {editable && tankJobInvoice && (
-            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              These lines are billed from a field job and can&apos;t be changed here: to fix one, send the set back, fix the job and bill again.
-            </p>
+          {tankJobInvoice && canEdit && (
+            <TankJobInvoiceNotice jobId={invoice.job_id} open={['draft', 'unposted'].includes(invoice.status || '')} own={tankJobOwn} posting={tankJobPosting} />
           )}
           {editable && isFromScratch && (
             <p className="px-5 pb-3 text-xs text-secondary">
@@ -3914,8 +3931,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         onConfirm={() => { setShowPostConfirm(false); handlePost(); }}
         title="Post this invoice?"
         message={rupPostWarning || brandPostWarning
-          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.`
-          : 'Post this invoice? This will lock amounts and start AR aging.'}
+          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.${alsoPosts}`
+          : `Post this invoice? This will lock amounts and start AR aging.${alsoPosts}`}
         confirmLabel={rupPostWarning || brandPostWarning ? 'Post anyway' : 'Post Invoice'}
         variant={rupPostWarning || brandPostWarning ? 'danger' : 'warning'}
         icon={AlertTriangle}

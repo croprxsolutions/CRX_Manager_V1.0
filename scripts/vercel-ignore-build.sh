@@ -2,6 +2,7 @@
 # Vercel "Ignored Build Step" (wired up by `ignoreCommand` in vercel.json).
 # Exit 0 = skip this build; exit 1 = build. Vercel bills every build by CPU minute,
 # and most pushes only change notes the app never reads, so those builds are skipped.
+# Only main, staging and Dev get a site: a preview of any other branch would use the live database.
 #
 # Fail-safe: whenever this script cannot prove the push is notes-only, it builds.
 
@@ -9,6 +10,18 @@ set -u
 
 previous="${VERCEL_GIT_PREVIOUS_SHA:-}"
 current="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
+
+# Work branches get no preview site, not even with [force build]. A production build is never
+# skipped here, and neither is a build whose branch name Vercel did not give.
+if [ "${VERCEL_ENV:-}" != "production" ]; then
+  case "${VERCEL_GIT_COMMIT_REF:-}" in
+    "" | main | staging | Dev) ;;
+    *)
+      echo "Skip: only main, staging and Dev get a site, not ${VERCEL_GIT_COMMIT_REF}."
+      exit 0
+      ;;
+  esac
+fi
 
 # Escape hatch: Vercel settings (such as environment variables) are not in git, so a
 # change there needs a build this script cannot see. Put [force build] in the commit message.

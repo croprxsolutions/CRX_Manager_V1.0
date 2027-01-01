@@ -5,9 +5,9 @@ import type { SalesDetailRow, SalesSummaryRow } from '../types';
 /** One quantity per unit, in a fixed order (by unit name). */
 export type UnitTotals = { unit: string; quantity: number }[];
 
-export const NO_UNIT = '(no unit)';
+const NO_UNIT = '(no unit)';
 /** Shown where the units behind a total could not be established; never a sum across units. */
-export const UNITS_UNAVAILABLE = 'Unavailable';
+const UNITS_UNAVAILABLE = 'Unavailable';
 
 // Added as whole millionths, so 0.1 + 0.2 never shows as 0.30000000000000004.
 const SCALE = 1_000_000;

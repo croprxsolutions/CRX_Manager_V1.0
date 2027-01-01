@@ -3255,6 +3255,19 @@
         "regression"
       ]
     },
+    "lot_trace_marks_zero_fields": {
+      "chain": "smoke-lot-trace-marks-zero-fields.sql",
+      "container_only": true,
+      "container_prover": "prove-lot-trace-marks-zero-fields-real-schema.mjs",
+      "description": "REQUIRES 20270506180000. An invented record with one lot on two farms' fields of one name and a field filed at 0 acres names all three: the two with their farm, the third marked (0 ac). Self-seeding, terminal rollback. The prover adds real finished jobs, one farm's twin fields, older records, a tank job, a cleared lot, who may read it, every other column, the time a search takes, and the undo.",
+      "covers": [
+        "get_lot_application_trace"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "field_before_stock_switch": {
       "chain": "smoke-field-before-stock-switch.sql",
       "container_only": true,
@@ -3276,6 +3289,28 @@
       "area": [
         "inventory",
         "billing",
+        "regression"
+      ]
+    },
+    "field_page_locks": {
+      "chain": "smoke-field-page-locks.sql",
+      "container_only": true,
+      "container_prover": "prove-field-page-locks-real-schema.mjs",
+      "description": "REQUIRES 20270506200000. One invented sales rep: a tag, worksheet, attachment row, lot entry and both notices save with the page on; with it off each is refused with the page message and nothing changes; the notice after spraying goes with one of its two pages on; an admin is never stopped. Self-seeding, terminal rollback. The prover adds every write before, after and after the undo, applicators, retries, inactive accounts, page lists, every other file bucket and the undo order.",
+      "covers": [
+        "my_page_is_on",
+        "require_my_page",
+        "set_application_record_lots",
+        "record_job_pre_notifications",
+        "record_job_post_notifications",
+        "confirm_job_notification_sent",
+        "job_tags",
+        "job_tag_assignments",
+        "job_loader_worksheets",
+        "job_attachments"
+      ],
+      "area": [
+        "security",
         "regression"
       ]
     }

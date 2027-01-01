@@ -63,7 +63,15 @@ import {
 //      sent from must show the invoice's money as saved now (KI-97).
 //   9. Invoice and purchase order PDFs are drawn here from the saved record
 //      (_shared/pdf/); a PDF the caller attaches to those is refused (KI-98).
+//  10. A job notice goes only while the sender's Page Access has the page it is
+//      sent from: Job Schedule before spraying, Job Schedule or Field Invoices
+//      after. Needs migration page_off_locks_job_extras first; no other email asks.
 // =============================================================================
+
+function assertRpcResult<T>(data: unknown, rpcName: string): T {
+  if (data === null || data === undefined) throw new Error(`RPC "${rpcName}" returned no data`);
+  return data as T;
+}
 
 function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -115,6 +123,12 @@ const RECORD_BY_EMAIL_TYPE: Record<string, { resourceType: string; table: string
 const JOB_NOTICE_TYPE_BY_EMAIL_TYPE: Record<string, string> = {
   pre_application_notice: "pre",
   post_application_notice: "post",
+};
+// The page a job notice is sent from; one of them must not be switched off for the sender. The same pages
+// record_job_pre_notifications and record_job_post_notifications ask for (page_off_locks_job_extras).
+const PAGES_BY_JOB_NOTICE: Record<string, string[]> = {
+  pre_application_notice: ["jobs"],
+  post_application_notice: ["jobs", "field-invoices"],
 };
 
 // Collection reminders are admin-only; reps may send invoices and statements
@@ -340,6 +354,19 @@ Deno.serve(async (req: Request) => {
         { error: `Role '${role}' is not permitted to send '${email_type}' emails` },
         403,
       );
+    }
+    // 4b. Page Access, job notices only: the database answers for the signed-in sender. No answer, no email.
+    const noticePages = PAGES_BY_JOB_NOTICE[email_type];
+    if (noticePages) {
+      const { data: pageAnswer, error: pageErr } = await callerClient.rpc("my_page_is_on", { p_pages: noticePages });
+      const pageOn = pageErr || pageAnswer === null || pageAnswer === undefined ? null : assertRpcResult<unknown>(pageAnswer, "my_page_is_on");
+      if (typeof pageOn !== "boolean") {
+        console.warn("send-email: page access check gave no answer, nothing sent", { code: pageErr?.code, message: pageErr?.message });
+        return jsonResponse({ success: false, error: "Page access could not be checked, so nothing was sent" }, 503);
+      }
+      if (!pageOn) {
+        return jsonResponse({ error: `PAGE_ACCESS_DENIED: ${noticePages.join(", ")}` }, 403);
+      }
     }
 
     // 5a. Purchase order copy (To-Do 0.15). The recipient (the company ordering

@@ -1,0 +1,5 @@
+## 2027-01-01 — A farmer's logbook leaves the other farm of a shared spray out
+
+**Decision (Mason, 2027-01-01, through the merge captain):** asked "When two farms share a spray, leave the other farm out of a farmer's logbook export?", he answered "1 yes".
+**Why:** a By Customer logbook is made for one farmer. Since `20270506100000` it named the neighbor, the neighbor's fields and the neighbor's invoice on a shared spray.
+**What this forbids/implies:** the By Customer logbook, on the screen and in its CSV and PDF, never names another farm or shows its invoices. On a shared spray it shows only that farm's own fields and acres, and its part of the gallons and products by acres. These details are the builder's reading, not Mason's words: a part that cannot be worked out is left out, not guessed; the owner is the field's owner now; a spray whose customer has sold all its fields stays listed. By Field, By Applicator, FAA, the Record Book and Lot Trace still name every farm. Built in `20270507060000_logbook_one_farm`; contract `docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md`.

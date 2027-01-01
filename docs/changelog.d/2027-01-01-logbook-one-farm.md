@@ -1,0 +1,10 @@
+## 2027-01-01 - A farmer's logbook shows only that farm's part of a shared spray
+
+Mason's decision of 2027-01-01. When two farms share a spray, a By Customer logbook made for one of them no longer shows the other, on the screen or in its CSV and PDF.
+
+- It names only the chosen farm, its own fields with their acres, and its own invoices.
+- Gallons and product amounts are the farm's part, by acres. The farms' parts add up to the filed record. A part that cannot be worked out is left out, never the whole record's amount.
+- The tab and the PDF say so, and the CSV marks the three columns "(this farm's part)".
+- A record of one farm reads as before. Only an invoice made out to somebody else no longer shows on it. The other logbooks, the Record Book, Lot Trace, the Field Dashboard and the stored records do not change.
+
+New migration `20270507060000_logbook_one_farm.sql` (not applied live; goes after `20270506100000`, before or together with the screen). Contract: `docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md`. Proof: `scripts/smoke/prove-logbook-one-farm-real-schema.mjs`. Not checked in a browser; `scripts/local-app/e2e/logbook-multi-field.spec.ts` is updated and not run.

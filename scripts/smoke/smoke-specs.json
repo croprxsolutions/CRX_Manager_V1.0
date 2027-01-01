@@ -2959,8 +2959,14 @@
     },
     "logbooks_name_every_farm": {
       "chain": "smoke-logbooks-name-every-farm.sql",
-      "description": "REQUIRES 20270506100000. As a real active admin under RLS: one invented aerial record on the fields of two farms, billed to both, is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each, with both farms and both invoice numbers; every logbook but By Field names each field with its acres. Fails before the migration (the second farm's logbook is empty). Self-seeding, terminal rollback.",
+      "description": "REQUIRES 20270506100000. As a real active admin under RLS: one invented aerial record on the fields of two farms, billed to both, is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each; all but the farms' own name both farms and both invoice numbers, and the applicator's and aerial one name each field with its acres. What a farm's own logbook says is in logbook_one_farm. Fails before the migration (the second farm's logbook is empty). Self-seeding, terminal rollback.",
       "covers": ["get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_logbook_faa"],
+      "area": ["regression"]
+    },
+    "logbook_one_farm": {
+      "chain": "smoke-logbook-one-farm.sql",
+      "description": "REQUIRES 20270507060000. As a real active admin under RLS: one invented 30-acre record on the fields of two farms (20 and 10 acres), billed to both, is once in each farm's By Customer logbook with only that farm's name, field, legal description, acres, invoice and part of the gallons and product by acres; By Applicator still names both farms. Fails before the migration (the first farm's logbook names both). Self-seeding, terminal rollback.",
+      "covers": ["get_logbook_by_customer", "get_logbook_by_applicator"],
       "area": ["regression"]
     },
     "vehicle_logbook_registration": {

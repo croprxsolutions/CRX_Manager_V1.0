@@ -29,6 +29,9 @@ interface EntityOption {
   label: string;
 }
 
+/** By Customer goes to one farmer: on a shared spray record its rows hold that farm's part and never name the other farm (20270507060000). */
+const FARM_PART_NOTE = "On a spray shared with another farm, acres and amounts are this farm's part, by acres. A part that cannot be worked out is not shown.";
+
 /** To four decimals: some spray records hold a long one, such as 7.974999999999999. One that would round to 0 stays as filed. */
 function plainAmount(value: unknown): string {
   if (value == null || value === '') return '';
@@ -38,7 +41,7 @@ function plainAmount(value: unknown): string {
 
 function formatProducts(products: ApplicationProduct[]): string {
   if (!products || !Array.isArray(products)) return '';
-  return products.map((p) => filedProductText(p, `${plainAmount(p.quantity)} ${p.unit}`)).join(', ');
+  return products.map((p) => filedProductText(p, p.quantity == null ? 'amount not known' : `${plainAmount(p.quantity)} ${p.unit}`)).join(', ');
 }
 
 function formatWeather(w: LogbookRow['weather_conditions']): string {
@@ -72,6 +75,7 @@ export default function LogbookReport() {
   const canExport = currentData.length > 0;
   // By Field shows one field's acres, but volume and products are filed for the whole record, which can cover several fields (#3807).
   const wholeRecord = tab === 'field' ? ' (whole record)' : '';
+  const isFarmTab = tab === 'customer';
 
   // Load entity options when tab changes
   useEffect(() => {
@@ -245,6 +249,7 @@ export default function LogbookReport() {
         { key: 'product_data', header: 'Products', format: (v) => formatProducts(v as ApplicationProduct[]) },
       ], `faa_logbook`);
     } else {
+      const part = isFarmTab ? " (this farm's part)" : wholeRecord;
       exportToCSV(rows, [
         dateColumn,
         { key: 'record_number', header: 'Record #' },
@@ -252,10 +257,10 @@ export default function LogbookReport() {
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
-        { key: 'total_acres', header: 'Acres', format: plainAmount },
-        { key: 'total_volume', header: `Volume${wholeRecord}`, format: plainAmount },
+        { key: 'total_acres', header: isFarmTab ? `Acres${part}` : 'Acres', format: plainAmount },
+        { key: 'total_volume', header: `Volume${part}`, format: plainAmount },
         { key: 'vehicle_name', header: 'Vehicle' },
-        { key: 'product_data', header: `Products${wholeRecord}`, format: (v) => formatProducts(v as ApplicationProduct[]) },
+        { key: 'product_data', header: `Products${part}`, format: (v) => formatProducts(v as ApplicationProduct[]) },
         { key: 'weather_conditions', header: 'Weather', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
       ], `logbook_by_${tab}`);
     }
@@ -302,7 +307,7 @@ export default function LogbookReport() {
       columns: pdfCols,
       data: fresh.map((row) => ({ ...row, record_number: markedRecordNumber(row) })),
       orientation: 'landscape',
-      footerNote: `${fresh.length} application records`,
+      footerNote: `${fresh.length} application records${isFarmTab ? `. ${FARM_PART_NOTE}` : ''}`,
     });
     toast('success', 'Logbook PDF generated');
   };
@@ -440,6 +445,7 @@ export default function LogbookReport() {
                 loadError={!!currentLoad && 'failed' in currentLoad}
                 onRetry={() => void reloadLogbook()}
               />
+            {isFarmTab && canExport && <p className="mt-3 text-xs text-secondary">{FARM_PART_NOTE}</p>}
           </div>
         </Card>
       </ReportShell>

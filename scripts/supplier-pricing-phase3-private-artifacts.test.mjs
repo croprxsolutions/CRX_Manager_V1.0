@@ -1615,5 +1615,52 @@ git() { return 0; }
   const currentTrustedRepo = fixtureRepo('containment-pull-request-target-current-trusted'); const currentTrustedBase = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); writeFileSync(path.join(currentTrustedRepo, 'candidate.txt'), 'candidate\n'); git(currentTrustedRepo, ['add', 'candidate.txt']); git(currentTrustedRepo, ['commit', '--quiet', '-m', 'candidate from older event base']); const currentTrustedHead = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); git(currentTrustedRepo, ['checkout', '--quiet', currentTrustedBase]); writeFileSync(path.join(currentTrustedRepo, 'trusted-main-advance.txt'), 'current trusted workflow\n'); git(currentTrustedRepo, ['add', 'trusted-main-advance.txt']); git(currentTrustedRepo, ['commit', '--quiet', '-m', 'advance trusted workflow after event base']); const currentTrustedSha = git(currentTrustedRepo, ['rev-parse', 'HEAD']).trim(); const currentTrustedEvent = path.join(temp, 'pull-request-target-current-trusted.json'); writeFileSync(currentTrustedEvent, JSON.stringify({ pull_request: { base: { sha: currentTrustedBase }, head: { sha: currentTrustedHead } } })); const currentTrustedResult = await checkGitHubEventPrivateArtifactContainment({ root: currentTrustedRepo, environment: { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: currentTrustedEvent, GITHUB_SHA: currentTrustedSha } }); assert.equal(currentTrustedResult.github_event_head, currentTrustedHead, 'current trusted workflow checkout must preserve the older immutable event base..head scan bounds');
   const zeroPushRepo = fixtureRepo('containment-zero-before-push'); writeFileSync(path.join(zeroPushRepo, 'historical-private.txt'), JSON.stringify({ format: POST_STAGE_A_SNAPSHOT_FORMAT })); git(zeroPushRepo, ['add', 'historical-private.txt']); git(zeroPushRepo, ['commit', '--quiet', '-m', 'synthetic private history']); git(zeroPushRepo, ['rm', '--quiet', 'historical-private.txt']); git(zeroPushRepo, ['commit', '--quiet', '-m', 'remove synthetic private history']); const zeroPushHead = git(zeroPushRepo, ['rev-parse', 'HEAD']).trim(); const zeroPushEvent = path.join(temp, 'zero-before-push.json'); writeFileSync(zeroPushEvent, JSON.stringify({ before: '0'.repeat(40), after: zeroPushHead })); const zeroPushCalls = []; const zeroPushExecute = (command, args, options) => { zeroPushCalls.push(args); return fixtureGitExecute(command, args, options); }; await assert.rejects(() => checkGitHubEventPrivateArtifactContainment({ root: zeroPushRepo, execute: zeroPushExecute, environment: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: zeroPushEvent } }), /historical-private\.txt .*private JSON format marker in malformed candidate/); assert(!zeroPushCalls.some(args => args.some(value => String(value).includes('0'.repeat(40)))), 'new-ref push containment must not construct a ZERO_SHA range'); assert(zeroPushCalls.some(args => args[0] === 'rev-list' && args.includes(zeroPushHead)), 'new-ref push containment must enumerate bounded candidate ancestry');
   await fixtureContainment(benignRepo);
+  // The command itself, in the three modes that guard a commit or a push, on a small and a
+  // large scan: only a finished clean scan exits 0, and every error exits 1 with its own message.
+  const checkerName = 'check-supplier-pricing-phase3-private-artifacts.mjs';
+  const commandModes = {
+    'pre-commit': root => ({ root, args: ['--pre-commit'] }),
+    'pre-push': (root, base, head) => ({ root, args: ['--pre-push', 'origin', 'https://example.invalid/repository.git'], input: `refs/heads/candidate ${head} refs/heads/candidate ${'0'.repeat(40)}\n` }),
+    'push event': (root, base, head) => {
+      const event = `${root}-push.json`; writeFileSync(event, JSON.stringify({ before: base, after: head }));
+      return { root, args: ['--github-event', '--root', root], env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event } };
+    },
+  };
+  const runChecker = ({ root, args, env = {}, input = '', script = `scripts/${checkerName}` }) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', input, env: sanitizedFixtureGitEnv(env) });
+  const candidates = {
+    clean: { write: () => {}, status: 0, output: /^PHASE3_PRIVATE_ARTIFACT_CONTAINMENT_PASS checked_paths=\d+ [^\n]*\n$/ },
+    packet: { write: root => writeFileSync(path.join(root, 'planted.txt'), JSON.stringify({ format: POST_STAGE_A_SNAPSHOT_FORMAT })), status: 1, output: /^private Phase 3C artifact containment failure: [^\n]*planted\.txt \(private JSON format marker[^\n]*\n$/ },
+    refused: { write: root => { const file = openSync(path.join(root, 'candidate.bin'), 'w'); ftruncateSync(file, MAX_STRUCTURAL_SCAN_BYTES + 1); closeSync(file); }, status: 1, output: /^private Phase 3C containment per-file scan cap exceeded at candidate\.bin\n$/ },
+  };
+  for (const [size, bulkFiles] of [['small', 1], ['large', 40]]) {
+    for (const [kind, { write, status, output }] of Object.entries(candidates)) {
+      const root = fixtureRepo(`command-${size}-${kind}`); mkdirSync(path.join(root, 'scripts'));
+      for (const name of [checkerName, 'supplier-pricing-phase3-private-artifacts.mjs']) copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(root, 'scripts', name));
+      git(root, ['add', '.']); git(root, ['commit', '--quiet', '-m', 'install synthetic containment checker']); const base = git(root, ['rev-parse', 'HEAD']).trim();
+      for (let index = 0; index < bulkFiles; index += 1) writeFileSync(path.join(root, `ordinary-${index}.txt`), `ordinary synthetic line ${index}\n`.repeat(6000));
+      write(root); git(root, ['add', '.']);
+      const check = (mode, head, overrides = {}) => {
+        const result = runChecker({ ...commandModes[mode](root, base, head), ...overrides });
+        assert.equal(result.status, status, `${size} ${kind} ${mode} must exit ${status}: ${result.stdout}${result.stderr}`);
+        assert.match(`${result.stdout}${result.stderr}`, output, `${size} ${kind} ${mode} must say why`);
+      };
+      check('pre-commit'); // reads what is staged, so it runs before the commit
+      const alias = `${root}-alias`; symlinkSync(root, alias, 'junction');
+      const checkByEveryName = (mode, head) => { // the same answer by every name of the folder
+        for (const name of size === 'small' ? [alias, path.toNamespacedPath(root)] : []) for (const script of [`scripts/${checkerName}`, path.join(name, 'scripts', checkerName)]) check(mode, head, { root: name, script });
+      };
+      checkByEveryName('pre-commit');
+      git(root, ['commit', '--quiet', '-m', 'synthetic candidate']); const head = git(root, ['rev-parse', 'HEAD']).trim();
+      check('pre-push', head); checkByEveryName('pre-push', head); check('push event', head);
+    }
+  }
+  // A command that stops before it has a result fails, whatever stopped it.
+  const stoppedRepo = fixtureRepo('command-stopped-early'); mkdirSync(path.join(stoppedRepo, 'scripts'));
+  copyFileSync(path.join(REPO_ROOT, 'scripts', 'supplier-pricing-phase3-private-artifacts.mjs'), path.join(stoppedRepo, 'scripts', 'supplier-pricing-phase3-private-artifacts.mjs'));
+  const checkerSource = readFileSync(path.join(REPO_ROOT, 'scripts', checkerName), 'utf8'); const stoppedSource = checkerSource.replace('await main();', 'await new Promise(() => {});');
+  assert.notEqual(stoppedSource, checkerSource, 'the synthetic early stop must change the command');
+  writeFileSync(path.join(stoppedRepo, 'scripts', checkerName), stoppedSource);
+  const stopped = runChecker({ root: stoppedRepo, args: ['--pre-commit'] });
+  assert.equal(stopped.status, 1); assert.equal(stopped.stderr, 'private Phase 3C containment stopped before it finished\n');
   console.log('supplier-pricing Phase 3C private-artifact tests passed');
 } finally { rmSync(temp, { recursive: true, force: true }); }

@@ -1,6 +1,6 @@
 ## 2026-12-25 — Field job billing: the screens
 
-The screens for `20270505120000_field_job_invoices`. No migration. Nothing can be billed until an admin sets the start date.
+The screens for `20270507023000_field_job_invoices`. No migration. Nothing can be billed until an admin sets the start date.
 
 **Job page, Billing part** (tank-stock jobs, once closed; also behind a Billing button at the top):
 - what the job still needs, by product or field name, each with the control that answers it;

@@ -37,8 +37,8 @@ describe('field billing refusals', () => {
 
   it('has words for every refusal these five calls raise themselves', () => {
     const bodies = [['20270504080000_field_billing_preview', 'choose_field_job_billing'], ['20270505030000_field_billing_before_invoices', 'choose_field_job_billing'],
-      ['20270505120000_field_job_invoices', 'invoice_field_job'], ['20270505120000_field_job_invoices', 'return_field_job_invoices'],
-      ['20270505120000_field_job_invoices', 'get_field_job_invoices'], ['20270505120000_field_job_invoices', 'set_field_billing_start_date']]
+      ['20270507023000_field_job_invoices', 'invoice_field_job'], ['20270507023000_field_job_invoices', 'return_field_job_invoices'],
+      ['20270507023000_field_job_invoices', 'get_field_job_invoices'], ['20270507023000_field_job_invoices', 'set_field_billing_start_date']]
       .map(([file, name]) => new RegExp(`CREATE (?:OR REPLACE )?FUNCTION public\\.${name}\\([\\s\\S]*?AS \\$(\\w*)\\$([\\s\\S]*?)\\$\\1\\$`).exec(migration(file))?.[2] ?? '');
     const raised = new Set(bodies.flatMap((body) => [...body.matchAll(/RAISE EXCEPTION\s+'([A-Z]+(?:_[A-Z0-9]+)+)/g)].map((m) => m[1])));
     expect(raised.size).toBeGreaterThan(20);

@@ -1,5 +1,5 @@
 // Field job billing on screen: what the server sends, the calls, and the plain words for every answer it can give.
-// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270505120000). The screen sends ids, the
+// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270507023000). The screen sends ids, the
 // state it showed and the answers people give; the only amount it sends is an office price or rate.
 // Contract: docs/plans/field-application/CONTRACT-field-billing.md.
 import { assertRpcResult, sanitizeError, supabaseUntyped } from '../../lib/db';

@@ -1999,6 +1999,7 @@ export default function FieldApplicationInvoice() {
     } catch (err) {
       Sentry.captureException(err, { tags: { rpc: 'preview_field_app_invoice_split' } });
       if (previewReqRef.current !== reqVersion) return; // a refusal of a form the person has changed or left
+      setPreviewData(null); // an earlier breakdown is not what this form bills
       toast('error', `Preview failed: ${fieldAppError(err).replace(/^Nothing was saved\. /, '')}`);
     } finally {
       setPreviewing(false);

@@ -23,21 +23,21 @@ BEGIN
   END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f'),
-      ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77'),
+      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'a148714104e5db1b73eeb783db572d58'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '27537488e93e19d4213f79702d79c3c1'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b7bd311c641263eecd44913cc0bfbaee'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda'),
       ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '1019b3475c4b46be7ff4afe165e26830'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '3181dc0d98ec1c84fac949dc8b292d8a'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42'),
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '5ad9962dc30cc267bcd2ae0641155282'),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '4a7c752f340a6839aa0514bf1bce9775'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d'),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b'),
@@ -4775,7 +4775,7 @@ DROP FUNCTION public._field_job_payer_prices(uuid);
 DROP FUNCTION public._farm_quote_prices(uuid,uuid,uuid[],date);
 DROP FUNCTION public._farm_level_price(integer,numeric,numeric,numeric);
 DROP FUNCTION public._sent_quote_sets_price(uuid,date);
-DROP FUNCTION public._quote_line_units_agree(uuid,numeric,text);
+DROP FUNCTION public._quote_line_other_unit(uuid,uuid,uuid,numeric,text);
 DROP FUNCTION public._quote_section_sets_price(public.quote_sections,date);
 
 DO $reverse_postflight$

@@ -120,16 +120,26 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._sent_quote_sets_price(uuid,date) FROM PUBLIC, anon, authenticated, service_role;
 
--- Whether the unit printed beside a quote line's price, when there is one, comes to the same price per stock unit as the line's own unit does. When it
--- does not, either one can be the old label, so the price is never billed by itself.
-CREATE FUNCTION public._quote_line_units_agree(p_product_id uuid, p_price numeric, p_price_unit text)
-RETURNS boolean
+-- The unit printed beside a quote line's price, now or in the version last sent, that comes to another price per stock unit than the line's own unit
+-- does. NULL when there is none. Either unit can be the old label, so that price is never billed by itself. Saving a quote writes the line's own unit
+-- over an old label without sending it again, so the one the grower was sent is read too.
+CREATE FUNCTION public._quote_line_other_unit(p_quote_id uuid, p_item_id uuid, p_product_id uuid, p_price numeric, p_price_unit text)
+RETURNS text
 LANGUAGE sql STABLE SET search_path = public, pg_temp
 AS $function$
-  SELECT CASE WHEN p_price > 0 AND p_price < 'Infinity'::numeric AND NULLIF(btrim(p_price_unit), '') IS NOT NULL
-    THEN public._field_job_stock_price(p_product_id, p_price * 100, p_price_unit) IS NOT DISTINCT FROM round(p_price * 100)::bigint ELSE true END
+  SELECT btrim(l.label)
+    FROM (SELECT 1 AS n, p_price_unit AS label
+          UNION ALL
+          SELECT 2, it.value->>'price_unit'
+            FROM (SELECT v.snapshot_data FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) v
+           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.snapshot_data->'sections') = 'array' THEN v.snapshot_data->'sections' ELSE '[]'::jsonb END) s(value)
+           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.value->'items') = 'array' THEN s.value->'items' ELSE '[]'::jsonb END) it(value)
+           WHERE it.value->>'quote_item_id' = p_item_id::text) l
+   WHERE p_price > 0 AND p_price < 'Infinity'::numeric AND NULLIF(btrim(l.label), '') IS NOT NULL
+     AND public._field_job_stock_price(p_product_id, p_price * 100, l.label) IS DISTINCT FROM round(p_price * 100)::bigint
+   ORDER BY l.n LIMIT 1
 $function$;
-REVOKE ALL ON FUNCTION public._quote_line_units_agree(uuid,numeric,text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._quote_line_other_unit(uuid,uuid,uuid,numeric,text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Which quotes price a field bill: 20270125163000's body; only a Firm section counts, and one that names no field is for every field of the farm.
 CREATE OR REPLACE FUNCTION public._field_app_quote_eligible(q quotes, p_product_id uuid, p_field_ids uuid[], p_on date)
@@ -253,7 +263,7 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
   -- The unit printed beside the price comes to another price per stock unit: the same answer as a job's bill gives.
-  SELECT format('%s is on a quote with two units, per %s and per %s, so that quote price can''t be billed.', COALESCE(p.product_name, 'A product'), btrim(qi.unit_size), btrim(qi.price_unit))
+  SELECT format('%s is on a quote with two units, per %s and per %s, so that quote price can''t be billed.', COALESCE(p.product_name, 'A product'), btrim(qi.unit_size), public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit))
     INTO v_msg
     FROM quote_sections qs
     JOIN quote_items qi ON qi.section_id = qs.id AND qi.quote_id = qs.quote_id
@@ -261,7 +271,7 @@ BEGIN
    WHERE qs.quote_id = ANY (v_quotes)
      AND (qs.field_id IS NULL OR qs.field_id = ANY (p_field_ids)) AND public._quote_section_sets_price(qs, p_on)
      AND qi.product_id = p_product_id
-     AND NOT public._quote_line_units_agree(qi.product_id, qi.price_per_unit, qi.price_unit)
+     AND public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit) IS NOT NULL
    ORDER BY qi.id
    LIMIT 1;
   IF v_msg IS NOT NULL THEN
@@ -1441,9 +1451,9 @@ BEGIN
     SELECT CASE WHEN public._quote_item_sent_field_20270129(qi.quote_id, qi.id) IS DISTINCT FROM (SELECT s1.field_id::text FROM quote_sections s1 WHERE s1.id = qi.section_id)
                 THEN format('%s was moved to another field after the quote was sent, so that quote price can''t be billed.',
                             COALESCE(p.product_name, 'A product'))
-                WHEN NOT public._quote_line_units_agree(qi.product_id, qi.price_per_unit, qi.price_unit)
+                WHEN public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit) IS NOT NULL
                 THEN format('%s is on a quote with two units, per %s and per %s, so that quote price can''t be billed.',
-                            COALESCE(p.product_name, 'A product'), COALESCE(NULLIF(btrim(qi.unit_size), ''), 'an unrecorded unit'), btrim(qi.price_unit))
+                            COALESCE(p.product_name, 'A product'), COALESCE(NULLIF(btrim(qi.unit_size), ''), 'an unrecorded unit'), public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit))
                 ELSE format('%s is quoted per %s but is now stocked per %s, so that quote price can''t be billed.',
                   COALESCE(p.product_name, 'A product'),
                   COALESCE(NULLIF(CASE WHEN COALESCE(btrim(qi.unit_size, ' ' || chr(9) || chr(10) || chr(13) || chr(160)), '') <> '' AND public._unit_matches_stock_unit(COALESCE(btrim(qi.unit_size, ' ' || chr(9) || chr(10) || chr(13) || chr(160)), ''), COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
@@ -1461,7 +1471,7 @@ BEGIN
           OR COALESCE(btrim(public._quote_item_sent_unit_20270128(qi.quote_id, qi.id), ' ' || chr(9) || chr(10) || chr(13) || chr(160)), '') = ''
           OR NOT public._unit_matches_stock_unit(COALESCE(btrim(qi.unit_size, ' ' || chr(9) || chr(10) || chr(13) || chr(160)), ''), COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
           OR NOT public._unit_matches_stock_unit(COALESCE(btrim(public._quote_item_sent_unit_20270128(qi.quote_id, qi.id), ' ' || chr(9) || chr(10) || chr(13) || chr(160)), ''), COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
-          OR NOT public._quote_line_units_agree(qi.product_id, qi.price_per_unit, qi.price_unit)
+          OR public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit) IS NOT NULL
           OR public._quote_item_sent_field_20270129(qi.quote_id, qi.id) IS DISTINCT FROM (SELECT s1.field_id::text FROM quote_sections s1 WHERE s1.id = qi.section_id))
        -- Per ticket line (Luna/Sol r2): a line whose valid stored pick is a usable quote price on a matching-unit
        -- line bills that pick; every other line could bill this quote line's price, so it stops.
@@ -1478,7 +1488,7 @@ BEGIN
                                AND public._unit_matches_stock_unit(btrim(q2.unit_size, ' ' || chr(9) || chr(10) || chr(13) || chr(160)), COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
                                AND public._unit_matches_stock_unit(
                                      btrim(public._quote_item_sent_unit_20270128(q2.quote_id, q2.id), ' ' || chr(9) || chr(10) || chr(13) || chr(160)), COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
-                               AND public._quote_line_units_agree(q2.product_id, q2.price_per_unit, q2.price_unit)
+                               AND public._quote_line_other_unit(q2.quote_id, q2.id, q2.product_id, q2.price_per_unit, q2.price_unit) IS NULL
                                AND public._quote_item_sent_field_20270129(q2.quote_id, q2.id) IS NOT DISTINCT FROM (SELECT s2.field_id::text FROM quote_sections s2 WHERE s2.id = q2.section_id)))
      ORDER BY btp.sequence_order, btp.id, qi.id
      LIMIT 1;
@@ -2816,6 +2826,16 @@ BEGIN
               WHERE COALESCE((v_chem_price_map->>m.cust)::bigint, 0) <= 0 AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
             USING ERRCODE = 'invalid_parameter_value';
         END IF;
+        -- Below cost at a farm's own price: refused here by name. The lines' own check refuses it too, but knows no farm.
+        IF v_chem_manual IS NULL AND EXISTS (
+          SELECT 1 FROM unnest(v_members) AS m(cust), products p
+           WHERE p.id = v_product_id AND (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))) THEN
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_BELOW_COST: The price of % for % is below cost. Correct the quote or price there, or the product''s cost if that is wrong, then save again.',
+            COALESCE((SELECT p.product_name FROM products p WHERE p.id = v_product_id), 'A product'),
+            (SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM unnest(v_members) AS m(cust) JOIN customers c ON c.id = m.cust::uuid JOIN products p ON p.id = v_product_id
+              WHERE (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
+            USING ERRCODE = 'P0001';
+        END IF;
 
         -- Representative line base (display + the calculator's default price): the largest-share
         -- owner's price. The MONEY comes from the per-customer overrides injected below, not this.
@@ -3530,7 +3550,7 @@ BEGIN
     SELECT qs.field_id AS on_field, round(qi.price_per_unit * 100)::bigint AS price, qs.quote_id = ANY (v_bad) OR qi.price_per_unit <> round(qi.price_per_unit, 2)
            OR u.saved IS NULL OR u.sent IS NULL OR NOT public._unit_matches_stock_unit(u.saved, u.stock) OR NOT public._unit_matches_stock_unit(u.sent, u.stock)
            OR public._quote_item_sent_field_20270129(qi.quote_id, qi.id) IS DISTINCT FROM qs.field_id::text
-           OR NOT public._quote_line_units_agree(qi.product_id, qi.price_per_unit, qi.price_unit) AS wrong
+           OR public._quote_line_other_unit(qi.quote_id, qi.id, qi.product_id, qi.price_per_unit, qi.price_unit) IS NOT NULL AS wrong
       FROM public.quote_sections qs JOIN public.quote_items qi ON qi.section_id = qs.id AND qi.quote_id = qs.quote_id JOIN public.products p ON p.id = qi.product_id
       CROSS JOIN LATERAL (SELECT NULLIF(btrim(qi.unit_size, v_blank), '') AS saved, NULLIF(btrim(public._quote_item_sent_unit_20270128(qi.quote_id, qi.id), v_blank), '') AS sent,
                                  COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size) AS stock) u
@@ -5226,21 +5246,21 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f', false, 's', '{postgres=X/postgres}'),
-      ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77', false, 's', '{postgres=X/postgres}'),
+      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'a148714104e5db1b73eeb783db572d58', false, 's', '{postgres=X/postgres}'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '27537488e93e19d4213f79702d79c3c1', true, 's', '{postgres=X/postgres}'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b7bd311c641263eecd44913cc0bfbaee', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda', true, 's', '{postgres=X/postgres}'),
       ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124', true, 's', '{postgres=X/postgres}'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771', false, 's', '{postgres=X/postgres}'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '1019b3475c4b46be7ff4afe165e26830', false, 'v', '{postgres=X/postgres}'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '3181dc0d98ec1c84fac949dc8b292d8a', false, 'v', '{postgres=X/postgres}'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d', true, 's', '{postgres=X/postgres}'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '5ad9962dc30cc267bcd2ae0641155282', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '4a7c752f340a6839aa0514bf1bce9775', true, 'v', '{postgres=X/postgres}'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad', true, 'v', '{postgres=X/postgres}'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),

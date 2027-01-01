@@ -172,7 +172,7 @@ function quote(farm, spot, productId, price, { status = 'sent', written = 40, ex
     INSERT INTO public.quote_items (id, quote_id, section_id, product_id, price_per_unit, unit_size, price_unit) VALUES ('${s.item}', '${id}', '${s.id}', '${productId}', ${s.price}, '${unit}', '${label}');
     ${s.level && firmed !== null ? `INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, to_level, changed_at, source) VALUES ('${id}', '${s.id}', '${s.name}', '${s.level}', ${noon(firmed)}, 'save');` : ''}`).join('\n')}
     ${versioned ? `INSERT INTO public.quote_versions (quote_id, version_number, sent_by, sent_at, restore_trusted_at, snapshot_data) VALUES ('${id}', 1, '${ADMIN}', ${noon(written)}, ${noon(written)},
-      ${q(JSON.stringify(sent.raw ?? { quote: { customer_id: farm }, sections: sections.map((s) => ({ section_name: s.name, field_id: was(s).spot, items: [{ quote_item_id: s.item, product_id: was(s).productId, price_per_unit: was(s).price, unit_size: was(s).unit }] })) }))}::jsonb);` : ''}
+      ${q(JSON.stringify(sent.raw ?? { quote: { customer_id: farm }, sections: sections.map((s) => ({ section_name: s.name, field_id: was(s).spot, items: [{ quote_item_id: s.item, product_id: was(s).productId, price_per_unit: was(s).price, unit_size: was(s).unit, ...(was(s).label ? { price_unit: was(s).label } : {}) }] })) }))}::jsonb);` : ''}
     ${gone ? `DELETE FROM public.quote_items WHERE id = '${sections[0].item}';` : ''}
     ${gone === 'section' ? `DELETE FROM public.quote_sections WHERE id = '${sections[0].id}';
     INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, from_level, changed_at, source) SELECT '${id}', '${sections[0].id}', 'S', '${level}', ${noon(written - 1)}, 'save' WHERE ${level !== null};` : ''}`);
@@ -332,9 +332,13 @@ try {
   const says39 = { 'invoice by hand': () => otherBills['invoice by hand'](...late39), 'split bill': () => otherBills['split bill'](...late39), 'blend ticket': () => otherBills['blend ticket'](...own39, from39) };
   for (const [way, run] of Object.entries(says39)) { assert.match(run(), /or rewind it to V1/); checks += 1; say(`PASS before, case 39 ${way}: says to rewind the quote, which takes Firm off it`); }
   assert.match(otherBills['split bill'](...none40), /or enter a manual override/); checks += 1; say('PASS before, case 40: says to enter an override, which is for every farm');
+  // Case 41. Sent with per quart printed beside the price, and saved as per gallon since without sending it again.
+  const sent41 = [sharedField(), product()]; quote(NORTH, sent41[0], sent41[1], 22.5, { sent: { label: 'Qt' } });
+  same('before, case 41 invoice by hand: a price sent per quart is billed per gallon', otherBills['invoice by hand'](...sent41), 'Home 3000, North 2250');
   const low34 = [sharedField(), product({ cost: 24 })]; quote(NORTH, low34[0], low34[1], 22.5);
   same('before, case 34 preview by hand: below cost, a price the save refuses', otherBills['preview by hand'](...low34), 'Home 3000, North 2250');
   same('before, case 34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
+  same('before, case 34 split bill: below cost, no farm named', otherBills['split bill'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
   same('before, case 32 split bill: the planned day, so the quote is missed', splitJob(J32, P32), 'Home 3000, North 2400');
   same('before, case 32 blend ticket: the same', ticketOf(J32, P32).split(', ')[1], 'North 2400');
   same('before, case 33: a switched-off page stops none of the five', pageOff().off.join(' | '), ['Home 6 x 3000 = 18000, North 4 x 3000 = 12000', LEVELS, LEVELS, LEVELS, LEVELS].join(' | '));
@@ -469,6 +473,8 @@ try {
     ['two at two prices', (s, p) => { quote(NORTH, s, p, 22.5); quote(NORTH, s, p, 23); }, 'asks'],
     ['one per pound', (s, p) => quote(NORTH, s, p, 22.5, { unit: 'Lb' }), 'asks'],
     ['one per gallon with "per quart" printed beside the price', (s, p) => quote(NORTH, s, p, 22.5, { label: 'Qt' }), 'asks'],
+    ['41: one sent with "per quart" printed beside the price, since saved as per gallon', (s, p) => quote(NORTH, s, p, 22.5, { sent: { label: 'Qt' } }), 'asks'],
+    ['41: one sent with "gal" printed beside it', (s, p) => quote(NORTH, s, p, 22.5, { sent: { label: 'gal' } }), QUOTED],
     ['one per gallon with "per gallon" printed beside it', (s, p) => quote(NORTH, s, p, 22.5, { label: 'gal' }), QUOTED],
     ['one taken off after it was sent, its section renamed', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
     ['the same, renamed before it was sent and again after', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_section_confidence_changes SET section_name = 'R' WHERE quote_id = '${id}'; UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
@@ -557,6 +563,13 @@ try {
     const moved = quote(NORTH, null, p, 22.5, { sent: { price: 24 } });
     for (const name of ['preview by hand', 'invoice by hand']) same(`6 ${name}: a price changed since it was sent`, otherBills[name](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${moved}';`);
+    // Case 41: only the version the grower was sent still says per quart.
+    const sent41 = quote(NORTH, null, p, 22.5, { sent: { label: 'Qt' } });
+    for (const name of ['invoice by hand', 'split bill']) { assert.match(otherBills[name](spot, p), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/, name); checks += 1; say(`PASS 41 ${name}: per quart on the quote as sent refuses`); }
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${sent41}';`);
+    const ticket41 = quote(HOME, null, p, 28, { sent: { label: 'Qt' } });
+    assert.match(otherBills['blend ticket'](spot, p, ticket41), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 41 blend ticket of a job made from it: per quart on the quote as sent refuses');
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${ticket41}';`);
     const own = quote(HOME, null, p, 28, { label: 'Qt' });
     assert.match(otherBills['blend ticket'](spot, p, own), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 6 blend ticket of a job made from it: two units refuse');
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${own}';`);
@@ -575,6 +588,8 @@ try {
   for (const [name, spot, p] of hidden34) for (const way of ['preview by hand', 'invoice by hand']) same(`34 ${way}: ${name}`, otherBills[way](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
   same('34 preview by hand: below cost', otherBills['preview by hand'](...low34).replace(/Mix \d+ \S+/, 'Mix'), `QUOTE_RESEND_REQUIRED: the quote price of Mix for North Farm ${TAG} is below cost, so this invoice can't be saved at it. Correct the quote, or the product's cost if that is wrong.`);
   same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
+  same('34 split bill: below cost, the farm named', plain(otherBills['split bill'](...low34)), "SPLIT_CHEMICAL_BELOW_COST: The price of Mix for North is below cost. Correct the quote or price there, or the product's cost if that is wrong, then save again.");
+  assert.match(otherBills['invoice by hand'](...sent41), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 41 invoice by hand: the same quote is refused now');
   same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
   same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
   for (const [way, fix] of [['preview by hand', "Fix the quotes for North, then try again. If they can't be changed any more, ask an admin."], ['invoice by hand', "Fix or resend the quote for North, then save again. If it can't be changed any more, ask an admin."],

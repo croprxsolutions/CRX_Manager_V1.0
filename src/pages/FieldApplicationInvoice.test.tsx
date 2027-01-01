@@ -826,6 +826,25 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
     expect(said).toEqual(changed ? [] : ['Preview failed: The quote price of Mix is below cost.']);
   });
 
+  it('takes an earlier breakdown off the screen when a new preview is refused', async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    await waitFor(() => expect(mockRpc.mock.calls.some((c) => c[0] === 'derive_customer_shares_from_fields')).toBe(true));
+    const routeRpc = mockRpc.getMockImplementation()!;
+    let answer: unknown = { data: {
+      per_customer: [{ customer_id: 'cust-1', customer_name: 'Customer 1', subtotal_cents: 123400, chemicals_cents: 123400, service_cents: 0, total_cents: 123400, early_pay_discount_cents: 0, line_count: 1, lines: [] }],
+      grand_total_cents: 123400, customer_count: 1, shares_detail: { rows: [], customers: [], total_applied_acres: 40, field_count: 1, fallback_used_field_ids: [] },
+    }, error: null };
+    mockRpc.mockImplementation((name: string, args: unknown) => (name === 'preview_field_app_invoice_split' ? Promise.resolve(answer) : routeRpc(name, args)));
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => expect(screen.queryAllByText(/1,234\.00/).length).toBeGreaterThan(0));
+    answer = { data: null, error: { message: 'FIELD_APP_QUOTE_PRICE_CONFLICT: Mix is quoted at more than one price for these fields.' } };
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => expect(mockToast.mock.calls.some(([, text]) => String(text).startsWith('Preview failed'))).toBe(true));
+    expect(screen.queryAllByText(/1,234\.00/)).toHaveLength(0);
+  });
+
   it('discards a rendered preview when every location is cleared', async () => {
     // deriveShares returns EARLY on an empty field list. A success-only invalidation never runs
     // on that path, so the breakdown for the removed locations stayed on screen.

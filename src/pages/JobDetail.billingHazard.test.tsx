@@ -297,11 +297,13 @@ function mountWith(
       };
       return query;
     }
-    if (fixture?.defaultsError && (table === 'field_billing_defaults' || table === 'field_billing_defaults_crew')) {
+    // Crew read the names-only view; the office reads each field with its owner and split.
+    if (fixture?.defaultsError && (table === 'fields' || table === 'field_billing_defaults_crew')) {
       const query = buildChain({ data: null, error: { message: 'Field defaults lookup failed' } });
       query.select = (columns: unknown) => {
         jobSelects.push({ table, columns });
-        return query;
+        // The page's own list of fields is another read, and still works.
+        return table === 'fields' && !String(columns).includes('billing_defaults') ? buildChain({ data: [], error: null }) : query;
       };
       return query;
     }
@@ -458,7 +460,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     mountWith(unpricedLine, 100, undefined, unpricedProduct);
     await screen.findByText(/This line cannot be saved/i, {}, { timeout: 15000 });
     expect(screen.getByText(/has no price for this customer's tier, so it would bill \$0/i)).toBeTruthy();
-    expect(jobSelects[jobSelects.length - 1]).toEqual({ table: 'jobs', columns: expect.stringMatching(/total_price_cents[\s\S]+job_chemicals\([^)]*price_per_unit_cents[\s\S]+job_field_shares\(\*\)/) });
+    expect(jobSelects[jobSelects.length - 1]).toEqual({ table: 'jobs', columns: expect.stringMatching(/total_price_cents[\s\S]+job_chemicals\([^)]*price_per_unit_cents[\s\S]+job_field_shares\(\*, payer:customers!job_field_shares_customer_id_fkey\(farm_name, is_active\)\)/) });
     for (const text of [/^Price \$\//, /Total Price/, /Internal Job\/Invoice Memo/, /Application Service/]) {
       expect(screen.getAllByText(text).length).toBeGreaterThan(0);
     }
@@ -489,12 +491,18 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     try {
       mountWith(HAZARD_CHEM, 100, undefined, DRY_PRODUCT, { defaultsError: true });
       await screen.findByRole('heading', { name: role === 'admin' ? 'Chemicals / Charges (1)' : 'Chemicals (1)' });
-      expect(mockToast).toHaveBeenCalledWith('error', 'Could not load payer names');
       if (role === 'applicator') {
+        expect(mockToast).toHaveBeenCalledWith('error', 'Could not load payer names');
         expect(screen.queryByText('Proof Primary (PROOF-1)')).toBeNull();
         expect(jobSelects).toContainEqual({ table: 'field_billing_defaults_crew', columns: 'field_id, customer_id, is_primary' });
       } else {
-        expect(screen.getByPlaceholderText('%')).toHaveValue(100);
+        // The office is told, and no payer is guessed (JobDetail.fieldPayer.test.tsx has the save).
+        expect(screen.getByText(/^We couldn't load the billing split for /)).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('%')).toBeNull();
+        // The read itself failed; a field merely missing from a good answer is reported in other words.
+        expect(jobSelects).toContainEqual({ table: 'fields', columns: expect.stringContaining('billing_defaults') });
+        expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'Field defaults lookup failed' }), { tags: { source: 'fetch', page: 'job-detail', context: 'field_payers' } });
       }
     } finally {
       authRole.current = 'admin';

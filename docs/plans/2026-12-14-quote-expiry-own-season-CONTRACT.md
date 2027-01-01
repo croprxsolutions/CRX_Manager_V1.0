@@ -1,6 +1,6 @@
 # Behavior contract: a quote expires at the end of its own season
 
-Read at `origin/staging` 32945f7c7e (2026-12-13). Issue: `docs/manual/known-issues.d/2026-12-10-rollover-expiry-season.md`
+Read at `origin/staging` 32945f7c7e (2026-12-13). Issue: `docs/manual/known-issues.d/2026-12-10-rollover-expiry-season.md` (removed 2026-12-23, now issue #3846, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-10-rollover-expiry-season.md))
 (Test 1 finding on #3409). Rule: Mason 2026-12-10 on #3409. Owner: Mason's agents (Mason 2026-12-13 in #crx-work,
 thread under Taha's Week 7 report: "We'll only take the quote expiry date fix").
 

@@ -1,6 +1,6 @@
 # Field Profitability footer cent (#3406)
 
-Read at staging `cb25973779`. No open business decisions: the rounding rule and which rows count are already settled (#2948, `docs/plans/2026-12-10-field-margin-2948-CONTRACT.md`).
+Read at staging `cb25973779`. No open business decisions: the rounding rule and which rows count are already settled (#2948, `docs/plans/2026-12-10-field-margin-2948-CONTRACT.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-12-10-field-margin-2948-CONTRACT.md))).
 
 ## Outcome
 

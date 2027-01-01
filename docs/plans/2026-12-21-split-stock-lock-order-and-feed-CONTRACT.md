@@ -3,7 +3,7 @@
 Read at `origin/staging` c05d341a61. Live bodies read read-only on 2026-12-21. Builds on
 `docs/plans/2026-12-01-split-stock-real-products-CONTRACT.md` (who may split, the preview hash, replay by key, the
 re-check after the locks, the reconciliation check and the strict reversal block are all unchanged).
-Known issues: `2026-12-02-split-stock-lock-order-retry.md`, `2026-12-10-split-stock-feed-double-line.md`.
+Known issues: `2026-12-02-split-stock-lock-order-retry.md` (removed 2026-12-23, now issue #3378, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-02-split-stock-lock-order-retry.md)), `2026-12-10-split-stock-feed-double-line.md`.
 
 ## Facts (live, read-only)
 

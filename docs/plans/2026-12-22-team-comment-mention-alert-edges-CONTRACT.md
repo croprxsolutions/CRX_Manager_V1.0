@@ -1,6 +1,6 @@
 # Behavior contract: Team Board comment mention alerts, edge cases
 
-Read at commit e0f52985f6 (origin/staging). Entry: `docs/manual/known-issues.d/2026-12-04-team-comment-mention-alert-edges.md`.
+Read at commit e0f52985f6 (origin/staging). Entry: `docs/manual/known-issues.d/2026-12-04-team-comment-mention-alert-edges.md` (removed 2026-12-23, now issue #4605, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-04-team-comment-mention-alert-edges.md)).
 
 ## Facts
 - Alerts come from trigger function `public.notify_mentioned_users_in_comment()` (latest body `20270417055000`; live body md5 `ebb67b7f20a6223d35b8dc14fe28752c`, read-only check 2026-12-22). It joined `profiles` without `is_active`, ignored `team_notes.deleted_at`, and let an alert-write error fail the comment save.

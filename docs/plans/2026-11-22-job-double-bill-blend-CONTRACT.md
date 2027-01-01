@@ -32,7 +32,7 @@ Migration: `supabase/migrations/20270224130000_split_save_refuses_blend_billed_j
 
 ## Established decisions
 
-- One spray pass is billed once (U6 #91a/#91b guards; MASTER_FIX_PLAN item 5).
+- One spray pass is billed once (U6 #91a/#91b guards; MASTER_FIX_PLAN (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/MASTER_FIX_PLAN.md)) item 5).
 - Owner: Lane A builds #2063 (Mason, Lane A session 2026-11-22: "send our plan to astra to review and then spin
   fresh session to build it"); this supersedes the issue note naming Taha. Split fix ships first; transfer hardening
   waits for the spray PR (bug captain, 2026-11-22).

@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-10
 **Scope:** Quote → Order → Delivery → Invoice → Payment (the "sell side")
-**Method:** 4 phases per `docs/audits/sell-side-excellence-audit-prompt.md` — (1) code + **live-DB** ground-truth trace (every key RPC verified via `pg_get_functiondef` against the live Supabase project, not disk migrations), (2) parallel web-research subagents on 5 competitors with an adversarial source-verification pass on every load-bearing claim, (3) gap analysis, (4) ranked roadmap.
+**Method:** 4 phases per `docs/audits/sell-side-excellence-audit-prompt.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/sell-side-excellence-audit-prompt.md)) — (1) code + **live-DB** ground-truth trace (every key RPC verified via `pg_get_functiondef` against the live Supabase project, not disk migrations), (2) parallel web-research subagents on 5 competitors with an adversarial source-verification pass on every load-bearing claim, (3) gap analysis, (4) ranked roadmap.
 **Read-only:** no code, DB, or doc changes were made. This report is the only file created.
 
 ---

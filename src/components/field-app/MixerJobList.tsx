@@ -31,11 +31,11 @@ export default function MixerJobList({ jobs, selected, onToggle, onOpenLoad, onL
       {jobs.map((job) => {
         const checked = selected.has(job.job_id);
         const lastLoad = job.rig_last_load;
-        // A rate reads per acre. A product with no rate, such as one added at the tank, shows what went in.
+        // A rate reads per acre. A product with no rate, such as one added at the tank, or corrected to 0 shows what went in.
         const mix = job.latest_mix.map((m) => {
-          if (m.rate_per_acre == null) return `${m.product_name} ${m.amount} ${m.unit} mixed`;
+          if (m.rate_per_acre == null || m.amount === 0) return `${m.product_name} ${m.amount} ${m.unit} mixed`;
           const unit = m.rate_unit?.trim();
-          return `${m.product_name} ${unit ? perAcre(m.rate_per_acre, unit) : m.rate_per_acre}`;
+          return `${m.product_name} ${unit ? perAcre(m.rate_per_acre, unit) : `${m.rate_per_acre}/ac`}`;
         });
         return (
           <li key={job.job_id} className={`p-4 ${checked ? 'bg-crx-green-light' : ''}`}>

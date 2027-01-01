@@ -8,6 +8,7 @@ import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
 import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, mixRowKey, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
+import { tankUnit } from './mixerLoadDraft';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -444,7 +445,7 @@ function productWithRate(input: Record<string, unknown>, added: boolean): string
   const amountUnit = nullableString(input.unit);
   if (!name) return null;
   const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} ${added ? 'added to the whole tank' : 'mixed'}`;
-  const planned = rate === null ? null : `${rate}${unit ? ` ${unit.replace(/\/ac$/, '')}` : ''}/ac`; // a stored unit can hold the /ac already
+  const planned = rate === null ? null : `${rate}${unit ? ` ${tankUnit(unit)}` : ''}/ac`; // a stored unit can already say per acre
   const details = [mixed, planned].filter(Boolean).join(', ');
   return details ? `${name} ${details}` : name;
 }

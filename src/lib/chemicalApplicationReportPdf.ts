@@ -49,6 +49,15 @@ function filedSourceLabel(product: { source: FiledProductSource; split?: { crx: 
   return FILED_SOURCE_LABELS[product.source];
 }
 
+/** On one farm's report of a shared job. It names no other farm. */
+const ONE_FARM_NOTE = 'This job also covers land of another farm. This report shows only this farm\'s fields and acres and, where known, its part of each product.';
+
+/** The download's name. One farm's report carries the farm, so the files of one job do not get mixed up. */
+function reportFilename(data: ChemicalApplicationReportData): string {
+  const farm = data.oneFarmOfSeveral ? data.customers[0]?.customer_name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
+  return `chemical-application-report-${data.job_number}${farm ? `-${farm}` : ''}.pdf`;
+}
+
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
   if (!d) return '—';
@@ -158,6 +167,15 @@ function drawReport(
   doc.text(custLines, margin, y);
   y += custLines.length * 13 + 4;
 
+  if (data.oneFarmOfSeveral) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(...GRAY);
+    const partLines = doc.splitTextToSize(ONE_FARM_NOTE, pageW - margin * 2);
+    doc.text(partLines, margin, y);
+    y += partLines.length * 10 + 6;
+  }
+
   // ── Summary line (applicator, acres, crop, pest) ─────────────────────────────
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -207,7 +225,7 @@ function drawReport(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(...CHARCOAL);
-  doc.text(data.filedPasses ? 'Job Chemical Totals' : 'Chemicals Applied', margin, y);
+  doc.text(!data.filedPasses ? 'Chemicals Applied' : data.oneFarmOfSeveral ? 'Chemical Totals' : 'Job Chemical Totals', margin, y);
   y += 6;
 
   autoTable(doc, {
@@ -288,5 +306,5 @@ export async function generateChemicalApplicationReportPdf(
     drawFooter(doc, 40, company);
   }
 
-  doc.save(filename || `chemical-application-report-${data.job_number}.pdf`);
+  doc.save(filename || reportFilename(data));
 }

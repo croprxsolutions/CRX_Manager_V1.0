@@ -28,6 +28,7 @@ import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
 import { generateLoaderWorksheetBatchPdf, generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchApplicatorSheetData, fetchChemicalApplicationReportData } from '../lib/chemicalApplicationReportFetch';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
+import { useReportFarmChoice } from '../hooks/useReportFarmChoice';
 import { generateApplicatorSheetPdf } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData } from '../lib/applicatorSheetPrintData';
 import { loadApplicatorPrintOptions } from '../lib/applicatorPrintOptions';
@@ -291,6 +292,7 @@ export default function Jobs() {
   const [sheetExporting, setSheetExporting] = useState(false);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
   // Chemical Application Reports that downloaded without their Printed update (#3483).
+  const reportFarm = useReportFarmChoice();
   const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
   const clearUnstampedReport = (jobId: string) =>
     setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));
@@ -1212,7 +1214,9 @@ export default function Jobs() {
         toast('error', 'This job has no chemicals/fields to report — add them before printing.');
         return;
       }
-      await generateChemicalApplicationReportPdf(data);
+      const reportData = await reportFarm.choose(data);
+      if (!reportData) return;
+      await generateChemicalApplicationReportPdf(reportData);
       let stamped = true;
       const idempotencyKey = generateIdempotencyKey('stamp_job_printed', profile?.id ?? 'unknown');
       const savedBefore = stampsSaved.current.get(jobId);
@@ -1975,6 +1979,8 @@ export default function Jobs() {
           </Button>
         </div>
       </div>
+
+      {reportFarm.dialog}
 
       <PrintedStampRetryNotice
         reports={unstampedReports}

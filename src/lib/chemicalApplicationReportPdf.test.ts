@@ -138,6 +138,16 @@ describe('generateChemicalApplicationReportPdf', () => {
     ]));
   });
 
+  it('says on one farm\'s report of a shared job that it is a part, and puts the farm in the file name', async () => {
+    await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, customers: [{ customer_name: 'Smith & Sons (Öst)', account_number: null }] }));
+    expect(renderedText().filter((value) => value.startsWith('This job also covers land of another farm.'))).toHaveLength(1);
+    expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-Sons-Öst.pdf');
+
+    mockDoc.text.mockClear();
+    await generateChemicalApplicationReportPdf(makeReport());
+    expect(renderedText().join()).not.toContain('another farm');
+  });
+
   it('uses safe missing-value fallbacks, saves predictably, and draws every footer', async () => {
     await generateChemicalApplicationReportPdf(makeReport({
       chemicals: [{

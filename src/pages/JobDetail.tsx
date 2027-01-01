@@ -44,6 +44,7 @@ import {
   type ApplicatorSheetFormat,
 } from '../lib/applicatorSheetData';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
+import { useReportFarmChoice } from '../hooks/useReportFarmChoice';
 import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/billedCustomersResolver';
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
@@ -1260,6 +1261,7 @@ export default function JobDetail() {
   const [generatingSheet, setGeneratingSheet] = useState<ApplicatorSheetFormat | null>(null);
   // #11: Chemical Application Report (per-job chemical-centric PDF) print in progress.
   const [generatingChemReport, setGeneratingChemReport] = useState(false);
+  const reportFarm = useReportFarmChoice();
   // Field-app parity #40: per-job customer pre-notification log + send action.
   // The send stays off until the log was SUCCESSFULLY read: a failed read must never look like "nobody was told yet". Admins and
   // sales reps only, as the log's row security (it carries co-billed customers' emails).
@@ -1908,7 +1910,12 @@ export default function JobDetail() {
         setGeneratingChemReport(false);
         return;
       }
-      await generateChemicalApplicationReportPdf(sheetData);
+      const reportData = await reportFarm.choose(sheetData);
+      if (!reportData) {
+        setGeneratingChemReport(false);
+        return;
+      }
+      await generateChemicalApplicationReportPdf(reportData);
       // Stamp printed status + who (ChemMan "Printed" column). Best-effort.
       if (!isNew && id) {
         try { await stampJobPrinted(id); } catch { /* non-blocking */ }
@@ -6549,6 +6556,8 @@ export default function JobDetail() {
 
       {/* Complete Job Modal */}
       {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
+      {reportFarm.dialog}
+
       <Modal open={showCompleteModal} onClose={() => { if (!completing) closeCompleteForm(); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();

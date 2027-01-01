@@ -126,6 +126,8 @@ export interface ApplicatorSheetField {
   /** Saved field id, used to attach optional application-history sections. */
   field_id?: string;
   recordedExtraField?: boolean;
+  /** Filed at 0 although acres were planned: it was not sprayed. Any other 0 means nobody entered its acres. */
+  notSprayed?: boolean;
   /** 1-based stop number = sort_order + 1. */
   stop: number;
   field_name: string;
@@ -240,12 +242,14 @@ export type FiledProductSource = 'customer' | 'crx' | 'mixed' | 'unrecorded';
 
 export interface FiledBatchPass {
   recordNumber: string;
+  fieldId: string;
   fieldName: string;
   acres: number;
   date: string;
   time: string | null;
   applicatorName: string | null;
   products: Array<{
+    productId: string | null;
     name: string;
     registration: string | null;
     quantity: number;
@@ -281,6 +285,8 @@ export interface ApplicatorSheetData {
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
   filedApplication?: FiledApplication;
+  /** One farm's part of a job that covers several farms' fields (reportFarms.ts). */
+  oneFarmOfSeveral?: boolean;
   /** Optional static satellite maps fetched by the print caller for saved jobs. */
   maps?: JobMapImages | null;
   /** Optional prior-application history, fetched only when the print option is on. */
@@ -296,6 +302,7 @@ export interface ApplicatorSheetData {
 export interface RawSheetField {
   field_id: string;
   recordedExtraField?: boolean;
+  notSprayed?: boolean;
   field_name: string;
   county: string | null;
   state: string | null;
@@ -374,6 +381,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
   const fields: ApplicatorSheetField[] = orderedFields.map((f, i) => ({
     field_id: f.field_id,
     ...(f.recordedExtraField ? { recordedExtraField: true } : {}),
+    ...(f.notSprayed ? { notSprayed: true } : {}),
     stop: i + 1,
     field_name: f.field_name,
     county: f.county,

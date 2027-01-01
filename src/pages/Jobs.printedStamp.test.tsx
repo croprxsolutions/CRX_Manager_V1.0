@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Jobs from './Jobs';
 
-const { toast, stamp, generate } = vi.hoisted(() => ({ toast: vi.fn(), stamp: vi.fn(), generate: vi.fn() }));
+const { toast, stamp, generate, choose } = vi.hoisted(() => ({ toast: vi.fn(), stamp: vi.fn(), generate: vi.fn(), choose: vi.fn() }));
 
 vi.mock('../contexts/AuthContext', () => {
   const auth = { role: 'applicator', profile: { id: 'user-1', role: 'applicator' } };
@@ -13,6 +13,7 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../lib/printStamp', () => ({ stampJobPrinted: stamp }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../lib/chemicalApplicationReportPdf', () => ({ generateChemicalApplicationReportPdf: generate }));
+vi.mock('../hooks/useReportFarmChoice', () => ({ useReportFarmChoice: () => ({ choose, dialog: null }) }));
 vi.mock('../lib/chemicalApplicationReportFetch', () => ({
   fetchChemicalApplicationReportData: vi.fn(async () => ({ job_number: 'JOB-001', products: [{}], fields: [{}] })),
   fetchApplicatorSheetData: vi.fn(),
@@ -53,6 +54,7 @@ async function printReport() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  choose.mockImplementation(async (sheet: unknown) => sheet);
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
 });
 
@@ -115,6 +117,23 @@ describe('Chemical Application Report whose Printed update fails', () => {
     fail(new Error('timeout'));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Chemical application report generated'));
     expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument();
+  });
+
+  it('prints the farm that was picked, and neither prints nor marks the job when the question was closed', async () => {
+    stamp.mockResolvedValue(undefined);
+    choose.mockResolvedValueOnce(null);
+    await printReport();
+    await waitFor(() => expect(choose).toHaveBeenCalledTimes(1));
+    const button = screen.getAllByRole('button', { name: 'Print chemical application report for job JOB-001' })[0];
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(generate).not.toHaveBeenCalled();
+    expect(stamp).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+
+    const part = { job_number: 'JOB-001', oneFarmOfSeveral: true };
+    choose.mockResolvedValueOnce(part);
+    fireEvent.click(button);
+    await waitFor(() => expect(generate).toHaveBeenCalledWith(part));
   });
 
   it('shows only the success message when the update works', async () => {

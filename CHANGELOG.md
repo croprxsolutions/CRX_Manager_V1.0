@@ -14,6 +14,7 @@ Releases of CRX Manager, newest first.
 * recheck the mix after a license warning, keep the applicator when a crew change is refused (#4488)
 
 #### 🧹 Refactors & Chore
+* build a site only for main, staging and Dev (#4848)
 * record the confirmed price and product rules (#4735)
 * list twelve more accepted v0.6.0 findings and a rule for rare new ones (#4761)
 * complete the v0.6.0 known issues list for 20270501220000 (item 10, items 2 and 8) (#4758)

@@ -53,13 +53,15 @@ const invoice = (id: string, number: string) => ({
   balance_cents: 20000, discount_earned_cents: 0, due_date: '2026-12-01', created_at: '2026-11-01',
 });
 
+let locks: ReturnType<typeof stubBrowserLocks>;
+
 beforeEach(() => {
   vi.clearAllMocks();
   // The workspace keeps a batch in the browser before it sends it.
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', new IDBFactory());
-  stubBrowserLocks();
+  locks = stubBrowserLocks();
   H.tables = {
     customers: [{ id: 'c1', farm_name: 'Alpha Farm', is_active: true, prepay_balance_cents: 50000 }],
     invoices: [invoice('i1', 'INV-1'), invoice('i2', 'INV-2')],
@@ -68,12 +70,22 @@ beforeEach(() => {
   };
   H.rpc.mockResolvedValue({ data: { success: true, credit_ids: ['k1'], split_count: 1 }, error: null });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(async () => {
+  cleanup();
+  // A save outlives its page: one still ending would disable Apply, then reload the page of the next test.
+  await vi.waitFor(async () => {
+    expect(await locks.request('crx:prepay-batch-save', { ifAvailable: true }, async (lock) => lock !== null)).toBe(true);
+  });
+  vi.unstubAllGlobals();
+});
 
 describe('Prepay Workspace: Stage Allocations', () => {
   async function openApply() {
     render(<MemoryRouter initialEntries={['/prepay?tab=workspace&customer=c1']}><PrepayWorkspacePanel /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+    await screen.findByRole('button', { name: 'Apply' });
+    // A click on a disabled button is ignored without a word.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     return screen.findByRole('dialog');
   }
   const type = (number: string, value: string) => fireEvent.change(screen.getByLabelText(`Amount for ${number}`), { target: { value } });

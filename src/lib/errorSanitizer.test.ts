@@ -72,7 +72,7 @@ describe('sanitizeError', () => {
     expect(sanitizeError(new Error(zeroRows))).toBe(zeroRows);
   });
 
-  it.each(['PAGE_ACCESS_DENIED: reports', 'PAGE_ACCESS_DENIED: sales-reports', 'PAGE_ACCESS_DENIED: inventory',
+  it.each(['PAGE_ACCESS_DENIED: jobs', 'PAGE_ACCESS_DENIED: jobs, field-invoices', 'PAGE_ACCESS_DENIED: application-records', 'PAGE_ACCESS_DENIED: reports', 'PAGE_ACCESS_DENIED: sales-reports', 'PAGE_ACCESS_DENIED: inventory',
     'PAGE_ACCESS_DENIED: reports, customers'])('explains the page refusal %s', (message) => {
     expect(sanitizeError({ code: '42501', message }))
       .toBe('You do not have access to this page. Ask an administrator if you need access');

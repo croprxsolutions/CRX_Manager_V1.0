@@ -185,6 +185,15 @@ try {
     assert.match(attempt(ADMIN, `SET LOCAL ROLE anon; PERFORM * FROM ${fn};`), /^42501\|permission denied/);
   }
   say('[who] an admin, a sales rep and the job\'s applicator read the same; a driver, a rep without Job Schedule, a caller who is not signed in, and on the phone\'s list an applicator of another job, are refused');
+  // One job of the shared tank billed: the tank as a whole is closed to its applicator, the open job's two lists still name what was added.
+  seedSql(`UPDATE public.jobs SET status = 'invoiced' WHERE id = '${other.job}';`);
+  assert.match(ask(APP, `public.get_field_load('${sharedTank}'::uuid)`), /FIELD_LOAD_ALREADY_INVOICED/);
+  assert.match(JSON.stringify(JSON.parse(ok(tryLoads(APP)))), /Gamma/);
+  const open = jobsOf(APP);
+  assert.match(names(open.find((r) => r.job_id === one.job).latest_mix), /Gamma 1/);
+  assert.ok(!open.some((r) => r.job_id === other.job));
+  seedSql(`UPDATE public.jobs SET status = 'scheduled' WHERE id = '${other.job}';`);
+  say('[who] with one job of a shared tank billed, its applicator cannot open the whole tank, and the open job still lists the added product');
 
   // ── The undo ────────────────────────────────────────────────────────────────────────────────────────────────────
   refusesEach(undo, /a function is not as 20270506190000 left it/);

@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import { useToast } from '../ui/Toast';
 import { checkMutationResult, supabaseUntyped } from '../../lib/db';
+import { pageRefusal } from '../../lib/pageRefusal';
 import {
   computeLoaderWorksheet,
   type LoaderLoad,
@@ -333,8 +334,8 @@ export function LoaderWorksheetsPanel({
       }
       setEditorOpen(false);
       await refresh();
-    } catch (_error) {
-      toast('error', 'Could not save the loader worksheet. You may not have permission.');
+    } catch (error) {
+      toast('error', pageRefusal(error) ?? 'Could not save the loader worksheet. You may not have permission.');
     } finally {
       setSaving(false);
     }
@@ -371,7 +372,7 @@ export function LoaderWorksheetsPanel({
       if (isLoaderWorksheetSelectionConflict(error)) {
         toast('error', 'Selection changed elsewhere — refreshed');
       } else {
-        toast('error', 'Could not select that loader worksheet. Refreshed to match the saved selection.');
+        toast('error', pageRefusal(error) ?? 'Could not select that loader worksheet. Refreshed to match the saved selection.');
       }
     } finally {
       setBusyId(null);
@@ -393,8 +394,8 @@ export function LoaderWorksheetsPanel({
       toast('success', 'Loader worksheet deleted');
       setDeleteTarget(null);
       await refresh();
-    } catch (_error) {
-      toast('error', 'Could not delete that loader worksheet. You may not have permission.');
+    } catch (error) {
+      toast('error', pageRefusal(error) ?? 'Could not delete that loader worksheet. You may not have permission.');
     } finally {
       setBusyId(null);
     }
@@ -432,8 +433,8 @@ export function LoaderWorksheetsPanel({
       setPerLoadError('');
       toast('success', 'Per-load acres saved');
       await refresh();
-    } catch (_error) {
-      toast('error', 'Could not save per-load acres. You may not have permission.');
+    } catch (error) {
+      toast('error', pageRefusal(error) ?? 'Could not save per-load acres. You may not have permission.');
     } finally {
       setBusyId(null);
     }
@@ -454,8 +455,8 @@ export function LoaderWorksheetsPanel({
       setPerLoadError('');
       toast('success', 'Per-load acres reset to automatic');
       await refresh();
-    } catch (_error) {
-      toast('error', 'Could not reset per-load acres. You may not have permission.');
+    } catch (error) {
+      toast('error', pageRefusal(error) ?? 'Could not reset per-load acres. You may not have permission.');
     } finally {
       setBusyId(null);
     }
@@ -479,11 +480,11 @@ export function LoaderWorksheetsPanel({
         .select('id');
       checkMutationResult(result, 'Update completed loads');
       setWeightsVersion((version) => version + 1);
-    } catch (_error) {
+    } catch (error) {
       setWorksheets((current) => current.map((worksheet) => worksheet.id === selectedWorksheet.id
         ? { ...worksheet, loads_done: previous }
         : worksheet));
-      toast('error', 'Could not update the completed load. It was restored.');
+      toast('error', pageRefusal(error) ?? 'Could not update the completed load. It was restored.');
     } finally {
       setBusyId(null);
     }

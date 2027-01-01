@@ -45,6 +45,18 @@ describe('JobTagsManager duplicate names', () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
+  it('says the page was switched off, and does not show a refused delete as done', async () => {
+    const select = vi.fn().mockResolvedValue({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } });
+    mockFrom.mockReturnValue({ delete: () => ({ eq: () => ({ select }) }) });
+    const onChanged = renderManager();
+    const row = screen.getByRole('textbox', { name: 'Tag name for Herbicide' }).parentElement!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete tag' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it('reports a duplicate when renaming a tag to another tag’s name', async () => {
     const select = vi.fn().mockResolvedValue({ data: null, error: { code: '23505' } });
     const eq = vi.fn().mockReturnValue({ select });

@@ -19,7 +19,7 @@ One migration, `20270506190000_tank_lists_show_added_products`, with its own und
 
 - a tank for two jobs, a product added later by a correction, a tank with planned products only, two jobs that plan the same product, a product added by hand that the other job plans, and products corrected to 0;
 - each before the apply, after it, after the undo and after applying it again (the corrected ones at the end), with everything else both reads say compared;
-- who may read them;
+- who may read them, also with one job of a shared tank already billed;
 - the apply and the undo refuse, and change nothing, when either function's body, mode, owner, setting or grants are not as expected; the undo also refuses while a later migration is in the ledger;
 - the time of both reads with 208 open jobs and a job with 40 tanks, beside the earlier bodies.
 

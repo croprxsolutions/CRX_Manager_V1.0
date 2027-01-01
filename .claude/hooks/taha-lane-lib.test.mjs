@@ -884,6 +884,8 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   for (const baseRefName of ["dev", "DEV", undefined]) ok(/not exactly/.test(dev({ baseRefName, author: { login: "crx-mason" } })), "only the exact Dev branch");
   eq(dev({ author: { login: "crx-mason" }, autoMergeRequest: null }), null, "our own PR may go into Dev");
   ok(/Taha's own pull request/.test(dev({ author: { login: "TahaKhanAbdalli" }, autoMergeRequest: null })), "Taha's own PR is refused, whatever the case of his login");
+  ok(/Taha's own pull request/.test(dev({ author: { login: "crx-mason" }, headRefName: "taha/x" })), "a taha/ branch is his, whoever opened it");
+  eq(dev({ author: { login: "crx-mason" }, headRefName: "claude/taha-x" }), null, "his name elsewhere in a branch is not");
   for (const pr of [{}, { author: null }, { author: { login: " " } }, undefined]) ok(/fail closed/.test(dev(pr)), "an unreadable author refuses");
   ok(/auto-merge is armed/.test(dev({ author: { login: "crx-mason" }, autoMergeRequest: { enabledAt: "x" } })), "an armed auto-merge refuses");
 }
@@ -904,6 +906,7 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   ok(/needs Max's \(kalin-mv\) Approve and a person/.test(devGuardFileProblem(f(".github/workflows/ci.yml", ".claude/hooks/x.mjs"))), ".github/ names Max's Approve");
   for (const bad of [null, undefined, [], [{}], [{ filename: "" }]]) ok(/fail closed/.test(devGuardFileProblem(bad)), "an unreadable or empty list refuses");
   ok(/cut-short/.test(devGuardFileProblem(Array.from({ length: 250 }, (_, i) => ({ filename: `docs/${i}.md` })))), "a list that may be cut short refuses");
+  ok(/needs Max's/.test(devGuardFileProblem([...Array.from({ length: 250 }, (_, i) => ({ filename: `docs/${i}.md` })), { filename: ".github/x.yml" }])), "a long list still names Max's Approve for .github/");
   const H = "a".repeat(40);
   const asked = [];
   const list = prFilesOnGitHub({ repo: "o/r", number: 7, headSha: H, readSql: false, gh: (args) => { asked.push(args.join(" ")); return ["added", "supabase/migrations/20270501000000_x.sql", "", H, ""].join("\t"); } });

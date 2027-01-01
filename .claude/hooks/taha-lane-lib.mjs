@@ -457,9 +457,11 @@ export function devGuardFileProblem(files) {
   if (!Array.isArray(files) || !files.length || files.some((e) => typeof e?.filename !== "string" || !e.filename)) {
     return `its changed files could not be read, so it can't be shown to leave the guard files alone (fail closed). Retry once; if it still fails: ${byHand}`;
   }
-  if (files.length >= MAX_FILES) return `${files.length} changed files may be a cut-short list, so it can't be shown to leave the guard files alone (fail closed). ${byHand}`;
   const hits = [...new Set(files.flatMap((e) => [e.filename, e.previous_filename]).filter((n) => typeof n === "string" && isGuardFile(n)))];
-  if (!hits.length) return null;
+  if (!hits.length) {
+    return files.length < MAX_FILES ? null
+      : `${files.length} changed files may be a cut-short list, so it can't be shown to leave the guard files alone (fail closed). ${byHand}`;
+  }
   const named = hits.slice(0, 5).join(", ") + (hits.length > 5 ? ` and ${hits.length - 5} more` : "");
   return hits.some((n) => /^\.github\//i.test(n.replace(/\\/g, "/")))
     ? `it changes ${named}: a .github/ change needs Max's (kalin-mv) Approve and a person merges it, never an agent (ship.md › Dev)`
@@ -518,7 +520,7 @@ export function devMergeProblem(pr) {
   if (pr?.baseRefName !== "Dev") return "its base is not exactly the `Dev` branch";
   const author = String(pr?.author?.login ?? "").trim().toLowerCase();
   if (!author) return "GitHub did not return its author, so whether it is Taha's own could not be checked (fail closed)";
-  if (author === TAHA_LOGIN) return "it is Taha's own pull request; agents only comment on his, and a person merges it (AGENTS.md)";
+  if (author === TAHA_LOGIN || /^taha\//i.test(String(pr.headRefName ?? ""))) return "it is Taha's own pull request; agents only comment on his, and a person merges it (AGENTS.md)";
   if (pr.autoMergeRequest) return "auto-merge is armed on it, and ship.md Step 8 requires it off first";
   return null;
 }

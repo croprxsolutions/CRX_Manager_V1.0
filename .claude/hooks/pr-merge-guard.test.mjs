@@ -1224,14 +1224,15 @@ ok(
     require("node:module").syncBuiltinESMExports();
   `);
   // null when the merge is allowed, else the refusal. Also fails on any call that would write to GitHub.
-  const run = (pr) => {
+  const MERGE = "gh pr merge 999999 --squash --match-head-commit " + "a".repeat(40);
+  const run = (pr, command = MERGE) => {
     writeFileSync(log, "");
     const res = spawnSync(process.execPath, ["--require", preload, HOOK], {
-      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 999999 --squash --match-head-commit " + "a".repeat(40) }, session_id: "dev-merge-test", cwd: dir }),
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, session_id: "dev-merge-test", cwd: dir }),
       encoding: "utf8", timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: dir, FAKE_LOG: log, FAKE_PR: JSON.stringify({ base: "Dev", ...pr }) },
     });
     const calls = readFileSync(log, "utf8");
-    ok(res.status === 0 && calls.includes("pr view"), "the guard read the stand-in PR");
+    ok(res.status === 0 && (command !== MERGE || calls.includes("pr view")), "the guard read the stand-in PR");
     ok(!/-X POST|--add-|requested_reviewers|timeline|contents\//.test(calls), "a Dev merge posts nothing, asks for no reviewer and reads no Taha review or migration SQL");
     return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput.permissionDecisionReason : null;
   };
@@ -1240,6 +1241,15 @@ ok(
   ok(isTahaLanePath(LANE) && solRiskPathProblem(LANE) === null, "the stand-in lane file is Taha's and off the Sol list");
   eq(run({ files: [LANE] }), null, "a lane PR into Dev merges with no Taha Approve, code or hold");
   eq(run({ files: ["src/utils/x.test.ts"] }), null, "an ordinary PR into Dev merges");
+  // The PR is read before the command runs, so nothing beside the merge may move it to another branch.
+  for (const step of ["gh pr edit 999999 --base staging", "gh pr edit 999999 -B staging", "gh -R o/r pr edit 999999 --base staging",
+    "gh api -X PATCH repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -f base=staging", "gh api repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 --input b.json",
+    "curl -X PATCH https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -d @b.json"]) {
+    for (const command of [`${step} && ${MERGE}`, `${step}; ${MERGE}`, `${MERGE} & ${step}`]) {
+      ok(/Run the edit on its own first/.test(run({ files: [LANE] }, command)), `a merge chained with a PR change is refused: ${command.slice(0, 90)}`);
+    }
+  }
+  for (const command of [`git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);
   const MONEY = ["src/pages/Quotes.tsx", "src/pages/InvoiceDetail.tsx"];
   for (const files of [MONEY, ["supabase/migrations/20270501000000_drop_invoices.sql"]]) {
     const why = run({ files });

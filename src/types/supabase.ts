@@ -21464,6 +21464,10 @@ export type Database = {
         Args: { p_customer_id?: string; p_from?: string; p_to?: string }
         Returns: Json
       }
+      get_pnl_commission_detail: {
+        Args: { p_end_date: string; p_start_date: string }
+        Returns: Json
+      }
       get_prepay_balance_check: {
         Args: { p_customer_id?: string }
         Returns: Json

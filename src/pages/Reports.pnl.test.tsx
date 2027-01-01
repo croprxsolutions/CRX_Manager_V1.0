@@ -1,0 +1,288 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+type Answer = { data: unknown; error: { message: string } | null };
+
+const H = vi.hoisted(() => ({
+  calls: [] as Array<{ name: string; args: Record<string, string> }>,
+  answer: null as ((name: string, args: Record<string, string>) => Promise<Answer>) | null,
+  auth: { role: 'admin', profile: { id: 'admin-1', role: 'admin' }, deniedPages: [] as string[] },
+  capture: vi.fn(),
+  toast: vi.fn(),
+  phone: false,
+}));
+
+vi.mock('../lib/db', () => {
+  const builder = (result: () => Promise<Answer>) => {
+    const b: Record<string, unknown> = { then: (ok: (v: unknown) => unknown, no?: (e: unknown) => unknown) => result().then(ok, no) };
+    for (const k of ['select', 'eq', 'order', 'limit', 'is', 'in', 'gte', 'lte', 'not', 'range']) b[k] = () => b;
+    return b;
+  };
+  return {
+    supabase: {
+      from: () => builder(() => Promise.resolve({ data: [], error: null })),
+      rpc: (name: string, args: Record<string, string>) => {
+        H.calls.push({ name, args });
+        return builder(() => H.answer!(name, args));
+      },
+    },
+    assertRpcResult: <T,>(data: T) => { if (data == null) throw new Error('RPC returned no data'); return data; },
+    sanitizeError: (e: unknown) => String(e),
+  };
+});
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => H.auth }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../hooks/useIsPhone', () => ({ useIsPhone: () => H.phone, useIsBelowXl: () => H.phone, useIsBelowLg: () => H.phone }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: H.capture } }));
+vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+vi.mock('../lib/csvExport', async (original) => ({ ...(await original<typeof import('../lib/csvExport')>()), exportToCSV: vi.fn() }));
+vi.mock('../lib/yearEndSummaryPdf', () => ({ downloadYearEndSummaryPdf: vi.fn(), downloadBatchYearEndSummaries: vi.fn() }));
+vi.mock('../components/reports/LogbookReport', () => ({ default: () => null }));
+vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
+
+import Reports from './Reports';
+import { exportToCSV } from '../lib/csvExport';
+
+/** A P&L of $1,500.25 billed at a cost of $1,000.10, with this commission. */
+const pnl = (cents: number) => [
+  { line_item: 'Revenue', amount: 1500.25, pct_of_revenue: 100 },
+  { line_item: 'Cost of Goods Sold', amount: 1000.1, pct_of_revenue: 66.7 },
+  { line_item: 'Gross Profit', amount: 500.15, pct_of_revenue: 33.3 },
+  { line_item: 'Commissions', amount: cents / 100, pct_of_revenue: 11.4 },
+  { line_item: 'Net Profit', amount: (50015 - cents) / 100, pct_of_revenue: 21.9 },
+];
+const entry = (kind: 'earned' | 'return', id: string, amount_cents: number, more: Record<string, unknown> = {}) => ({
+  kind, id, date: '2027-01-10', rep: 'Rep Example', order_id: 'o-1', order_number: 'ORD-2027-0001', job_id: null, job_number: null,
+  invoices: kind === 'earned' ? [{ id: 'i-1', number: 'CS-2027-0001' }] : [], amount_cents, ...more,
+});
+const detail = (args: Record<string, string>, entries: ReturnType<typeof entry>[], more: Record<string, unknown> = {}) => {
+  const sum = (kind: string) => entries.filter((e) => e.kind === kind).reduce((s, e) => s + e.amount_cents, 0);
+  const net = sum('earned') + sum('return');
+  return { start_date: args.p_start_date, end_date: args.p_end_date, earned_cents: sum('earned'), adjustment_cents: sum('return'), net_cents: net, pnl: pnl(net), entries, ...more };
+};
+const SALE = [entry('earned', 'c1', 18540), entry('return', '1', -238), entry('return', '2', -1200)];
+const ok = (data: unknown): Promise<Answer> => Promise.resolve({ data, error: null });
+const asked = () => H.calls.filter((c) => c.name === 'get_pnl_commission_detail');
+const serve = (answer: (args: Record<string, string>) => Promise<Answer>, cents: (args: Record<string, string>) => number = () => 17102) => {
+  H.answer = (name, args) => (name === 'get_pnl_commission_detail' ? answer(args) : ok(name === 'get_bottom_line_pnl' ? pnl(cents(args)) : []));
+};
+
+const setDates = (start: string, end: string) => {
+  fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: start } });
+  fireEvent.change(screen.getByLabelText('End Date'), { target: { value: end } });
+};
+const openers = () => screen.getAllByRole('button', { name: /Commissions.*View details/ });
+async function showPnl() {
+  const view = render(<MemoryRouter><Reports /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Financial' }));
+  setDates('2027-01-01', '2027-01-31');
+  await waitFor(() => expect(openers()).toHaveLength(2));
+  await waitFor(() => expect(openers()[0]).toBeEnabled());
+  return view;
+}
+
+beforeEach(() => {
+  H.calls = []; H.phone = false; H.auth.role = 'admin';
+  H.capture.mockReset(); H.toast.mockReset(); vi.mocked(exportToCSV).mockReset();
+  serve((args) => ok(detail(args, SALE)));
+});
+afterEach(cleanup);
+
+describe('P&L', () => {
+  it('shows the cents of every figure, on the cards and in the table, and exports what it always did', async () => {
+    await showPnl();
+    for (const text of ['$1,500.25', '$1,000.10', '$500.15', '$171.02', '$329.13']) expect(screen.getAllByText(text)).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    const [rows, cols, file] = vi.mocked(exportToCSV).mock.calls[0];
+    expect(rows).toEqual(pnl(17102));
+    expect(file).toBe('bottom_line_pnl');
+    expect(cols.map((c) => [c.header, c.format?.((rows[1] as Record<string, unknown>)[c.key as string], rows[1]) ?? null]))
+      .toEqual([['Line Item', null], ['Amount', '$1000.10'], ['% of Revenue', '66.7%']]);
+  });
+
+  it('shows a loss and a commission given back with their minus', async () => {
+    H.answer = (name) => ok(name === 'get_bottom_line_pnl' ? [{ line_item: 'Commissions', amount: -80, pct_of_revenue: 0 }, { line_item: 'Net Profit', amount: -0.05, pct_of_revenue: 0 }] : []);
+    await showPnl();
+    expect(screen.getAllByText('-$80.00')).toHaveLength(2);
+    expect(screen.getAllByText('-$0.05')).toHaveLength(2);
+  });
+
+  it.each([0, 1])('opens the commission detail for the same dates from opener %i, and gives focus back', async (which) => {
+    await showPnl();
+    openers()[which].focus();
+    fireEvent.click(openers()[which]);
+    const dialog = await screen.findByRole('dialog', { name: 'Commissions' });
+    expect(within(dialog).getByText('Jan 1, 2027 to Jan 31, 2027')).toBeInTheDocument();
+    await within(dialog).findByText('Commissions earned');
+    expect(asked().map((c) => c.args)).toEqual([{ p_start_date: '2027-01-01', p_end_date: '2027-01-31' }]);
+    const tile = (label: string) => within(dialog).getByText(label).parentElement!;
+    expect(tile('Commissions earned')).toHaveTextContent('$185.40');
+    expect(tile('Return adjustments')).toHaveTextContent('-$14.38');
+    expect(tile('Net commission')).toHaveTextContent('$171.02');
+    const rows = within(dialog).getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.textContent)).toEqual([
+      'Jan 10, 2027Rep ExampleEarnedORD-2027-0001 (opens in a new tab)CS-2027-0001 (opens in a new tab)$185.40',
+      'Jan 10, 2027Rep ExampleTaken backORD-2027-0001 (opens in a new tab)--$2.38',
+      'Jan 10, 2027Rep ExampleTaken backORD-2027-0001 (opens in a new tab)--$12.00',
+    ]);
+    expect(within(rows[0]).getByRole('link', { name: /CS-2027-0001/ })).toHaveAttribute('href', '/invoices/i-1');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(openers()[which]).toHaveFocus();
+  });
+
+  it('lists a credit given back beside the one it undoes, a field job, and an entry with no rep', async () => {
+    serve((args) => ok(detail(args, [entry('return', '1', -1200), entry('return', '2', 1200, { rep: null }),
+      entry('earned', 'j', 3000, { order_id: null, order_number: null, job_id: 'j-1', job_number: 'JOB-2027-0001', invoices: [{ id: 'f-1', number: 'INV-2027-0001' }] })])), () => 3000);
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    expect(await screen.findByText('-$12.00 taken back, $12.00 given back')).toBeInTheDocument();
+    expect(screen.getByText('Given back')).toBeInTheDocument();
+    expect(screen.getByText('Rep unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /JOB-2027-0001/ })).toHaveAttribute('href', '/jobs/j-1');
+    expect(screen.getByRole('link', { name: /INV-2027-0001/ })).toHaveAttribute('href', '/field-invoices/f-1');
+  });
+
+  it('says there was no activity', async () => {
+    serve((args) => ok(detail(args, [])), () => 0);
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    expect(await screen.findByText('No commission activity in these dates')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getAllByText('$0.00')).toHaveLength(3);
+  });
+
+  it('shows no amounts after a failure, and loads on Try again', async () => {
+    let fail = true;
+    serve((args) => (fail ? Promise.resolve({ data: null, error: { message: 'PNL_COMMISSION_DETAIL_MISMATCH' } }) : ok(detail(args, SALE))));
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('The commission detail could not be loaded')).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('$');
+    expect(screen.getAllByText('$171.02')).toHaveLength(2);  // the P&L behind it stays
+    expect(H.capture).toHaveBeenCalledTimes(1);
+    fail = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(await within(dialog).findByText('Net commission')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['other dates', { start_date: '2026-12-01' }],
+    ['a total that is not the entries', { earned_cents: 18541, net_cents: 17103 }],
+    ['offsetting wrong parts', { earned_cents: 18530, adjustment_cents: -1428 }],
+    ['a P&L with another commission', { pnl: pnl(17103) }],
+    ['no P&L', { pnl: null }],
+    ['an entry twice', { entries: [SALE[0], SALE[1], SALE[1], entry('return', '3', -962)] }],
+    ['an entry outside the dates', { entries: [{ ...SALE[0], date: '2027-02-01' }, SALE[1], SALE[2]] }],
+    ['a part of a cent', { entries: [{ ...SALE[0], amount_cents: 18540.5 }, SALE[1], SALE[2]] }],
+    ['an unknown kind', { entries: [{ ...SALE[0], kind: 'bonus' }, SALE[1], SALE[2]] }],
+    ['no entries list', { entries: null }],
+  ])('refuses an answer with %s', async (_what, wrong) => {
+    serve((args) => ok(detail(args, SALE, wrong)));
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    expect(await screen.findByText('The commission detail could not be loaded')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('$');
+    expect(screen.getAllByText('$171.02')).toHaveLength(2);
+  });
+
+  it('updates the P&L behind it, and says so, when a return was credited in between', async () => {
+    serve((args) => ok(detail(args, [...SALE, entry('return', '3', -1736)])));
+    await showPnl();
+    openers()[1].focus();
+    fireEvent.click(openers()[1]);
+    expect(await screen.findByText(/The P&L has been updated to match/)).toBeInTheDocument();
+    expect(screen.queryByText('$171.02')).not.toBeInTheDocument();
+    expect(screen.getAllByText('$153.66').length).toBeGreaterThanOrEqual(3);
+    expect(asked()).toHaveLength(1);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(openers()[1]).toHaveFocus();
+  });
+
+  it('ignores an answer that arrives after closing', async () => {
+    let release: (v: Answer) => void = () => {};
+    let args: Record<string, string> = {};
+    serve((a) => { args = a; return new Promise((done) => { release = done; }); });
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await act(async () => release({ data: detail(args, [...SALE, entry('return', '3', -1736)]), error: null }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getAllByText('$171.02')).toHaveLength(2);
+  });
+
+  it('never shows, opens or exports one period\'s figures under other dates', async () => {
+    const waiting: Array<() => void> = [];
+    let hold = false;
+    H.answer = (name, args) => {
+      if (name !== 'get_bottom_line_pnl') return ok(name === 'get_pnl_commission_detail' ? detail(args, SALE) : []);
+      const answer = { data: pnl(args.p_start_date === '2027-01-01' ? 17102 : 5000), error: null };
+      return hold ? new Promise((done) => waiting.push(() => done(answer))) : Promise.resolve(answer);
+    };
+    await showPnl();
+    hold = true;
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2027-01-15' } });
+    expect(screen.queryByText('$171.02')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /View details/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+    // the first change answers after the second one
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2027-01-01' } });
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    await act(async () => { for (const go of waiting.reverse()) go(); });
+    await waitFor(() => expect(openers()[0]).toBeEnabled());
+    expect(screen.getAllByText('$171.02')).toHaveLength(2);
+    expect(screen.queryByText('$50.00')).not.toBeInTheDocument();
+  });
+
+  it('offers Try again when the P&L itself fails', async () => {
+    let fail = true;
+    H.answer = (name) => (name !== 'get_bottom_line_pnl' ? ok([]) : fail ? Promise.resolve({ data: null, error: { message: 'offline' } }) : ok(pnl(17102)));
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Financial' }));
+    setDates('2027-01-01', '2027-01-31');
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => expect(again).toBeEnabled());
+    expect(screen.queryByRole('button', { name: /View details/ })).not.toBeInTheDocument();
+    fail = false;
+    fireEvent.click(again);
+    expect(await screen.findAllByText('$171.02')).toHaveLength(2);
+  });
+
+  it('closes, and asks for nothing more, when the admin loses the role', async () => {
+    const view = await showPnl();
+    fireEvent.click(openers()[0]);
+    await screen.findByText('Net commission');
+    H.auth.role = 'sales_rep';
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('$171.02')).not.toBeInTheDocument();
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('searches every entry, and never hides that there are more', async () => {
+    const many = Array.from({ length: 250 }, (_, n) => entry('earned', `c${n}`, 100, { rep: n === 249 ? 'Last Rep' : 'Rep Example' }));
+    serve((args) => ok(detail(args, many)), () => 25000);
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    expect(await screen.findByText(/Showing 200 of 250 entries/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search rep, order, job or invoice'), { target: { value: 'last rep' } });
+    expect(screen.getByText('Last Rep')).toBeInTheDocument();
+    expect(screen.getByText(/1 matching entry, net/)).toHaveTextContent('$1.00');
+    fireEvent.change(screen.getByLabelText('Search rep, order, job or invoice'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(within(screen.getByRole('dialog')).getAllByRole('row')).toHaveLength(251);
+  });
+
+  it('lists the entries as cards on a phone', async () => {
+    H.phone = true;
+    await showPnl();
+    fireEvent.click(openers()[0]);
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('Net commission');
+    expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole('listitem')[1]).toHaveTextContent(/Rep Example-\$2\.38Taken back Jan 10, 2027ORD-2027-0001/);
+  });
+});

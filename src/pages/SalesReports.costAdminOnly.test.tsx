@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 // screen then shows those columns only to admins and never prints a fake $0.
 
 const H = vi.hoisted(() => ({
-  auth: { role: 'admin' as 'admin' | 'sales_rep' },
+  auth: { role: 'admin' as 'admin' | 'sales_rep', deniedPages: [] as string[] },
   detailRow: null as Record<string, unknown> | null,
   summaryRow: null as Record<string, unknown> | null,
   toast: vi.fn(),
@@ -124,7 +124,7 @@ describe('SalesReports cost columns', () => {
     H.summaryRow = summaryRow(false);
     render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
   });
@@ -135,7 +135,7 @@ describe('SalesReports cost columns', () => {
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
     await screen.findByText('Prairie View Farms');
     fireEvent.change(screen.getByPlaceholderText('Search sales...'), { target: { value: 'no match' } });
-    expect(screen.getByText('Total Revenue').parentElement).toHaveTextContent('$0.00');
+    expect(screen.getByText('Total Ordered Revenue').parentElement).toHaveTextContent('$0.00');
     fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
     fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
     expect(exportToCSV).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe('SalesReports cost columns', () => {
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
 
     expect(await screen.findByText('Prairie View Farms')).toBeInTheDocument();
-    expect(screen.getByText('Total Revenue')).toBeInTheDocument();
+    expect(screen.getByText('Total Ordered Revenue')).toBeInTheDocument();
     expect(screen.queryByText('Total Profit')).not.toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: /^Cost/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: /^Profit/ })).not.toBeInTheDocument();
@@ -254,7 +254,7 @@ describe('SalesReports cost columns', () => {
     expect(screen.queryByText('Prairie View Farms')).not.toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: /^Cost/ })).not.toBeInTheDocument();
     expect(screen.queryByText('$0')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Ordered Revenue')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
   });

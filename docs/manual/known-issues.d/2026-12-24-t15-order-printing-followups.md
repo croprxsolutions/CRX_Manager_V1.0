@@ -1,7 +1,7 @@
 ## 2026-12-24 — Order printing follow-ups after T1.5 (PDF polish, scroll on print, New Delivery shortage, retired stock rows, Available floor, live pin check)
 
 **Severity:** MED (items 1-8 and 17-20); LOW (the rest). **Area:** Orders, order PDFs, Settings, Delivery. **Status:** OPEN.
-**Owner:** unassigned (item 17 needs Mason's rule; item 8 needs Taha's OK for a read-only live check). **Tracked:** T1.5 (Track 2 December close), Luna rounds 1-2, Sol rounds 1-2 (Sol round 2 clean on `21501abcc`; every item below is a named deferral).
+**Owner:** unassigned (item 8 needs Taha's OK for a read-only live check). **Tracked:** T1.5 (Track 2 December close), Luna rounds 1-2, Sol rounds 1-2 (Sol round 2 clean on `21501abcc`; every item below is a named deferral).
 
 The pick list is a printed aid for loading. Nothing on it changes stock, reservations or bills, so a wrong figure on it can mislead a loader but never moves inventory.
 
@@ -26,8 +26,8 @@ The pick list is a printed aid for loading. Nothing on it changes stock, reserva
 
 ### Already there before this change
 
-17. **MED — New Delivery's stock warning subtracts the order's own reservation.** It takes the order's existing reservation off the stock before comparing it with that same order's delivery quantity (`NewDelivery.tsx` around line 367), so a load the order has fully reserved can show a false shortage. The pick list no longer does this (F15). Question for Mason: should the warning add back only this delivery's quantity, or the order's whole undelivered remainder?
-18. **MED — New Delivery keeps an old stock warning when the stock read fails.** When the delivery is changed and the stock read for it fails, the previous warning stays on screen (`NewDelivery.tsx` around line 341), so it can describe a load that is no longer the one on screen.
+17. **FIXED 2027-01-01 (`docs/plans/2027-01-01-delivery-stock-warning-CONTRACT.md`) — New Delivery's stock warning subtracts the order's own reservation.** It takes the order's existing reservation off the stock before comparing it with that same order's delivery quantity (`NewDelivery.tsx` around line 367), so a load the order has fully reserved can show a false shortage. The pick list no longer does this (F15). Question for Mason: should the warning add back only this delivery's quantity, or the order's whole undelivered remainder?
+18. **FIXED 2027-01-01 (same change) — New Delivery keeps an old stock warning when the stock read fails.** When the delivery is changed and the stock read for it fails, the previous warning stays on screen (`NewDelivery.tsx` around line 341), so it can describe a load that is no longer the one on screen.
 19. **MED — A one-click print right after opening another order can mix the two orders.** Order detail shows the new order's header before its customer and lines load (`OrderDetail.tsx` around line 242). Covered by item 1, whose single fix closes both the one-click and the Print with options paths.
 20. **MED — A bulk order summary's total can disagree with its lines.** Bulk summaries read line prices fresh but take the order total from the list loaded earlier (`Orders.tsx` around line 349), so a summary printed after a price edit can show a total that doesn't match its lines.
 21. **LOW — A long product name can push a shortage warning off the page.** Each pick list shortage warning is printed on one unwrapped line (`orderPickListPdf.ts` around line 204), so a long enough product name pushes the Short amount past the right edge.

@@ -5469,6 +5469,7 @@ export interface SalesDetailRow {
   profit: number | null;
   margin_pct: number | null;
   sales_rep_name: string;
+  /** One of the line's invoices (the newest), which may bill only part of it: never show it beside the line's amounts. */
   invoice_number: string | null;
   season: number;
 }

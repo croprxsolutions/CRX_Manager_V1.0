@@ -65,7 +65,7 @@ function useCustomerPrepay(selectedCustomerId: string) {
     const [bucketsRes, invoicesRes] = await Promise.all([
       fetchAllRows<PrepayBucket>((from, to) => pageWithList(supabase
         .from('prepay_credits')
-        .select('id, customer_id, reference_number, bucket_label, original_amount_cents, balance_cents, created_at, source_type, source_reference, allocation_set_id, payment:allocation_sets(customer_id, payment_method, check_number, reference_number, payment_date)', { count: 'exact' })
+        .select('id, customer_id, reference_number, bucket_label, original_amount_cents, balance_cents, created_at, payment_method, source_type, source_reference, allocation_set_id, payment:allocation_sets(customer_id, payment_method, check_number, reference_number, payment_date)', { count: 'exact' })
         .eq('customer_id', selectedCustomerId)
         .gt('balance_cents', 0)
         .order('created_at', { ascending: true })

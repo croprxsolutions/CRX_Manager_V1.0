@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, mockCaptureException, intentKeys, nextIntentKey } = vi.hoisted(() => ({
@@ -2473,6 +2473,34 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.objectContaining({
         p_invoice_group_id: 'grp-1', p_expected_versions: { 'inv-123': 'v1:loaded', 'inv-124': 'v1:other' },
       })));
+    });
+
+    it('a payer draft saved as a misc charge still names everyone it posts with', async () => {
+      Object.assign(grouped, { invoice_type: 'misc_charge' });
+      try {
+        mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+        await openLoaded();
+        fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+        expect(await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' })).toBeInTheDocument();
+      } finally {
+        Object.assign(grouped, { invoice_type: 'chemical_sale' });
+      }
+    });
+
+    it('browser Back to another invoice closes the confirm, so it never names one sale and posts another', async () => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      expect(await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' })).toBeInTheDocument();
+      await act(async () => { await router.navigate(-1); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await act(async () => { await router.navigate(1); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
     });
 
     it('a group of one keeps the one-invoice words', async () => {

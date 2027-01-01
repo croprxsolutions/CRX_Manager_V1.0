@@ -41,17 +41,29 @@ describe('what is owed beside the money on file', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(onRetry).toHaveBeenCalledOnce();
   });
+  it('says a failed read at once while the other is still running', () => {
+    show({ credits: { customerId: 'c1', status: 'failed', cents: 0 }, prepayCents: null, prepayLoading: true });
+    expect(text()).toContain('Unapplied prepay:Checking…');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  });
+  it('cannot be read again while a payment is being saved', () => {
+    show({ prepayCents: null, disabled: true });
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled();
+  });
   it('gives a sales rep no net, because they read only their own invoices and credits', () => {
     show({ seesWholeAccount: false });
     expect(text()).toContain('Open credit memos:$19.78');
     expect(text()).not.toContain('Net account balance');
-    expect(text()).toContain('Only invoices and credit memos under your name are counted.');
+    expect(text()).toContain('Only the invoices you can open and the credit memos under your name are counted.');
   });
   it.each([
     ['credits', { credits: { customerId: 'c1', status: 'loading' as const, cents: 0 } }],
     ['prepay', { prepayCents: null, prepayLoading: true }],
   ])('says it is still checking the %s, never that they failed', (_name, over) => {
-    show(over);
+    const onRetry = vi.fn();
+    show({ ...over, onRetry });
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(onRetry).toHaveBeenCalledOnce();
     expect(screen.getByRole('status')).toHaveTextContent('Checking for prepay and open credits…');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

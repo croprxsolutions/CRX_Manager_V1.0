@@ -335,7 +335,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // That read is still running: the balance is not known yet, which is not a failed read.
   const [prepayReading, setPrepayReading] = useState(false);
   // The customer's open credit memos, shown beside what they owe. Read again with every invoice load.
-  const { credits, loadCredits, clearCredits } = useOpenCredits();
+  const { credits, loadCredits, clearCredits } = useOpenCredits(role === 'sales_rep' ? profile?.id ?? null : null);
 
   // Payment fields
   const [checkAmountInput, setCheckAmountInput] = useState('');
@@ -1355,7 +1355,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                     prepayLoading={prepayReading}
                     credits={credits}
                     seesWholeAccount={role === 'admin' || role === 'office'}
-                    onRetry={() => { void loadCredits(selectedCustomer.id); void refreshPrepayBalance(selectedCustomer.id); }}
+                    disabled={submitting}
+                    // All three figures again, so the net never mixes a fresh credit with an older invoice balance.
+                    onRetry={() => { void fetchInvoices(selectedCustomer.id, true); void refreshPrepayBalance(selectedCustomer.id); }}
                   />
                 )}
                 {officeOnlyCents > 0 && !invoicesNotReady && (

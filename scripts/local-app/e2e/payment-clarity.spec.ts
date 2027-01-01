@@ -16,7 +16,7 @@ test('the money already on file, a split Post and a prepay credit are named befo
   const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}' AND role = 'admin';`);
   expect(admin).toMatch(/^[0-9a-f-]{36}$/);
   const invoice = (id: string, number: string, farm: string, type: string, status: string, cents: number, groupId: string | null) => `
-    ('${id}', '${number}-${tag}', '${farm}', '${type}', '${status}', CURRENT_DATE, CURRENT_DATE + 30, ${cents}, '${admin}', '${admin}',
+    ('${id}', '${number}-${tag}', '${farm}', '${type}', '${status}', (now() AT TIME ZONE 'America/Chicago')::date, (now() AT TIME ZONE 'America/Chicago')::date + 30, ${cents}, '${admin}', '${admin}',
      ${groupId ? `'${groupId}'` : 'NULL'}, ${status === 'posted' ? `'${admin}', now()` : 'NULL, NULL'})`;
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers (id, farm_name, is_active, prepay_balance_cents) VALUES
@@ -104,6 +104,10 @@ test('the money already on file, a split Post and a prepay credit are named befo
     expect(localSql(`SELECT string_agg(balance_cents::text, ',' ORDER BY balance_cents) FROM public.prepay_credits WHERE customer_id = '${labelFarm}';`)).toBe('1500,3500');
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.financial_audit_log WHERE entity_id IN (${farms})
+        OR entity_id IN (SELECT id FROM public.invoices WHERE customer_id IN (${farms}))
+        OR entity_id IN (SELECT id FROM public.allocation_sets WHERE customer_id IN (${farms}))
+        OR entity_id IN (SELECT id FROM public.prepay_credits WHERE customer_id IN (${farms}));
       DELETE FROM public.invoice_line_allocations WHERE invoice_id IN (SELECT id FROM public.invoices WHERE customer_id IN (${farms}));
       DELETE FROM public.prepay_credits WHERE customer_id IN (${farms});
       DELETE FROM public.allocation_sets WHERE customer_id IN (${farms});

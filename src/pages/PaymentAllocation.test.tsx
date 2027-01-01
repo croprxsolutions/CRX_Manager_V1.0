@@ -918,10 +918,28 @@ describe('Record Payments: faster entry', () => {
       fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80.00' } });
       expect(screen.getByRole('button', { name: /Pay full balance/ })).toBeEnabled();
       mockCredits.reply = creditReply(1978);
+      // Another clerk used $20.00 of credit on INV-OLD meanwhile: Try again reads the invoices too.
+      const since = [{ ...openInvoices[0], balance_cents: 3000 }, openInvoices[1]];
       mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: { prepay_balance_cents: 2500 }, error: null }
-        : { data: openInvoices, error: null, count: 2 } as { data: unknown; error: unknown }));
+        : { data: since, error: null, count: 2 } as { data: unknown; error: unknown }));
       fireEvent.click(within(await account()).getByRole('button', { name: 'Try again' }));
-      await waitFor(async () => expect(await account()).toHaveTextContent('Net account balance:$35.22'));
+      await waitFor(async () => expect(await account()).toHaveTextContent('Net account balance:$15.22'));
+    });
+
+    it('counts for a sales rep only the memos Apply Credit would let them use', async () => {
+      mockAuth.role = 'sales_rep';
+      mockCredits.reply = { data: [
+        { id: 'own', balance_cents: -700, salesman_id: 'user-1', created_by: 'x' },
+        { id: 'moved', balance_cents: -1978, salesman_id: 'rep-2', created_by: 'user-1' },
+      ], error: null, count: 2 };
+      try {
+        renderPayments();
+        await chooseByKeyboard();
+        expect(await account()).toHaveTextContent('Open credit memos:$7.00');
+        expect(await account()).not.toHaveTextContent('Net account balance');
+      } finally {
+        mockAuth.role = 'admin';
+      }
     });
 
     it("a late credit read for the first payer never shows on the second payer's account", async () => {

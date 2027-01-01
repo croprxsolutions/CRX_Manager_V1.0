@@ -14,12 +14,13 @@ import RecordVersionConflictDialog from '../components/ui/RecordVersionConflictD
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import CustomerNetBalance from '../components/customers/CustomerNetBalance';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { BEFORE_SIGN_OUT_EVENT, useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
-import { AR_AGING_LABELS, agingCents, isPricedAgingRow } from '../lib/arAging';
+import { AR_AGING_LABELS, isPricedAgingRow } from '../lib/arAging';
 import CustomerPrepayCards from '../components/prepay/CustomerPrepayCards';
 import OpeningBalanceDialog from '../components/customers/OpeningBalanceDialog';
 import OpeningBalanceLines from '../components/customers/OpeningBalanceLines';
@@ -319,6 +320,8 @@ export default function CustomerDetail() {
   const [financialsFailed, setFinancialsFailed] = useState(false);
   const [transactions, setTransactions] = useState<TxnRow[]>([]);
   const [prepayCredits, setPrepayCredits] = useState<PrepayRow[]>([]);
+  // False until this customer's prepay credits are read: an unread list is not $0.
+  const [prepayRead, setPrepayRead] = useState(false);
   const [financialsLoading, setFinancialsLoading] = useState(false);
   const financialsFetched = useRef(false);
   // M14: opening balances carried over from Chem Man (lines for everyone who sees the card; entering is admin only).
@@ -635,6 +638,7 @@ export default function CustomerDetail() {
     setFinancialsFailed(false);
     setTransactions([]);
     setPrepayCredits([]);
+    setPrepayRead(false);
     // Without this reset the financials tab short-circuits on the cached flag and
     // renders the PREVIOUS customer's AR aging, statement and prepay credits.
     financialsFetched.current = false;
@@ -900,6 +904,7 @@ export default function CustomerDetail() {
         if (prepayError) throw prepayError;
         if (isStale()) return;
         setPrepayCredits((prepayData || []) as PrepayRow[]);
+        setPrepayRead(true);
         setFinancialsFailed(false);
         financialsFetched.current = true;
       } catch (err: unknown) {
@@ -2510,18 +2515,16 @@ export default function CustomerDetail() {
                     <p className="text-lg font-semibold text-nav-dark">{customer.payment_terms || 'N/A'}</p>
                   </div>
                 </div>
-                {/* What is on file against the open invoices, from the one aging row. Nothing here is applied. */}
-                {aging && !agingHidden && ((aging.open_credit_cents ?? 0) > 0 || (aging.prepay_balance_cents ?? 0) > 0) && (() => {
-                  const netCents = agingCents(aging.total_outstanding) - (aging.open_credit_cents ?? 0) - (aging.prepay_balance_cents ?? 0);
-                  return (
-                    <p className="mt-3 text-sm text-nav-dark">
-                      Net account balance: <span className="font-semibold">{netCents < 0 ? `${fmt(-netCents / 100)} in the customer's favor` : fmt(netCents / 100)}</span>
-                      <span className="text-secondary">
-                        {' '}({fmt(aging.total_outstanding)} open invoices, less {fmt((aging.open_credit_cents ?? 0) / 100)} open credit memos and {fmt((aging.prepay_balance_cents ?? 0) / 100)} unapplied prepay)
-                      </span>
-                    </p>
-                  );
-                })()}
+                {/* What is on file against the open invoices, Nothing here is applied. */}
+                {!agingHidden && !agingUnavailable && (
+                  <CustomerNetBalance
+                    key={id}
+                    customerId={id!}
+                    aging={aging}
+                    prepayCents={prepayRead ? prepayCredits.reduce((s, c) => s + c.balance_cents, 0) : null}
+                    seesWholeAccount={isAdmin || profile?.role === 'office'}
+                  />
+                )}
                 {/* Credit utilization bar */}
                 {(customer.credit_limit_cents || 0) > 0 && !agingUnavailable && !agingHidden && (() => {
                   const limitDollars = (customer.credit_limit_cents || 0) / 100;

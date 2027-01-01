@@ -17,6 +17,9 @@ describe('where a prepay credit came from', () => {
     ['cash', credit({ payment: payment({ payment_method: 'cash', check_number: null, payment_date: null }) }), 'Left over from a cash payment'],
     ['a payment that cannot be read, by its saved number', credit({ payment: null }), 'Left over from payment 4417'],
     ['an unnumbered payment that cannot be read, never by its internal id', credit({ payment: null, source_reference: `From payment ${SET}` }), 'Left over from a payment with no number'],
+    ['leftover ACH money with a filing reference typed on it, still an ACH', credit({ reference_number: 'FILE-3', payment: payment({ payment_method: 'ach', check_number: null, reference_number: 'T-5' }) }), 'Left over from an ACH payment (ref T-5), received 1/1/2027 · Reference FILE-3'],
+    ['a reference that only contains an id', credit({ payment: null, source_reference: `From payment ACH-${SET}` }), `Left over from payment ACH-${SET}`],
+    ['a credit that did not come in as a check', credit({ reference_number: 'W-1', payment_method: 'wire', source_type: null, payment: null, allocation_set_id: null }), 'Reference W-1'],
     ['an opening balance', credit({ source_type: 'opening_balance', source_reference: null, payment: null, allocation_set_id: null }), 'Opening balance credit'],
     ['nothing recorded', credit({ source_type: null, source_reference: null, payment: null, allocation_set_id: null }), 'No check number recorded'],
   ])('%s', (_name, row, label) => expect(prepayOriginLabel(row)).toBe(label));

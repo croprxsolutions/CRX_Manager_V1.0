@@ -400,6 +400,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   _save_field_replay_impl_20261015: ['save_field'],
   // 20270504130000 replaces the body behind the record_job_post_notifications wrapper; the receipt keeps the public name.
   _record_job_post_notifications_replay_impl_20261015: ['record_job_post_notifications'],
+  // 20270507020000 does the same behind the record_job_pre_notifications wrapper.
+  _record_job_pre_notifications_replay_impl_20261015: ['record_job_pre_notifications'],
   // Direct EXECUTE is revoked (postgres-only; service_role on the cancel layer, pinned by batch 4c). Both were renamed
   // from the public cancel_purchase_order and create_vendor_bill bodies (ALTER FUNCTION ... RENAME TO), so they kept the
   // public literal their wrapper binds. 20270103180000 (KI-142) re-emits them only to refuse a closed PO and to bill one;

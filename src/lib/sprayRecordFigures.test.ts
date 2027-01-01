@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
-import { fieldsAsFiled, filedDayOfFields, readFiledSprayDay, readFiledSprayDays, readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
+import { fieldsAsFiled, filedDayOfFields, readFiledSprayDays, readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
@@ -89,7 +89,7 @@ describe('the day a job was sprayed', () => {
 
   it('still counts a pass whose field was deleted', async () => {
     filedDays({ data: null }, { data: [pass('a', '2026-06-03', 'f1', 20), pass('b', '2026-06-04', null, 5)] });
-    expect(await readFiledSprayDay('job-1')).toBe('2026-06-04');
+    expect((await readFiledSprayDays('job-1')).day).toBe('2026-06-04');
   });
 
   it('is unknown with nothing filed, so the caller keeps its own fallback', async () => {
@@ -100,9 +100,9 @@ describe('the day a job was sprayed', () => {
 
   it('fails when either read fails', async () => {
     filedDays({ data: null, error: { message: 'down' } });
-    await expect(readFiledSprayDay('job-1')).rejects.toMatchObject({ message: 'down' });
+    await expect(readFiledSprayDays('job-1')).rejects.toMatchObject({ message: 'down' });
     filedDays({ data: null }, { data: null, error: { message: 'down' } });
-    await expect(readFiledSprayDay('job-1')).rejects.toMatchObject({ message: 'down' });
+    await expect(readFiledSprayDays('job-1')).rejects.toMatchObject({ message: 'down' });
   });
 });
 

@@ -3,7 +3,8 @@
 -- Run AFTER applying it; before, the second case fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Jobs are completed through the real complete_job as an admin. Invented customers and fields; no product, so no stock.
 --   1. One payer; two growers with one at 0 (either one, the job's own customer too); a shared field; a job-only payer.
---   2. A field added in the field counts for the customer stored on its pass, and nobody new is told.
+--   2. A field added in the field counts for the customer stored on its pass, and nobody new is told. Skipped once 20270507010000
+--      is applied: from then on billing's own answer decides on a field-work job (smoke-notice-farms-and-days.sql).
 --   3. An older completion record without the sprayed marker is read the same way; one with no field rows does not say who
 --      was sprayed, so everyone on the job is told as before.
 --   4. A job with no fields still tells its customer, unless its spray record lists fields: then the record decides.
@@ -189,6 +190,7 @@ BEGIN
     END IF;
   END LOOP;
 
+  IF to_regprocedure('public._job_post_notice_farms(uuid)') IS NULL THEN
   -- A field-work job files one record per pass. Planned: a (0 acres) and b (sprayed 0 as planned). Sprayed: field a2, added
   -- in the field, with grower A stored on the pass. Only A is told; then the pass is stored under C, who is not on the job.
   v_job := gen_random_uuid(); v_pass := gen_random_uuid(); v_rec := gen_random_uuid();
@@ -254,6 +256,7 @@ BEGIN
     IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
   END;
   RESET ROLE;
+  END IF;
 
   -- Ended unsprayed: completed with no spray record, with fields and without.
   FOR v_n IN 0..1 LOOP

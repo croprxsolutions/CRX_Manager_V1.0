@@ -1,6 +1,6 @@
 import { ClipboardList } from 'lucide-react';
 import SectionCard from '../ui/SectionCard';
-import { acresText, planTotal, tankUnit } from './mixerLoadDraft';
+import { acresText, perAcre, planTotal } from './mixerLoadDraft';
 import type { MixableJob, RecipeLine } from './mixerTabletApi';
 
 interface MixerRecipeProps {
@@ -75,6 +75,5 @@ function rateText(line: RecipeLine): string {
   if (line.rate_per_acre == null) return 'No rate set';
   const unit = line.rate_unit?.trim();
   if (!unit) return `${line.rate_per_acre} (unit not set: ask the office)`;
-  // The office often saves a bare unit ("Gal"); the rate is still per acre, so say so (Sol r1 LOW).
-  return `${line.rate_per_acre} ${unit}${tankUnit(unit) === unit && !/^gpa$/i.test(unit) ? '/ac' : ''}`;
+  return perAcre(line.rate_per_acre, unit);
 }

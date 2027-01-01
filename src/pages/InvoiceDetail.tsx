@@ -35,7 +35,9 @@ import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
 import { requireConfirmedReceipt, type PaymentReceipt } from '../lib/paymentReceipt';
 import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
 import { hasPageAccess } from '../lib/pagePermissions';
-import { useSaveShortcut } from '../hooks/useSaveShortcut';
+import { isModalOpen, useSaveShortcut } from '../hooks/useSaveShortcut';
+import { useInvoiceNotice } from '../hooks/useInvoiceNotice';
+import InvoiceJobNotice, { InvoiceNoticeWindow } from '../components/invoices/InvoiceJobNotice';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection, isMissingIntentBindingColumn, legacyIntentChanged } from '../lib/idempotency';
 import { parseDollarsToCents, readDollarEntry } from '../lib/parseCents';
 import PriceInput from '../components/invoices/PriceInput';
@@ -2234,6 +2236,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       .order('invoice_date', { ascending: true });
     if (creditOpeningRef.current !== opening) return;
     if (error) { toast('error', sanitizeError(error)); return; }
+    // Another window opened while this was looked up (the spraying notice blocks the page): never open on top of it.
+    if (isModalOpen()) { toast('info', 'The credit memos did not open because another window is open. Click Apply credit again.'); return; }
     // A sales rep may use only credit memos under their own name, as the server checks.
     const credits = (data || [])
       .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
@@ -2764,6 +2768,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       ).slice(0, 10)
     : [];
 
+  // The after-spraying notice of the job this invoice was made from. Its window blocks the page until a send has ended.
+  const jobNotice = useInvoiceNotice({ invoiceId: isNew ? undefined : id, invoice, allowed: isAdminOrRep });
+
   // Ctrl+S / Cmd+S presses Save changes, only while that button is shown and can be clicked.
   useSaveShortcut(handleSave, editable && !loading && !(!isNew && id && loadFailedId === id) && !saving && !addingProduct && !postFlowBusy);
 
@@ -2990,6 +2997,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                 </Card>
               )}
             </div>
+          )}
+          {jobNotice && (
+            <InvoiceJobNotice notice={jobNotice} className="order-3 min-w-0 md:order-none"
+              blocked={saving || emailing || postFlowBusy || voiding || unposting || transferringToScheduling || applyingCredit || payingInvoice} />
           )}
         </div>
 
@@ -3957,6 +3968,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         variant="warning"
         loading={payingInvoice}
       />
+      {jobNotice && <InvoiceNoticeWindow notice={jobNotice} />}
     </div>
   );
 }

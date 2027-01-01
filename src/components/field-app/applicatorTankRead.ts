@@ -1,5 +1,5 @@
 import { Sentry } from '../../lib/sentry';
-import { fieldLoadSizeRefusalMessage, loadFieldLoad, type FieldLoad } from './mixerTabletApi';
+import { fieldLoadSizeRefusalMessage, loadFieldLoad, type FieldLoad, type MixInput } from './mixerTabletApi';
 
 export interface TankSize {
   /** Gallons the tank held (mixed plus carried in). Null means the tank data could not be checked. */
@@ -16,6 +16,20 @@ const TANK_FINISH_READ_PROBLEM = "Couldn't read this tank's saved finish. Tap Re
 const SAVED_TANK_FINISH_MESSAGE = "This tank's finish is already recorded. Answer Load not finished yet. If the office corrected this tank, ask them to record its finish.";
 const CURRENT_TANK_FINISH_MESSAGE = "This tank's finish is already recorded. Answer Load not finished yet.";
 export const UNREADABLE_TANK = { tankGallons: null, savedLeftoverGallons: null };
+
+/** Names one product row of one mix, the same way from both reads of a tank. */
+export const mixRowKey = (revisionId: unknown, row: object) => {
+  const { product_id, amount, unit, rate_per_acre } = row as Partial<MixInput>;
+  return JSON.stringify([revisionId, product_id, amount, unit, rate_per_acre ?? null]);
+};
+
+/** The rows tied to no job: added at the tank, so their amount is for the whole tank and not for one job's part. One that reads the same
+ *  as this job's own row of that mix is left out: the phone's list cannot tell which of the two it holds. */
+const addedRows = (load: FieldLoad, jobId: string) => new Set((load.revisions ?? []).flatMap((revision) => {
+  const keys = (job: string | null) => (revision.inputs ?? []).filter((row) => row.originating_job_id === job).map((row) => mixRowKey(revision.revision_id, row));
+  const planned = new Set(keys(jobId));
+  return keys(null).filter((key) => !planned.has(key));
+}));
 
 export function getTankSizeProblem(tank: TankSize | undefined): string | null {
   return tank?.tankGallons === null ? tank.tankSizeProblem ?? TANK_SIZE_READ_PROBLEM : null;
@@ -62,7 +76,10 @@ function savedFinishGallons({ leftover_disposition: disposition, leftover_gallon
 
 class UnreadableTankFinishError extends Error {}
 
-async function readTank(loadId: string): Promise<TankSize> {
+/** `added` is missing when the tank could not be read. */
+type TankRead = { size: TankSize; added?: Set<string> };
+
+async function readTank(loadId: string, jobId: string): Promise<TankRead> {
   try {
     const load = await loadFieldLoad(loadId);
     const { finished_gallons: mixed, carried_in_gallons: carriedIn } = load;
@@ -73,19 +90,19 @@ async function readTank(loadId: string): Promise<TankSize> {
     if (savedLeftoverGallons === undefined) throw new UnreadableTankFinishError('Invalid saved field load finish');
     const current: unknown = load.leftover_is_current;
     const savedFinish = savedLeftoverGallons !== null && typeof current === 'boolean' ? { current, words: finishWords(load) } : undefined;
-    return { tankGallons: mixed + carriedIn, savedLeftoverGallons, savedFinish };
+    return { size: { tankGallons: mixed + carriedIn, savedLeftoverGallons, savedFinish }, added: addedRows(load, jobId) };
   } catch (error) {
     const refusal = fieldLoadSizeRefusalMessage(error);
     if (refusal === null) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'applicator_phone_tank_gallons' } });
     }
     const readProblem = error instanceof UnreadableTankFinishError ? TANK_FINISH_READ_PROBLEM : TANK_SIZE_READ_PROBLEM;
-    return { ...UNREADABLE_TANK, tankSizeProblem: refusal ?? readProblem };
+    return { size: { ...UNREADABLE_TANK, tankSizeProblem: refusal ?? readProblem } };
   }
 }
 
 // Keep each read failure with its tank so other tanks can still be used.
-export async function loadTankSizes(loadIds: string[]): Promise<Map<string, TankSize>> {
-  const tanks = await Promise.all(loadIds.map(async (loadId) => [loadId, await readTank(loadId)] as const));
+export async function loadTankSizes(loadIds: string[], jobId: string): Promise<Map<string, TankRead>> {
+  const tanks = await Promise.all(loadIds.map(async (loadId) => [loadId, await readTank(loadId, jobId)] as const));
   return new Map(tanks);
 }

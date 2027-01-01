@@ -115,6 +115,16 @@ describe('sendEmail', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('an email nobody waits for any more never leaves', async () => {
+    const giveUp = new AbortController();
+    mockGetSession.mockImplementation(async () => {
+      giveUp.abort(); // the sign-in check answered only after the caller gave up
+      return mockSession;
+    });
+    await expect(sendEmail(validParams, giveUp.signal)).rejects.toThrow('Given up before the email was sent');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('sends correct request to edge function', async () => {
     mockGetSession.mockResolvedValue(mockSession);
     mockFetch.mockResolvedValue({

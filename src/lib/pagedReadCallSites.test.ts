@@ -55,6 +55,7 @@ const SHARED_FILES = [
   'lib/sellPriceHistory.ts',
   'lib/sprayRecordFigures.ts',
   'lib/statementEmailLog.ts',
+  'lib/tankJobs.ts',
   'lib/toteFill.ts',
   'lib/useVendorNames.ts',
 ];

@@ -3,9 +3,10 @@
 import { assertRpcResult, supabase, supabaseUntyped } from './db';
 import { TANK_JOB_COMPLETION_TEXT } from './errorSanitizer';
 import { loadCrewJobStockPath, loadNewJobStockPath } from './jobSourcedFrom';
+import { fetchAllRowsForIds } from './pagedRead';
 import type { UserRole } from '../types';
 
-/** The Mixer's list: every open tank-stock job, with its tanks. Only for the office, and for an applicator who may open the Mixer. */
+/** The Mixer's list: every open tank-stock job, with its tanks. Only for an applicator who may open the Mixer. */
 async function readMixerJobIds(): Promise<Set<string>> {
   const { data, error } = await supabaseUntyped.rpc('get_mixable_jobs');
   if (error) throw error;
@@ -13,12 +14,17 @@ async function readMixerJobIds(): Promise<Set<string>> {
 }
 
 /**
- * Which of these open jobs are tank-stock jobs. An applicator is asked about job by job, so nothing of a job they were not sent to
- * reaches their phone, whoever may open the Mixer.
+ * Which of these open jobs are tank-stock jobs. The Mixer's list is never read for this, as it holds every job's tanks: the office reads the
+ * jobs' own setting, and an applicator, who may not, is asked about job by job.
  */
 export async function readOpenTankJobIds(role: UserRole | null, jobIds: string[]): Promise<Set<string>> {
-  if (role !== 'applicator') return readMixerJobIds();
   const ids = [...new Set(jobIds)];
+  if (role !== 'applicator') {
+    const { data, error } = await fetchAllRowsForIds(ids, (idChunk, from, to) => supabase.from('jobs')
+      .select('id', { count: 'exact' }).in('id', idChunk).eq('stock_path', 'batch').order('id').range(from, to));
+    if (error) throw error;
+    return new Set((data ?? []).map((job) => job.id));
+  }
   const answers = await Promise.all(ids.map((id) => loadCrewJobStockPath(id)));
   if (answers.some((answer) => !answer.available)) throw new Error('Whether these jobs take stock from a tank could not be read');
   return new Set(ids.filter((_, n) => answers[n].path === 'batch'));

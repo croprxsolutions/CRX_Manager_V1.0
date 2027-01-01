@@ -4,14 +4,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({
-  toast: vi.fn(), completeJob: vi.fn(), untypedRpc: vi.fn(), role: 'applicator', denied: [] as string[], status: 'in_progress', mine: true, dispatch: 'dispatched', online: true, startError: null as unknown,
+  toast: vi.fn(), completeJob: vi.fn(), untypedRpc: vi.fn(), role: 'applicator', denied: [] as string[], status: 'in_progress', mine: true, dispatch: 'dispatched', online: true, startError: null as unknown, tank: [] as string[],
 }));
 
-const reply = (rows: unknown[] = []) => {
+/** The office asks for the jobs with stock_path 'batch'; every other filter is ignored. */
+const reply = (given: unknown[] = []) => {
+  let rows = given;
   const chain: object = new Proxy({}, {
     get: (_target, prop) => (prop === 'then'
       ? (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => Promise.resolve({ data: rows, error: null, count: rows.length }).then(resolve, reject)
-      : () => chain),
+      : (...args: unknown[]) => { if (prop === 'eq' && args[0] === 'stock_path') rows = H.tank.map((id) => ({ id })); return chain; }),
   });
   return chain;
 };
@@ -46,10 +48,13 @@ vi.mock('../components/map/FieldBoundaryLayer', () => ({ default: () => <div /> 
 import FieldView from './FieldView';
 
 /** Job 1 is the tank-stock job, job 2 an ordinary one. */
-const tankJobs = (ids: string[]) => H.untypedRpc.mockImplementation(async (name: string, args?: { p_job_id: string }) => {
-  if (name === 'get_mixable_jobs') return { data: ids.map((job_id) => ({ job_id })), error: null };
-  return ids.includes(args!.p_job_id) ? { data: { job_id: args!.p_job_id }, error: null } : { data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } };
-});
+const tankJobs = (ids: string[]) => {
+  H.tank = ids;
+  H.untypedRpc.mockImplementation(async (name: string, args?: { p_job_id: string }) => {
+    if (name !== 'get_field_job_work') throw new Error(`My Day must not read ${name}`);
+    return ids.includes(args!.p_job_id) ? { data: { job_id: args!.p_job_id }, error: null } : { data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } };
+  });
+};
 const card = (n: number) => within(screen.getByRole('button', { name: new RegExp(`J-10${n}`) }).parentElement!);
 const show = async () => { render(<MemoryRouter><FieldView /></MemoryRouter>); await screen.findByText('J-101'); };
 

@@ -6,8 +6,9 @@ vi.mock('./db', () => ({
     from: (table: string) => {
       const filters: unknown[] = [table];
       const chain: Record<string, unknown> = {};
-      for (const name of ['select', 'eq', 'in', 'is']) chain[name] = (...args: unknown[]) => { filters.push([name, ...args]); return chain; };
+      for (const name of ['select', 'eq', 'in', 'is', 'order']) chain[name] = (...args: unknown[]) => { filters.push([name, ...args]); return chain; };
       chain.limit = async () => H.openTankJobs(filters);
+      chain.range = async () => H.openTankJobs(filters);
       return chain;
     },
   },
@@ -96,7 +97,7 @@ describe('readTankWorkOpen: when the menu shows the tank pages', () => {
 
 describe('readOpenTankJobIds', () => {
   const answers: Record<string, unknown> = { tank: { data: { job_id: 'tank' }, error: null }, finished: refused('FIELD_WORK_SCOPE: not yours'), ordinary: refused('FIELD_WORK_BATCH_ONLY: no'), lost: refused('Failed to fetch') };
-  beforeEach(() => { H.rpc.mockImplementation(async (name: string, args?: { p_job_id: string }) => (name === 'get_mixable_jobs' ? { data: [{ job_id: 'any' }], error: null } : answers[args!.p_job_id])); });
+  beforeEach(() => { H.rpc.mockImplementation(async (name: string, args?: { p_job_id: string }) => (name === 'get_field_job_work' ? answers[args!.p_job_id] : refused(`unexpected ${name}`))); });
 
   it('asks an applicator only about the jobs given, each once', async () => {
     expect([...await readOpenTankJobIds('applicator', ['tank', 'ordinary', 'finished', 'tank'])]).toEqual(['tank', 'finished']);
@@ -107,7 +108,15 @@ describe('readOpenTankJobIds', () => {
     await expect(readOpenTankJobIds('applicator', ['tank', 'lost'])).rejects.toThrow(/could not be read/);
   });
 
-  it('reads the list for the office', async () => {
-    expect([...await readOpenTankJobIds('admin', ['tank'])]).toEqual(['any']);
+  it.each(['admin', 'sales_rep'] as const)('%s: reads only the setting of the jobs given, never the Mixer list', async (role) => {
+    H.openTankJobs.mockResolvedValue({ data: [{ id: 'tank' }], error: null, count: 1 });
+    expect([...await readOpenTankJobIds(role, ['tank', 'ordinary', 'tank'])]).toEqual(['tank']);
+    expect(H.openTankJobs).toHaveBeenCalledExactlyOnceWith(['jobs', ['select', 'id', { count: 'exact' }], ['in', 'id', ['tank', 'ordinary']], ['eq', 'stock_path', 'batch'], ['order', 'id']]);
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
+
+  it('office: a failed read is never taken for "none"', async () => {
+    H.openTankJobs.mockResolvedValue({ data: null, error: new Error('dropped'), count: null });
+    await expect(readOpenTankJobIds('admin', ['tank'])).rejects.toThrow('dropped');
   });
 });

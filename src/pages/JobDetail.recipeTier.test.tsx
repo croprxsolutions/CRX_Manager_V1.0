@@ -466,7 +466,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
     expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
     await pickProduct(/Plain Adjuvant/);
-    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    await waitFor(() => expect(priceInput().value).toBe('12.00'));
     expect(box('Rate/ac').value).toBe('');
     expect(mockToast).toHaveBeenCalledWith('info', 'No usual rate to fill in for Plain Adjuvant. Type its rate per acre or its total.');
     mockToast.mockClear();
@@ -481,7 +481,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
     await pickProduct(/Plain Adjuvant/);
-    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    await waitFor(() => expect(priceInput().value).toBe('12.00'));
     expect(screen.getByText(/cannot be saved/).parentElement).toHaveTextContent(/its quantity is blank/);
     fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
     expect(box('Total Applied').value).toBe('20');
@@ -494,7 +494,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
     await pickProduct(/Plain Adjuvant/);
-    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    await waitFor(() => expect(priceInput().value).toBe('12.00'));
     expect(box('Rate/ac').value).toBe('');
     expect(box('Total Applied').value).toBe('');
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/No usual rate/));
@@ -649,7 +649,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(box('Rate/ac').value).toBe('2');
     expect(rateUnit().value).toBe('');
     expect(box('Total Applied').value).not.toBe('1.25');
@@ -668,7 +668,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
     await pickProduct(/Seed Corn/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(box('Rate/ac').value).toBe('2');
     expect(rateUnit().value).toBe('');
     expect(box('Total Applied').value).toBe('');

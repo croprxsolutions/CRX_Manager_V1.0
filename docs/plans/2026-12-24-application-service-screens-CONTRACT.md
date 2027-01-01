@@ -37,7 +37,7 @@ A job saved within the moment a look-up takes can be stored without the vehicle'
 
 ## Switches
 
-`APPLICATION_SERVICE_BILLING_DB_READY` and `VEHICLE_CARRIER_DEFAULT_DB_READY` waited for the columns above. They are on staging and every control behind them works with this change, so both go on.
+`APPLICATION_SERVICE_BILLING_DB_READY` and `VEHICLE_CARRIER_DEFAULT_DB_READY` waited for the columns above. They are on `Dev` and staging, and every control behind them works with this change, so both go on.
 
 ## Proof
 

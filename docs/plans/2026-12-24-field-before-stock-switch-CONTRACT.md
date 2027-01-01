@@ -47,3 +47,4 @@ On a real-schema database, each before (shows the gap) and after:
 - "Usage changed" may show when two passes or tanks are the same but one number is stored as 10.0 and the other as 10: kept, B3 allows a flag that moves no cents, and the screen sends plain numbers.
 - A repeated lot save may answer "record changed" while a second correction is only open, not finished: kept, the editor loads the record again and nothing is lost.
 - The undo of this file does not check the ledger for later migrations: kept, it refuses on any changed body or any later function that uses its helpers.
+- The day of a pass is compared through its payers, so on a field nobody pays for, a changed day alone is not flagged: kept. Such a job cannot be billed until a payer is set (`FIELD_PAYER_MISSING`), the bill then reads the corrected day, and the correction keeps its own history either way.

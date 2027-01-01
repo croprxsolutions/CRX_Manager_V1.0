@@ -127,7 +127,7 @@ Migration `20270505030000_field_billing_before_invoices`, issue #4654. No price,
 
 **Undo.** `scripts/smoke/field-billing-before-invoices-reverse.sql` puts the six bodies back and leaves the direct writes closed (the migration's header keeps the statements that opened them). It takes its own row out of the migration ledger, so the migration can be applied again. After an undo, job usage tells an always-$0 product from one the office gave at $0 again. Undo newest first: it refuses while the ledger holds any later migration, whatever that one does, when one of these bodies is not the one it wrote, or when a function that is in no migration uses the calculation. Run it before the preview's own reverse.
 
-**Review answers, 2026-12-31.** A quantity between 99,999,999.99995 and 100,000,000, or a service on 100 million acres or more, still reads as ready until `20270505120000`, whose line amounts refuse both: both lines are the preview's own text, no field job comes near them, and the invoice column refuses such a line, so nothing wrong can be billed.
+**Review answers, 2026-12-31.** A quantity between 99,999,999.99995 and 100,000,000, or a service on 100 million acres or more, still reads as ready until `20270507023000`, whose line amounts refuse both: both lines are the preview's own text, no field job comes near them, and the invoice column refuses such a line, so nothing wrong can be billed.
 
 **Notes for PR 2 (what `invoice_field_job` must honor):**
 
@@ -163,7 +163,7 @@ node scripts/smoke/prove-field-25-lite-real-schema.mjs
 
 ## PR 2 as built (2026-12-24)
 
-Migration `20270505120000_field_job_invoices`. How it settles what the text above leaves open:
+Migration `20270507023000_field_job_invoices`. How it settles what the text above leaves open:
 
 | Point | As built |
 |---|---|
@@ -201,7 +201,7 @@ Migration `20270505120000_field_job_invoices`. How it settles what the text abov
 | Who the invoice page lets save and post a tank-stock job's invoice | The server's rule: an admin, or the rep it is under (or who made it, when it has no rep). A rep whose invoice's set also has another rep's in it can save theirs; an admin posts the set. Every other invoice: unchanged |
 | A correction that adds a pass, finished while someone is changing the job's invoices | Told in plain words to try again (`FIELD_BILLING_BUSY`); nothing is saved. Before, the two could wait for each other until the database stopped one |
 
-**Proof.** `FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs`. The earlier proofs also run with this file on top: the one in "Before PR 2" with `FIELDBILL_ON_TOP=1`, and 2.5's with `20270505120000_field_job_invoices.sql` added last to `FIELD25_ON_TOP` and `field-job-invoices-reverse.sql` first to `FIELD25_ON_TOP_REVERSE`.
+**Proof.** `FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs`. The earlier proofs also run with this file on top: the one in "Before PR 2" with `FIELDBILL_ON_TOP=1`, and 2.5's with `20270507023000_field_job_invoices.sql` added last to `FIELD25_ON_TOP` and `field-job-invoices-reverse.sql` first to `FIELD25_ON_TOP_REVERSE`.
 
 **The two undo files** find out what was applied later from the migration ledger, and refuse too while any other function, put in by hand, uses one they take away. "Later" goes by the ledger's version, which our apply step and production stamp with the time of the apply, so a lower-numbered migration applied afterwards (another branch's) holds the undo back too. Only on a ledger that keeps the files' own numbers as versions would it not be noticed: there, check by hand what was applied since.
 

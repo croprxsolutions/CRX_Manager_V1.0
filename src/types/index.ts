@@ -4748,7 +4748,7 @@ export interface FieldJobBillingChoice {
   updated_at: string;
 }
 
-// Field job billing, 20270505120000. No API role reads the table; get_field_job_invoices does.
+// Field job billing, 20270507023000. No API role reads the table; get_field_job_invoices does.
 export interface FieldJobBilling {
   id: string;
   job_id: string;

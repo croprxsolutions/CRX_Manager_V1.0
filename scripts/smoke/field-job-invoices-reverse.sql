@@ -1,4 +1,4 @@
--- Undo of 20270505120000_field_job_invoices.sql. One transaction. Only while no field job has been billed with it.
+-- Undo of 20270507023000_field_job_invoices.sql. One transaction. Only while no field job has been billed with it.
 --
 -- Puts back the eight functions it replaced, the below-cost operation list and the activity feed's insert rule, and takes away
 -- its own functions, triggers, table and start-date setting, with that action's saved retry answers. It takes its own row out of the migration ledger,
@@ -49,13 +49,13 @@ DECLARE v_names text; v_mine constant text[] := ARRAY[
     ['public._update_field_app_invoice_billing_replay_impl_20261015(uuid[],text,text,text,date,text,text,jsonb,uuid,text,jsonb)', 'fa33ce3f50a79f62beca4cc35c45d24a'],
     ['public._update_field_app_applied_info_replay_impl_20261015(uuid[],text,text,text,uuid,text,numeric,numeric,text,numeric,time,text,numeric,numeric,text,numeric,time,text,boolean,boolean,numeric,boolean)', '9e0ab3b2055c83a1cf5884398188de6c']];
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505120000_field_job_invoices') THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: 20270505120000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507023000_field_job_invoices') THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: 20270507023000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270505120000_field_job_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507023000_field_job_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -65,7 +65,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function is not the body 20270505120000 wrote: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function is not the body 20270507023000 wrote: %. Find out what changed it first.', v_names;
   END IF;
   -- A function put in by hand, so not in the ledger, that uses one of those dropped below would stop working.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names FROM pg_proc p
@@ -85,13 +85,13 @@ BEGIN
     ) pin(name, tab, def)
    WHERE (SELECT t.tgenabled::text || ' ' || pg_get_triggerdef(t.oid, true) FROM pg_trigger t WHERE t.tgrelid = to_regclass(pin.tab) AND t.tgname = pin.name) IS DISTINCT FROM 'O ' || pin.def;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a trigger is not what 20270505120000 wrote: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a trigger is not what 20270507023000 wrote: %. Find out what changed it first.', v_names;
   END IF;
   -- The billing table goes, and any trigger on it with it: only this migration's own may be there.
   SELECT string_agg(t.tgname, ', ' ORDER BY t.tgname) INTO v_names FROM pg_trigger t
    WHERE t.tgrelid = 'public.field_job_billings'::regclass AND NOT t.tgisinternal AND t.tgname NOT IN ('field_job_billings_final', 'set_field_job_billings_updated_at');
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: field_job_billings has a trigger 20270505120000 did not make: %. Take it out first.', v_names;
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: field_job_billings has a trigger 20270507023000 did not make: %. Take it out first.', v_names;
   END IF;
   -- A change to the feed's insert rule or the below-cost list, would be lost too: both are written again below.
   IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || COALESCE(pg_get_expr(polwithcheck, polrelid), 'no check'), ';') FROM pg_policy
@@ -1778,5 +1778,5 @@ BEGIN
 END
 $restored$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270505120000_field_job_invoices';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507023000_field_job_invoices';
 COMMIT;

@@ -3642,7 +3642,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
   });
 });
 
-// Field job billing (20270505120000): a tank-stock job's billed lines are locked, and its save says which copy it opened.
+// Field job billing (20270507023000): a tank-stock job's billed lines are locked, and its save says which copy it opened.
 describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
   const fieldInvoice = {
     id: 'inv-123', invoice_number: 'FI-0100', status: 'unposted', invoice_type: 'field_application',

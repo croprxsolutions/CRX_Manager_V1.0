@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for field job billing, PR 2 (makes and sends back invoices):
- * supabase/migrations/20270505120000_field_job_invoices.sql.
+ * supabase/migrations/20270507023000_field_job_invoices.sql.
  * Contract: docs/plans/field-application/CONTRACT-field-billing.md; expected cents: SCENARIOS.md.
  *
  * Runs every case of the preview's own proof with every migration before this one applied, in order, then applies this migration over that data: every
@@ -37,7 +37,7 @@ const SPLIT_RULE = `ALTER POLICY activity_insert ON public.activity_feed
               AND regexp_replace(lower(event_type), '[^a-z]', '', 'g') <> 'fieldappsplitdraftcancelled');`;
 const BEFORE = path.join(ROOT, 'supabase', 'migrations', '20270505030000_field_billing_before_invoices.sql');
 const BEFORE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
-const MINE = '20270505120000_field_job_invoices.sql';
+const MINE = '20270507023000_field_job_invoices.sql';
 const MINE_PATH = path.join(ROOT, 'supabase', 'migrations', MINE);
 const MINE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-job-invoices-reverse.sql');
 const SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-field-job-invoices.sql');
@@ -274,9 +274,9 @@ async function cases(x) {
       undoWith(`${list}${wide},'later_operation'));`, `${list}${wide}));`)} | ${val("SELECT CASE WHEN to_regclass('public.field_job_billings') IS NULL THEN 'GONE' ELSE 'still applied' END;")}`);
   same('O5', 'The undo is refused while a function that is in no migration uses one of the functions it takes away; once that is gone it runs (I5)', 'other functions use what this takes away: by_hand().',
     undoWith("CREATE FUNCTION public.by_hand() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public._field_job_live_invoices(NULL)';", 'DROP FUNCTION public.by_hand();'));
-  same('O6', 'The undo is refused while a trigger this migration added is switched off or no longer what it wrote', 'a trigger is not what 20270505120000 wrote: a0_field_job_invoice_payer_lines.',
+  same('O6', 'The undo is refused while a trigger this migration added is switched off or no longer what it wrote', 'a trigger is not what 20270507023000 wrote: a0_field_job_invoice_payer_lines.',
     undoWith('ALTER TABLE public.invoice_shares DISABLE TRIGGER a0_field_job_invoice_payer_lines;', 'ALTER TABLE public.invoice_shares ENABLE TRIGGER a0_field_job_invoice_payer_lines;'));
-  same('O7', 'The undo is refused while the billing table has a trigger this migration did not make', 'field_job_billings has a trigger 20270505120000 did not make: by_hand_audit. Take it out first.',
+  same('O7', 'The undo is refused while the billing table has a trigger this migration did not make', 'field_job_billings has a trigger 20270507023000 did not make: by_hand_audit. Take it out first.',
     undoWith('CREATE FUNCTION public.by_hand_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$; CREATE TRIGGER by_hand_audit AFTER INSERT ON public.field_job_billings FOR EACH ROW EXECUTE FUNCTION public.by_hand_audit();',
       "DO $$BEGIN IF to_regclass('public.field_job_billings') IS NOT NULL THEN DROP TRIGGER by_hand_audit ON public.field_job_billings; END IF; END$$; DROP FUNCTION public.by_hand_audit();"));
   const feedNote = feedNow().match(/field_job_invoices replaced the rule of \d+/)?.[0];
@@ -289,7 +289,7 @@ async function cases(x) {
   const undoSeen = seenDate(); const dateBefore = code(setDate(TUE, ADMIN, 'undo-date', undoSeen)); const policy = () => val("SELECT string_agg(polname||':'||COALESCE(pg_get_expr(polwithcheck,polrelid),''),' ' ORDER BY polname) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass;");
   const undo1 = undoOf(); const policyUndone = policy() === policyBefore && feedNow() === feedBefore;
   same('I5', 'The undo, before any job is billed: every answer, function and trigger is as it was; it runs once, and the migration can be applied again',
-    `applied | ${Number(jobs)} jobs, 0 differ | functions same, triggers same, setting 0, table gone | again FIELD_INVOICES_REVERSE: 20270505120000 is not in the ledger, so what came later is unknown | applied`,
+    `applied | ${Number(jobs)} jobs, 0 differ | functions same, triggers same, setting 0, table gone | again FIELD_INVOICES_REVERSE: 20270507023000 is not in the ledger, so what came later is unknown | applied`,
     `${undo1} | ${differ('proof_before')} | functions ${unchanged(bodiesBefore, bodies()) === '' && Object.keys(bodies()).length === Object.keys(bodiesBefore).length ? 'same' : `DIFFER ${unchanged(bodiesBefore, bodies())}`}, triggers ${JSON.stringify(triggers()) === JSON.stringify(triggersBefore) ? 'same' : 'DIFFER'}, setting ${val("SELECT count(*) FROM public.app_settings WHERE setting_key='field_billing_start_date';")}, table ${val("SELECT COALESCE(to_regclass('public.field_job_billings')::text,'gone');")} | again ${undoOf()} | ${applyMine()}`);
   same('D2', 'A start date set before an undo is not reported as set by its retry after the migration is applied again', 'ok | FIELD_BILLING_START_DATE_CHANGED none', `${dateBefore} | ${code(setDate(TUE, ADMIN, 'undo-date', undoSeen))} ${val("SELECT COALESCE(NULLIF(setting_value,''),'none') FROM public.app_settings WHERE setting_key='field_billing_start_date';")}`);
   same('F1', 'The two new kinds of activity line and PR 4472\'s cannot be added by a signed-in person in either spelling, nor the ones reserved before; ordinary lines, and names close to these, still can; the undo put the rule back as it was', `${no} | refused refused refused refused refused | ok ok ok | same`,

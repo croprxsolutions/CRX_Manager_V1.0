@@ -546,7 +546,7 @@ export function sanitizeError(error: unknown): string {
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
   // KI-193 (20270427160400): so does the first-send check. #3269 (20270504140000): so do the date sprayed
-  // and Split Billing (20270505100000), which names a field recorded at 0 acres. So do seven of field job billing (20270505120000).
+  // and Split Billing (20270505100000), which names a field recorded at 0 acres. So do seven of field job billing (20270507023000).
   const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|FIELD_JOB_USE_SEND_BACK|FIELD_BILLING_(?:BUSY|COMMISSION_SPLIT|DATE_IN_FUTURE|INVOICE_CHANGED|INVOICE_DELETED|LINES_LOCKED|OWN_PAGE)|SPRAYED_ON_(?:INVALID|FUTURE|NEEDS_PLAN|NEEDS_ACRES)|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|JOB_CHANGED_AFTER_COMPLETION|NOTHING_SPRAYED):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.

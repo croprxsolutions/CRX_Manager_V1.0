@@ -6023,6 +6023,7 @@ export default function JobDetail() {
                       <div className="col-span-6 md:col-span-2">
                         <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
                           placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
+                        {!moneyLocked(c, canEdit) && <p className="mt-1 text-xs text-secondary">An estimate. Each farm is billed its own quote or price level.</p>}
                       </div>
                       )}
                     </div>

@@ -92,30 +92,21 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._quote_section_sets_price(public.quote_sections,date) FROM PUBLIC, anon, authenticated, service_role;
 
--- The same for a section in a quote's sent version, which stores its name but no id or level: a section of that name that sets a price now, or
--- a Firm one of that name that was removed since, up to the expiry date (with none, the last day of its season). No name asks about any section of the quote. It only decides whether a line that was sent
--- and is gone stops the bill; it never supplies a price.
-CREATE FUNCTION public._sent_section_sets_price(p_quote_id uuid, p_name text, p_on date)
+-- Whether a quote has a section that sets a price on a day, or a Firm one that was removed since, up to the expiry date (with none, the last day of its
+-- season). A sent version stores no section's id or level, and a name can be changed or used twice, so a line that was sent and is gone stops the
+-- bill on any quote like that, whichever section it was in. It only decides that; it never supplies a price.
+CREATE FUNCTION public._sent_quote_sets_price(p_quote_id uuid, p_on date)
 RETURNS boolean
 LANGUAGE sql STABLE SET search_path = public, pg_temp
 AS $function$
-  WITH sent AS MATERIALIZED (
-    -- Whether no section has the sent name now, and the names that were sent. So a section renamed since, however often, is the one whose own
-    -- name was not sent: the one on the quote, or as it was called when it was removed.
-    SELECT NOT EXISTS (SELECT 1 FROM public.quote_sections n WHERE n.quote_id = p_quote_id AND n.section_name = p_name) AS gone,
-           ARRAY(SELECT x.value->>'section_name' FROM (SELECT v.snapshot_data->'sections' AS sections FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) l
-             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.sections) = 'array' THEN l.sections ELSE '[]'::jsonb END) x(value) WHERE x.value->>'section_name' IS NOT NULL) AS names
-  )
-  SELECT EXISTS (SELECT 1 FROM public.quote_sections s
-                  WHERE s.quote_id = p_quote_id AND public._quote_section_sets_price(s, p_on) AND (p_name IS NULL OR s.section_name = p_name OR (t.gone AND s.section_name <> ALL (t.names))))
+  SELECT EXISTS (SELECT 1 FROM public.quote_sections s WHERE s.quote_id = p_quote_id AND public._quote_section_sets_price(s, p_on))
       OR EXISTS (SELECT 1 FROM public.quote_section_confidence_changes c
-                  WHERE c.quote_id = p_quote_id AND (p_name IS NULL OR c.section_name = p_name OR (t.gone AND c.section_name <> ALL (t.names))) AND c.from_level = 'firm' AND c.to_level IS NULL
+                  WHERE c.quote_id = p_quote_id AND c.from_level = 'firm' AND c.to_level IS NULL
                     AND NOT EXISTS (SELECT 1 FROM public.quote_sections s WHERE s.id = c.section_id)
                     AND EXISTS (SELECT 1 FROM public.quotes q WHERE q.id = p_quote_id AND p_on <= COALESCE(q.expires_at,
                       public.season_end_date(COALESCE(q.season, public.compute_season((q.created_at AT TIME ZONE 'America/Chicago')::date))))))
-    FROM sent t
 $function$;
-REVOKE ALL ON FUNCTION public._sent_section_sets_price(uuid,text,date) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._sent_quote_sets_price(uuid,date) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Whether the unit printed beside a quote line's price, when there is one, comes to the same price per stock unit as the line's own unit does. When it
 -- does not, either one can be the old label, so the price is never billed by itself.
@@ -298,7 +289,7 @@ BEGIN
      AND q.deleted_at IS NULL
      AND q.status IN ('sent', 'revised', 'accepted', 'expired', 'closed_by_application', 'closed_short')
      AND (q.created_at AT TIME ZONE 'America/Chicago')::date <= p_on
-     AND public._sent_section_sets_price(q.id, s.value->>'section_name', p_on)
+     AND public._sent_quote_sets_price(q.id, p_on)
      AND cardinality(p_field_ids) > 0 AND COALESCE(NULLIF(btrim(s.value->>'field_id'), '') IN (SELECT f::text FROM unnest(p_field_ids) f), true)
      AND it.value->>'product_id' = p_product_id::text
      AND COALESCE(it.value->>'price_per_unit', '') ~ '^[0-9]+([.][0-9]+)?$'
@@ -323,7 +314,7 @@ BEGIN
                 AND q8.deleted_at IS NULL
                 AND q8.status IN ('sent', 'revised', 'accepted', 'expired', 'closed_by_application', 'closed_short')
                 AND (q8.created_at AT TIME ZONE 'America/Chicago')::date <= p_on
-                AND public._sent_section_sets_price(q8.id, NULL, p_on)
+                AND public._sent_quote_sets_price(q8.id, p_on)
                 AND (jsonb_typeof(sv8.snapshot_data->'sections') IS DISTINCT FROM 'array'
                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(sv8.snapshot_data->'sections') s8(value)
                                  WHERE jsonb_typeof(s8.value->'items') IS DISTINCT FROM 'array')
@@ -1335,7 +1326,7 @@ BEGIN
                                                      THEN sv.snapshot_data->'sections' ELSE '[]'::jsonb END) s(value)
         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.value->'items') = 'array'
                                                      THEN s.value->'items' ELSE '[]'::jsonb END) it(value)
-       WHERE NULLIF(btrim(s.value->>'field_id'), '') IS NOT DISTINCT FROM js.field_id::text AND public._sent_section_sets_price(js.quote_id, s.value->>'section_name', v_app_date)
+       WHERE NULLIF(btrim(s.value->>'field_id'), '') IS NOT DISTINCT FROM js.field_id::text AND public._sent_quote_sets_price(js.quote_id, v_app_date)
          AND COALESCE(it.value->>'price_per_unit', '') ~ '^[0-9]+([.][0-9]+)?$'
          AND it.value->>'product_id' IN (SELECT btp.product_id::text FROM blend_ticket_products btp
                                           WHERE btp.blend_ticket_id = p_blend_ticket_id AND COALESCE(btp.rate_per_acre, 0) > 0)
@@ -1959,20 +1950,20 @@ BEGIN
     SELECT q.id, sv.sections FROM public.quotes q
       LEFT JOIN LATERAL (SELECT v.snapshot_data->'sections' AS sections FROM public.quote_versions v WHERE v.quote_id = q.id ORDER BY v.version_number DESC LIMIT 1) sv ON true
      WHERE q.customer_id = p_customer_id AND q.deleted_at IS NULL AND q.status IN ('sent','revised','accepted','expired','closed_by_application','closed_short')
-       AND (q.created_at AT TIME ZONE 'America/Chicago')::date <= p_on AND public._sent_section_sets_price(q.id, NULL, p_on)
+       AND (q.created_at AT TIME ZONE 'America/Chicago')::date <= p_on AND public._sent_quote_sets_price(q.id, p_on)
   ), section AS MATERIALIZED (
-    SELECT t.id, s.value->>'section_name' AS name, NULLIF(btrim(s.value->>'field_id'), '') AS on_field, s.value->'items' AS items
+    SELECT t.id, NULLIF(btrim(s.value->>'field_id'), '') AS on_field, s.value->'items' AS items
       FROM sent t CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(t.sections) = 'array' THEN t.sections ELSE '[]'::jsonb END) s(value)
   ), item AS MATERIALIZED (
-    SELECT s.id, s.name, s.on_field, it.value FROM section s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.items) = 'array' THEN s.items ELSE '[]'::jsonb END) it(value)
+    SELECT s.id, s.on_field, it.value FROM section s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.items) = 'array' THEN s.items ELSE '[]'::jsonb END) it(value)
   ), unreadable AS (
     -- A sent version that cannot be read cannot show what was sent.
     SELECT EXISTS (SELECT 1 FROM sent t WHERE jsonb_typeof(t.sections) IS DISTINCT FROM 'array') OR EXISTS (SELECT 1 FROM section s WHERE jsonb_typeof(s.items) IS DISTINCT FROM 'array')
         OR EXISTS (SELECT 1 FROM item i WHERE jsonb_typeof(i.value) IS DISTINCT FROM 'object' OR NOT (i.value ? 'product_id') OR NOT (i.value ? 'quote_item_id')) AS yes
   ), lost AS MATERIALIZED (
-    -- Sent with this product in a Firm section, but the line was moved, removed or swapped since.
+    -- Sent with this product on a quote that sets a price, but the line was moved, removed or swapped since.
     SELECT i.on_field FROM item i
-     WHERE i.value->>'product_id' = p_product_id::text AND public._sent_section_sets_price(i.id, i.name, p_on) AND COALESCE(i.value->>'price_per_unit', '') ~ '^[0-9]+([.][0-9]+)?$'
+     WHERE i.value->>'product_id' = p_product_id::text AND COALESCE(i.value->>'price_per_unit', '') ~ '^[0-9]+([.][0-9]+)?$'
        AND NOT EXISTS (SELECT 1 FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id AND qs.quote_id = qi.quote_id
                         WHERE qi.quote_id = i.id AND qi.id::text = i.value->>'quote_item_id' AND qi.product_id = p_product_id
                           AND qi.price_per_unit >= 0 AND qs.field_id::text IS NOT DISTINCT FROM i.on_field)
@@ -2309,10 +2300,10 @@ AS $function$
                    COALESCE(o.unclear OR (COALESCE(o.price, 0) <= 0 AND NOT o.billed), false) AS unpriced, CASE WHEN o.customer_id IS NOT NULL THEN o.price ELSE l.price END AS price
               FROM lines l JOIN weights w ON w.kind = l.kind AND w.product_id IS NOT DISTINCT FROM l.product_id AND w.cs = l.cs AND w.weight > 0
               LEFT JOIN own o ON o.product_id = l.product_id AND o.customer_id = w.customer_id AND l.kind = 'product' AND NOT l.cs) e
-  ), shared AS MATERIALIZED (
+  ), part AS MATERIALIZED (
     -- The whole line is shared once at each price somebody pays, and each payer is billed from the sharing at theirs. So a line at one
     -- price is shared as before.
-    SELECT l.kind, l.product_id, l.cs, l.product_name, l.unit, l.billed_as, r.price, l.price_source, x.customer_id, x.cents, x.units
+    SELECT l.kind, l.product_id, l.cs, l.product_name, l.unit, l.billed_as, r.price, l.price_source, x.customer_id, x.cents, x.units, l.units AS line_units
       FROM lines l CROSS JOIN j
       CROSS JOIN LATERAL (SELECT DISTINCT e.price FROM owed e WHERE e.kind = l.kind AND e.product_id IS NOT DISTINCT FROM l.product_id AND e.cs = l.cs) r
       CROSS JOIN LATERAL (SELECT CASE WHEN r.price IS NOT DISTINCT FROM l.price THEN l.cents
@@ -2324,6 +2315,13 @@ AS $function$
       JOIN owed e ON e.kind = l.kind AND e.product_id IS NOT DISTINCT FROM l.product_id AND e.cs = l.cs AND e.customer_id = x.customer_id AND e.price IS NOT DISTINCT FROM r.price
      -- A priced line that rounds to no cents is not made.
      WHERE NOT COALESCE(r.price > 0 AND t.cents = 0, false)
+  ), shared AS MATERIALIZED (
+    -- A share worth no cent at one farm's price is in that farm's quantity, and can have a line of its own at its own price. It counts once: what is
+    -- over the line's quantity comes off the biggest share. The money stays.
+    SELECT p.kind, p.product_id, p.cs, p.product_name, p.unit, p.billed_as, p.price, p.price_source, p.customer_id, p.cents,
+           CASE WHEN p.units > 0 AND min(p.price) OVER o < max(p.price) OVER o AND row_number() OVER (PARTITION BY p.kind, p.product_id, p.cs ORDER BY p.units DESC, p.customer_id) = 1
+                THEN GREATEST(1, p.units - GREATEST(0, sum(p.units) OVER o - p.line_units))::bigint ELSE p.units END AS units
+      FROM part p WINDOW o AS (PARTITION BY p.kind, p.product_id, p.cs)
   ), summed AS MATERIALIZED (
     -- The job's line: its amount is what its payers are billed. NULL while one of them has no amount yet.
     SELECT l.*, p.one_price, p.below, CASE WHEN p.one_price THEN l.cents WHEN p.known IS NOT TRUE THEN NULL ELSE p.cents END AS amount
@@ -2730,7 +2728,7 @@ BEGIN
   -- Exact, before any rounding: the agreed amount must cover the cost of the whole quantity. Never states the cost
   -- (cost is admin-only, 2026-10-15). No override (Mason, 2026-11-21); the field-application editor has none either.
   IF o_exact_cents < v_cost_cents * o_exact_qty THEN
-    RAISE EXCEPTION 'JOB_LINE_BELOW_COST: The price of % is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost.', v_name USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'JOB_LINE_BELOW_COST: The price of % is below cost. Nothing was invoiced; correct the Firm quote, or the product''s cost if that is wrong, then create the invoice again.', v_name USING ERRCODE = 'P0001';
   END IF;
   -- At or above cost exactly, so the nearest whole cent per sold unit is too (the cost is whole cents).
   o_unit_price_cents := round(o_exact_cents / o_exact_qty)::bigint;
@@ -2949,7 +2947,7 @@ BEGIN
     INTO v_unpriced, v_farm_prices
     FROM public._job_farm_prices(p_job_id) o JOIN customers c ON c.id = o.customer_id;
   IF v_unpriced IS NOT NULL THEN
-    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; fix the quote, or bill this job in Split Billing: choose it there as the source job and type the price.', v_unpriced USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.', v_unpriced USING ERRCODE = 'P0001';
   END IF;
 
   SELECT count(DISTINCT s.customer_id) INTO v_n_owners FROM public._job_sprayed_shares_20270418(p_job_id) s;
@@ -3633,28 +3631,28 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f', false, 's', '{postgres=X/postgres}'),
       ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77', false, 's', '{postgres=X/postgres}'),
-      ('public._sent_section_sets_price(uuid,text,date)', '443185b311f62126a1e8c50d07627d6e', false, 's', '{postgres=X/postgres}'),
+      ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '19a0917d457af6736d38454c3e04d88b', true, 's', '{postgres=X/postgres}'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b76e2ee462e8f1b47b24bafb057a6c60', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda', true, 's', '{postgres=X/postgres}'),
       ('public._job_farm_prices(uuid)', '1069a9e2cc783ea1e5d5ffbb1d50b983', true, 's', '{postgres=X/postgres}'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771', false, 's', '{postgres=X/postgres}'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', 'b9161b456448f1ae2243347875e0b9e6', false, 'v', '{postgres=X/postgres}'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '28474a80d2415bea978e6b2930a94b55', false, 'v', '{postgres=X/postgres}'),
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '0cac0f08ed40fd466f993f47260fb36c', true, 's', '{postgres=X/postgres}'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'd844436b5a013d125bd8f4df2792a867', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '4ad5261e5d0b5377f4be41c7f64bd453', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733', true, 's', '{postgres=X/postgres}'),
-      ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', true, 's', '{postgres=X/postgres}'),
+      ('public._field_job_split_bill(jsonb,uuid)', 'ad30685df16686c114e14f5a005bf219', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', '9e3c562ee16acd5a55db2164fffce9db', true, 'i', '{postgres=X/postgres}'),
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
-      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '547d4c9c9eef6606f7c6b291fdbe496a', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '28eb81d7dbdb57f518bd3409e0d40234', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a', false, 'v', '{postgres=X/postgres}'),
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '25dd39f72b3fefb093f849ad64edff61', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

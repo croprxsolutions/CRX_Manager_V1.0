@@ -1,5 +1,6 @@
 // The entries behind the P&L's Commissions line (get_pnl_commission_detail, 20270509130000): reading the answer.
 // Nothing here works out a commission. An answer that is not exactly what was asked for is refused whole.
+import { formatExactCents, formatExactUSD } from './money';
 import type { PnLRow } from '../types';
 
 export interface PnlCommissionEntry {
@@ -52,6 +53,7 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
 function readPnl(value: unknown): PnLRow[] {
   if (!Array.isArray(value) || !value.every((r) => isRecord(r) && typeof r.line_item === 'string'
     && Number.isFinite(r.amount) && Number.isFinite(r.pct_of_revenue))) refuse('the P&L rows are missing');
+  if (value.some((r: PnLRow) => formatExactUSD(r.amount) === 'Invalid amount')) refuse('a P&L amount is not whole cents');
   return value as PnLRow[];
 }
 
@@ -68,7 +70,7 @@ export function readPnlCommissionDetail(data: unknown, startDate: string, endDat
   if (sum('earned') !== earned || sum('return') !== adjustments || earned + adjustments !== net) refuse('the entries do not add up');
   const pnl = readPnl(data.pnl);
   const lines = pnl.filter((r) => r.line_item === COMMISSIONS_LINE);
-  if (lines.length !== 1 || Math.round(lines[0].amount * 100) !== net) refuse('the total is not the P&L line');
+  if (lines.length !== 1 || formatExactUSD(lines[0].amount) !== formatExactCents(BigInt(net))) refuse('the total is not the P&L line');
   return { earnedCents: earned, adjustmentCents: adjustments, netCents: net, pnl, entries };
 }
 

@@ -42,6 +42,7 @@ vi.mock('../components/reports/LogbookReport', () => ({ default: () => null }));
 vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
 
 import Reports from './Reports';
+import { readPnlCommissionDetail } from '../lib/pnlCommissionDetail';
 import { exportToCSV } from '../lib/csvExport';
 
 /** A P&L of $1,500.25 billed at a cost of $1,000.10, with this commission. */
@@ -52,6 +53,7 @@ const pnl = (cents: number) => [
   { line_item: 'Commissions', amount: cents / 100, pct_of_revenue: 11.4 },
   { line_item: 'Net Profit', amount: (50015 - cents) / 100, pct_of_revenue: 21.9 },
 ];
+const withAmount = (line: string, amount: number, cents = 17102) => pnl(cents).map((r) => (r.line_item === line ? { ...r, amount } : r));
 const entry = (kind: 'earned' | 'return', id: string, amount_cents: number, more: Record<string, unknown> = {}) => ({
   kind, id, date: '2027-01-10', rep: 'Rep Example', order_id: 'o-1', order_number: 'ORD-2027-0001', job_id: null, job_number: null,
   invoices: kind === 'earned' ? [{ id: 'i-1', number: 'CS-2027-0001' }] : [], amount_cents, ...more,
@@ -88,6 +90,21 @@ beforeEach(() => {
   serve((args) => ok(detail(args, SALE)));
 });
 afterEach(cleanup);
+
+describe('reading the commission detail', () => {
+  const read = (cents: number, amount: number) => readPnlCommissionDetail(detail({ p_start_date: '2027-01-01', p_end_date: '2027-01-31' },
+    [entry('earned', 'c1', cents)], { pnl: withAmount('Commissions', amount, cents) }), '2027-01-01', '2027-01-31').netCents;
+
+  it('takes the P&L commission only to the exact cent', () => {
+    expect(read(17102, 171.02)).toBe(17102);
+    for (const amount of [171.021, 171.019, 171.0249, 171.0199999, 171.03]) expect(() => read(17102, amount)).toThrow(/refused/);
+  });
+
+  it('matches every cent of either sign, and large amounts', () => {
+    for (let cents = -1200; cents <= 1200; cents += 1) expect(read(cents, cents / 100)).toBe(cents);
+    for (const cents of [100_000_001, -98_765_432_109]) expect(read(cents, cents / 100)).toBe(cents);
+  });
+});
 
 describe('P&L', () => {
   it('shows the cents of every figure, on the cards and in the table, and exports what it always did', async () => {
@@ -173,6 +190,10 @@ describe('P&L', () => {
     ['a total that is not the entries', { earned_cents: 18541, net_cents: 17103 }],
     ['offsetting wrong parts', { earned_cents: 18530, adjustment_cents: -1428 }],
     ['a P&L with another commission', { pnl: pnl(17103) }],
+    ['a part of a cent above the P&L commission', { pnl: withAmount('Commissions', 171.021) }],
+    ['a part of a cent below the P&L commission', { pnl: withAmount('Commissions', 171.0199) }],
+    ['a part of a cent in another P&L line', { pnl: withAmount('Revenue', 1500.255) }],
+    ['a P&L commission of the other sign', { pnl: withAmount('Commissions', -171.02) }],
     ['no P&L', { pnl: null }],
     ['an entry twice', { entries: [SALE[0], SALE[1], SALE[1], entry('return', '3', -962)] }],
     ['an entry outside the dates', { entries: [{ ...SALE[0], date: '2027-02-01' }, SALE[1], SALE[2]] }],

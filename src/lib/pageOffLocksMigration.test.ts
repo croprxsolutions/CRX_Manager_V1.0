@@ -4,7 +4,7 @@ import { normalizeDeniedPages, PAGE_PERMISSIONS } from './pagePermissions';
 
 // Text checks only; scripts/smoke/prove-field-page-locks-real-schema.mjs runs the cases on the real schema.
 const read = (file: string) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
-const migration = read('supabase/migrations/20270506160000_page_off_locks_job_extras.sql');
+const migration = read('supabase/migrations/20270506200000_page_off_locks_job_extras.sql');
 const app = read('src/lib/pagePermissions.ts');
 const sendEmail = read('supabase/functions/send-email/index.ts');
 const known: string[] = /NOT p_pages <@ ARRAY\[([^\]]+)\]/.exec(migration)?.[1].match(/[a-z-]+/g) ?? [];

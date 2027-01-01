@@ -1,4 +1,4 @@
--- 20270506160000 (page off means off, five job items). Invented rep, customer, product, job and spray record; a real active admin.
+-- 20270506200000 (page off means off, five job items). Invented rep, customer, product, job and spray record; a real active admin.
 -- The rep saves a tag, a tag on a job, a worksheet, an attachment row, lot numbers and a notice with their pages on; with the page off each is
 -- refused with the page message and nothing changes; the notice after spraying still goes with one of its two pages on; the
 -- admin is never stopped. The full matrix is in prove-field-page-locks-real-schema.mjs. Terminal rollback.
@@ -16,7 +16,7 @@ DECLARE
   v_save record;
 BEGIN
   IF to_regprocedure('public.my_page_is_on(text[])') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270506160000_page_off_locks_job_extras is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270506200000_page_off_locks_job_extras is not applied';
   END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: active admin required'; END IF;

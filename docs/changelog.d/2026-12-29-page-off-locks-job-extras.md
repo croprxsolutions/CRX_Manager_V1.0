@@ -1,6 +1,6 @@
 ## 2026-12-29 - Page Access also stops the saves behind five job items
 
-New migration `20270506160000_page_off_locks_job_extras.sql` and a change to the `send-email` Edge Function (neither is live). When an admin switches a page off for a person, that person can no longer do that page's work here:
+New migration `20270506200000_page_off_locks_job_extras.sql` and a change to the `send-email` Edge Function (neither is live). When an admin switches a page off for a person, that person can no longer do that page's work here:
 
 - **Lot numbers** on a spray record follow Record Book.
 - **Job tags, loader worksheets and job attachments** follow Job Schedule. An applicator assigned to the job keeps adding files and deleting their own while the page is on.

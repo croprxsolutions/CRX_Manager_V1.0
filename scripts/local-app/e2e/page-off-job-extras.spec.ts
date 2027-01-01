@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { asOwner, makeField, makePeople, makeWorld, retirePeople, schedule, windows, type Person, type Role, type Windows } from './field-season-people';
 import { localSql } from './local-db';
 
-// Page off means off (20270506160000): an admin switches Job Schedule off for a sales rep who still has a job open. What the rep then
+// Page off means off (20270506200000): an admin switches Job Schedule off for a sales rep who still has a job open. What the rep then
 // tries to save is refused with the reason, and nothing is stored or taken away. Invented data on the local copy.
 const run = randomUUID().slice(0, 4).toUpperCase();
 const SAYS = 'You do not have access to this page. Ask an administrator if you need access';

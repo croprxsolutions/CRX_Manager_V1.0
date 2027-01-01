@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for supabase/migrations/20270506160000_page_off_locks_job_extras.sql.
+ * Disposable real-schema proof for supabase/migrations/20270506200000_page_off_locks_job_extras.sql.
  * Contract: docs/plans/2026-12-29-page-off-means-off-CONTRACT.md.
  *
  * Builds the production baseline plus every earlier migration in a container with no network, runs each case as the real
@@ -25,7 +25,7 @@ process.env.UNDO_PATHS_CONTAINER = process.env.PAGE_LOCKS_CONTAINER || `crx-proo
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, docker, NAME, removeContainer, ROOT, seedUsers } = H;
 
-const CANDIDATE = '20270506160000_page_off_locks_job_extras.sql';
+const CANDIDATE = '20270506200000_page_off_locks_job_extras.sql';
 const OUT = [];
 const CASES = [];
 const say = (line) => { OUT.push(line); console.log(line); };

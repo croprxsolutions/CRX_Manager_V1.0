@@ -4,7 +4,8 @@ import { localSql } from './local-db';
 
 // A job field with no billing split is paid by the field's owner (docs/plans/2026-12-29-job-field-payer-CONTRACT.md).
 // Smith's job, Jones's field, in a real browser: what the page shows and saves, and what both billing paths then bill, in
-// cents. Smith is price tier 1 and pays $5.00 an acre; Jones is tier 2 and pays $6.13. Invented data, local database only.
+// cents. Each pays their own price for the chemical, not the job's: Smith is price tier 1, $15.00, and pays $5.00 an acre; Jones is
+// tier 2, $12.34, and pays $6.13. Invented data, local database only.
 const FLAG = 'per_line_split_billing_enabled';
 const ACTOR = `(SELECT id FROM auth.users WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}')`;
 test.describe.configure({ timeout: 180_000 });
@@ -128,9 +129,8 @@ test('a date-only save stores the owner, and both billing paths bill the owner',
     await expect.poll(() => stored(j)).toBe('Jones 100');
     expect(localSql(`SELECT job_date FROM public.jobs WHERE id = '${j.job}';`)).toBe(date);
     await expect(page.getByText(ownerNote(j))).toHaveCount(0);
-    // 40 Gal at the job's $15.00, or at Jones's own $12.34; 40 acres at Jones's $6.13.
-    expect(path === 'create' ? await createInvoice(page, j) : splitBilling(j))
-      .toBe(path === 'create' ? 'Jones|40|1500|60000|24520|84520' : 'Jones|40|1234|49360|24520|73880');
+    // 40 Gal at Jones's own $12.34, not the job's $15.00; 40 acres at Jones's $6.13.
+    expect(path === 'create' ? await createInvoice(page, j) : splitBilling(j)).toBe('Jones|40|1234|49360|24520|73880');
   }
 });
 
@@ -157,9 +157,7 @@ test('a failed read refuses the save, and Try again keeps the date and saves the
     expect(await save(page)).toBe(true);
     await expect.poll(() => stored(j)).toBe('Smith 50, Jones 50');
     expect(localSql(`SELECT job_date FROM public.jobs WHERE id = '${j.job}';`)).toBe(date);
-    expect(path === 'create' ? await createInvoice(page, j) : splitBilling(j)).toBe(path === 'create'
-      ? 'Smith|20|1500|30000|10000|40000 ; Jones|20|1500|30000|12260|42260'
-      : 'Smith|20|1500|30000|10000|40000 ; Jones|20|1234|24680|12260|36940');
+    expect(path === 'create' ? await createInvoice(page, j) : splitBilling(j)).toBe('Smith|20|1500|30000|10000|40000 ; Jones|20|1234|24680|12260|36940');
     await page.unroute(/\/rest\/v1\/fields\?.*billing_defaults/);
   }
 });
@@ -212,7 +210,7 @@ test('Field Setup changed after the save: the job says so, keeps its split until
   expect(stored(j)).toBe('Smith 50, Jones 50');
   expect(await save(page)).toBe(true);
   await expect.poll(() => stored(j)).toBe('Smith 25, Jones 75');
-  expect(await createInvoice(page, j)).toBe('Smith|10|1500|15000|5000|20000 ; Jones|30|1500|45000|18390|63390');
+  expect(await createInvoice(page, j)).toBe('Smith|10|1500|15000|5000|20000 ; Jones|30|1234|37020|18390|55410');
 });
 
 test('Field Setup changed: a completed job only says so, and a tank job says nothing', async ({ page }) => {
@@ -319,17 +317,17 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
     await page.goto(`/jobs/${j.job}?tab=billing`);
     const panel = page.locator('#job-billing');
     await expect(panel).toHaveAttribute('aria-busy', 'false', { timeout: 30_000 });
-    // All Jones, but a tank job has one spray rate, the job customer's: 40 gal at $15.00 and 40 acres at Smith's $5.00,
-    // 60,000 + 20,000 cents.
-    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$800.00');
+    // All Jones, but a tank job has one spray rate, the job customer's: 40 gal at Jones's $12.34 and 40 acres at Smith's
+    // $5.00, 49,360 + 20,000 cents.
+    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$693.60');
     await expect(panel.getByRole('listitem').filter({ hasText: `Smith ${j.tag}` })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: `Use the job's split on ${j.field}` })).toBeVisible();
     await panel.getByRole('button', { name: 'Make invoice', exact: true }).click();
     const confirm = page.getByRole('dialog');
-    await expect(confirm.getByText('$800.00').first()).toBeVisible();
+    await expect(confirm.getByText('$693.60').first()).toBeVisible();
     await confirm.getByRole('button', { name: 'Make invoice', exact: true }).click();
     await expect(page.getByText(/^Invoice \S+ made\.$/)).toBeVisible();
-    expect(bills(j)).toBe('Jones|40|1500|60000|20000|80000');
+    expect(bills(j)).toBe('Jones|40|1234|49360|20000|69360');
   } finally {
     setRole(role);
     restoreSetting('field_batch_stock_enabled', batch);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270507220000_farm_own_spray_rate: on a tank job each farm pays its own spray rate.
+ * Disposable real-schema proof for 20270507250000_farm_own_spray_rate: on a tank job each farm pays its own spray rate.
  * Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md, "Each farm's own spray rate". The codes in the case names are its rules.
  *
  *   node scripts/smoke/prove-farm-own-spray-rate-real-schema.mjs
@@ -20,7 +20,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-farm-rate-${process.pid}-${Date.
 const { applyAsOneMessage, asUser, attempt, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270507220000_farm_own_spray_rate';
+const STEM = '20270507250000_farm_own_spray_rate';
 const { admin: ADMIN, applicator: APP, rep: REP } = USERS;
 const TAG = randomUUID().slice(0, 8);
 const q = (x) => `'${String(x).replaceAll("'", "''")}'`;

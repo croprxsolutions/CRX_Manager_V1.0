@@ -173,6 +173,11 @@ describe('sanitizeError', () => {
       .toBe('Nothing was saved. "Post-Emergence" is already a choice');
   });
 
+  it.each(['QUOTE_RESEND_REQUIRED', 'FIELD_APP_QUOTE_PRICE_CONFLICT', 'FIELD_APP_QUOTE_PRICE_CHANGED'])('shows what %s says about the quote, without the code', (code) => {
+    expect(sanitizeError({ message: `${code}: the quote price of Mix for North Farm is below cost. Correct the quote.` }))
+      .toBe('Nothing was saved. The quote price of Mix for North Farm is below cost. Correct the quote.');
+  });
+
   it('explains an unreadable label maximum unit (#3211)', () => {
     expect(sanitizeError({ message: 'PRODUCT_LABEL_MAX_UNIT_UNREADABLE: The maximum label rate unit "L/acre" cannot be read. Use a unit such as fl oz/acre.' }))
       .toBe('Nothing was saved. The maximum label rate unit "L/acre" cannot be read. Use a unit such as fl oz/acre.');

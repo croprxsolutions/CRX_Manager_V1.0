@@ -1289,7 +1289,7 @@ export default function FieldAppSplitInvoiceEditor() {
                               <input type="number" min="0" step="0.01" value={l.unitPriceDollars} onChange={(e) => patchLine(l.uid, { unitPriceDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                             </label>
                           ) : (
-                            <p className="mt-1 text-xs text-secondary">Price is resolved on save from the customer's quote, then the product's tier price.</p>
+                            <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level.</p>
                           )}
                         </div>
                       </>

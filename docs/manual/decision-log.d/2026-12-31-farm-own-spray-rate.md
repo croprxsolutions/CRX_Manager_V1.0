@@ -4,4 +4,4 @@
 
 **Why:** ordinary jobs already bill each farm its own rate, and products now follow each farm's own price.
 
-**What this forbids/implies:** never bill another farm the job customer's rate because its own is missing; ask. A rate the office types for the job stays one rate for everyone. Built in `20270507220000`.
+**What this forbids/implies:** never bill another farm the job customer's rate because its own is missing; ask. A rate the office types for the job stays one rate for everyone. Built in `20270507250000`.

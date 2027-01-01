@@ -1,4 +1,4 @@
--- Undo of 20270507220000_farm_own_spray_rate.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
+-- Undo of 20270507250000_farm_own_spray_rate.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
 --
 -- Puts back the four bodies it replaced and drops its one new function, so every farm on a tank job pays the job customer's spray rate again. It
 -- changes no row but its own in the migration ledger: invoices and billing records made since stay as they are. "Usage changed" on a job billed at
@@ -10,13 +10,13 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text; v_wrong text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507220000_farm_own_spray_rate') THEN
-    RAISE EXCEPTION 'FARM_RATE_REVERSE: 20270507220000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507250000_farm_own_spray_rate') THEN
+    RAISE EXCEPTION 'FARM_RATE_REVERSE: 20270507250000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270507220000_farm_own_spray_rate' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507250000_farm_own_spray_rate' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FARM_RATE_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -28,7 +28,7 @@ BEGIN
       ('public._field_job_as_billed(uuid,jsonb)', '4a4be0a5440ebc51f396a6bac732f5f8')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
-  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_RATE_REVERSE: not as 20270507220000 left it: %. Find out what changed it first.', v_wrong; END IF;
+  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_RATE_REVERSE: not as 20270507250000 left it: %. Find out what changed it first.', v_wrong; END IF;
 END
 $reverse_preflight$;
 
@@ -321,9 +321,9 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proacl::text IS DISTINCT FROM pin.acl OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];
-  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_RATE_REVERSE: not as it was before 20270507220000: %', v_wrong; END IF;
+  IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_RATE_REVERSE: not as it was before 20270507250000: %', v_wrong; END IF;
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507220000_farm_own_spray_rate';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507250000_farm_own_spray_rate';
 COMMIT;

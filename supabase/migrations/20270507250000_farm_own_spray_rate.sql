@@ -1,4 +1,4 @@
--- 20270507220000_farm_own_spray_rate
+-- 20270507250000_farm_own_spray_rate
 -- On a tank job each farm that pays for the spraying is billed its own rate, as on every other job (Mason, 2026-12-31: "yes, each farm pays its own
 -- spray rate"). Before, everyone paid the job customer's rate. Invented example: the job customer pays 8.00 an acre, the other farm 9.50; that farm's
 -- 40 acres were billed 320.00, now 380.00.
@@ -8,7 +8,7 @@
 -- service's standard rate. A rate the office sets on the Billing tab is still for the whole job. Invoices and billing records already made are not touched.
 -- No table, setting or row changes. The one new function is private. No function's arguments or grants change.
 --
--- NEEDS FIRST: 20270507210000 (each farm's own price), whose bodies are pinned below. Otherwise this refuses and changes nothing.
+-- NEEDS FIRST: 20270507240000 (each farm's own price), whose bodies are pinned below. Otherwise this refuses and changes nothing.
 -- caller-analysis: _field_job_bill_basis :: called by _field_job_billing_answer, _field_job_invoice_lines, _field_job_as_billed, _field_job_field_acres and invoice_field_job; same argument, one more key
 -- caller-analysis: _field_job_split_bill :: called by _field_job_billing_answer, _field_job_invoice_lines and _field_job_as_billed; same arguments, one more key, and one on the service line
 -- caller-analysis: _field_job_total_reasons :: called by _field_job_billing_answer and _field_job_ready_reasons; same arguments, one more key in the rate question
@@ -58,7 +58,7 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_payer_rates(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- What a bill is worked out from: 20270507210000's body with each payer's own rate. A rate still asked for leaves the line blank for everyone.
+-- What a bill is worked out from: 20270507240000's body with each payer's own rate. A rate still asked for leaves the line blank for everyone.
 CREATE OR REPLACE FUNCTION public._field_job_bill_basis(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -105,7 +105,7 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_bill_basis(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Each payer's lines: 20270507210000's body with the spraying shared at each payer's own rate, the same way as a product at each payer's own price.
+-- Each payer's lines: 20270507240000's body with the spraying shared at each payer's own rate, the same way as a product at each payer's own price.
 CREATE OR REPLACE FUNCTION public._field_job_split_bill(p_basis jsonb, p_flip_field uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -234,7 +234,7 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_split_bill(jsonb,uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The questions from the total: 20270507210000's body, naming the farms with no usable rate.
+-- The questions from the total: 20270507240000's body, naming the farms with no usable rate.
 CREATE OR REPLACE FUNCTION public._field_job_total_reasons(p_questions jsonb, p_calc jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -270,7 +270,7 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_total_reasons(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
--- The job's bill now, at the prices it was billed at: 20270507210000's body, with each payer at the rate on their own billed line.
+-- The job's bill now, at the prices it was billed at: 20270507240000's body, with each payer at the rate on their own billed line.
 CREATE OR REPLACE FUNCTION public._field_job_as_billed(p_job_id uuid, p_billed jsonb)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$

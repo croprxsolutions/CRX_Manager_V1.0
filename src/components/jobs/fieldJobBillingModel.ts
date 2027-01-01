@@ -1,5 +1,5 @@
 // Field job billing on screen: what the server sends, the calls, and the plain words for every answer it can give.
-// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270507023000, 20270507210000). The screen sends ids, the
+// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270507023000, 20270507240000). The screen sends ids, the
 // state it showed and the answers people give; the only amount it sends is an office price or rate.
 // Contract: docs/plans/field-application/CONTRACT-field-billing.md.
 import { assertRpcResult, sanitizeError, supabaseUntyped } from '../../lib/db';
@@ -34,13 +34,13 @@ export interface BillLine {
 /** below_cost is null for a sales rep until the job screen's price is saved as this job's price. */
 export interface JobBillLine extends BillLine {
   price_source: PriceSource | null; below_cost: boolean | null; shared_by: 'tank' | 'acres';
-  /** False when the payers' prices differ: then unit_price_cents is null and each payer's line has its own. Missing before 20270507210000. */
+  /** False when the payers' prices differ: then unit_price_cents is null and each payer's line has its own. Missing before 20270507240000. */
   one_price?: boolean;
 }
 
 export interface PriceOption {
   source: 'job' | 'quote' | 'spray_day'; quote_id: string | null; quote_number: string | null; quote_was_sent: boolean | null;
-  /** The farm a quote is for: a job's payers can each have one. Missing before 20270507210000. */
+  /** The farm a quote is for: a job's payers can each have one. Missing before 20270507240000. */
   customer_name?: string | null;
   /** Can hold a fraction of a cent, in the unit it was listed in. */
   listed_cents: number; listed_unit: string | null;

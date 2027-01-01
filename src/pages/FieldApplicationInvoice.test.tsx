@@ -344,6 +344,7 @@ describe('FieldApplicationInvoice — new invoice (no id)', () => {
     ['FIELD_APP_UNIT_AMOUNT_TOO_SMALL', 'The price per unit for "Dry product" rounds to zero cents.'],
     ['FIELD_APP_QUANTITY_TOO_LARGE', 'The quantity for "Dry product" is too large to fit on an invoice line in MG.'],
     ['FIELD_APP_RATE_PRECISION', 'The rate for "Dry product" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.'],
+    ['QUOTE_RESEND_REQUIRED', 'Mix is quoted per lb but is now stocked per oz.'],
   ])('shows the field invoice save refusal %s in plain English', async (code, detail) => {
     mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: `${code}: ${detail}` } });
     await renderPage();
@@ -1454,6 +1455,35 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
   });
 
   it.each([
+    ['changed', 4000, 'Invoice INV-1001: saving looked the prices up again. Example chemical was $25.00 per Gal and is now $40.00 per Gal.'],
+    ['did not change', 2500, null],
+  ])('MONEY: a Save whose looked-up price %s tells the person so', async (_, saved, note) => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    let price = 2500; let itemReads = 0;
+    mockFrom.mockImplementation((table: string) => { if (table === 'invoice_items') itemReads += 1; return table === 'invoice_items' || table === 'products' ? makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz', quantity: 10, unit_size: 'Gal',
+        unit_price_cents: price, extended_cents: price * 10, cost_cents: 0, sort_order: 0, price_source: price === 2500 ? 'quoted' : 'tier', is_application_fee: false,
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'Gal', product_form: 'liquid' }] },
+    })(table) : existingFrom(table); });
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'save_field_app_invoice') price = saved;
+      return { data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true }, error: null };
+    });
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.change(screen.getByPlaceholderText('Printed at top of invoice'), { target: { value: 'Only a note' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    await waitFor(() => expect(itemReads).toBeGreaterThan(1)); // the page reads the saved lines back
+    await screen.findByText(/Field Application INV-1001/);
+    const warnings = mockToast.mock.calls.filter(([type]) => type === 'warning');
+    if (note) expect(warnings).toEqual([['warning', expect.stringContaining(note), { sticky: true }]]);
+    else expect(warnings).toEqual([]);
+  });
+
+  it.each([
     { rate: null, productId: null, description: 'Example chemical', message: 'Enter a rate greater than 0 for "Example chemical", or remove it.' },
     { rate: 0, productId: null, description: 'Example chemical', message: 'Enter a rate greater than 0 for "Example chemical", or remove it.' },
     { rate: null, productId: 'product-1', description: '', message: 'Enter a rate greater than 0 for "the unnamed chemical", or remove it.' },
@@ -2420,6 +2450,36 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     const farm2 = screen.getByLabelText('Payment Terms — Farm 2') as HTMLSelectElement;
     expect(farm2.value).toBe('Custom date…');
     expect(screen.getByLabelText('Due Date — Farm 2')).toHaveValue('2026-06-10');
+  });
+
+  it('MONEY: a Save that changed only another farm\'s price names that farm, since Post sends both', async () => {
+    setupGroup(['draft', 'draft']);
+    const groupFrom = mockFrom.getMockImplementation()!;
+    let north = 2250; let itemReads = 0;
+    const item = (invoice_id: string, unit_price_cents: number) => ({
+      id: `item-${invoice_id}`, invoice_id, product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz', quantity: 10, unit_size: 'Gal',
+      unit_price_cents, extended_cents: unit_price_cents * 10, cost_cents: 0, sort_order: 0, price_source: 'tier', is_application_fee: false,
+    });
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'invoice_items' && table !== 'products') return groupFrom(table);
+      if (table === 'invoice_items') itemReads += 1;
+      return makeFromMock({
+        invoice_items: { data: [item('inv-grp-1', 3000), item('inv-grp-2', north)] },
+        products: { data: [{ id: 'product-1', inventory_unit: 'Gal', product_form: 'liquid' }] },
+      })(table);
+    });
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'save_field_app_invoice') north = 4000;
+      return { data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-grp-1', 'inv-grp-2'], invoice_group_id: 'grp-xyz', saved_location_ids: [] } : { success: true }, error: null };
+    });
+    await renderPage();
+    await waitFor(() => expect(screen.getByText(/part of a/i)).toBeInTheDocument());
+    const before = itemReads;
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+    await waitFor(() => expect(itemReads).toBeGreaterThan(before + 1));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('Example chemical for Farm 2 was $22.50 per Gal and is now $40.00 per Gal.'), { sticky: true }));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('Farm 1'), expect.anything());
   });
 
   it('renders the sibling banner when the group has 2+ members', async () => {

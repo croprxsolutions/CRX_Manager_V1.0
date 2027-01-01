@@ -230,12 +230,12 @@ describe('JobDetail office job sourcing', () => {
   });
 
   it.each([
-    ['batch', 0, 10, /None is needed: each farm is billed its own quote or price level/],
+    ['batch', 0, 10, /sets no bill: each farm is billed its own quote or price level/],
     ['batch', 500, 10, /It is an estimate: each farm is billed its own quote or price level/],
     ['batch', 500, null, /cannot be invoiced until an admin sets this product's cost/],
-    ['at_completion', 0, 10, /None is needed: each farm is billed its own quote or price level/],
+    ['at_completion', 0, 10, /sets no bill: each farm is billed its own quote or price level/],
     ['at_completion', 500, 10, /It is an estimate: each farm is billed its own quote or price level/],
-    [null, 0, 10, /None is needed: each farm is billed its own quote or price level/],
+    [null, 0, 10, /sets no bill: each farm is billed its own quote or price level/],
   ])('MONEY: a %s job priced at %s cents on a cost of $%s says what billing will do', async (path, price, current_cost, text) => {
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
     sourceReadiness.stockPath = { available: path !== null, path };

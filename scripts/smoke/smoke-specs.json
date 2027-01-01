@@ -3315,6 +3315,19 @@
         "security"
       ]
     },
+    "job_cost_skips_supplied_zero": {
+      "chain": "smoke-job-cost-skips-supplied-zero.sql",
+      "container_only": true,
+      "container_prover": "prove-job-cost-skips-supplied-zero-real-schema.mjs",
+      "description": "REQUIRES 20270507230000. An invented job line saved at $0 while the customer supplied it is costed from the catalog when a sales rep saves it as supplied by CRX; one that kept a real cost keeps it. Self-seeding, terminal rollback. The prover adds an old tab, typed costs, no catalog cost, every batch and ordinary line across both bodies, who may run it, and the undo.",
+      "covers": [
+        "save_job"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "double_bill_counts_a_split_once": {
       "chain": "smoke-double-bill-counts-a-split-once.sql",
       "container_only": true,
@@ -3332,7 +3345,7 @@
       "chain": "smoke-farm-own-price-level.sql",
       "container_only": true,
       "container_prover": "prove-farm-own-price-level-real-schema.mjs",
-      "description": "REQUIRES 20270507210000. An invented finished job on two farms' fields, the farms on price levels 1 and 3: Create Invoice bills each farm its share at its own level. Uses invoice numbers. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's price, then runs both job kinds: three payers and odd cents, one level for all, another or no price on the job, a changed list price, quotes in every state (Firm, Maybe, Just quoting, drafts, before and after the expiry date, with and without a field), one payer who is not the job customer, below cost as an admin and a rep, one field split two ways, a level changed between the preview and the bill, records made before, send back and bill again, and the undo. The same quotes also price a field invoice made by hand and its preview, a split bill and a blend ticket.",
+      "description": "REQUIRES 20270507240000. An invented finished job on two farms' fields, the farms on price levels 1 and 3: Create Invoice bills each farm its share at its own level. Uses invoice numbers. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's price, then runs both job kinds: three payers and odd cents, one level for all, another or no price on the job, a changed list price, quotes in every state (Firm, Maybe, Just quoting, drafts, before and after the expiry date, with and without a field), one payer who is not the job customer, below cost as an admin and a rep, one field split two ways, a level changed between the preview and the bill, records made before, send back and bill again, and the undo. The same quotes also price a field invoice made by hand and its preview, a split bill and a blend ticket.",
       "covers": [
         "transfer_job_to_invoice",
         "preview_field_job_invoices",
@@ -3351,7 +3364,7 @@
       "chain": "smoke-farm-own-spray-rate.sql",
       "container_only": true,
       "container_prover": "prove-farm-own-spray-rate-real-schema.mjs",
-      "description": "REQUIRES 20270507220000. An invented closed tank job on two farms' fields, each farm with its own spray rate: the bill preview shows each farm its own. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's rate, then makes the invoices: a split field, the standard rate, one farm paying all of another's job, rates changed after spraying and after the preview, an office rate set, clicked and dropped, no rate, below cost, bills made before and after with Usage changed, send back and bill again, every column unchanged at one rate, and the undo.",
+      "description": "REQUIRES 20270507250000. An invented closed tank job on two farms' fields, each farm with its own spray rate: the bill preview shows each farm its own. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's rate, then makes the invoices: a split field, the standard rate, one farm paying all of another's job, rates changed after spraying and after the preview, an office rate set, clicked and dropped, no rate, below cost, bills made before and after with Usage changed, send back and bill again, every column unchanged at one rate, and the undo.",
       "covers": [
         "preview_field_job_invoices"
       ],

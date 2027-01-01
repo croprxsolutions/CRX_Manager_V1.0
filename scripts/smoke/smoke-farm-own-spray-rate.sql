@@ -1,4 +1,4 @@
--- 20270507220000 (each farm's own spray rate on a tank job). An invented closed tank job on two fields: 60 acres paid by its customer, 8.00 an acre
+-- 20270507250000 (each farm's own spray rate on a tank job). An invented closed tank job on two fields: 60 acres paid by its customer, 8.00 an acre
 -- stored on the spray day, and 40 acres paid by another farm with its own rate, 9.50. The bill preview shows 480.00 and 380.00. Before the
 -- migration the other farm is shown 320.00. Reads only the invented rows; terminal rollback.
 DO $smoke$
@@ -6,7 +6,7 @@ DECLARE
   v_admin uuid; v_home uuid := gen_random_uuid(); v_other uuid := gen_random_uuid(); v_service uuid := gen_random_uuid(); v_job uuid := gen_random_uuid(); v_said text;
   v_fields uuid[] := ARRAY[gen_random_uuid(), gen_random_uuid()]; v_record uuid; v_version uuid; v_tag text := substr(gen_random_uuid()::text, 1, 8);
 BEGIN
-  IF to_regprocedure('public._field_job_payer_rates(uuid)') IS NULL THEN RAISE EXCEPTION 'SMOKE_PREREQ: 20270507220000_farm_own_spray_rate is not applied'; END IF;
+  IF to_regprocedure('public._field_job_payer_rates(uuid)') IS NULL THEN RAISE EXCEPTION 'SMOKE_PREREQ: 20270507250000_farm_own_spray_rate is not applied'; END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: active admin required'; END IF;
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);

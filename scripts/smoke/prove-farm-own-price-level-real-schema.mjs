@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270507210000_farm_own_price_level: every farm that pays for a field job pays its own price.
+ * Disposable real-schema proof for 20270507240000_farm_own_price_level: every farm that pays for a field job pays its own price.
  * Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md. The numbers in the case names are its proof cases.
  *
  *   node scripts/smoke/prove-farm-own-price-level-real-schema.mjs
@@ -21,7 +21,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-farm-price-${process.pid}-${Date
 const { applyAsOneMessage, asUser, attempt, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270507210000_farm_own_price_level';
+const STEM = '20270507240000_farm_own_price_level';
 const { admin: ADMIN, applicator: APP, rep: REP } = USERS;
 const TAG = randomUUID().slice(0, 8);
 const say = (text) => console.log(text);
@@ -71,7 +71,7 @@ const SPLIT = (uid) => `'{"splits":[{"recipient":"[UNDO] Rep","recipient_user_id
  * A tank can have its own day (sprayed), and products that are not in the recipe (extra: [{ product, qty }]).
  * made and sprayed: days ago. kind: 'ordinary' (finished with Complete Job) or 'tank' (a mixed tank, passes, Close job).
  */
-function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, serviced = false, tanks = [{ lines: lines.map((_, i) => i), fields: fields.map((_, i) => i) }] }) {
+function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, serviced = false, by = ADMIN, tanks = [{ lines: lines.map((_, i) => i), fields: fields.map((_, i) => i) }] }) {
   made += 1;
   const id = randomUUID(); const spots = fields.map(() => randomUUID()); const total = fields.reduce((s, f) => s + f.acres, 0);
   const rows = lines.map((l) => ({ id: randomUUID(), unit: 'gal', cs: false, ...l }));
@@ -92,7 +92,7 @@ function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, 
       ${Object.entries(f.jobSplit ?? {}).map(([farm, pct]) => `INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct) VALUES ('${id}', '${spots[i]}', '${farm}', ${pct});`).join('\n')}`;
   }).join('\n'));
   if (kind === 'ordinary') {
-    call(ADMIN, `public.complete_job('${id}', jsonb_build_object('sprayed_on', '${ago(sprayed)}', 'field_acres', ${q(JSON.stringify(fields.map((f, i) => ({ field_id: spots[i], acres_applied: String(f.acres) }))))}::jsonb), '${ADMIN}', 'fp-c-${id}')`);
+    call(by, `public.complete_job('${id}', jsonb_build_object('sprayed_on', '${ago(sprayed)}', 'field_acres', ${q(JSON.stringify(fields.map((f, i) => ({ field_id: spots[i], acres_applied: String(f.acres) }))))}::jsonb), '${by}', 'fp-c-${id}')`);
   } else {
     for (const tank of tanks) {
     const load = randomUUID();
@@ -128,6 +128,7 @@ const words = (raw) => raw.split('|').slice(1).join('|');
 let agreed = 0;
 function agree(invoices) {
   for (const i of invoices) {
+    if (!i.items) { assert.equal(i.total_amount_cents, 0, 'a draft without lines bills nothing'); continue; } // a farm with 0 acres
     const sum = (xs) => xs.reduce((s, x) => s + x, 0); const cost = (l) => (l.is_application_fee ? l.cost_cents : Math.round(l.cost_cents * l.quantity));
     const sold = i.items.filter((l) => l.product_id && !l.is_application_fee);
     assert.equal(sum(i.items.map((l) => l.extended_cents)), i.total_amount_cents, 'the lines are the total');
@@ -146,7 +147,7 @@ function bill(J, { uid = ADMIN, reason = null, keep = false, whole = false, stat
   const invoices = JSON.parse(raw.slice(3)); if (!whole) agree(invoices); return invoices;
 }
 /** "Home 6 x 3000 = 18000, North 4 x 2400 = 9600" for one product line (the first by default) of a set of invoices. */
-const linesOf = (invoices, productId) => (typeof invoices === 'string' ? invoices : invoices.map((i) => i.items.filter((l) => l.product_id && (!productId || l.product_id === productId))
+const linesOf = (invoices, productId) => (typeof invoices === 'string' ? invoices : invoices.map((i) => (i.items ?? []).filter((l) => l.product_id && (!productId || l.product_id === productId))
   .map((l) => `${nameOf[i.customer_id]} ${Number(l.quantity)} x ${l.unit_price_cents} = ${l.extended_cents}`).join(' + ')).filter(Boolean).join(', '));
 const shown = (p, productId) => [...p.payers].sort((a, b) => (a.customer_id < b.customer_id ? -1 : 1)).flatMap((y) => y.lines.filter((l) => l.kind === 'product' && !l.customer_supplied && (!productId || l.product_id === productId))
   .map((l) => `${nameOf[y.customer_id]} ${Number(l.quantity)} x ${l.unit_price_cents} = ${l.amount_cents}`)).join(', ');
@@ -202,10 +203,10 @@ const itemsOf = (where, p) => `(SELECT jsonb_agg(jsonb_build_array(i.customer_id
 const answered = (raw) => (raw.startsWith('ok|') ? priced(JSON.parse(raw.slice(3))) : words(raw));
 const chem = (p) => q(JSON.stringify([{ description: 'x', rate_per_acre: 16, rate_unit: 'oz', unit_size: 'Gal', cost_cents: 500, sort_order: 0, manual_override: false, product_id: p }]));
 const otherBills = {
-  'preview by hand': (spot, p) => answered(attempt(ADMIN, `${asUser(`r := public.preview_field_app_invoice_split('[{"field_id":"${spot}","applied_acres":10}]'::jsonb, ${chem(p)}::jsonb, NULL, NULL, '${ago(0)}');`)}
+  'preview by hand': (spot, p, _from = null, uid = ADMIN) => answered(attempt(uid, `${asUser(`r := public.preview_field_app_invoice_split(${q(JSON.stringify([spot].flat().map((s) => ({ field_id: s, applied_acres: 10 }))))}::jsonb, ${chem(p)}::jsonb, NULL, NULL, '${ago(0)}');`)}
     v := (SELECT jsonb_agg(jsonb_build_array(c->'customer_id', l->'unit_price_cents')) FROM jsonb_array_elements(r->'per_customer') c, jsonb_array_elements(c->'lines') l WHERE l->>'kind' = 'chemical')::text;`)),
-  'invoice by hand': (spot, p) => answered(attempt(ADMIN, `${asUser(`r := public.save_field_app_invoice(NULL, '{"invoice_date":"${ago(0)}","salesman_id":"${ADMIN}"}'::jsonb,
-      '[{"field_id":"${spot}","map_number":1,"total_acres":100,"planted_acres":100,"applied_acres":10,"sort_order":0}]'::jsonb, ${chem(p)}::jsonb, '${ADMIN}', NULL, 'fp-h-${randomUUID()}');`)}
+  'invoice by hand': (spot, p, _from = null, uid = ADMIN) => answered(attempt(uid, `${asUser(`r := public.save_field_app_invoice(NULL, '{"invoice_date":"${ago(0)}","salesman_id":"${uid}"}'::jsonb,
+      ${q(JSON.stringify([spot].flat().map((s, i) => ({ field_id: s, map_number: i + 1, total_acres: 100, planted_acres: 100, applied_acres: 10, sort_order: i }))))}::jsonb, ${chem(p)}::jsonb, '${uid}', NULL, 'fp-h-${randomUUID()}');`)}
     v := ${itemsOf("i.id IN (SELECT (y #>> '{}')::uuid FROM jsonb_array_elements(r->'invoice_ids') y)", p)};`)),
   'split bill': (spot, p) => answered(attempt(ADMIN, `${asUser(`r := public.save_field_app_split_invoice(NULL, NULL, '{"invoice_date":"${ago(0)}"}'::jsonb, '[{"field_id":"${spot}","applied_acres":10}]'::jsonb,
       '[{"line_kind":"chemical","product_id":"${p}","description":"x","source_quantity":1,"rate_unit":"Gal","manual_override":false}]'::jsonb, '${ADMIN}', NULL, 'fp-sb-${randomUUID()}');`)}
@@ -284,6 +285,49 @@ try {
   const wasOld = old.map((J) => JSON.stringify(billed(J)));
   same('before, case 11: Usage changed', old.map(usage).join(' | '), 'false | true Home 18000 to 15000, North 12000 to 15000');
 
+  // Cases 32 to 34, first on the version before. A job planned for 15 days ago and sprayed 10 days ago, with a Firm quote written 12 days ago, and
+  // what a rep whose pages are switched off can still do straight to the database.
+  const P32 = product(); const J32 = HALVES([line(P32, 3000)])('ordinary');
+  seedSql(`UPDATE public.jobs SET job_date = '${ago(15)}' WHERE id = '${J32.id}';`); quote(NORTH, J32.spots[1], P32, 22.5, { written: 12 });
+  const splitCall = (J, p, uid, set = null) => `r := public.save_field_app_split_invoice(${set ? `'${set}'` : 'NULL'}, '${J.id}', '{}'::jsonb, '[{"field_id":"${J.spots[0]}","applied_acres":60},{"field_id":"${J.spots[1]}","applied_acres":40}]'::jsonb,
+      '[{"line_kind":"chemical","product_id":"${p}","description":"x","source_quantity":10,"rate_unit":"Gal","manual_override":false}]'::jsonb, '${uid}', NULL, 'fp-sj-${randomUUID()}');`;
+  const splitJob = (J, p, uid = ADMIN, set = null) => answered(attempt(uid, `${asUser(splitCall(J, p, uid, set))}
+    v := ${itemsOf("i.invoice_group_id = (r->>'invoice_group_id')::uuid", p)};`));
+  /** A ticket of this job with no date of its own, for its two fields. */
+  const ticketOf = (J, p, uid = ADMIN) => { made += 1; const T = randomUUID();
+    seedSql(`INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, customer_id, status, review_status, payment_status, order_link_status, season, total_acres, source, job_id)
+        VALUES ('${T}', 'FPT-${TAG}-${made}', '${uid}', '${HOME}', 'completed', 'approved', 'unbilled', 'unlinked', public.current_season(), 100, 'manual', '${J.id}');
+      INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres) VALUES ('${T}', '${J.spots[0]}', '${HOME}', 60), ('${T}', '${J.spots[1]}', '${NORTH}', 40);
+      INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order) VALUES ('${T}', '${p}', 'x', 10, 'Gal', 0.1, 'gal/ac', 1);`);
+    return answered(attempt(uid, `${asUser(`r := public.create_invoice_from_blend_ticket('${T}', '${uid}', 'fp-bt-${T}');`)} v := ${itemsOf(`i.blend_ticket_id = '${T}'`, p)};`)); };
+  const pages = (off) => seedSql(`UPDATE public.profiles SET denied_pages = ARRAY[${off.map((x) => `'${x}'`).join(', ')}]::text[] WHERE id = '${REP}';`);
+  const P33 = product(); const J33 = HALVES([line(P33, 3000)])('ordinary'); const spot33 = sharedField();
+  /** What a rep gets from each of the five ways to price or make a field invoice: with its page switched off, and with only the other pages off. */
+  const pageOff = () => { const all = ['jobs', 'field-invoices', 'split-billing', 'blend-tickets'];
+    const ways = [[['jobs', 'field-invoices'], () => linesOf(bill(J33, { uid: REP }))], [['field-invoices'], () => otherBills['preview by hand'](spot33, P33, null, REP)], [['field-invoices'], () => otherBills['invoice by hand'](spot33, P33, null, REP)],
+      [['split-billing'], () => splitJob(J33, P33, REP)], [['blend-tickets'], () => ticketOf(J33, P33, REP)]];
+    const run = (off) => ways.map(([own, way]) => { pages(off(own)); return way(); });
+    const answers = { off: run((own) => own), on: run((own) => all.filter((x) => !own.includes(x))) }; pages([]); return answers; };
+  const LEVELS = 'Home 3000, North 2400'; const ON = [OWN, LEVELS, LEVELS, LEVELS, LEVELS].join(' | ');
+  // A split saved on this version, a job whose try is sent again, and an older job (no acres on its spray record) with a field of 0 acres that
+  // would bill North at a level below cost.
+  const again32 = HALVES([line(P32, 3000)])('ordinary'); seedSql(`UPDATE public.jobs SET job_date = '${ago(15)}' WHERE id = '${again32.id}';`);
+  quote(NORTH, again32.spots[1], P32, 22.5, { written: 12 });
+  const was32 = JSON.parse(ok(attempt(ADMIN, `${asUser(splitCall(again32, P32, ADMIN))} v := r::text;`, { commit: true })));
+  const P36 = product({ cost: 25 }); const J36 = HALVES([line(P36, 3000)])('ordinary');
+  seedSql(`UPDATE public.application_records SET sprayed_revision = NULL WHERE source_type = 'job' AND source_id = '${J36.id}'; UPDATE public.job_fields SET acres_to_treat = 0 WHERE field_id = '${J36.spots[1]}';`);
+  same('before, case 36: a field of 0 acres bills nobody', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
+  // Quotes whose price the save refuses: changed since it was sent, in another unit, for one of the farm's two fields only. One below cost has its own refusal.
+  const hidden34 = [['a price changed since it was sent', { sent: { price: 24 } }], ['quoted in another unit', { unit: 'Qt' }]].map(([name, more]) => { const [p, spot] = [product(), sharedField()]; quote(NORTH, spot, p, 22.5, more); return [name, spot, p]; });
+  { const [p, spot] = [product(), sharedField()]; quote(NORTH, spot, p, 22.5); hidden34.push(['quoted for one of two fields', [spot, sharedField()], p]); }
+  const low34 = [sharedField(), product({ cost: 24 })]; quote(NORTH, low34[0], low34[1], 22.5);
+  same('before, case 34 preview by hand: below cost, a price the save refuses', otherBills['preview by hand'](...low34), 'Home 3000, North 2250');
+  same('before, case 34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
+  same('before, case 32 split bill: the planned day, so the quote is missed', splitJob(J32, P32), 'Home 3000, North 2400');
+  same('before, case 32 blend ticket: the same', ticketOf(J32, P32).split(', ')[1], 'North 2400');
+  same('before, case 33: a switched-off page stops none of the five', pageOff().off.join(' | '), ['Home 6 x 3000 = 18000, North 4 x 3000 = 12000', LEVELS, LEVELS, LEVELS, LEVELS].join(' | '));
+  for (const [name, spot, p] of hidden34) { same(`before, case 34 preview by hand: ${name}, a price the save refuses`, otherBills['preview by hand'](spot, p), 'Home 3000, North 2250'); same(`before, case 34 invoice by hand: ${name}`, otherBills['invoice by hand'](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED'); }
+
   // ── The file ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   same('apply', apply(), 'applied');
   const newFunctions = functions();
@@ -341,7 +385,7 @@ try {
   each(both(HALVES([line(product({ from: [30, 27, null] }), 3000)])), (J, kind) => same(`5 ${kind}: a blank level 3 price is level 1's`, linesOf(bill(J)), 'Home 6 x 3000 = 18000, North 4 x 3000 = 12000'));
   {
     const p = product({ history: [[15, [null, null, null]]] }); const J = both(HALVES([line(p, 3000)])); const mix = scalar(`SELECT product_name FROM public.products WHERE id = '${p}';`);
-    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote and no list price), ${mix} for North Farm ${TAG} (no Firm quote and no list price). Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.`);
+    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote, and no list price in whole cents), ${mix} for North Farm ${TAG} (no Firm quote, and no list price in whole cents). Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.`);
     same('19 tank: asked', asks(preview(J.tank)), 'ZERO_PRICE');
     setPrice(J.tank, 2000); same('19 tank: the office types it', linesOf(bill(J.tank)), 'Home 6 x 2000 = 12000, North 4 x 2000 = 8000');
     // Only North has a quote: Home's price is still missing.
@@ -351,10 +395,10 @@ try {
       same('19 tank: nobody has a price', `${asks(preview(K))} ${use1('u.has_price')}`, 'ZERO_PRICE f');
       const id = quote(NORTH, K.spots[1], p, 22.5);
       same('19 tank: one farm quoted, the other named; not "is it free?"', `${asks(preview(K))} ${use1('u.has_price')}`, 'PRICE_PICK_NEEDED payer_no_price Home t');
-      assert.match(attempt(ADMIN, asUser(`r := public.confirm_field_job_zero_price('${K.id}'::uuid, '${p}'::uuid, 'free for one', ${q(use1('u.state'))}, 'fp-z-${K.id}');`)), /FIELD_USAGE_PRICE_NOT_ZERO/); checks += 1; say('PASS 19 tank: and it cannot be given to everyone from Usage');
+      assert.match(attempt(ADMIN, asUser(`r := public.confirm_field_job_zero_price('${K.id}'::uuid, '${p}'::uuid, ${q(use1('u.state'))}, 'free for one', 'fp-z-${K.id}');`)), /FIELD_USAGE_PRICE_NOT_ZERO/); checks += 1; say('PASS 19 tank: and it cannot be given to everyone from Usage');
       seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
     }
-    same('19 ordinary: one farm quoted, the other named', bill(J.ordinary).split(': ')[2].split('.')[0], `${mix} for Home Farm ${TAG} (no Firm quote and no list price)`);
+    same('19 ordinary: one farm quoted, the other named', bill(J.ordinary).split(': ')[2].split('.')[0], `${mix} for Home Farm ${TAG} (no Firm quote, and no list price in whole cents)`);
   }
   // No price in the list or its history: a Firm quote is enough.
   { const p = product({ from: [null, null, null] }); quote(HOME, null, p, 28); quote(NORTH, null, p, 22.5); each(both(HALVES([line(p, null)])), (J, kind) => same(`6 ${kind}: quoted, and never on the price list`, linesOf(bill(J)), 'Home 6 x 2800 = 16800, North 4 x 2250 = 9000')); }
@@ -492,11 +536,43 @@ try {
   {
     const [p, spot] = [product(), sharedField()]; const id = quote(NORTH, null, p, 22.5, { label: 'Qt' });
     for (const name of ['invoice by hand', 'split bill', 'blend ticket']) { assert.match(otherBills[name](spot, p), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/, name); checks += 1; say(`PASS 6 ${name}: two units on the quote line refuse`); }
+    same('6 preview by hand: two units refuse, as the save does', otherBills['preview by hand'](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
+    // Changed since it was sent, without a record of it: the preview shows no price that the save refuses.
+    const moved = quote(NORTH, null, p, 22.5, { sent: { price: 24 } });
+    for (const name of ['preview by hand', 'invoice by hand']) same(`6 ${name}: a price changed since it was sent`, otherBills[name](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${moved}';`);
     const own = quote(HOME, null, p, 28, { label: 'Qt' });
     assert.match(otherBills['blend ticket'](spot, p, own), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 6 blend ticket of a job made from it: two units refuse');
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${own}';`);
   }
+  // Cases 32 to 34, run before the file above, now with it.
+  same('32 split bill: a quote written between the planned day and the spray day', splitJob(J32, P32), 'Home 3000, North 2250');
+  same('32 Create Invoice of the same job', linesOf(bill(J32)), 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000');
+  same('32 blend ticket of the same job, without a date of its own', ticketOf(J32, P32).split(', ')[1], 'North 2250');
+  {
+    const answers = pageOff(); const off = (page) => `PAGE_ACCESS_DENIED: ${page}`;
+    same('33 pages switched off for a rep', answers.off.join(' | '), [off('jobs, field-invoices'), off('field-invoices'), off('field-invoices'), off('split-billing'), off('blend-tickets')].join(' | '));
+    same('33 each with its own page on', answers.on.join(' | '), ON);
+    for (const page of ['jobs', 'field-invoices']) { pages([page]); same(`33 Create Invoice: only ${page} off`, linesOf(bill(J32, { uid: REP })), 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000'); }
+    pages([]);
+  }
+  for (const [name, spot, p] of hidden34) for (const way of ['preview by hand', 'invoice by hand']) same(`34 ${way}: ${name}`, otherBills[way](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
+  same('34 preview by hand: below cost', otherBills['preview by hand'](...low34).replace(/Mix \d+ \S+/, 'Mix'), `QUOTE_RESEND_REQUIRED: the quote price of Mix for North Farm ${TAG} is below cost, so this invoice can't be saved at it. Correct the quote, or the product's cost if that is wrong.`);
+  same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
+  same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
+  same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
+  // Case 33: a try sent again after the page is switched off answers what it made, and a job the rep completes is completed without a draft.
+  { const J = HALVES([line(P33, 3000)])('ordinary'); const key = `fp-again-${randomUUID()}`; const send = () => attempt(REP, `${asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J.id}', '${REP}', '${key}'));`)} v := r::text;`, { commit: true });
+    const first = ok(send()); pages(['jobs', 'field-invoices']); same('33 Create Invoice sent again after the page is switched off: the same answer', ok(send()), first);
+    same('33 and no second invoice', scalar(`SELECT count(*) FROM public.invoices WHERE job_id = '${J.id}';`), '2');
+    const wasOn = scalar("SELECT setting_value FROM public.app_settings WHERE setting_key = 'auto_draft_invoice_on_job_completion';");
+    seedSql("INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('auto_draft_invoice_on_job_completion', 'true') ON CONFLICT (setting_key) DO UPDATE SET setting_value = 'true';");
+    const made33 = (D) => scalar(`SELECT j.status || ', ' || (SELECT count(*) FROM public.invoices i WHERE i.job_id = j.id) || ' drafts, ' || COALESCE((SELECT string_agg(a.event_type, ' ') FROM public.activity_feed a WHERE a.related_entity_id = j.id AND a.event_type LIKE 'auto_draft%'), 'no line') FROM public.jobs j WHERE j.id = '${D.id}';`);
+    const off = HALVES([line(P33, 3000)], { by: REP })('ordinary'); pages([]); const on = HALVES([line(P33, 3000)], { by: REP })('ordinary');
+    seedSql(`UPDATE public.app_settings SET setting_value = '${wasOn || 'false'}' WHERE setting_key = 'auto_draft_invoice_on_job_completion';`);
+    same('33 a job completed by a rep with both pages off', made33(off), 'completed, 0 drafts, auto_draft_failed'); same('33 and with them on', made33(on), 'completed, 2 drafts, no line'); }
+  assert.match(otherBills['preview by hand'](hidden34[0][1], hidden34[0][2]), new RegExp(`for North Farm ${TAG} can't be billed`)); checks += 1; say('PASS 34 the preview names the farm');
   // A line that comes to no cents at anybody's price, and whose cost does too, is on no bill, so nobody is asked for a below-cost reason.
   {
     const [p, tiny] = [product(), product({ from: [0.02, 0.02, 0.01], cost: 0.03 })]; const J = HALVES([line(p, 3000), line(tiny, 2, 0.1)])('tank');

@@ -14,7 +14,7 @@ entry's date, rep, order, invoices and amount. Order and invoice numbers open in
 - The P&L itself no longer keeps showing old figures under new dates, and has its own Try again.
 - The CSV export is unchanged. Only an admin sees the P&L, as before.
 
-Needs the database change `20270508170000_pnl_commission_detail` first. Without it the P&L still loads, and the
+Needs the database change `20270509130000_pnl_commission_detail` first. Without it the P&L still loads, and the
 Commissions window says the detail could not be loaded.
 
 Files: `src/pages/Reports.tsx`, `src/components/reports/PnlReport.tsx`, `src/components/reports/PnlCommissionDetail.tsx`,

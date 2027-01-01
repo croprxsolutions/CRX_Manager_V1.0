@@ -1,6 +1,6 @@
 /**
  * Invented sales for the P&L commission detail, made through the app's own database functions on the local test copy:
- * ordered, delivered, billed, returned, credited and voided. Needs 20270508170000.
+ * ordered, delivered, billed, returned, credited and voided. Needs 20270509130000.
  */
 import { randomUUID } from 'node:crypto';
 import { localSql } from './local-db';

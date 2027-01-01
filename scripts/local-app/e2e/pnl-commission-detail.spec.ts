@@ -1,6 +1,6 @@
 /**
  * Reports > Financial > P&L: cents everywhere, and what makes up Commissions (docs/plans/2027-01-01-pnl-commission-detail-CONTRACT.md).
- * Invented sales on the local test copy, made through the app's own database functions. Needs 20270508170000.
+ * Invented sales on the local test copy, made through the app's own database functions. Needs 20270509130000.
  * Every amount is worked out by hand; `base` is what the copy already held, so the walk can run again on the same copy.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';

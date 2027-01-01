@@ -1,6 +1,6 @@
 ## 2026-12-29 - The notice after spraying tells the right farms, each with its own day (database part)
 
-New migration `20270506210000_notice_farms_and_days.sql` (not applied anywhere). The screens that show the list are in `2026-12-29-spraying-notice-from-invoice.md` and go in with it, in the same step: it is never applied without them, on the live system or in the practice app.
+New migration `20270507010000_notice_farms_and_days.sql` (not applied anywhere). The screens that show the list are in `2026-12-29-spraying-notice-from-invoice.md` and go in with it, in the same step: it is never applied without them, on the live system or in the practice app.
 
 - **Tank-stock jobs:** the notice goes to the farms set to pay for each pass, as billing reads it. Before, it could go to a farm that is not billed and miss one that is. Each farm also has its own last spray day.
 - **Ordinary jobs:** nothing changes, except that a sprayed field with no split goes to its owner, as Split Billing bills it, and a sprayed field that was later taken off the job still counts.

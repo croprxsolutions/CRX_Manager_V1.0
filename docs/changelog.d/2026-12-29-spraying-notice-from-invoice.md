@@ -1,6 +1,6 @@
 ## 2026-12-29 - The after-spraying notice can be sent from a job's invoice
 
-Screens only: no Edge Function change, no new permission. They need `20270506210000_notice_farms_and_days.sql`; without it they send nothing. Mason, 2026-12-29: "Yes, add the button". Contract: `docs/plans/2026-12-29-notice-from-invoice-CONTRACT.md`.
+Screens only: no Edge Function change, no new permission. They need `20270507010000_notice_farms_and_days.sql`; without it they send nothing. Mason, 2026-12-29: "Yes, add the button". Contract: `docs/plans/2026-12-29-notice-from-invoice-CONTRACT.md`.
 
 - **Invoice made from a spray job:** a "Spraying notice" card shows who was already told and has **Send spraying notice**. It sends the job page's notice to every farm sprayed on the job, each with its own spray day, not only the one on the invoice, and does not email the invoice. A sales rep with Field Invoices on and Job Schedule off can use it.
 - **Job page and invoice:** the window lists each farm with its day, and who has no email on file. The list and the earlier notices are read at the button, at Send and before each email. If something changed, nothing more goes out and the window shows the new list.

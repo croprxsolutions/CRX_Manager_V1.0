@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for supabase/migrations/20270506210000_notice_farms_and_days.sql.
+ * Disposable real-schema proof for supabase/migrations/20270507010000_notice_farms_and_days.sql.
  * Contract: docs/plans/2026-12-29-notice-farms-and-days-CONTRACT.md.
  *
  *   node scripts/smoke/prove-notice-farms-and-days-real-schema.mjs
@@ -27,7 +27,7 @@ const { H, CASES, OUT, SQL, HASH, CANDIDATE, REVERSE, say, prepareDatabase } = a
 const { applyAsOneMessage, docker, NAME, psql, removeContainer, replay, ROOT } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
-const MINE = '20270506210000_notice_farms_and_days.sql';
+const MINE = '20270507010000_notice_farms_and_days.sql';
 const STEM = path.basename(MINE, '.sql');
 const migration = (name) => path.join(ROOT, 'supabase', 'migrations', name);
 const smokeFile = (name) => path.join(ROOT, 'scripts', 'smoke', name);
@@ -412,11 +412,11 @@ async function cases(x) {
   const asRow = (version, name) => { psql(`UPDATE ${ledger} SET version='${version}', name='${name}' WHERE name='${STEM}';`); const r = errorOf(runSql(`${REVERSE_SQL.replace(/COMMIT;\s*$/, '')}DO $l$ BEGIN RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: undone, % left', (SELECT count(*) FROM ${ledger} WHERE version='${version}' OR name='${name}'); END $l$;`));
     psql(`UPDATE ${ledger} SET version='${own}', name='${STEM}' WHERE version='${version}';`); return r; };
   same('U5', 'The undo finds its own ledger row by its version or by its name, and takes it out', 'undone, 0 left | undone, 0 left | same',
-    `${asRow('20270506210000', 'notice_farms_and_days')} | ${asRow('20980101000000', STEM)} | ${state() === stateAfter ? 'same' : 'CHANGED'}`);
+    `${asRow('20270507010000', 'notice_farms_and_days')} | ${asRow('20980101000000', STEM)} | ${state() === stateAfter ? 'same' : 'CHANGED'}`);
   const rowsUndo = rows(); const undone = undo();
   same('U0', 'The replaced body has its own comment, and the undo gives the earlier one back', 'other', stateAfter.includes(oldWords) ? 'SAME' : 'other');
   same('U1', 'The undo waits for a later migration, refuses a changed function, then puts everything back and changes no row; it does not run twice',
-    `later migrations are applied: 20990101000000_later. Undo them first, newest first. | a function is not as 20270506210000 wrote it. Find out what changed it first. | applied | same same | 20270506210000 is not in the ledger, so what came later is unknown`,
+    `later migrations are applied: 20990101000000_later. Undo them first, newest first. | a function is not as 20270507010000 wrote it. Find out what changed it first. | applied | same same | 20270507010000 is not in the ledger, so what came later is unknown`,
     `${later} | ${changed} | ${undone} | ${state() === stateBefore ? 'same' : state()} ${rows() === rowsUndo ? 'same' : 'ROWS CHANGED'} | ${undo()}`);
   same('U2', 'After the undo the examples answer as before', examples.map((e) => `${e.number} ${e.before}`).join(' | '), examples.map((e) => `${e.number} ${askText(ask(e.J.job)).replace(/^JOB_NOT_FOUND.*/, 'JOB_NOT_FOUND')}`).join(' | '));
   same('U3', 'After the undo a try made meanwhile gets its own farms that still qualify, never a new one, and logs nothing', `Smith ${TUE} (0 logged) | NO_RECIPIENTS: none of the growers (0 logged) | West ${TUE} (0 logged) | Smith ${TUE} (0 logged)`,

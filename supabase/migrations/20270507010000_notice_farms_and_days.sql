@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270506210000_notice_farms_and_days
+-- 20270507010000_notice_farms_and_days
 -- The notice after spraying is for the farms that were set to pay for the acres sprayed, each with its own last spray day.
 -- ============================================================================
 -- Contract: docs/plans/2026-12-29-notice-farms-and-days-CONTRACT.md.

@@ -1,5 +1,5 @@
 -- ============================================================================
--- SMOKE TEST (rolled back by design): which farms the notice after spraying is recorded for, and each farm's day (20270506210000).
+-- SMOKE TEST (rolled back by design): which farms the notice after spraying is recorded for, and each farm's day (20270507010000).
 -- Run AFTER applying it; before, the preview does not exist. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Invented farms and fields; no product, so no stock and no bill. The tank-stock job's finished passes are written with triggers off.
 --   1. Tank-stock job of farm A: one field sprayed two days ago under A and yesterday under B, and a field of C with no split sprayed

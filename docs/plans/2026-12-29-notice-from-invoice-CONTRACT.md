@@ -26,7 +26,7 @@ A person who can open a spray job's field invoice can send that job's after-spra
 
 ## Who is told
 
-Every farm the job page would tell, also farms billed on other invoices. The server picks them and gives each its own day (`20270506210000`). The window lists each farm with its day, who has no email, and who was already told. When the farm billed on this invoice is not on that list (a field can have a new owner since), the window says so. A warning, never a block.
+Every farm the job page would tell, also farms billed on other invoices. The server picks them and gives each its own day (`20270507010000`). The window lists each farm with its day, who has no email, and who was already told. When the farm billed on this invoice is not on that list (a field can have a new owner since), the window says so. A warning, never a block.
 
 ## Who sees it
 
@@ -88,7 +88,7 @@ The job page keeps its button names. Its window has the same list and warnings, 
 ## Landing
 
 1. `20270504130000`, `20270506200000` and then `send-email` go live as their own contracts say, and are seen working. Without the first, farms sprayed at 0 acres are told too. Without the other two, a switched-off page is not refused.
-2. The farms-and-days migration, `20270506210000`. Until it is live these screens send nothing, from either page.
+2. The farms-and-days migration, `20270507010000`. Until it is live these screens send nothing, from either page.
 3. Then this, the screens of both pieces, with or after the combined field work. Reload pages that were open before: an old page names the job's last day to every farm. `JobDetail.tsx` is on the Sol list. Undo: revert the change; no data to undo.
 
 ## Risks and limits

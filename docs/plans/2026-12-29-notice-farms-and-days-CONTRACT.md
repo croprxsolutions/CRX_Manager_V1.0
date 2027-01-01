@@ -40,7 +40,7 @@ An ordinary job has one completion record, so one day for everyone.
 | The split is changed again on the day of spraying | Rare. The last one saved that day counts |
 | The office changes its pick | Not while the job is invoiced (`20270505030000` 550) |
 
-## Database: `20270506210000_notice_farms_and_days.sql`
+## Database: `20270507010000_notice_farms_and_days.sql`
 
 1. **`_job_post_notice_farms(p_job_id uuid)`**, private, STABLE: the one place that decides. It refuses a missing, unfinished or being-corrected job with today's codes. One row per farm: id, name, email, account number, whether it is the job's customer, day, where the day came from (`spray_record`, `job_start` or `job_date`) and field ids. A field is in a farm's list only when that farm pays on **every** kept pass of the field. The list is NULL when the record does not say which fields were sprayed.
 2. **`preview_job_post_notice(p_job_id uuid) RETURNS jsonb`**, STABLE, read only, with sending's own sign-in, role and page checks. Per farm: id, name, day, where the day came from, "has an email", and an account number only when two farms on the list share a name. No addresses, amounts, fields or invoices. Nobody to tell is an empty list.

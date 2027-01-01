@@ -1,4 +1,4 @@
--- Undo of 20270506210000_notice_farms_and_days.sql. One transaction. Newest first: it refuses while any later migration is in the
+-- Undo of 20270507010000_notice_farms_and_days.sql. One transaction. Newest first: it refuses while any later migration is in the
 -- ledger. The screens that ask for preview_job_post_notice go back to the earlier ones first, in the same step.
 --
 -- Puts back the notice body of 20270504130000 and takes the preview and the private list of farms away. Changes no row of the app's
@@ -12,14 +12,14 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270506210000' OR name = '20270506210000_notice_farms_and_days') THEN
-    RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: 20270506210000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270507010000' OR name = '20270507010000_notice_farms_and_days') THEN
+    RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: 20270507010000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE (me.version = '20270506210000' OR me.name = '20270506210000_notice_farms_and_days')
-     AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > '20270506210000_notice_farms_and_days'));
+   WHERE (me.version = '20270507010000' OR me.name = '20270507010000_notice_farms_and_days')
+     AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > '20270507010000_notice_farms_and_days'));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -30,7 +30,7 @@ BEGIN
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.proowner = 'postgres'::regrole AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.grants) <> 3 THEN
-    RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: a function is not as 20270506210000 wrote it. Find out what changed it first.';
+    RAISE EXCEPTION 'NOTICE_FARMS_REVERSE: a function is not as 20270507010000 wrote it. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -303,6 +303,6 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270506210000' OR name = '20270506210000_notice_farms_and_days';
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270507010000' OR name = '20270507010000_notice_farms_and_days';
 NOTIFY pgrst, 'reload schema';
 COMMIT;

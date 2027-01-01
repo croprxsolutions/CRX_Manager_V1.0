@@ -3,7 +3,7 @@
 -- Run AFTER applying it; before, the second case fails. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Jobs are completed through the real complete_job as an admin. Invented customers and fields; no product, so no stock.
 --   1. One payer; two growers with one at 0 (either one, the job's own customer too); a shared field; a job-only payer.
---   2. A field added in the field counts for the customer stored on its pass, and nobody new is told. Skipped once 20270506210000
+--   2. A field added in the field counts for the customer stored on its pass, and nobody new is told. Skipped once 20270507010000
 --      is applied: from then on billing's own answer decides on a field-work job (smoke-notice-farms-and-days.sql).
 --   3. An older completion record without the sprayed marker is read the same way; one with no field rows does not say who
 --      was sprayed, so everyone on the job is told as before.

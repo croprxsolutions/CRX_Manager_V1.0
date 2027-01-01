@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270506210000_notice_farms_and_days.sql` (canonical LF SQL sha256: `0624fb5d526aa3169682bbe32f8ba2fbb52ff15c4b2e498ef64347759b24a24f`). The notice after spraying is for the farms that were set to pay for the acres sprayed, each with its own last spray day.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507010000_notice_farms_and_days.sql` (canonical LF SQL sha256: `4eac3d284fc86d13f7cd13c279fda4133a9dec9b33d951388c178c8a670bc956`). The notice after spraying is for the farms that were set to pay for the acres sprayed, each with its own last spray day.
 
 - New private `_job_post_notice_farms(uuid)`: the one place that decides. Tank-stock job: `_field_job_pass_payers`, billing's own answer per pass. Ordinary job: the fields on the filed spray record, by the job's split, else Field Setup now, else the field's owner, else the job's customer (a safety net).
 - New `preview_job_post_notice(uuid)` for signed-in callers: the same list, read only, behind sending's own role and page checks.

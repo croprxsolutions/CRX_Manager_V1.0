@@ -15,7 +15,7 @@ describe('what is owed beside the money on file', () => {
     expect(text()).toContain('Unapplied prepay:$0.00');
     expect(text()).toContain('Open credit memos:$19.78');
     expect(text()).toContain('Net account balance:$27.30');
-    expect(text()).toContain('Applying a check does not use this money');
+    expect(text()).toContain('Recording a payment does not use this money');
   });
   it('keeps prepay and credit memos apart and takes both off the net', () => {
     show({ prepayCents: 1620 });

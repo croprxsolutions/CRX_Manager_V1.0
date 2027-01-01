@@ -56,7 +56,7 @@ export default function AccountPositionNote({ owedCents, prepayCents, prepayLoad
       )}
       {onFile > 0 && (
         <p className="mt-1">
-          Applying a check does not use this money. Prepay and credit memos stay on file until someone applies them to an invoice.
+          Recording a payment does not use this money. Prepay and credit memos stay on file until someone applies them to an invoice.
         </p>
       )}
       {!seesWholeAccount && <p className="mt-1">Only invoices and credit memos under your name are counted.</p>}

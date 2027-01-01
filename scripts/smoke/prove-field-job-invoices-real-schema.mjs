@@ -98,7 +98,7 @@ async function cases(x) {
       FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted' AND i.deleted_at IS NULL;`));
     return JSON.stringify(rows.map((r) => ({ c: r.c, total: r.total, fields: [...r.fields].sort(), lines: r.lines.map((l) => [l.n, Number(l.q), l.p, l.a].join(' ')).sort() })));
   };
-  const writtenTotals = (J) => { const m = Object.fromEntries(val(`SELECT COALESCE(string_agg(customer_id||'='||total_amount_cents,','),'') FROM public.invoices WHERE job_id='${J.job}' AND status IN ('unposted','posted','overdue','paid') AND deleted_at IS NULL;`).split(',').map((r) => r.split('=')));
+  const writtenTotals = (J) => { const m = Object.fromEntries(val(`SELECT COALESCE(string_agg(customer_id||'='||total_amount_cents,','),'') FROM public.invoices WHERE job_id='${J.job}' AND status IN ('unposted','posted','overdue','paid') AND deleted_at IS NULL;`).split(',').filter(Boolean).map((r) => r.split('=')));
     return `${Object.values(m).reduce((s, n) => s + Number(n), 0)}: ${[P1, P2, P3].map((c) => m[c] ?? '-').join('/')}`; };
   const jobOf = (job) => ({ job });
   // The invoice screen's own save (InvoiceDetail.tsx): a rate or acres of 0 goes back as none, lines are numbered from 0, and only an
@@ -1363,6 +1363,48 @@ async function cases(x) {
   const row = () => val("SELECT to_jsonb(s)::text FROM public.app_settings s WHERE setting_key='field_billing_start_date';"); const was = row(); const direct = (set) => code(attempt(ADMIN, `SET LOCAL ROLE authenticated; UPDATE public.app_settings SET ${set} WHERE setting_key='field_billing_start_date'; RESET ROLE; v:='wrote';`, { commit: true }));
   same('D13', 'Nobody changes who set the start date, or what the row says, by writing the setting directly; a write that changes nothing passes', 'FIELD_BILLING_START_DATE_GUARDED FIELD_BILLING_START_DATE_GUARDED ok, same', `${direct(`updated_by='${REP}'`)} ${direct("description='x'")} ${direct('setting_value=setting_value')}, ${row() === was ? 'same' : 'CHANGED'}`);
   });
+  {
+  // Stock follows the tanks alone, over whole rounds of billing, fixing and sending back. Every answer names the gallons left and that the ledger's rows say the same.
+  const left = (p) => { const [now, moved] = val(`SELECT (SELECT sum(quantity_available) FROM public.inventory WHERE product_id='${p}')||'|'||(SELECT COALESCE(sum(CASE WHEN from_location IS NOT NULL THEN -quantity ELSE quantity END),0) FROM public.inventory_transactions WHERE product_id='${p}');`).split('|').map(Number);
+    return `took ${100000 - now}${100000 + moved === now ? '' : ` BUT ITS LEDGER SAYS ${-moved}`}`; };
+  const rounds = (J, product) => {
+    const now = () => `${writtenTotals(J)}, ${left(product)}`;
+    // Billing and sending back write no ledger row at all, not even two that cancel out, and a bill is its preview line by line.
+    const ledger = () => val(`SELECT COALESCE(string_agg(to_jsonb(t)::text,',' ORDER BY t.id),'') FROM public.inventory_transactions t WHERE t.product_id='${product}';`);
+    const still = (act) => { const was = ledger(); const said = act(); return `${now()}${said}${ledger() === was ? '' : ' BUT IT WROTE STOCK ROWS'}`; };
+    const bill = () => still(() => { const p = preview(J); const made = call(ADMIN, makeExpr(J, p.state), 'make'); return made.total_cents === p.total_cents && writtenShape(J) === wantedShape(p) ? '' : ` BUT THE PREVIEW SAID ${wantedShape(p)}`; });
+    const fixed = (change) => { const fix = startFix(J); change(); return `marked ${call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${fix}'::uuid,'finish-${nid()}')`, 'finish').usage_changed}`; };
+    return { now, bill, fixed, back: () => still(() => { back(J); return ''; }) };
+  };
+  const tankExpr = (J, load, product, amount) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'read again',${q(JSON.stringify([{ product_id: product, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }]))}::jsonb,'fix-${nid()}')`;
+  // The job screen's save with its product line at this price.
+  const priced = (J, price) => { const rows = (table, cols) => val(`SELECT jsonb_agg(to_jsonb(x)) FROM (SELECT ${cols} FROM public.${table} WHERE job_id='${J.job}' ORDER BY id) x;`);
+    const job = JSON.parse(val(`SELECT to_jsonb(j) FROM public.jobs j WHERE id='${J.job}';`)); const kept = ['customer_id', 'job_date', 'applicator_id', 'vehicle_id', 'application_service_id', 'notes', 'total_acres', 'total_cost_cents', 'total_price_cents'];
+    const lines = JSON.parse(rows('job_chemicals', 'id,product_id,quantity,unit,rate_per_acre,rate_unit,cost_per_unit_cents,price_per_unit_cents,warehouse,customer_supplied,sort_order,source_vendor_id')).map((l) => ({ ...l, price_per_unit_cents: price }));
+    return code(rpc(ADMIN, `public.save_job('${J.job}'::uuid,${q(JSON.stringify({ ...Object.fromEntries(kept.map((k) => [k, job[k]])), field_shares: [], chemicals_source_aware: true }))}::jsonb||jsonb_build_object('expected_version',public.job_edit_version('${J.job}'::uuid)),
+      ${q(rows('job_fields', 'field_id,acres_to_treat,sort_order'))}::jsonb,${q(JSON.stringify(lines))}::jsonb,'${ADMIN}'::uuid,'save-${nid()}')`, { commit: false })); };
+  part('B8a', () => {
+  const product = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: SOLE }, { acres: 10, split: [{ from: '2026-01-01', shares: { [P2]: 100 } }] }], recipe: [{ product, rate: 1, price: 1250 }], service: mkService() });
+  const { load } = spray(J, [10, 10]); const R = rounds(J, product); const old = preview(J).state; const steps = [`billed ${R.bill()}`];
+  steps.push(`tank ${code(rpc(ADMIN, tankExpr(J, load, product, 24)))}, second bill ${code(tryMake(J, { state: old }))}`);
+  steps.push(`fixed to 24, ${R.fixed(() => fixTank(J, load, product, 24))}, ${R.now()}`, `back ${R.back()}, ${codes(preview(J))}`); decide(J, product, 'actual');
+  steps.push(`old review ${code(tryMake(J, { state: old }))}, billed ${R.bill()}`, `back ${R.back()}`);
+  steps.push(`put back, ${R.fixed(() => fixTank(J, load, product, 20))}, billed ${R.bill()}`);
+  same('B8a', 'Two payers, one tank: billed, tank fixed while invoiced, sent back, billed for what was used, sent back, tank put back, billed again. Only the tank fixes move stock, once each, and every bill is its review', 'billed 42500: 21250/21250/-, took 20; tank FIELD_LOAD_CORRECTION_NEEDED, second bill FIELD_BILLING_INVOICED; '
+    + 'fixed to 24, marked true, 42500: 21250/21250/-, took 24; back 0: -/-/-, took 24, DECISION_NEEDED; old review FIELD_BILLING_CHANGED, billed 47500: 23750/23750/-, took 24; back 0: -/-/-, took 24; put back, marked true, billed 42500: 21250/21250/-, took 20', steps.join('; '));
+  });
+  part('B8b', () => {
+  const product = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: 100 } }, { from: WED, shares: { [P2]: 100 } }] }], recipe: [{ product, rate: 1, price: 1250 }] });
+  asFixture(`UPDATE public.job_chemicals SET quantity=10 WHERE job_id='${J.job}'; UPDATE public.jobs SET season=2027 WHERE id='${J.job}';`); // as the job screen saves it: the rate over the acres, and the season of its date
+  const { load, passes } = spray(J, [10]); const R = rounds(J, product); const steps = [`billed ${R.bill()}`]; let sent;
+  const unchanged = R.fixed(() => { sent = R.back(); }); steps.push(`back ${sent}, nothing changed, ${unchanged}, billed ${R.bill()}`);
+  steps.push(`moved, ${R.fixed(() => dayFix(J, passes[0], load, 10, WED))}, ${R.now()}`, `back ${R.back()}, billed ${R.bill()}`);
+  const billedPrice = priced(J, 1); steps.push(`price ${billedPrice}, back ${R.back()}, price ${priced(J, 1)}, same price ${priced(J, 1250)}`);
+  startFix(J); steps.push(`emptied ${code(rpc(ADMIN, tankExpr(J, load, product, 0)))}, ${left(product)}`);
+  same('B8b', 'Sent back while a correction is open; then the pass moves to a day another customer pays; then, sent back again, the price stays locked and the sprayed tank cannot be emptied. No invoice moves stock', 'billed 12500: 12500/-/-, took 10; back 0: -/-/-, took 10, nothing changed, marked false, billed 12500: 12500/-/-, took 10; '
+    + 'moved, marked true, 12500: 12500/-/-, took 10; back 0: -/-/-, took 10, billed 12500: -/12500/-, took 10; price JOB_INVOICED_LOCKED, back 0: -/-/-, took 10, price JOB_COMPLETED_CHEMICALS_LOCKED, same price ok; emptied FIELD_LOAD_CORRECTION_EMPTY, took 10', steps.join('; '));
+  });
+  }
   part('E14', () => {
   const J = mkJob({ fields: [{ acres: 10, split: SOLE }], recipe: [{ product: mkProduct(), rate: 1, price: 1000 }, { product: mkProduct(), rate: 1, price: 1000 }] }); spray(J, [10]); make(J); const inv = onlyInvoice(J); const edited = () => look(J).set.invoices[0].edited;
   const was = edited(); const swap = () => asFixture(`UPDATE public.invoice_items SET sort_order=3-sort_order WHERE invoice_id='${inv}';`); swap(); const swapped = edited(); swap();

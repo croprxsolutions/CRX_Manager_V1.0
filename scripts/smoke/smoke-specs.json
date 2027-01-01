@@ -3315,6 +3315,19 @@
         "regression"
       ]
     },
+    "watchdog_reads_the_spray_record": {
+      "chain": "smoke-watchdog-reads-the-spray-record.sql",
+      "container_only": true,
+      "container_prover": "prove-watchdog-spray-record-real-schema.mjs",
+      "description": "REQUIRES 20270507170000. An invented job finished with Complete Job on 60 of 80 acres, a day after another on the same field, gets both the acre and the re-entry warning, though it was scheduled 30 days after it. Self-seeding, terminal rollback. The prover finishes real jobs, adds as-applied entries for all or part of a job, a tank job, fields filed at 0, scheduled times, late and early record days, acres nobody typed, two jobs recorded on one day, several jobs before with their own re-entry times, 1,200 random jobs and 600 random acres, every line of the earlier body, a dismissed record line beside a real one, days that cannot be right, deleted, invoiced and unfinished jobs, another limit, 60 jobs one by one, the contract's count, every other flag word for word, who may run it, the time over 4,000 more jobs, and the undo.",
+      "covers": [
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "job_split_one_writer": {
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,

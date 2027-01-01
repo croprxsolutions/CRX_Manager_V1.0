@@ -28,7 +28,7 @@ BEGIN
   END IF;
   IF to_regprocedure('public._field_job_payer_rates(uuid)') IS NOT NULL THEN RAISE EXCEPTION 'FARM_RATE_PREFLIGHT: already applied'; END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._field_job_bill_basis(uuid)', 'bb8b39787c506f03b7f21875aa00fa22', '{postgres=X/postgres}'),
+      ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', '9e3c562ee16acd5a55db2164fffce9db', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', '{postgres=X/postgres}')) AS pin(sig, body_md5, acl)
@@ -75,8 +75,9 @@ AS $function$
            CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost,
            COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved, COALESCE(pr.no_cost, false) AS no_cost,
            -- Its price is a question however the job is split. A payer without one price of their own is found by the sharing, for each split.
-           -- An earlier answer of the office that no longer holds stays a question under the other split too.
-           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why) OR (pr.status <> 'ok' AND pr.pick_lapsed), false) AS asked
+           -- A $0 the office gave that no longer holds stays a question under the other split too.
+           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why) OR (pr.status <> 'ok' AND pr.pick_lapsed
+             AND (SELECT c.value_cents FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id ORDER BY c.decided_at DESC, c.id DESC LIMIT 1) = 0), false) AS asked
       FROM public._field_job_usage_lines(p_job_id) l
       LEFT JOIN prices pr ON pr.product_id = l.product_id AND NOT l.customer_supplied
       LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
@@ -365,7 +366,7 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._field_job_payer_rates(uuid)', 'bec0d80c30d29a9bd8600fae6fca103f', 's', '{postgres=X/postgres}'),
-      ('public._field_job_bill_basis(uuid)', '304c1d4837ac924c0c163eac59c7ad9d', 's', '{postgres=X/postgres}'),
+      ('public._field_job_bill_basis(uuid)', '1797aefb2782118cccf48b761e198f8c', 's', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '245c77f9e78a13a4061f64858dd5204e', 's', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'b6d539421587df9d54bf4c3fbf6674f0', 'i', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '4a4be0a5440ebc51f396a6bac732f5f8', 's', '{postgres=X/postgres}')) AS pin(sig, body_md5, volatile, acl)

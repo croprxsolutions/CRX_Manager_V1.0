@@ -1268,6 +1268,14 @@ ok(
       ok(/Run the other step on its own first/.test(run({ files: [LANE] }, command)), `a merge beside another step is refused: ${command.slice(0, 90)}`);
     }
   }
+  // A step hidden inside an allowed one is refused too, by this rule or by the earlier one on parentheses and backticks (Gemini, #4819).
+  const HIDDEN = "./other-step.sh";
+  for (const step of ["echo", "cd", "printf", "jq .", "cat", "git fetch origin", "gh pr view 999999"]) {
+    for (const inside of [`$(${HIDDEN})`, `"$(${HIDDEN})"`, `\`${HIDDEN}\``, `<(${HIDDEN})`, `\${ ${HIDDEN}; }`, `x; bash -c '${HIDDEN}'`, `'${HIDDEN}' | bash`, `x\n${HIDDEN}`]) {
+      const why = run({ files: [LANE] }, `${step} ${inside} && ${MERGE}`);
+      ok(/Run the other step on its own first|parenthesis or backtick/.test(why), `a step hidden in an allowed one is refused: ${step} ${inside}`);
+    }
+  }
   const withKey = run({ files: [LANE] }, `curl -H "Authorization: Bearer stand-in-value" https://x.test && ${MERGE}`);
   ok(/Run the other step on its own first/.test(withKey) && !/stand-in-value|Bearer|curl/.test(withKey), "the refusal never repeats the step, which may hold a key");
   for (const command of [`git fetch -q origin 2>/dev/null; ${MERGE}`, `gh pr view 999999 >/dev/null 2>&1 && ${MERGE}`, `git fetch origin 2> $null; ${MERGE}`, `git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`, `cd /c/x && ${MERGE} 2>&1 | tail -5; echo "exit $?"`, `git -C /c/x fetch -q origin Dev; ${MERGE} && gh pr view 999999 --json state`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);

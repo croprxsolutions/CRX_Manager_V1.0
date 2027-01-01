@@ -408,6 +408,9 @@ function setupCases() {
   const legacySplit = quick(); legacySplit.inv = invoice(legacySplit, { cents: 2400 });
   raw(`INSERT INTO public.allocation_sets (id, entity_type, entity_id, is_active, payment_date) VALUES ('${id('95')}', 'payment', '${id('94')}', true, CURRENT_DATE);
     INSERT INTO public.invoice_line_allocations (allocation_set_id, invoice_id, split_invoice_id, bill_to_customer_id, split_percentage, amount_cents) VALUES ('${id('95')}', '${memoHolder.inv.id}', '${legacySplit.inv.id}', '${CUST}', 100, 500);`);
+  // An active write-off record on the draft, header money zero.
+  const legacyWriteOff = quick(); legacyWriteOff.inv = invoice(legacyWriteOff, { cents: 2450 });
+  raw(`INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, kind, reason, created_by) VALUES ('${legacyWriteOff.inv.id}', '${CUST}', 500, 'info', 'proof', '${ADMIN}');`);
   // A paid draft on an order that stays open.
   const openMoney = quick(REPA); openMoney.inv = invoice(openMoney, { cents: 2600, paid: 100, by: REPB });
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
@@ -416,7 +419,7 @@ function setupCases() {
   // Two sessions at once: a payment recorded while a cancel waits, and two cancels of one delivery.
   const racePay = quick(REPA); racePay.inv = invoice(racePay, { cents: 2700 });
   const raceTwice = quick(REPA); raceTwice.inv = invoice(raceTwice, { cents: 1234567 });
-  cases = { legacySplit, openMoney, racePay, raceTwice, legacyCredit, legacyLine, legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  cases = { legacyWriteOff, legacySplit, openMoney, racePay, raceTwice, legacyCredit, legacyLine, legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -556,11 +559,11 @@ function unpostedCases() {
   assert.equal(notices(c.repOwn.inv), '', 'a rep\'s own draft sends no notice');
   console.log('[cases 14, 18] a draft the office made or another rep holds is cancelled and admins are told; a rep\'s own draft sends nothing');
   // 19-23. recorded money blocks the cancel, for everyone, however it is tied, also when the order stays open.
-  for (const [o, who] of [[c.legacyPrepay, ADMIN], [c.legacyLine, ADMIN], [c.legacyCredit, ADMIN], [c.legacySplit, ADMIN], [c.openMoney, ADMIN], [c.openMoney, REPA]]) {
+  for (const [o, who] of [[c.legacyPrepay, ADMIN], [c.legacyLine, ADMIN], [c.legacyCredit, ADMIN], [c.legacySplit, ADMIN], [c.legacyWriteOff, ADMIN], [c.openMoney, ADMIN], [c.openMoney, REPA]]) {
     refusedForMoney(o, who, `k-money-${o.n}-${who.slice(-2)}`);
     assert.equal(notices(o.inv), '');
   }
-  console.log('[cases 19-23] a prepay, line-only, credit-memo or split-link record blocks the cancel, and so does a paid draft when the order stays open; the message names no invoice');
+  console.log('[cases 19-23] a prepay, line-only, credit-memo, split-link or write-off record blocks the cancel, and so does a paid draft when the order stays open; the message names no invoice');
 }
 
 // A session as the database owner with triggers off, for a money write that lands at the same moment.

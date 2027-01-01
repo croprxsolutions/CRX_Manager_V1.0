@@ -34,7 +34,8 @@ frontend*. Several of its "facts" are **hand-asserted or doc-derived**, not veri
   in `DATA_FLOW_EDGES` inside `scripts/generate-workflow-map.mjs`. The map draws them whether or
   not the code still implements them.
 - The RPC catalog the map checks against comes from `docs/reference/rpc-functions.md` (a doc),
-  **not** the live database's RPCs. Docs drift.
+  **not** the live database's RPCs. Docs drift. That file takes no new entries since 2027-01-01: newer
+  functions are in `docs/reference/migrations.d/` records, which the map does not read.
 - RPC edges are bucketed into ~11 groups, not individual functions.
 - Page role labels come from `allowedRoles` in `App.tsx` — that is *frontend* gating, which may
   not match the **RLS / GRANTs** that actually protect the data.
@@ -179,7 +180,8 @@ Using the §3 RPC snapshot and the frontend RPC set:
   (runtime crash for users). Confirm the exact spelling live before reporting.
 - **Overloaded:** any `proname` with `overloads > 1` → **HIGH** (the B7 class — ambiguous calls,
   drift magnet). List the signatures.
-- **Doc drift:** in `rpc-functions.md` but not live, or live but not documented → **MED**.
+- **Doc drift:** documented in `rpc-functions.md` or a `docs/reference/migrations.d/` record (newest
+  wins) but not live, or live but in neither → **MED**.
 - **SECDEF without `search_path`:** any SECDEF function missing `SET search_path` → **HIGH**
   (confirm via `pg_get_functiondef`).
 

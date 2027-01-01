@@ -144,7 +144,7 @@ Pick the review by what the change touches (Mason, 2026-11-23):
 
 ## Step 7 — Docs, commit, Sol
 
-Update the docs the change touched: the migration's record `docs/reference/migrations.d/<name>.md`, `rpc-functions.md`, `pages-routes.md`, `database-schema.md`, the relevant workflow doc, and a NEW `docs/changelog.d/<YYYY-MM-DD>-<slug>.md` for anything beyond a small fix (never append to `docs/CHANGELOG.md`). Run `node scripts/check-doc-drift.mjs` and fix what it reports.
+Update the docs the change touched: the migration's record `docs/reference/migrations.d/<name>.md` (describe each new, changed or dropped database function there; add nothing to `rpc-functions.md`), `pages-routes.md`, `database-schema.md`, the relevant workflow doc, and a NEW `docs/changelog.d/<YYYY-MM-DD>-<slug>.md` for anything beyond a small fix (never append to `docs/CHANGELOG.md`). Run `node scripts/check-doc-drift.mjs` and fix what it reports.
 
 Check `git status --short --branch`, then commit on the branch. The pre-commit ledger guard requires a commit that stages agent-surface files (`.claude/{commands,skills,hooks,workflows,agents}/`, `.claude/settings.json`, `.codex/`, `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `.husky/`, `scripts/check-*`, `scripts/validate-*`, `scripts/verify-*`, `scripts/normalize-eol.mjs`, `scripts/agent-health-check.mjs`, `scripts/run-claude-review.mjs`, `scripts/write-codex-push-proof.mjs`, `scripts/sync-agent-workflows.mjs`) or a new migration to ADD a changelog.d entry describing it. Never `--no-verify`.
 

@@ -181,15 +181,17 @@ If the function returns a new shape, add or update the interface in `src/types/i
 
 ## Step 5: Update Documentation
 
-### rpc-functions.md
-Read `docs/reference/rpc-functions.md` and add:
-
-| Function | Parameters | Returns | Description |
-|----------|-----------|---------|-------------|
-| function_name | p_param1 uuid, p_param2 text, p_idempotency_key text | uuid | One-line description |
-
 ### Migration record
-Add `docs/reference/migrations.d/<migration name>.md`, following that folder's README.
+Add `docs/reference/migrations.d/<migration name>.md`, following that folder's README. Describe the
+function there, after the first paragraph and a blank line:
+
+```markdown
+**Functions**
+
+- `function_name(p_param1 uuid, p_param2 text, p_idempotency_key text DEFAULT NULL)` returns `uuid`: new. One line on what it does and who may call it.
+```
+
+Add nothing to `rpc-functions.md`.
 
 (Do NOT add function/migration counts to `CLAUDE.md` or `AGENTS.md` — volatile counts
 live only in `docs/reference/` files that `npm run check:docs` validates.)
@@ -234,8 +236,7 @@ Pre-flight checks:
   - Column names verified: PASS
 
 Docs updated:
-  - docs/reference/rpc-functions.md
-  - docs/reference/migrations.d/<migration name>.md
+  - docs/reference/migrations.d/<migration name>.md  (with the function)
 
 Typecheck:    PASS
 Build:        PASS

@@ -152,7 +152,7 @@ const LAYERS = [
       `Verify, by reading the current code:\n` +
       `- Orphan pages: for each route in src/App.tsx not reachable via sidebar, navigate(), <Link to>, nav-config path: arrays, or a mounted panel, confirm it is TRULY unreachable. Remember /customers/new resolves to /customers/:id, header-bell panels navigate from TopBar, and FinancialDashboard uses an array-config menu. Only report genuine orphans.\n` +
       `- Broken navigation: every navigate('/literal') resolves to a real Route (account for :param patterns).\n` +
-      `- Dead RPCs: every RPC in docs/reference/rpc-functions.md is either called from src/ OR is a legitimate trigger/cron/internal helper (see the generator's INTERNAL_RPCS set). grep src/ before calling any RPC dead — get_field_geojson was wrongly flagged before.\n` +
+      `- Dead RPCs: every RPC in docs/reference/rpc-functions.md, or under **Functions** in a docs/reference/migrations.d/ record (newer functions; the newest record wins), is either called from src/ OR is a legitimate trigger/cron/internal helper (see the generator's INTERNAL_RPCS set). grep src/ before calling any RPC dead — get_field_geojson was wrongly flagged before.\n` +
       `- Page->RPC wiring: each major workflow page wires the RPCs its lifecycle needs (e.g. a returns page calls approve/receive/issue_credit/cancel, each with idempotency + assertRpcResult).\n` +
       `- Role gating: admin-only pages (month-end, commissions, settings) are NOT reachable by sales_rep; /payments is intentionally admin+sales — do NOT flag that.\n\n` +
       `Return findings with file:line citations. Put disproven leads in verifiedSafe.`,

@@ -73,6 +73,9 @@ and the CI job is still switched off (the staging secrets and test account for i
   The script only sees git, not Vercel settings: after changing a Vercel environment variable,
   redeploy production from the Vercel dashboard, or push a commit whose message contains
   `[force build]`, which always builds. A notes-only push no longer picks up the new value.
+  Since 2027-01-01 only `main`, `staging` and `Dev` get a site. Every other branch is skipped, even
+  with `[force build]`, because its preview would use the live database. The Vercel check still
+  turns green ("Canceled by Ignored Build Step"), and CI builds the app in every pull request.
 - The custom domain `croprxsolutions.app` is attached in the Vercel project settings. Changing
   domains is an owner decision (`AGENTS.md`).
 

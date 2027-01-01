@@ -1,0 +1,14 @@
+## 2026-12-26 — Tank-stock jobs: the dead ends on My Day, the menu and Split Billing
+
+Screens only. No migration, and no money, stock or permission rule changed. Ordinary jobs keep their buttons.
+
+- **My Day:** a tank-stock job has Record Field Work, which opens it on My Field Work, instead of Start Job and Complete Job. A refused
+  completion, here and on the job page, says the true reason.
+- **Menu:** My Field Work and Mixer Tablet show while field stock is on or a tank-stock job is open. The menu asks again when the person
+  moves to another page or comes back to the window, at most once a minute.
+- **Split Billing:** picking a tank-stock job says it is billed on its own page, with a link. The refused save reads in plain words, and the
+  "turned off" note no longer names a switch that does not exist.
+- **Close job** says "1 pass".
+
+Tests: `tankJobs.test.ts`, `useTankWorkOpen.test.ts`, `FieldView.tankJob.test.tsx`, and the changed
+screens' own tests; local browser walk `scripts/local-app/e2e/tank-job-dead-ends.spec.ts`. Not walked on staging.

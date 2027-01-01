@@ -55,7 +55,6 @@ vi.mock('../lib/db', async (orig) => {
     supabaseUntyped: { from: mockFrom, rpc: mockRpc },
     checkMutationResult: vi.fn(),
     assertRpcResult: vi.fn((d) => d),
-    sanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
   };
 });
 vi.mock('../contexts/AuthContext', () => ({
@@ -184,6 +183,17 @@ describe('JobDetail — office Complete Job (#3439)', () => {
     await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
     expect(calls('start_job')).toHaveLength(1);
     expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-7'));
+  });
+
+  it('a refusal on a tank-stock job says so, not that it is split with another crew', async () => {
+    dbStatus = 'in_progress';
+    serveJob(makeJob({ status: 'in_progress' }));
+    mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: null, error: fn === 'complete_job'
+      ? { code: 'P0001', message: 'BATCH_JOB_COMPLETION_FORBIDDEN: batch jobs close through field review' } : null }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    await submitAndConfirm(await openDialog());
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/takes its stock from the tank.*office closes the job/)));
   });
 
   it('while Complete is saving, the form is locked and cannot be closed', async () => {

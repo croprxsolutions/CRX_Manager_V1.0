@@ -20,6 +20,9 @@ vi.mock('../../lib/pagePermissions', () => ({
   getPageKeyFromPath: vi.fn((path: string) => path.replace('/', '')),
 }));
 
+const tankWorkOpen = vi.fn(() => false);
+vi.mock('../../hooks/useTankWorkOpen', () => ({ useTankWorkOpen: () => tankWorkOpen() }));
+
 import Sidebar from './Sidebar';
 import { hasPageAccess } from '../../lib/pagePermissions';
 import { recordPageVisit } from '../../lib/recentPages';
@@ -387,5 +390,21 @@ describe('Sidebar', () => {
       renderSidebar();
       expect(screen.queryAllByRole('button', { name: /^Pin / })).toHaveLength(0);
     });
+  });
+
+  it.each([['applicator', true, true], ['admin', true, true], ['sales_rep', false, true], ['driver', false, false]])('%s: the tank pages show only while there is tank work', (role, fieldWork, mixer) => {
+    mockProfile.mockReturnValue({ id: '1', role, full_name: 'Someone' });
+    vi.mocked(hasPageAccess).mockReturnValue(true);
+    const paths = () => screen.queryAllByRole('link').map((link) => link.getAttribute('href'));
+    tankWorkOpen.mockReturnValue(false);
+    const { unmount } = renderSidebar(true);
+    expect(paths()).not.toContain('/applicator-phone');
+    expect(paths()).not.toContain('/mixer');
+    unmount();
+    tankWorkOpen.mockReturnValue(true);
+    renderSidebar(true);
+    expect(paths().includes('/applicator-phone')).toBe(fieldWork);
+    expect(paths().includes('/mixer')).toBe(mixer);
+    tankWorkOpen.mockReturnValue(false);
   });
 });

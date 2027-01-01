@@ -2,10 +2,11 @@
 // Never select price, cost, memo, commission or split columns here: applicators must not see them.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
-import { fetchAllRows, fetchAllRowsForIds } from '../../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
-import type { FieldWorkPassSaveResult } from '../../types';
+import { readOpenTankJobIds } from '../../lib/tankJobs';
+import type { FieldWorkPassSaveResult, UserRole } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
 import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankCode } from './tankCode';
@@ -34,6 +35,8 @@ export interface ApplicatorPhoneField {
   detail: string | null;
   /** Another field on the job shows exactly the same name, state, acres and detail (Mason 2026-12-06: warn, still allow saving). */
   looksLikeAnother: boolean;
+  /** Another applicator's job, and this field was not sent to the person signed in: the database refuses their entry. */
+  notSentToMe: boolean;
 }
 
 export interface ApplicatorWorkEntrySummary {
@@ -63,6 +66,8 @@ export interface ApplicatorPhoneJob {
   /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
   entries: ApplicatorWorkEntrySummary[];
+  /** Another applicator's job, sent to this person only in part: the database refuses their Job done. */
+  othersMarkDone: boolean;
 }
 
 export interface ApplicatorLoadChoice extends TankSize {
@@ -170,6 +175,7 @@ export interface NextLoadProposal {
 
 interface CrewJobRow {
   id: string;
+  applicator_id: string | null;
   job_number: string | null;
   status: string;
   job_date: string | null;
@@ -226,6 +232,7 @@ function parseCrewJob(value: Row): CrewJobRow | null {
   if (typeof value.id !== 'string' || typeof value.status !== 'string') return null;
   return {
     id: value.id,
+    applicator_id: nullableString(value.applicator_id),
     job_number: nullableString(value.job_number),
     status: value.status,
     job_date: nullableString(value.job_date),
@@ -276,6 +283,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
       detail: null,
       looksLikeAnother: false,
+      notSentToMe: false,
     }] : []
   ));
   const entries = rowsFrom(value.passes).flatMap((pass): ApplicatorWorkEntrySummary[] => {
@@ -370,23 +378,64 @@ function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, F
   }));
 }
 
-/** The signed-in applicator's own scheduled and in-progress jobs. */
-export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
+/** The fields of one job sent to the signed-in applicator, directly or through their ground crew. */
+interface SentFields {
+  /** Still open: they may record here. */
+  open: Set<string>;
+  /** Open or finished: when this is every field, they may also mark the job done. */
+  all: Set<string>;
+}
+
+/** What was sent to the signed-in applicator, by job, as the database decides it (get_dispatched_list). */
+async function loadSentFields(): Promise<Map<string, SentFields>> {
+  const { data, error } = await fetchAllRows<unknown>((from, to) => pageWithList(supabaseUntyped
+    .rpc('get_dispatched_list', undefined, { count: 'exact' })
+    .range(from, to)));
+  if (error) throw error;
+  const sent = new Map<string, SentFields>();
+  for (const row of rowsFrom(assertRpcResult<unknown>(data, 'get_dispatched_list'))) {
+    if (typeof row.job_id !== 'string' || typeof row.field_id !== 'string') continue;
+    const fields = sent.get(row.job_id) ?? { open: new Set<string>(), all: new Set<string>() };
+    fields.all.add(row.field_id);
+    if (row.dispatch_status === 'dispatched') fields.open.add(row.field_id);
+    sent.set(row.job_id, fields);
+  }
+  return sent;
+}
+
+/**
+ * Other applicators' tank jobs this person was sent to and can still record on (Mason 2026-12-26). A finished
+ * assignment is read-only in the database and an ordinary job takes no work entries, so neither is listed.
+ */
+async function loadSentTankJobs(): Promise<Map<string, SentFields>> {
+  const [sent, tankJobIds] = await Promise.all([loadSentFields(), readOpenTankJobIds()]);
+  return new Map([...sent].filter(([jobId, fields]) => tankJobIds.has(jobId) && fields.open.size > 0));
+}
+
+/** The open jobs the signed-in person can record on: their own, plus tank jobs an applicator was sent to. */
+export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRole | null): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   // Paged, so a long list is never cut off at the server's row cap. The passes and loads come from jsonb functions
   // (one row each), which the cap does not shorten.
-  const { data, error } = await fetchAllRows((from, to) => supabaseUntyped
-    .from('jobs_crew')
-    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa', { count: 'exact' })
-    .in('status', ['scheduled', 'in_progress'])
-    // The view also shows admins every job and crews the jobs they are dispatched to; this phone saves only as the job's applicator.
-    .eq('applicator_id', applicatorId)
-    .order('job_date', { ascending: true, nullsFirst: true })
-    .order('id')
-    .range(from, to));
+  const { data, error } = await fetchAllRows((from, to) => {
+    const open = supabaseUntyped
+      .from('jobs_crew')
+      .select('id, applicator_id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa', { count: 'exact' })
+      .in('status', ['scheduled', 'in_progress']);
+    // The view gives an applicator their own jobs and the ones they were sent to. It gives the office every job, so
+    // anyone else is held to jobs that name them.
+    return (role === 'applicator' ? open : open.eq('applicator_id', applicatorId))
+      .order('job_date', { ascending: true, nullsFirst: true })
+      .order('id')
+      .range(from, to);
+  });
   if (error) throw error;
 
-  const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
+  const visible = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
+  const isOwn = (job: CrewJobRow) => role !== 'applicator' || job.applicator_id === applicatorId;
+  // Read only when there is another applicator's job, so a person with only their own jobs depends on nothing new.
+  const sentJobs = visible.every(isOwn) ? new Map<string, SentFields>() : await loadSentTankJobs();
+  const jobs = visible.filter((job) => isOwn(job) || sentJobs.has(job.id));
   const [{ names: namesByJob, growers }, workResults] = await Promise.all([
     loadBilledCustomerNames(jobs.map((job) => job.id)),
     Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
@@ -399,6 +448,9 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
     if (result?.status === 'rejected') {
       Sentry.captureException(result.reason, { tags: { source: 'fetch', action: 'applicator_phone_field_work' } });
     }
+    // No limit on the person's own job.
+    const sent = isOwn(job) ? undefined : sentJobs.get(job.id);
+    const fields = work ? withFieldDetails(work.fields, details, growers) : null;
     return {
       id: job.id,
       jobNumber: job.job_number,
@@ -411,8 +463,9 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: work ? withFieldDetails(work.fields, details, growers) : null,
+      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
+      othersMarkDone: sent !== undefined && !fields?.every((field) => sent.all.has(field.fieldId)),
     };
   });
 }

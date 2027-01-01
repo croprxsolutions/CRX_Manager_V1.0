@@ -1,5 +1,6 @@
 import PayerProgramLinks from '../components/jobs/PayerProgramLinks';
 import { hasPageAccess } from '../lib/pagePermissions';
+import { completionRefusal } from '../lib/tankJobs';
 import { toSentryError } from '../lib/sentryError';
 import { useEffect, useLayoutEffect, useRef, useState , useCallback, useMemo, Suspense } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
@@ -4392,7 +4393,7 @@ export default function JobDetail() {
     return { alreadyStarted: result.already_started === true };
   };
 
-  const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean, unanswered: boolean) => {
+  const reportCompletionFailure = async (err: unknown, jobId: string, attempt: CompletionAttempt, stillHere: boolean, unanswered: boolean) => {
     // Someone who moved on is still told, with the job named.
     const progress = attempt.startedHere === 'maybe' ? 'The job was not completed, but it may have been started. '
       : attempt.startedHere ? `The job was started${unanswered ? '' : ' but not completed'}. ` : '';
@@ -4402,14 +4403,11 @@ export default function JobDetail() {
       return;
     }
     Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
-    // U12 Codex R5 #2: same translation as FieldView — a dispatch-only
-    // applicator on a SPLIT job gets the RPC's raw authorization rejection;
-    // explain the business reason instead. sanitizeError reads PostgREST's plain error
-    // objects too, and maps the replay-binding refusal codes to plain English.
+    // U12 Codex R5 #2: same translation as FieldView (a split job or a tank-stock job, in plain words). sanitizeError reads
+    // PostgREST's plain error objects too, and maps the replay-binding refusal codes to plain English.
     const completeMsg = sanitizeError(err);
-    toast('error', completeMsg.includes('Not authorized to complete this job')
-      ? `${started}This job is split with another applicator or crew — the office will complete and close it.`
-      : `${started}${completeMsg}${unanswered && !stillHere ? ' It may already be completed. Open the job to check.' : ''}`);
+    const { text } = await completionRefusal(completeMsg, jobId);
+    toast('error', `${started}${text}${unanswered && !stillHere ? ' It may already be completed. Open the job to check.' : ''}`);
   };
 
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
@@ -4497,7 +4495,7 @@ export default function JobDetail() {
         setUnansweredCompletion(refused ? null : sent);
         reload = showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
-      reportCompletionFailure(err, attempt, stillOnThisJob(), sent !== null && !refused);
+      await reportCompletionFailure(err, completeScope, attempt, stillOnThisJob(), sent !== null && !refused);
       // The page's buttons stay off until the reload lands, so none of them acts on the job it is about to replace.
       await reload;
     } finally {

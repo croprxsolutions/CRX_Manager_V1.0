@@ -52,7 +52,7 @@ vi.mock('../lib/db', async () => ({
   )).sanitizeError,
 }));
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'actor-1' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'actor-1' }, role: 'admin', deniedPages: [] }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
@@ -100,6 +100,37 @@ describe('FieldAppSplitInvoiceEditor picker loading', () => {
       if (table === 'jobs') return buildChain({ data: null, error: new Error('jobs unavailable') });
       return buildChain({ data: [], error: null });
     });
+  });
+
+  it('does not take a tank-stock job: it says at once where it is billed, and an ordinary job is still taken', async () => {
+    const base = mockFrom.getMockImplementation()!;
+    const found = (stock_path: string, number: string) => mockFrom.mockImplementation((table: string) => table !== 'jobs' ? base(table)
+      : recordingChain('jobs', { data: [{ id: `id-${number}`, job_number: number, job_date: '2026-12-01', status: 'completed', stock_path, customer: { farm_name: 'Tank Farm' } }], error: null }));
+    selectArgs.jobs = [];
+    found('batch', 'JOB-T1');
+    render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
+    await searchAndPick('Source job', 'JOB', /JOB-T1/);
+    expect(screen.getByRole('status')).toHaveTextContent('Job JOB-T1 is billed on its own page');
+    expect(screen.getByRole('link', { name: 'Open job JOB-T1' })).toHaveAttribute('href', '/jobs/id-JOB-T1?tab=billing');
+    expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('');
+    for (const columns of selectArgs.jobs) expect(columns).toContain('stock_path');
+    found('at_completion', 'JOB-A1');
+    await searchAndPick('Source job', 'JOB-A', /JOB-A1/);
+    expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('JOB-A1 (2026-12-01) - Tank Farm');
+    expect(screen.queryByText(/billed on its own page/)).not.toBeInTheDocument();
+  });
+
+  it('does not send anyone to a switch in Settings, because there is none', async () => {
+    mockFrom.mockImplementation(() => buildChain({ data: { setting_value: 'false' }, error: null }));
+    render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
+    expect(await screen.findByText(/This feature is turned off, and there is no switch for it in the app/)).toBeInTheDocument();
+    expect(screen.queryByText(/Settings/)).not.toBeInTheDocument();
+  });
+
+  it('puts the tank-stock billing refusal in plain words', () => {
+    const text = splitBackendError({ code: 'P0001', message: 'BATCH_JOB_BILLING_FORBIDDEN: Batch jobs move to invoiced through the field billing engine.' });
+    expect(text).toMatch(/Nothing was saved.*billed on its own page/);
+    expect(text).not.toMatch(/BATCH/);
   });
 
   it('keeps field, Product, and service pickers usable when the job search fails, and Retry finds the job', async () => {

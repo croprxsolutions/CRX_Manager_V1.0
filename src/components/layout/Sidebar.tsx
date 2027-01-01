@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { BEFORE_SIGN_OUT_EVENT } from '../../hooks/useUnsavedChanges';
+import { useTankWorkOpen } from '../../hooks/useTankWorkOpen';
 import { hasPageAccess, getPageKeyFromPath } from '../../lib/pagePermissions';
 import { getVisitCounts, getVisitCountKey, VISIT_COUNTS_CHANGED_EVENT } from '../../lib/recentPages';
 import { supabase } from '../../lib/db';
@@ -253,6 +254,25 @@ const SPLIT_BILLING_NAV_ITEM: NavSubItem = {
   icon: <Receipt className="w-4 h-4" />,
 };
 
+// The tank pages, only while there is tank work (useTankWorkOpen). Each still passes its own role and page-access check.
+const FIELD_WORK_NAV_ITEM: NavSubItem = { path: '/applicator-phone', label: 'My Field Work', icon: <ClipboardList className="w-4 h-4" /> };
+const MIXER_NAV_ITEM: NavSubItem = { path: '/mixer', label: 'Mixer Tablet', icon: <FlaskConical className="w-4 h-4" /> };
+
+function withTankWork(navigation: NavEntry[]): NavEntry[] {
+  return navigation.flatMap((entry): NavEntry[] => {
+    if (entry.type === 'category') {
+      return [entry.category.id === 'spray-fields'
+        ? { ...entry, category: { ...entry.category, items: [...entry.category.items, FIELD_WORK_NAV_ITEM, MIXER_NAV_ITEM] } }
+        : entry];
+    }
+    return entry.link.id !== 'my-day' ? [entry] : [
+      entry,
+      { type: 'standalone', link: { ...FIELD_WORK_NAV_ITEM, id: 'my-field-work', icon: <ClipboardList className="w-5 h-5" /> } },
+      { type: 'standalone', link: { ...MIXER_NAV_ITEM, id: 'mixer', icon: <FlaskConical className="w-5 h-5" /> } },
+    ];
+  });
+}
+
 function withSplitBilling(items: NavSubItem[]): NavSubItem[] {
   const at = items.findIndex((item) => item.path === '/field-invoices') + 1;
   return at > 0 ? [...items.slice(0, at), SPLIT_BILLING_NAV_ITEM, ...items.slice(at)] : [...items, SPLIT_BILLING_NAV_ITEM];
@@ -366,15 +386,18 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
     return () => { cancelled = true; };
   }, []);
 
+  const tankWorkOpen = useTankWorkOpen(userRole, location.pathname);
+
   const navigation = useMemo<NavEntry[]>(() => {
-    const base = getNavigationForRole(userRole);
+    const roleNavigation = getNavigationForRole(userRole);
+    const base = tankWorkOpen ? withTankWork(roleNavigation) : roleNavigation;
     if (!splitBillingEnabled) return base;
     return base.map((entry) =>
       entry.type === 'category' && entry.category.id === 'billing'
         ? { ...entry, category: { ...entry.category, items: withSplitBilling(entry.category.items) } }
         : entry,
     );
-  }, [userRole, splitBillingEnabled]);
+  }, [userRole, splitBillingEnabled, tankWorkOpen]);
 
   // Links this person pinned to the top (this browser only, per user id). Office roles
   // only — applicator/driver menus are already short. Stored with the user id it was

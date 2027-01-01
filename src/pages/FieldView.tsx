@@ -85,6 +85,7 @@ import CrewFieldMarkerMap from '../components/map/CrewFieldMarkerMap';
 import ErrorBoundary from '../components/ErrorBoundary';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import PhoneHeader from '../components/ui/PhoneHeader';
+import TankJobAction from '../components/field-app/TankJobAction';
 import CompletionWeatherFields from '../components/jobs/CompletionWeatherFields';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useToast } from '../components/ui/Toast';
@@ -92,6 +93,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usesOfficeJobReads } from '../lib/costFields';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { useOpenTankJobs } from '../hooks/useOpenTankJobs';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
 import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
@@ -113,6 +115,7 @@ import {
   type FieldViewJobCard,
   distinctFieldNames,
 } from '../lib/dispatchDisplay';
+import { completionRefusal } from '../lib/tankJobs';
 import type { Field, Profile } from '../types';
 import { saveTodaySnapshot, savedCopyAfterFailure } from '../lib/todaySnapshot';
 import { isNetworkFailure } from '../lib/deliveryEvidence';
@@ -322,6 +325,9 @@ export default function FieldView() {
   // Complete for them until it sends, needs attention, or is discarded.
   const { queuedJobIds, markQueued } = useQueuedJobCompletions(profile);
 
+  // Tank-stock jobs take no Start or Complete: their card opens the applicator's work entry page instead.
+  const tankJobIds = useOpenTankJobs(cards);
+
   // Map geometry (best-effort; the list view never depends on it).
   const [mapFields, setMapFields] = useState<Field[]>([]);
   const [mapActorId, setMapActorId] = useState<string>();
@@ -383,6 +389,8 @@ export default function FieldView() {
           .or(`status.in.(scheduled,in_progress),and(status.in.(completed,invoiced),updated_at.gte.${sevenDaysAgoIso})`);
         const legacyRes = await withMapReadDeadline(query, forMap);
         if (legacyRes.error) throw legacyRes.error;
+        const myJobIds = new Set(((legacyRes.data || []) as unknown as Array<{ id: string }>).map((j) => j.id));
+        for (const card of grouped) card.is_my_job = myJobIds.has(card.job_id);
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{
           id: string; job_number: string; job_date: string | null; status: string;
@@ -400,6 +408,7 @@ export default function FieldView() {
             job_applied_acres: j.applied_acres,
             job_total_acres: j.total_acres,
             job_updated_at: j.updated_at ?? null,
+            is_my_job: true,
             locations: [],
           });
         }
@@ -874,16 +883,19 @@ export default function FieldView() {
       // locations dispatched to someone else) sees Complete, but complete_job
       // correctly rejects — completing would close the WHOLE job over the other
       // party's work. RLS hides other parties' dispatch rows from this client,
-      // so ownership can't be pre-computed here; translate the RPC's raw
-      // rejection into a friendly explanation instead.
+      // so ownership can't be pre-computed here; completionRefusal puts the RPC's
+      // raw rejection in plain words, for a tank-stock job too.
       if (hasRpcCode(err, RpcErrorCodes.JOB_CHANGED_SINCE_LOADED)) {
         toast('error', 'This job changed. Cancel this form, tap Reload my jobs, then reopen Complete Job and check the applied acres.');
         return;
       }
-      const msg = sanitizeError(err);
-      toast('error', msg.includes('Not authorized to complete this job')
-        ? 'This job is split with another applicator or crew — the office will complete and close it.'
-        : msg);
+      const refusal = await completionRefusal(sanitizeError(err), card.job_id);
+      toast('error', refusal.text);
+      if (refusal.tankJob) {
+        // The list was loaded before the job was known to be a tank-stock job: reload it for the right button.
+        closeCompleteFormFor(card);
+        void fetchCards();
+      }
     } finally {
       completionInFlight.current = false;
       setCompletingCard((c) => (c === card ? null : c));
@@ -904,7 +916,8 @@ export default function FieldView() {
       : null;
     const reiPhi = detail ? maxLabelReiPhi(detail.chemicals) : { reiHours: null, phiDays: null };
     const completionQueued = queuedJobIds.has(card.job_id);
-    const openCard = completeFormCard?.job_id === card.job_id && !completionQueued ? completeFormCard : null;
+    const isTankJob = tankJobIds.has(card.job_id) && !completionQueued;
+    const openCard = completeFormCard?.job_id === card.job_id && !completionQueued && !isTankJob ? completeFormCard : null;
 
     return (
       <div
@@ -952,7 +965,8 @@ export default function FieldView() {
         {/* Quick actions — visible on the card face, no expand required for Start. Off on a saved copy. */}
         {!isTerminal && !savedCopyAt && (
           <div className="px-4 pb-3 flex gap-2">
-            {card.job_status === 'scheduled' && (
+            {isTankJob && <TankJobAction jobId={card.job_id} canRecord={!!card.is_my_job || (role === 'applicator' && !!card.sent_open)} className={ROW_ACTION} />}
+            {!isTankJob && card.job_status === 'scheduled' && (
               <button
                 type="button"
                 onClick={() => requestStart(card)}
@@ -962,7 +976,7 @@ export default function FieldView() {
                 <PlayCircle className="w-5 h-5" aria-hidden="true" /> Start Job
               </button>
             )}
-            {card.job_status === 'in_progress' && (completionQueued ? (
+            {!isTankJob && card.job_status === 'in_progress' && (completionQueued ? (
               <p role="status" className="flex-1 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-base font-semibold text-amber-900">
                 <CloudUpload className="w-5 h-5 shrink-0" aria-hidden="true" />
                 Completion saved on this phone — will send when signal returns
@@ -978,7 +992,7 @@ export default function FieldView() {
             ))}
           </div>
         )}
-        {!isOnline && !savedCopyAt && card.job_status === 'scheduled' && (
+        {!isOnline && !savedCopyAt && !isTankJob && card.job_status === 'scheduled' && (
           <p className="px-4 pb-3 -mt-1 flex items-center gap-1.5 text-sm text-amber-800">
             <WifiOff className="w-4 h-4" aria-hidden="true" /> Connect to the internet to start this job.
           </p>

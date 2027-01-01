@@ -266,7 +266,7 @@ export const APP_PAGES = [
     routes: [{ path: 'applicator-phone', element: <ApplicatorPhone /> }],
   },
   {
-    // Field app slice 2 mixer tablet; no menu link while field loading (field_batch_stock_enabled) is off.
+    // Field app slice 2 mixer tablet; its menu link shows once there is tank work (field_batch_stock_enabled on, or an open tank-stock job).
     key: 'mixer', label: 'Mixer Tablet', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
     routes: [{ path: 'mixer', element: <MixerTablet /> }],
   },

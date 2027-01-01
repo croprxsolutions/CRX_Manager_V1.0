@@ -129,7 +129,10 @@ function JobSummary({ job, showJobDone, markingDoneJobId, onMarkJobDone }: {
         </div>
         <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-nav-dark">{statusLabel(job)}</span>
       </div>
-      {showJobDone && !job.readyForReview && (
+      {showJobDone && !job.readyForReview && job.othersMarkDone && (
+        <p className="mt-3 text-sm text-secondary">You were sent to part of this job. Its applicator or the office marks the whole job done.</p>
+      )}
+      {showJobDone && !job.readyForReview && !job.othersMarkDone && (
         <Button
           variant="secondary"
           className="mt-4 min-h-11 w-full"
@@ -140,6 +143,17 @@ function JobSummary({ job, showJobDone, markingDoneJobId, onMarkJobDone }: {
         >Job done</Button>
       )}
     </section>
+  );
+}
+
+function FieldFacts({ field }: { field: ApplicatorPhoneField }) {
+  return (
+    <span className="block min-w-0">
+      <span className="block truncate font-semibold text-nav-dark">{field.fieldName}</span>
+      <span className="mt-1 block text-sm text-secondary">{field.state ?? 'State not set'} · {acresLabel(field.plannedAcres, 'planned acres')}</span>
+      {field.detail && <span className="block text-sm text-secondary">{field.detail}</span>}
+      {field.looksLikeAnother && <span className="block text-sm font-medium text-amber-800">Looks the same as another field on this job</span>}
+    </span>
   );
 }
 
@@ -156,19 +170,19 @@ function FieldList({ fields, onOpenField }: {
         <p className="px-4 py-5 text-sm text-secondary">No fields are assigned to this job.</p>
       ) : (
         <ul className="divide-y divide-gray-100">
-          {fields.map((field) => (
+          {fields.map((field) => field.notSentToMe ? (
+            <li key={field.fieldId} className="min-h-16 px-4 py-3">
+              <FieldFacts field={field} />
+              <span className="block text-sm text-secondary">Not sent to you, so you cannot record here. Ask the office if you sprayed it.</span>
+            </li>
+          ) : (
             <li key={field.fieldId}>
               <button
                 type="button"
                 onClick={() => onOpenField(field)}
                 className="flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-crx-green"
               >
-                <span className="min-w-0">
-                  <span className="block truncate font-semibold text-nav-dark">{field.fieldName}</span>
-                  <span className="mt-1 block text-sm text-secondary">{field.state ?? 'State not set'} · {acresLabel(field.plannedAcres, 'planned acres')}</span>
-                  {field.detail && <span className="block text-sm text-secondary">{field.detail}</span>}
-                  {field.looksLikeAnother && <span className="block text-sm font-medium text-amber-800">Looks the same as another field on this job</span>}
-                </span>
+                <FieldFacts field={field} />
                 <ChevronRight className="h-5 w-5 shrink-0 text-gray-500" aria-hidden="true" />
               </button>
             </li>

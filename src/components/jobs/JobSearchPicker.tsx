@@ -6,15 +6,17 @@ import { jobSearchLabel } from '../../lib/recordLabels';
 import type { JobStatus } from '../../types';
 
 // A fixed column list: jobs is a cost table, so screens never read a caller-built one.
-const JOB_SEARCH_SELECT = 'id, job_number, job_date, status, customer_id, customer:customers(farm_name)';
+const JOB_SEARCH_SELECT = 'id, job_number, job_date, status, stock_path, customer_id, customer:customers(farm_name)';
 // The same columns, kept only when the customer row matches (the by-name read).
-const JOB_SEARCH_BY_CUSTOMER_SELECT = 'id, job_number, job_date, status, customer_id, customer:customers!inner(farm_name)';
+const JOB_SEARCH_BY_CUSTOMER_SELECT = 'id, job_number, job_date, status, stock_path, customer_id, customer:customers!inner(farm_name)';
 
 export interface JobSearchResult {
   id: string;
   job_number: string;
   job_date?: string | null;
   status: JobStatus;
+  /** 'batch' is a tank-stock job, billed on its own page. */
+  stock_path?: string;
   customer_id?: string;
   customer?: { farm_name?: string | null } | null;
 }

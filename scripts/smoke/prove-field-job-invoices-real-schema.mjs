@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
@@ -26,12 +26,15 @@ const { applyAsOneMessage, attempt, docker, NAME, psql, ROOT } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
 const QUICK = process.env.FIELDBILL_QUICK === '1';
-// PR 4472 (Split Billing) writes the activity feed's insert rule too and is on hold: this file takes either rule. While it is not on this branch, name its file and,
-// beside it, its undo. FIELDBILL_ON_SPLIT=1 runs every case on top of it, applied in filename order, and needs no undo file.
-const ON_SPLIT = process.env.FIELDBILL_ON_SPLIT === '1';
-const SPLIT = process.env.SPLIT_DRAFT_CANCEL_MIGRATION || path.join(ROOT, 'supabase', 'migrations', '20270502120000_split_draft_cancel_and_resave_guard.sql');
-const SPLIT_REVERSE = process.env.SPLIT_DRAFT_CANCEL_REVERSE || path.join(ROOT, 'scripts', 'smoke', 'split-draft-cancel-reverse.sql');
-if (!existsSync(SPLIT) || !(ON_SPLIT || existsSync(SPLIT_REVERSE))) throw new Error(`20270502120000 (PR 4472) is not on this branch: name its file in SPLIT_DRAFT_CANCEL_MIGRATION${ON_SPLIT ? '' : ' and its undo in SPLIT_DRAFT_CANCEL_REVERSE'}`);
+// PR 4472 (Split Billing, on hold: 20270502120000) writes the activity feed's insert rule too. This file takes either rule, so case F2 sets that
+// rule by itself. Its whole file cannot run here: 20270505100000 changed a function it checks.
+const SPLIT_RULE = `ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\\_password\\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\\_%'
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched')
+              AND regexp_replace(lower(event_type), '[^a-z]', '', 'g') <> 'fieldappsplitdraftcancelled');`;
 const BEFORE = path.join(ROOT, 'supabase', 'migrations', '20270505030000_field_billing_before_invoices.sql');
 const BEFORE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
 const MINE = '20270505120000_field_job_invoices.sql';
@@ -208,33 +211,23 @@ async function cases(x) {
       'DROP FUNCTION public.get_field_job_invoices(uuid,integer);')}`);
   // Every policy on the activity feed, one with no check too, and the note on each.
   const feedNow = () => val("SELECT regexp_replace(string_agg(polname||' '||polcmd::text||' '||polroles::regrole[]::text||' '||polpermissive::text||' '||COALESCE(pg_get_expr(polqual,polrelid),'no using')||' '||COALESCE(pg_get_expr(polwithcheck,polrelid),'no check')||' '||COALESCE(obj_description(oid,'pg_policy'),'no note'),';' ORDER BY polname),'\\s+',' ','g') FROM pg_policy WHERE polrelid='public.activity_feed'::regclass;");
-  const splitSays = (file) => { const r = applyAsOneMessage(file, { allowFailure: true }); return r.status === 0 ? 'applied' : (r.stderr.match(/SPLIT_DRAFT_CANCEL_\w+: ([^\n]*)/) ?? [, r.stderr.slice(0, 300)])[1].trim(); };
-  // Its undo names no ledger row: that is taken out by hand, as its own instructions leave it to the migration that ships it.
-  const splitBack = () => { const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1', '-f', '-'], { input: readFileSync(SPLIT_REVERSE, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
-    if (r.status !== 0) return (r.stderr.match(/SPLIT_DRAFT_CANCEL_\w+: ([^\n]*)/) ?? [, r.stderr.slice(0, 300)])[1].trim();
-    psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name='${path.basename(SPLIT, '.sql')}';`); return 'applied'; };
   // The three names, each as it is written and as the Timeline shows it.
   const kept = ['field_billing_start_date_set', 'Field billing start date set', 'job_invoices_sent_back', 'job invoices sent back', 'field_app_split_draft_cancelled', 'Field app split draft cancelled'];
   const no = kept.map(() => 'refused').join(' ');
-  if (!ON_SPLIT) {
-    const alone = feedNow(); const splitOn = splitSays(SPLIT); const withSplit = feedNow(); const first = applyMine(); const held = kept.map(feed).join(' ');
-    const early = splitBack(); const undone = errorOf(runFile(MINE_REVERSE)); const back1 = feedNow(); const splitOff = splitBack();
-    same('F2', 'On top of PR 4472, which writes the same rule: it applies and all the names stay reserved; 4472\'s undo waits for this one; this undo puts back 4472\'s rule and leaves no note',
-      `applied | applied, ${no} | activity_insert was changed since; reverse that change first | applied, 4472's rule back | applied, as before`,
-      `${splitOn} | ${first}, ${held} | ${early} | ${undone}, ${back1 === withSplit && withSplit !== alone ? '4472\'s rule back' : `NOT THE SAME: ${back1}`} | ${splitOff}, ${feedNow() === alone ? 'as before' : 'CHANGED'}`);
+  const ruleNow = () => val("SELECT pg_get_expr(polwithcheck,polrelid) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass AND polname='activity_insert';");
+  {
+    const alone = feedNow(); const aloneRule = ruleNow(); asFixture(SPLIT_RULE); const withSplit = feedNow(); const first = applyMine(); const held = kept.map(feed).join(' ');
+    const undone = errorOf(runFile(MINE_REVERSE)); const back1 = feedNow(); asFixture(`ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${aloneRule});`);
+    same('F2', 'On top of the feed rule of PR 4472: it applies and all the names stay reserved, and the undo puts that rule back and leaves no note', `applied, ${no} | applied, 4472's rule back | as before`,
+      `${first}, ${held} | ${undone}, ${back1 === withSplit && withSplit !== alone ? '4472\'s rule back' : `NOT THE SAME: ${back1}`} | ${feedNow() === alone ? 'as before' : 'CHANGED'}`);
   }
-  const third = val("SELECT pg_get_expr(polwithcheck,polrelid) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass AND polname='activity_insert';");
+  const third = ruleNow();
   same('F3', 'The apply is refused when the feed\'s rule is neither of the two, somebody else\'s note is on it, or a second policy lets lines in, with a check of its own or with none', Array(4).fill('the activity feed\'s insert rule is not the reviewed one').join(' | '),
     `${refusedApply(`ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${third} AND event_type <> 'later_kind');`, `ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${third});`)} | ${
       refusedApply("COMMENT ON POLICY activity_insert ON public.activity_feed IS 'by hand';", 'COMMENT ON POLICY activity_insert ON public.activity_feed IS NULL;')} | ${
       ["FOR INSERT TO authenticated WITH CHECK (event_type = 'later_kind')", 'FOR ALL TO authenticated USING (performed_by = auth.uid())'].map((how) => refusedApply(`CREATE POLICY later_policy ON public.activity_feed ${how};`, 'DROP POLICY later_policy ON public.activity_feed;')).join(' | ')}`);
   const feedBefore = feedNow();
   assert.equal(applyMine(), 'applied');
-  if (!ON_SPLIT) {
-    const mineRule = feedNow(); const late = splitSays(SPLIT);
-    same('F4', 'The other order: PR 4472 starts only from the rule before both, so after this file it refuses and changes nothing until its own check takes this file\'s rule', `activity_insert is not the 20270430110100 policy | same, ${no}`,
-      `${late} | ${feedNow() === mineRule ? 'same' : 'CHANGED'}, ${kept.map(feed).join(' ')}`);
-  }
   say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
   same('I2', 'A second apply is refused', 'FIELD_INVOICES_PREFLIGHT: this migration was already applied', applyMine());
   const jobs = val('SELECT count(*) FROM public.jobs;');
@@ -1423,8 +1416,6 @@ prepareDatabase();
 // The quote price lookup, replayed with the rest, and one another branch holds: earlier than both files, so in nobody's way.
 const EARLIER = ['20270502230000_quote_price_lookup', '20270503010000_on_another_branch'];
 psql(EARLIER.slice(1).map((name) => `INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${name.slice(0, 14)}','${name}');`).join(' '));
-// In filename order: before 20270504080000, which prove() applies, and the files after it.
-if (ON_SPLIT) { applyAsOneMessage(SPLIT); say('RUN_ON_TOP_OF 20270502120000 (PR 4472)'); }
 await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, fixturesOnly: QUICK,
   afterApply: () => {
     const early = applyMine();

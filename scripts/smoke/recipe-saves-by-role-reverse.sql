@@ -29,22 +29,22 @@ BEGIN
            ELSE '(( SELECT is_admin() AS is_admin) OR (( SELECT is_sales_rep() AS is_sales_rep) AND (EXISTS ( SELECT 1 FROM blend_recipes br WHERE ((br.id = blend_recipe_items.recipe_id) AND (br.created_by = ( SELECT auth.uid() AS uid)))))))' END) <> 5 THEN
     RAISE EXCEPTION 'REVERSE_FAIL: the recipe write rules are not the 20270505050000 rules';
   END IF;
+  -- Inside this block, so a refusal above covers it.
+  ALTER POLICY blend_recipes_insert ON public.blend_recipes
+    WITH CHECK (public.is_admin() OR created_by = (SELECT auth.uid()));
+  ALTER POLICY blend_recipes_update ON public.blend_recipes
+    USING (public.is_admin() OR created_by = (SELECT auth.uid()));
+  ALTER POLICY blend_recipe_items_insert ON public.blend_recipe_items
+    WITH CHECK (public.is_admin() OR EXISTS (
+      SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
+  ALTER POLICY blend_recipe_items_update ON public.blend_recipe_items
+    USING (public.is_admin() OR EXISTS (
+      SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
+  ALTER POLICY blend_recipe_items_delete ON public.blend_recipe_items
+    USING (public.is_admin() OR EXISTS (
+      SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
 END
 $reverse$;
-
-ALTER POLICY blend_recipes_insert ON public.blend_recipes
-  WITH CHECK (public.is_admin() OR created_by = (SELECT auth.uid()));
-ALTER POLICY blend_recipes_update ON public.blend_recipes
-  USING (public.is_admin() OR created_by = (SELECT auth.uid()));
-ALTER POLICY blend_recipe_items_insert ON public.blend_recipe_items
-  WITH CHECK (public.is_admin() OR EXISTS (
-    SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
-ALTER POLICY blend_recipe_items_update ON public.blend_recipe_items
-  USING (public.is_admin() OR EXISTS (
-    SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
-ALTER POLICY blend_recipe_items_delete ON public.blend_recipe_items
-  USING (public.is_admin() OR EXISTS (
-    SELECT 1 FROM public.blend_recipes br WHERE br.id = blend_recipe_items.recipe_id AND br.created_by = (SELECT auth.uid())));
 
 DO $reverse_postflight$
 BEGIN

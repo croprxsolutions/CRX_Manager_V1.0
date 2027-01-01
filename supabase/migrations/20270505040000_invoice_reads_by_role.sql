@@ -20,7 +20,8 @@
 -- actor-binding-check: exempt -- the completion body is internal and keeps its own p_performed_by = auth.uid() check.
 -- idempotency-body-check: exempt -- no new mutating entry point; the completion body keeps its key handling unchanged.
 
-SET LOCAL lock_timeout = '1s';
+-- Under the 1 second after which Postgres settles a deadlock, so this file gives up and never the person's save.
+SET LOCAL lock_timeout = '900ms';
 -- The checks compare rule text, which names functions as this path sees them.
 SET LOCAL search_path = public, pg_temp;
 
@@ -41,7 +42,7 @@ BEGIN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file at the read committed isolation level';
   END IF;
   -- First, so the rule cannot change after the checks below. Deliveries too: a completion reads its delivery before it
-  -- reaches the body replaced here, so a running one finishes before this file starts (or the file stops after 1 second and
+  -- reaches the body replaced here, so a running one finishes before this file starts (or the file stops within a second and
   -- is run again), and a new one waits and then runs the new body. No older reply can be saved after the clearing below.
   LOCK TABLE public.deliveries, public.invoices IN ACCESS EXCLUSIVE MODE;
   IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL')) <> 1
@@ -55,13 +56,14 @@ BEGIN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: invoices must have row level security on and not forced';
   END IF;
   FOR v IN SELECT * FROM (VALUES
-      ('public.get_invoice_early_pay(uuid[])', 'd94690a2ed0cac0361de497e58da5353', 's'::"char", 0),
-      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', 'bbe9c44f7ade7d12f86bfe1c039d16ac', 'v'::"char", 6)
-    ) x(sig, body, volatility, defaults) LOOP
+      ('public.get_invoice_early_pay(uuid[])', 'd94690a2ed0cac0361de497e58da5353', 's'::"char", 'p_invoice_ids uuid[]'),
+      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', 'bbe9c44f7ade7d12f86bfe1c039d16ac', 'v'::"char",
+       'p_delivery_id uuid, p_signed_by text, p_performed_by uuid DEFAULT NULL::uuid, p_quantities jsonb DEFAULT NULL::jsonb, p_issue_type text DEFAULT NULL::text, p_issue_notes text DEFAULT NULL::text, p_idempotency_key text DEFAULT NULL::text, p_completed_at timestamp with time zone DEFAULT NULL::timestamp with time zone')
+    ) x(sig, body, volatility, arguments) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
                     WHERE p.oid = to_regprocedure(v.sig) AND md5(replace(p.prosrc, chr(13), '')) = v.body
                       AND p.prosecdef AND p.proowner = 'postgres'::regrole AND p.proconfig = ARRAY['search_path=public, pg_temp']
-                      AND p.provolatile = v.volatility AND p.pronargdefaults = v.defaults AND NOT p.proisstrict AND p.proparallel = 'u') THEN
+                      AND p.provolatile = v.volatility AND pg_get_function_arguments(p.oid) = v.arguments AND NOT p.proisstrict AND p.proparallel = 'u') THEN
       RAISE EXCEPTION 'PREFLIGHT_FAIL: % is not the reviewed function', v.sig;
     END IF;
   END LOOP;
@@ -755,13 +757,14 @@ BEGIN
     RAISE EXCEPTION 'POSTFLIGHT_FAIL: invoices_select is not the one rule this file sets';
   END IF;
   FOR v IN SELECT * FROM (VALUES
-      ('public.get_invoice_early_pay(uuid[])', '9baa6cf41fbb2e4dcdddf92fcf8395c1', true, 's'::"char", 0),
-      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', '555e2a0dedb90c491e83a37a0d098a1a', false, 'v'::"char", 6)
-    ) x(sig, body, client, volatility, defaults) LOOP
+      ('public.get_invoice_early_pay(uuid[])', '9baa6cf41fbb2e4dcdddf92fcf8395c1', true, 's'::"char", 'p_invoice_ids uuid[]'),
+      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', '555e2a0dedb90c491e83a37a0d098a1a', false, 'v'::"char",
+       'p_delivery_id uuid, p_signed_by text, p_performed_by uuid DEFAULT NULL::uuid, p_quantities jsonb DEFAULT NULL::jsonb, p_issue_type text DEFAULT NULL::text, p_issue_notes text DEFAULT NULL::text, p_idempotency_key text DEFAULT NULL::text, p_completed_at timestamp with time zone DEFAULT NULL::timestamp with time zone')
+    ) x(sig, body, client, volatility, arguments) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
                     WHERE p.oid = to_regprocedure(v.sig) AND md5(replace(p.prosrc, chr(13), '')) = v.body
                       AND p.prosecdef AND p.proowner = 'postgres'::regrole AND p.proconfig = ARRAY['search_path=public, pg_temp']
-                      AND p.provolatile = v.volatility AND p.pronargdefaults = v.defaults AND NOT p.proisstrict AND p.proparallel = 'u'
+                      AND p.provolatile = v.volatility AND pg_get_function_arguments(p.oid) = v.arguments AND NOT p.proisstrict AND p.proparallel = 'u'
                       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
                       AND has_function_privilege('authenticated', p.oid, 'EXECUTE') = v.client
                       AND has_function_privilege('service_role', p.oid, 'EXECUTE') = v.client) THEN

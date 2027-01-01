@@ -112,7 +112,7 @@ test('a driver completes a delivery and sees no amount; office screens still sho
     expect(invoiceReads.length).toBeGreaterThan(0);
     expect(invoiceReads.map((r) => `${r.status} ${r.text}`).filter((r) => r !== '200 []')).toEqual([]);
     expect(d.replies.filter((r) => r.status >= 400).map((r) => `${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
-    expect(d.replies.filter((r) => new RegExp(`[:,[]\\s*"?(${TOTAL}|862\\.34|431\\.17|43117|297\\.31|29731|594\\.62|59462|267\\.72|26772)\\b`).test(r.text)).map((r) => r.path)).toEqual([]);
+    expect(d.replies.filter((r) => new RegExp(`[:,[]\\s*"?\\$?(${TOTAL}|862\\.34|431\\.17|43117|297\\.31|29731|594\\.62|59462|267\\.72|26772)\\b`).test(r.text)).map((r) => r.path)).toEqual([]);
     await d.page.context().close();
 
     for (const role of ['REP', 'OFFICE', 'TEST'] as const) {

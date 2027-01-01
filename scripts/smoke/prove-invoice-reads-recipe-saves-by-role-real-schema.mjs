@@ -23,6 +23,8 @@ import { applyAsOneMessage, attempt, asUser, buildContainer, claims, docker, id,
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const stem = (name) => readdirSync(MIGRATIONS).find((f) => /^\d{14}_/.test(f) && f.slice(15) === `${name}.sql`).slice(0, -4);
 const READS = stem('invoice_reads_by_role'), SAVES = stem('recipe_saves_by_role');
+// Everything before the earlier of the two, so either order of the files works.
+const FIRST = [READS, SAVES].sort()[0];
 const REUSE = process.env.IRR_REUSE === '1';
 const file = (name) => path.join(MIGRATIONS, `${name}.sql`);
 const read = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
@@ -168,6 +170,8 @@ const completions = () => ({
   nowStart: probe(`${upload('nowStart', 'irr-nowStart')} ${asUser(`r := ${startAndComplete('nowStart', 'irr-nowStart')}; r2 := ${startAndComplete('nowStart', 'irr-nowStart')}; SELECT ${mine('nowStart')} INTO n;`)}
     v := jsonb_build_object('reply', r, 'retry', r2, 'driverReads', n, 'written', ${WRITTEN('nowStart')})::text;`),
 });
+// Every field name at every level, without the values.
+const shape = (v) => (Array.isArray(v) ? v.map(shape) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, shape(v[k])])) : null);
 const fixedReply = (r) => ({ ...r, updated_at: null });
 const amounts = (value) => (JSON.stringify(value).match(/total_cents|amount|price/gi) ?? []).length;
 const numbers = (reply) => [reply.auto_invoice, ...(reply.bill_split_invoices ?? [])].filter(Boolean).map((i) => i.invoice_number).filter((n) => /^\S+$/.test(n ?? ''));
@@ -222,9 +226,9 @@ try {
   // A kept container must be one the harness built up to the first file: no network, every earlier migration and no later one.
   if (REUSE) {
     assert.equal(docker(['inspect', NAME, '--format', '{{.HostConfig.NetworkMode}}']).stdout.trim(), 'none', `${NAME} is not a proof container`);
-    const latest = readdirSync(MIGRATIONS).filter((f) => /^\d{14}_.*\.sql$/.test(f) && f < `${READS}.sql`).sort().at(-1).slice(0, -4);
+    const latest = readdirSync(MIGRATIONS).filter((f) => /^\d{14}_.*\.sql$/.test(f) && f < `${FIRST}.sql`).sort().at(-1).slice(0, -4);
     assert.equal(scalar('SELECT name FROM supabase_migrations.schema_migrations ORDER BY version DESC LIMIT 1;'), latest, `${NAME} is not built up to the first file`);
-  } else buildContainer({ stopBefore: `${READS}.sql` });
+  } else buildContainer({ stopBefore: `${FIRST}.sql` });
   seedFixtures();
   saveReplies();
   const state0 = state(), reads0 = reads(), done0 = completions(), saved0 = saved(), recipes0 = recipeWrites(), service0 = serviceEarly(), admin0 = adminWrites();
@@ -239,10 +243,11 @@ try {
   refused(readsSql, 'ALTER TABLE public.invoices DISABLE ROW LEVEL SECURITY;', /PREFLIGHT_FAIL: invoices must have row level security on/);
   refused(readsSql, `CREATE OR REPLACE FUNCTION public.get_invoice_early_pay(p_invoice_ids uuid[]) RETURNS jsonb LANGUAGE sql AS $x$ SELECT '[]'::jsonb $x$;`, /PREFLIGHT_FAIL: public.get_invoice_early_pay\(uuid\[\]\) is not the reviewed function/);
   refused(readsSql, 'ALTER FUNCTION public.get_invoice_early_pay(uuid[]) VOLATILE;', /PREFLIGHT_FAIL: public.get_invoice_early_pay/);
+  refused(readsSql, `DO $x$ BEGIN EXECUTE replace(pg_get_functiondef('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamptz)'::regprocedure), 'p_completed_at timestamp with time zone DEFAULT NULL::timestamp with time zone', 'p_completed_at timestamp with time zone DEFAULT now()'); END $x$;`, /PREFLIGHT_FAIL: public._complete_delivery_body_impl_20270307/);
   refused(readsSql, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;', /PREFLIGHT_FAIL: run this file at the read committed/);
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
   refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
-  // A completion still running: the file gives up after its 1 second and changes nothing.
+  // A completion still running: the file gives up within a second and changes nothing.
   const running = background(`BEGIN; ${claims(DRIVER)} ${upload('nowPlain', 'irr-running')} SELECT 'done' FROM (SELECT ${complete('nowPlain', 'irr-running')}) x; SET application_name = 'irr-running'; SELECT pg_sleep(4); ROLLBACK;`);
   await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-running' AND query LIKE '%pg_sleep%');`, 'the completion is open');
   assert.match(run(readsSql).stderr, /lock timeout/);
@@ -272,7 +277,7 @@ try {
     assert.equal(numbers(now.reply).length, now.written.invoices.length, `${k}: the reply names every draft`);
     assert.equal(amounts([now.reply, now.retry, now.detail ?? '']), 0, `${k}: no amount in the reply, a retry or a changed retry's error`);
     assert.deepEqual(now.retry, now.reply, `${k}: a retry reads the same`);
-    assert.deepEqual(Object.keys(now.reply).sort(), Object.keys(done0[k].reply).sort(), `${k}: the reply keeps every other field`);
+    assert.deepEqual(shape(now.reply), shape(strip(done0[k].reply)), `${k}: the reply has every other field and no new one`);
     assert.ok(now.written.audit?.length > 0 && Number(now.written.notices) === 1, `${k}: the audit rows and the notice are written`);
     if ('changed' in now) {
       assert.match(now.changed, /IDEMPOTENCY/, `${k}: a changed retry is refused as before`);

@@ -57,11 +57,11 @@ $o$]),
     EXECUTE replace(replace(pg_get_functiondef(to_regprocedure(v.sig)), chr(13), ''),
       (SELECT replace(prosrc, chr(13), '') FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(v.sig)), v_body);
   END LOOP;
+  -- Inside this block, so a refusal above covers it.
+  ALTER POLICY invoices_select ON public.invoices
+    USING (public.is_admin() OR public.is_office() OR created_by = (SELECT auth.uid()) OR salesman_id = (SELECT auth.uid()));
 END
 $reverse$;
-
-ALTER POLICY invoices_select ON public.invoices
-  USING (public.is_admin() OR public.is_office() OR created_by = (SELECT auth.uid()) OR salesman_id = (SELECT auth.uid()));
 
 DO $reverse_postflight$
 BEGIN

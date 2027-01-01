@@ -88,10 +88,11 @@ test.beforeAll(() => {
         CROSS JOIN (SELECT id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1) AS p;
     INSERT INTO public.purchase_order_items (id, purchase_order_id, product_id, product_name, quantity_ordered, quantity_received, unit_cost, unit_size)
       VALUES ('${id(52)}', '${id(51)}', '${SPRAY.id}', '${SPRAY.name}', 25, 25, 7.20, 'gal'),
-             ('${id(54)}', '${id(53)}', '${SPRAY.id}', '${SPRAY.name}', 10, 10, 7.20, 'gal');
+             ('${id(54)}', '${id(53)}', '${SPRAY.id}', '${SPRAY.name}', 10, 10, 7.20, 'gal'),
+             ('${id(55)}', '${id(51)}', '${SPRAY.id}', '${SPRAY.name}', 5, 5, 7.50, 'gal');
     INSERT INTO public.receiving_records (purchase_order_id, po_item_id, product_id, quantity_received, received_by, received_at, condition)
       SELECT v.po::uuid, v.item::uuid, '${SPRAY.id}', v.qty, p.id, v.at::timestamptz, 'good'
-        FROM (VALUES ('${id(51)}', '${id(52)}', 25, '2027-01-05 12:00-06'), ('${id(53)}', '${id(54)}', 10, '2026-12-20 12:00-06')) AS v(po, item, qty, at)
+        FROM (VALUES ('${id(51)}', '${id(52)}', 25, '2027-01-05 12:00-06'), ('${id(53)}', '${id(54)}', 10, '2026-12-20 12:00-06'), ('${id(51)}', '${id(55)}', 5, '2027-01-12 12:00-06')) AS v(po, item, qty, at)
         CROSS JOIN (SELECT id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1) AS p;`);
   bill(41, 61, 'BASIS-INV-60', 60, 49140, 1);
 });
@@ -172,16 +173,21 @@ test('Purchases shows 25 gal at $7.20 for $180.00, by submitted date, with a sor
   const product = page.getByPlaceholder(/product/i).first();
   await product.fill('Basis Spray');
   await page.getByText(SPRAY.name).first().click();
+  await page.getByLabel('Start Date').fill('2026-12-01');
+  await page.getByLabel('End Date').fill('2027-01-31');
   const rows = page.getByRole('row').filter({ hasText: 'BASIS-PO' });
   const row = rows.filter({ hasText: '25 gal' });
   await expect(row).toContainText('12/15/2026');
   await expect(row).toContainText('1/5/2027');
+  await expect(row).not.toContainText('1/12/2027');
+  // A second line of the same product on the same order keeps its own date.
+  await expect(rows.filter({ hasText: '5 gal' }).filter({ hasText: '$7.50' })).toContainText('1/12/2027');
   await expect(row).toContainText('$7.20');
   await expect(row).toContainText('$180.00');
   expect(await saved(page, 'Export CSV')).toContain('"$7.20","$180.00"');
   await page.getByRole('button', { name: /^Sort by Received/ }).click();
   await expect(rows.first()).toContainText('12/20/2026');
   await page.getByRole('button', { name: /^Sort by Received/ }).click();
-  await expect(rows.first()).toContainText('1/5/2027');
+  await expect(rows.first()).toContainText('1/12/2027');
   await shot(page, 'purchases');
 });

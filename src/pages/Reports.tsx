@@ -22,7 +22,7 @@ import LogbookReport from '../components/reports/LogbookReport';
 import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
-import { receivedText, withReceivedDates, type PurchaseReceipt, type PurchaseRow } from '../lib/purchaseReceipts';
+import { receivedText, submittedText, withReceivedDates, type PurchaseLine, type PurchaseRow } from '../lib/purchaseReceipts';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -628,17 +628,16 @@ export default function Reports() {
       .order('total_amount')
       .order('notes')
       .range(from, to));
-    // When each order came in, from the same readers' receiving records. Without them the report would
-    // look unreceived, so a failed read fails the report.
-    const receipts = error ? null : await fetchAllRows<PurchaseReceipt>((from, to) => supabase
-      .from('receiving_records')
-      .select('id, received_at, purchase_orders(po_number)', { count: 'exact' })
+    // When each purchase line came in, from its receiving records. Without them the report would look
+    // unreceived, so a failed read fails the report. No purchases, no read.
+    const lines = !error && data?.some((r) => r.transaction_type === 'Purchase') ? await fetchAllRows<PurchaseLine>((from, to) => supabase
+      .from('purchase_order_items')
+      .select('id, quantity_received, unit_size, purchase_orders(po_number, submitted_date), receiving_records(received_at)', { count: 'exact' })
       .eq('product_id', chemProductId)
-      .order('received_at')
       .order('id')
-      .range(from, to));
+      .range(from, to)) : null;
     if (seq !== reportLoadSeq.current) return;
-    const failure = error ?? receipts?.error;
+    const failure = error ?? lines?.error;
     if (failure) {
       setChemHistoryData([]);
       markReportFailed('operational:chemical_history');
@@ -646,7 +645,7 @@ export default function Reports() {
       return;
     }
     // M15: Sales lives in its own view (billed lines); Purchases keeps only this report's purchase rows.
-    setChemHistoryData(withReceivedDates(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history'), receipts?.data ?? []));
+    setChemHistoryData(withReceivedDates(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history'), lines?.data ?? []));
     reportLoaded('operational:chemical_history');
   }, [chemProductId, startDate, endDate, toast, reportLoaded, markReportFailed]);
 
@@ -1304,9 +1303,10 @@ export default function Reports() {
     if (!isAdmin && ADMIN_ONLY_OPERATIONAL_TABS.has(operationalTab)) return;
     if (operationalTab === 'chemical_history') {
       exportToCSV(chemHistoryData as unknown as Record<string, unknown>[], [
-        { key: 'transaction_date', header: 'Submitted', format: fmtDateCSV },
+        { key: 'transaction_date', header: 'Submitted', format: (_, r) => submittedText(r as unknown as PurchaseRow) },
         { key: 'first_received', header: 'First Received', format: fmtDateCSV },
         { key: 'last_received', header: 'Last Received', format: fmtDateCSV },
+        { key: 'received_note', header: 'Received Note' },
         { key: 'transaction_type', header: 'Type' },
         { key: 'reference_number', header: 'Reference' },
         { key: 'customer_name', header: 'Customer/Vendor' },
@@ -1495,7 +1495,7 @@ export default function Reports() {
   ];
 
   const chemHistoryCols: Column<PurchaseRow>[] = [
-    { key: 'transaction_date', header: 'Submitted', sortable: true, render: (r) => new Date(r.transaction_date + 'T00:00:00').toLocaleDateString() },
+    { key: 'transaction_date', header: 'Submitted', sortable: true, render: submittedText },
     { key: 'last_received', header: 'Received', sortable: true, render: receivedText },
     { key: 'transaction_type', header: 'Type', render: (r) => <Badge variant={r.transaction_type === 'Sale' ? 'success' : 'info'}>{r.transaction_type}</Badge> },
     { key: 'reference_number', header: 'Reference', render: (r) => <span className="font-medium text-nav-dark">{r.reference_number}</span> },

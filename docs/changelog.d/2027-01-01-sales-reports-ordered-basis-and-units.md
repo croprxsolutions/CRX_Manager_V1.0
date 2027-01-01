@@ -7,7 +7,7 @@ No database change.
 - **Units are never added together.** 88 gal and 50 lb showed as "138 Units Sold"; the card, the grouped tabs, the CSV and the PDF now show "88 gal · 50 lb" ("88 gal; 50 lb" in the CSV). A line with no unit shows as "(no unit)".
 - The grouped report sends no units, so they come from the Sales Detail lines of the same filters, used only where those lines add up to the group's own quantity and revenue. Otherwise the units read "Unavailable" and the money still shows. That column sorts by unit, then quantity.
 - **Chemical History > Purchases** rounded every price to whole dollars ($7.20 showed as $7). It now shows cents, and finer digits where the price has them; the CSV too, and its totals round like the screen.
-- **Purchases also shows when each order was received** (Mason, 2027-01-01). The report still picks orders by submitted date; a Received column beside it can be sorted, and the CSV has the first and last received dates. Dates come from the receiving records, which the same people could already read.
+- **Purchases also shows when each order was received** (Mason, 2027-01-01). The report still picks orders by submitted date; a Received column beside it can be sorted, and the CSV has the first and last received dates. Each purchase order line shows its own dates; lines that cannot be told apart say "See order", and an order never submitted says so. Dates come from the receiving records, which the same people could already read.
 - Customer View cannot be switched on while a staff PDF is being made.
 
 Proof: `src/lib/salesUnits.test.ts`, `src/pages/SalesReports.orderedBasis.test.tsx`, `src/pages/Reports.purchasePrices.test.tsx`, `src/lib/purchaseReceipts.test.ts`, and the browser proof `sales-reports-ordered-basis.spec.ts`.

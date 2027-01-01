@@ -12,7 +12,7 @@ vi.mock('../lib/db', () => {
     return b;
   };
   return {
-    supabase: { from: (table: string) => (table === 'receiving_records' ? read(H.receipts, H.receiptsFail) : read([])), rpc: (name: string) => read(name === 'get_chemical_history' ? H.purchases : []) },
+    supabase: { from: (table: string) => (table === 'purchase_order_items' ? read(H.receipts, H.receiptsFail) : read([])), rpc: (name: string) => read(name === 'get_chemical_history' ? H.purchases : []) },
     assertRpcResult: <T,>(data: T) => data,
     sanitizeError: String,
   };
@@ -71,8 +71,8 @@ it('keeps the submitted date and shows a sortable received date beside it', asyn
   H.receiptsFail = false;
   H.purchases = [{ ...purchase(7.2, 25, 180), transaction_date: '2026-12-15' }, { ...purchase(7, 10, 70), transaction_date: '2026-12-18' }];
   H.receipts = [
-    { id: 'r1', received_at: '2027-01-05T18:00:00Z', purchase_orders: { po_number: 'PO-25' } },
-    { id: 'r2', received_at: '2026-12-20T18:00:00Z', purchase_orders: { po_number: 'PO-10' } },
+    { id: 'l1', quantity_received: 25, unit_size: 'gal', purchase_orders: { po_number: 'PO-25', submitted_date: '2026-12-15' }, receiving_records: [{ received_at: '2027-01-05T18:00:00Z' }] },
+    { id: 'l2', quantity_received: 10, unit_size: 'gal', purchase_orders: { po_number: 'PO-10', submitted_date: '2026-12-18' }, receiving_records: [{ received_at: '2026-12-20T18:00:00Z' }] },
   ];
   await openPurchases();
   const cells = [...(await screen.findByText('PO-25')).closest('tr')!.children].map((c) => c.textContent);

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Download, FileText, Eye, EyeOff, Users, X } from 'lucide-react';
 import Card from '../components/ui/Card';
 import DataTable, { type Column } from '../components/ui/DataTable';
@@ -11,6 +11,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { checkDetailRows, parseSalesReportWithTotal, salesCents, salesMarginPct, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
+import { addByUnit, addUnitTotals, formatUnitTotals, unitsByGroup, type UnitTotals } from '../lib/salesUnits';
+import { hasPageAccess } from '../lib/pagePermissions';
 import { Sentry } from '../lib/sentry';
 import { formatExactCents } from '../lib/money';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
@@ -24,9 +26,16 @@ import type { SalesDetailRow, SalesSummaryRow, FarmGroupMember } from '../types'
 type Tab = 'detail' | 'by_product' | 'by_customer' | 'by_month' | 'by_sales_rep';
 const VALID_TABS: Tab[] = ['detail', 'by_product', 'by_customer', 'by_month', 'by_sales_rep'];
 
-const DETAIL_SEARCH = ['customer_name', 'product_name', 'order_number', 'sku', 'category', 'invoice_number'];
+const DETAIL_SEARCH = ['customer_name', 'product_name', 'order_number', 'sku', 'category'];
 const SUMMARY_SEARCH = ['group_key'];
 const NO_SORT = { key: null, dir: 'asc' } as const;
+
+// Every tab counts what was ordered. An order line is never tied to one invoice here: a line delivered in
+// parts is billed on several, and the line's own amount is the whole order's.
+const ORDERED_BASIS = 'Ordered amounts: the full quantity and price on each order, whether or not it has been delivered or billed. A shared sale shows each payer\u2019s share.';
+
+/** A grouped row with its units worked out; null where they could not be. */
+type SummaryRow = SalesSummaryRow & { units: UnitTotals | null };
 
 interface FilterOption { id: string; name: string }
 
@@ -64,8 +73,10 @@ const marginCell = (n: number | null) => (n == null
 
 // ─── Component ───────────────────────────────────────────────
 export default function SalesReports() {
-  const { role } = useAuth();
+  const { role, deniedPages } = useAuth();
   const isAdmin = role === 'admin';
+  // Customer View never links to it: for an admin that page shows cost.
+  const canOpenReports = hasPageAccess(role, deniedPages, 'reports');
   const { toast } = useToast();
 
   // ── Tab state — URL-driven (?tab=) so the ⌘K palette can switch reports even when
@@ -116,7 +127,7 @@ export default function SalesReports() {
 
   // ── Data state ──
   const [detailRows, setDetailData] = useState<SalesDetailRow[]>([]);
-  const [summaryRows, setSummaryData] = useState<SalesSummaryRow[]>([]);
+  const [summaryRows, setSummaryData] = useState<SummaryRow[]>([]);
   // Distinct orders behind the grouped rows: one order in two groups counts once (#2969).
   const [summaryOrderTotal, setSummaryOrderTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -229,6 +240,32 @@ export default function SalesReports() {
   const fetchData = useCallback(async (signal: AbortSignal) => {
     const forAdmin = isAdmin;
     setLoading(true);
+    const readDetail = () => fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
+      .rpc('get_sales_detail_report', params, { count: 'exact' })
+      // Pages are separate calls: the report's own order (newest date, farm, product), then
+      // every other column, so the rows come back in one fixed sequence and none repeats or
+      // goes missing at a page seam (rows equal in every column are interchangeable).
+      .order('order_date', { ascending: false })
+      .order('customer_name')
+      .order('product_name')
+      .order('order_number')
+      .order('customer_id')
+      .order('product_id')
+      .order('sku')
+      .order('category')
+      .order('quantity')
+      .order('unit')
+      .order('unit_price')
+      .order('total_price')
+      .order('cost')
+      .order('profit')
+      .order('margin_pct')
+      .order('sales_rep_name')
+      .order('invoice_number')
+      .order('season')
+      .range(from, to)
+      // Leaving or changing the report cancels the read, so no further pages are fetched.
+      .abortSignal(signal)));
 
     // Sales Detail returns one row per line and the server cuts a function's rows off at its row
     // cap, so it is read page by page. A failed, thrown or list-less read clears the report and
@@ -237,32 +274,7 @@ export default function SalesReports() {
       let rows: SalesDetailRow[] | null = null;
       let failure = '';
       try {
-        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
-          .rpc('get_sales_detail_report', params, { count: 'exact' })
-          // Pages are separate calls: the report's own order (newest date, farm, product), then
-          // every other column, so the rows come back in one fixed sequence and none repeats or
-          // goes missing at a page seam (rows equal in every column are interchangeable).
-          .order('order_date', { ascending: false })
-          .order('customer_name')
-          .order('product_name')
-          .order('order_number')
-          .order('customer_id')
-          .order('product_id')
-          .order('sku')
-          .order('category')
-          .order('quantity')
-          .order('unit')
-          .order('unit_price')
-          .order('total_price')
-          .order('cost')
-          .order('profit')
-          .order('margin_pct')
-          .order('sales_rep_name')
-          .order('invoice_number')
-          .order('season')
-          .range(from, to)
-          // Leaving or changing the report cancels the read, so no further pages are fetched.
-          .abortSignal(signal)));
+        const { data, error } = await readDetail();
         if (error) failure = error.message;
         else rows = assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
       } catch (e) {
@@ -288,15 +300,27 @@ export default function SalesReports() {
       // A JSON value is not row-capped, so it is not paged. A failed, thrown or malformed reply
       // shows the error and no totals: never a sum of the group counts.
       let report: SalesReportWithTotal | null = null;
+      let units: (UnitTotals | null)[] = [];
       let failure = '';
       try {
-        const { data, error } = await supabase.rpc('get_sales_report_with_total', {
+        const reportReply = Promise.resolve(supabase.rpc('get_sales_report_with_total', {
           ...params, p_group_by: groupByMap[tab],
-        });
+        }));
+        // The groups carry no units, so those come from the same report's lines. Losing them only
+        // leaves the units Unavailable: the groups and their money are still complete.
+        const linesReply = Promise.resolve().then(readDetail)
+          .then((reply) => (reply.error ? null : assertRpcResult<SalesDetailRow[]>(reply.data, 'get_sales_detail_report')))
+          .catch(() => null);
+        const { data, error } = await reportReply;
         if (error) failure = error.message;
         else report = parseSalesReportWithTotal(
           assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab], forAdmin,
         );
+        if (report) {
+          const { groups } = report;
+          // A malformed line leaves the units unknown; it must not fail the report.
+          units = await linesReply.then((lines) => unitsByGroup(groups, lines, groupByMap[tab])).catch(() => groups.map(() => null));
+        }
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e);
       }
@@ -309,7 +333,7 @@ export default function SalesReports() {
         setLoading(false);
         return;
       }
-      setSummaryData(report.groups);
+      setSummaryData(report.groups.map((group, i) => ({ ...group, units: units[i] })));
       setSummaryOrderTotal(report.order_total);
       setSummaryForAdmin(forAdmin);
     }
@@ -347,14 +371,14 @@ export default function SalesReports() {
       return {
         revenueCents: detailData.reduce((s, r) => s + salesCents(r.total_price)!, 0n),
         profitCents: showCost ? detailData.reduce((s, r) => s + salesCents(r.profit)!, 0n) : null,
-        quantity: detailData.reduce((s, r) => s + (r.quantity || 0), 0),
+        units: addByUnit(detailData),
         orders: new Set(detailData.map(r => r.order_number)).size,
       };
     }
     return {
       revenueCents: summaryData.reduce((s, r) => s + salesCents(r.total_revenue)!, 0n),
       profitCents: showCost ? summaryData.reduce((s, r) => s + salesCents(r.total_profit)!, 0n) : null,
-      quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
+      units: addUnitTotals(summaryData.map(r => r.units)),
       // Distinct orders can overlap groups. Only the server knows the whole report count.
       orders: summaryData.length === summaryRows.length ? summaryOrderTotal : null,
     };
@@ -430,25 +454,24 @@ export default function SalesReports() {
         { key: 'product_name', header: 'Product' },
         { key: 'sku', header: 'SKU' },
         { key: 'category', header: 'Category' },
-        { key: 'quantity', header: 'Qty' },
+        { key: 'quantity', header: 'Ordered Qty' },
         { key: 'unit', header: 'Unit' },
         { key: 'unit_price', header: 'Unit Price', format: (v: unknown) => fmtCSV(v) },
-        { key: 'total_price', header: 'Total', format: (v: unknown) => fmtCSV(v) },
+        { key: 'total_price', header: 'Ordered Total', format: (v: unknown) => fmtCSV(v) },
         ...(showCost ? [
           { key: 'cost', header: 'Cost', format: (v: unknown) => fmtCSV(v) },
           { key: 'profit', header: 'Profit', format: (v: unknown) => fmtCSV(v) },
           { key: 'margin_pct', header: 'Margin %' },
         ] : []),
         ...(!customerView ? [{ key: 'sales_rep_name', header: 'Sales Rep' }] : []),
-        { key: 'invoice_number', header: 'Invoice #' },
       ];
       exportToCSV(detailData as unknown as Record<string, unknown>[], cols,
         (customerView ? 'purchase_history' : 'sales_detail') + (filterNote ? '_filtered' : ''));
     } else {
       const cols = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group' },
-        { key: 'total_quantity', header: 'Units Sold' },
-        { key: 'total_revenue', header: 'Revenue', format: (v: unknown) => fmtCSV(v) },
+        { key: 'units', header: 'Units Ordered', format: (v: unknown) => formatUnitTotals(v as UnitTotals | null) },
+        { key: 'total_revenue', header: 'Ordered Revenue', format: (v: unknown) => fmtCSV(v) },
         ...(showCost ? [
           { key: 'total_cost', header: 'Cost', format: (v: unknown) => fmtCSV(v) },
           { key: 'total_profit', header: 'Profit', format: (v: unknown) => fmtCSV(v) },
@@ -474,18 +497,19 @@ export default function SalesReports() {
       return;
     }
     const pdfTitle = customerView ? 'Purchase History' : 'Sales Report';
-    const subtitle = [selectedCustomerIds.length ? scope : '', filterNote ? `Search ${filterNote}` : ''].filter(Boolean).join(' · ') || undefined;
+    const subtitle = [ORDERED_BASIS, selectedCustomerIds.length ? scope : '', filterNote ? `Search ${filterNote}` : ''].filter(Boolean).join(' · ');
 
     let columns: ReportPdfColumn[];
     if (tab === 'detail') {
       columns = [
         { key: 'order_date', header: 'Date', format: (v: unknown) => v ? parseLocalDate(v as string).toLocaleDateString() : '' },
+        { key: 'order_number', header: 'Order #' },
         { key: 'customer_name', header: 'Customer' },
         { key: 'product_name', header: 'Product' },
-        { key: 'quantity', header: 'Qty', align: 'right' as const, format: (v: unknown) => fmtQty(Number(v) || 0) },
+        { key: 'quantity', header: 'Ordered Qty', align: 'right' as const, format: (v: unknown) => fmtQty(Number(v) || 0) },
         { key: 'unit', header: 'Unit' },
         { key: 'unit_price', header: 'Unit Price', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
-        { key: 'total_price', header: 'Total', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
+        { key: 'total_price', header: 'Ordered Total', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
         ...(showCost ? [
           { key: 'profit', header: 'Profit', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
           { key: 'margin_pct', header: 'Margin', align: 'right' as const, format: (v: unknown) => `${Number(v || 0).toFixed(1)}%` },
@@ -494,8 +518,8 @@ export default function SalesReports() {
     } else {
       columns = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : 'Sales Rep' },
-        { key: 'total_quantity', header: 'Units', align: 'right' as const, format: (v: unknown) => fmtQty(Number(v) || 0) },
-        { key: 'total_revenue', header: 'Revenue', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
+        { key: 'units', header: 'Units Ordered', align: 'right' as const, format: (v: unknown) => formatUnitTotals(v as UnitTotals | null) },
+        { key: 'total_revenue', header: 'Ordered Revenue', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
         ...(showCost ? [
           { key: 'total_profit', header: 'Profit', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
           { key: 'margin_pct', header: 'Margin', align: 'right' as const, format: (v: unknown) => `${Number(v || 0).toFixed(1)}%` },
@@ -541,13 +565,14 @@ export default function SalesReports() {
   // ─── Detail columns ────────────────────────────────────────
   const detailColumns: Column<SalesDetailRow>[] = useMemo(() => [
     { key: 'order_date', header: 'Date', sortable: true, render: (r) => r.order_date ? new Date(r.order_date + 'T00:00:00').toLocaleDateString() : '' },
+    { key: 'order_number', header: 'Order #', sortable: true },
     { key: 'customer_name', header: 'Customer', sortable: true },
     { key: 'product_name', header: 'Product', sortable: true },
     { key: 'category', header: 'Category', sortable: true },
-    { key: 'quantity', header: 'Qty', sortable: true, className: 'text-right', render: (r) => fmtQty(r.quantity) },
+    { key: 'quantity', header: 'Ordered Qty', sortable: true, className: 'text-right', render: (r) => fmtQty(r.quantity) },
     { key: 'unit', header: 'Unit' },
     { key: 'unit_price', header: 'Unit Price', sortable: true, className: 'text-right', render: (r) => fmtCurrency(r.unit_price) },
-    { key: 'total_price', header: 'Total', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_price) },
+    { key: 'total_price', header: 'Ordered Total', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_price) },
     ...(showCost ? [
       { key: 'cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SalesDetailRow) => fmtOpt(r.cost) },
       { key: 'profit', header: 'Profit', sortable: true, className: 'text-right', render: (r: SalesDetailRow) => fmtOpt(r.profit) },
@@ -556,21 +581,20 @@ export default function SalesReports() {
     ...(!customerView ? [
       { key: 'sales_rep_name', header: 'Rep', sortable: true },
     ] as Column<SalesDetailRow>[] : []),
-    { key: 'invoice_number', header: 'Invoice #', render: (r) => r.invoice_number || '—' },
   ], [customerView, showCost]);
 
   // ─── Summary columns ────────────────────────────────────────
-  const summaryColumns: Column<SalesSummaryRow>[] = useMemo(() => {
+  const summaryColumns: Column<SummaryRow>[] = useMemo(() => {
     const groupHeader = tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group';
     return [
       { key: 'group_key', header: groupHeader, sortable: true },
-      { key: 'total_quantity', header: 'Units Sold', sortable: true, className: 'text-right', render: (r) => fmtQty(r.total_quantity) },
-      { key: 'total_revenue', header: 'Revenue', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_revenue) },
+      { key: 'total_quantity', header: 'Units Ordered', sortable: true, className: 'text-right', render: (r) => formatUnitTotals(r.units) },
+      { key: 'total_revenue', header: 'Ordered Revenue', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_revenue) },
       ...(showCost ? [
-        { key: 'total_cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SalesSummaryRow) => fmtOpt(r.total_cost) },
-        { key: 'total_profit', header: 'Profit', sortable: true, className: 'text-right', render: (r: SalesSummaryRow) => fmtOpt(r.total_profit) },
-        { key: 'margin_pct', header: 'Margin', sortable: true, className: 'text-right', render: (r: SalesSummaryRow) => marginCell(r.margin_pct) },
-      ] as Column<SalesSummaryRow>[] : []),
+        { key: 'total_cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SummaryRow) => fmtOpt(r.total_cost) },
+        { key: 'total_profit', header: 'Profit', sortable: true, className: 'text-right', render: (r: SummaryRow) => fmtOpt(r.total_profit) },
+        { key: 'margin_pct', header: 'Margin', sortable: true, className: 'text-right', render: (r: SummaryRow) => marginCell(r.margin_pct) },
+      ] as Column<SummaryRow>[] : []),
       { key: 'order_count', header: 'Orders', sortable: true, className: 'text-right' },
       { key: 'line_count', header: 'Lines', sortable: true, className: 'text-right' },
     ];
@@ -765,10 +789,19 @@ export default function SalesReports() {
         </div>
       )}
 
+      {!needsCustomer && (
+        <p className="text-sm text-secondary">
+          {ORDERED_BASIS}{' '}
+          {customerView ? 'Your invoices show what has been billed.'
+            : canOpenReports ? <>For what each invoice billed, open <Link to="/reports?report=chemical_history" className="font-medium text-crx-green hover:underline">Chemical History</Link>.</>
+              : 'This is not what each invoice billed.'}
+        </p>
+      )}
+
       {/* ── Summary Cards ── */}
       {!needsCustomer && !loadFailed && <div aria-busy={!reportCurrent} className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${showCost ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
         <Card>
-          <p className="text-xs font-medium text-secondary mb-1">Total Revenue</p>
+          <p className="text-xs font-medium text-secondary mb-1">Total Ordered Revenue</p>
           <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? formatExactCents(totals.revenueCents) : '—'}</p>
         </Card>
         {totals.profitCents !== null && (
@@ -779,8 +812,8 @@ export default function SalesReports() {
           </Card>
         )}
         <Card>
-          <p className="text-xs font-medium text-secondary mb-1">Units Sold</p>
-          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmtQty(totals.quantity) : '—'}</p>
+          <p className="text-xs font-medium text-secondary mb-1">Units Ordered</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? formatUnitTotals(totals.units) : '—'}</p>
         </Card>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Orders</p>
@@ -817,7 +850,7 @@ export default function SalesReports() {
           emptyDescription="Adjust your filters or date range to see results."
         />
       ) : (
-        <DataTable<SalesSummaryRow>
+        <DataTable<SummaryRow>
           data={summaryData}
           columns={summaryColumns}
           searchable

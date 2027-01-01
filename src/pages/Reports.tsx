@@ -1,6 +1,6 @@
 import { useEffect, useState , useCallback, useMemo, useRef } from 'react';
 import { Download, CheckCircle2, FileText, Sprout, AlertTriangle } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import Card from '../components/ui/Card';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
@@ -15,7 +15,7 @@ import { generateIdempotencyKey, getIdempotencyBindingRejection } from '../lib/i
 import { logActivity } from '../lib/activityLogger';
 import { unavailableReasonText } from '../lib/historicalBalanceReasons';
 import { exportToCSV, fmtCSV, fmtDateCSV, formatProductMoneyCSV } from '../lib/csvExport';
-import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
+import { formatCents, formatExactUSD, formatUnitUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
@@ -167,10 +167,13 @@ export default function Reports() {
   const isAdmin = role === 'admin';
 
   // ─── Category / sub-tab state ───────────────────────────────
-  const [category, setCategory] = useState<Category>('profitability');
+  // ?report=chemical_history (the link on Sales Reports) opens that report; anything else opens as usual.
+  const [searchParams] = useSearchParams();
+  const opensChemHistory = searchParams.get('report') === 'chemical_history';
+  const [category, setCategory] = useState<Category>(opensChemHistory ? 'operational' : 'profitability');
   const [profitTab, setProfitTab] = useState<ProfitTab>(() => (isAdmin ? 'customer' : 'commission'));
   const [financialTab, setFinancialTab] = useState<FinancialTab>(() => (isAdmin ? 'pnl' : 'customer_balance'));
-  const [operationalTab, setOperationalTab] = useState<OperationalTab>(() => (isAdmin ? 'inventory_cost' : 'chemical_history'));
+  const [operationalTab, setOperationalTab] = useState<OperationalTab>(() => (isAdmin && !opensChemHistory ? 'inventory_cost' : 'chemical_history'));
 
   // ─── Date range ─────────────────────────────────────────────
   const [startDate, setStartDate] = useState('');
@@ -1297,7 +1300,7 @@ export default function Reports() {
         { key: 'quantity', header: 'Qty' },
         { key: 'unit', header: 'Unit' },
         // Blank, not $0.00, where a non-admin's purchase price is withheld.
-        { key: 'unit_price', header: 'Price', format: (v) => (v == null ? '' : fmtCSV(v)) },
+        { key: 'unit_price', header: 'Price', format: (v) => (v == null ? '' : formatUnitUSD(Number(v), false)) },
         { key: 'total_amount', header: 'Total', format: (v) => (v == null ? '' : fmtCSV(v)) },
       ], 'chemical_history');
     } else if (operationalTab === 'inventory_cost') {
@@ -1483,8 +1486,8 @@ export default function Reports() {
     { key: 'reference_number', header: 'Reference', render: (r) => <span className="font-medium text-nav-dark">{r.reference_number}</span> },
     { key: 'customer_name', header: 'Customer/Vendor', sortable: true },
     { key: 'quantity', header: 'Qty', sortable: true, render: (r) => `${r.quantity} ${r.unit || ''}` },
-    { key: 'unit_price', header: 'Unit Price', render: (r) => <span className="font-mono">{r.unit_price == null ? '—' : fmt(r.unit_price)}</span> },
-    { key: 'total_amount', header: 'Total', sortable: true, render: (r) => <span className="font-mono">{r.total_amount == null ? '—' : fmt(r.total_amount)}</span> },
+    { key: 'unit_price', header: 'Unit Price', render: (r) => <span className="font-mono">{r.unit_price == null ? '—' : formatUnitUSD(r.unit_price)}</span> },
+    { key: 'total_amount', header: 'Total', sortable: true, render: (r) => <span className="font-mono">{r.total_amount == null ? '—' : formatUSD(r.total_amount)}</span> },
   ];
 
   const inventoryCostCols: Column<InventoryCostRow>[] = [

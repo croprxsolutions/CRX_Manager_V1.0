@@ -36,7 +36,7 @@ vi.mock('../lib/db', () => ({
   },
   assertRpcResult: <T,>(data: T) => data,
 }));
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin' }) }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin', deniedPages: [] }) }));
 const toast = vi.fn();
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../components/products/ProductSearchPicker', () => ({ default: () => null }));

@@ -54,6 +54,20 @@ test('a short delivery stays short when the page reloads, on both delivery scree
     await section.scrollIntoViewIfNeeded();
     await shot('delivery-page-after-reload');
 
+    // A second tab on the same delivery: a change there reaches this one, each key typed in turn, and both settle on it.
+    const other = await page.context().newPage();
+    await other.goto(`/my-route/${id.delivery}`);
+    const otherAmount = other.getByLabel(`Delivered quantity for ${productName}`);
+    await expect(otherAmount).toHaveValue('38', { timeout: 20_000 });
+    await otherAmount.fill('');
+    await otherAmount.pressSequentially('36');
+    await expect(section.locator('input[type="number"]')).toHaveValue('36');
+    await expect(page.getByText(/changed in another tab/).first()).toBeVisible();
+    await section.locator('input[type="number"]').fill('38');
+    await expect(otherAmount).toHaveValue('38');
+    await other.close();
+    await expect(section.locator('input[type="number"]')).toHaveValue('38');
+
     await section.getByText('Record without proof (admin only)').click();
     await section.locator('#no-proof-reason').fill('Invented customer confirmed the delivery by phone.');
     await section.getByRole('button', { name: 'Complete (Partial)' }).click();

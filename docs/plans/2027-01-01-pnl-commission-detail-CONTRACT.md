@@ -37,7 +37,7 @@ their sign, the net, and the entries behind them. Nothing is saved, paid, recalc
 
 **Who may act.** Exactly who can read the P&L today: `require_admin()` first, before any read. `EXECUTE` for
 `authenticated` and `service_role` only, as `get_bottom_line_pnl`; not `PUBLIC`, `anon` or `metabase_ro`. It is
-`SECURITY DEFINER` with `search_path = public, pg_temp`, because the two helpers it uses are closed to signed-in users.
+`SECURITY DEFINER` with `search_path = public, pg_temp`, because the rounding helper it uses is closed to signed-in users.
 Page Access is not checked, as the P&L itself does not. No write path exists, so there is no other way in, no lock, no
 idempotency key and no undo.
 

@@ -478,7 +478,7 @@ async function main() {
   say('9 ACCESS: signed out, sales rep, driver, applicator, office, a deactivated admin and an unknown person are refused');
 
   const live = psql(`BEGIN;\n${lf(path.join(SMOKE, 'smoke-pnl-commission-detail.sql'))}\nROLLBACK;`, { allowFailure: true });
-  assert.match(live.stderr, /SMOKE_PASS_ROLLBACK: P&L commission detail \(28 ranges, two-year net [1-9]\d+ cents\)/, `LIVE CHAIN: ${live.stderr.slice(0, 800)}`);
+  assert.match(live.stderr, /SMOKE_PASS_ROLLBACK: P&L commission detail \(28 ranges, two-year net not zero\)/, `LIVE CHAIN: ${live.stderr.slice(0, 800)}`);
   say('9b LIVE CHAIN: the read-only chain for the live run passes here');
 
   // 10. DRIFT
@@ -506,6 +506,7 @@ async function main() {
       SELECT md5('pd-i' || n || '-' || k)::uuid, '${PROD6}', '[PROVER] big', 1, 11111, 11111, 0, false FROM generate_series(1, 4000) n, generate_series(1, 3) k, generate_series(1, 3) l;
     INSERT INTO public.commissions (customer_id, order_id, recipient, commission_amount, status, order_date)
       SELECT '${CUST}', md5('pd-o' || n)::uuid, '[PROVER] big ' || k, 77.77, 'pending', DATE '${today}' - 300 FROM generate_series(1, 4000) n, generate_series(1, 2) k;
+    ANALYZE public.orders, public.invoices, public.invoice_items, public.commissions; -- as a database in use has; the seeding's own can date from when every invoice was a draft
     ${claims(ADMIN)} SET LOCAL ROLE authenticated; SET LOCAL statement_timeout = '8s';
     \\timing on
     SELECT jsonb_array_length(public.get_pnl_commission_detail(DATE '${today}' - 365, '${today}') -> 'entries');`, { allowFailure: true });

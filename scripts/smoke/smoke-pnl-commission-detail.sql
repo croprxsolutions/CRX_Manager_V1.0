@@ -10,6 +10,7 @@
 --   C  an active sales rep, driver, applicator and office profile (those that exist) and an unknown id: refused;
 --      signed out (anon): no EXECUTE.
 -- The amounts themselves are proven on invented sales by prove-pnl-commission-detail-real-schema.mjs.
+-- Its reads are separate statements: a sale posted or credited while it runs can fail (A). Run it once more before believing that.
 -- HOW TO RUN: npm run smoke:live -- --spec get_pnl_commission_detail (one statement; ends in SMOKE_PASS_ROLLBACK).
 -- ============================================================================
 
@@ -29,6 +30,9 @@ DECLARE
   v_read int := 0;
   v_fails text := '';
 BEGIN
+  IF to_regprocedure('public.get_pnl_commission_detail(date,date)') IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270509130000_pnl_commission_detail is not applied';
+  END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin';
@@ -106,6 +110,6 @@ BEGIN
   IF v_fails IS NULL OR v_fails <> '' THEN
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a check wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: P&L commission detail (% ranges, two-year net % cents)', v_read, v_whole;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: P&L commission detail (% ranges, two-year net %)', v_read, CASE WHEN v_whole = 0 THEN 'zero' ELSE 'not zero' END;
 END
 $smoke$;

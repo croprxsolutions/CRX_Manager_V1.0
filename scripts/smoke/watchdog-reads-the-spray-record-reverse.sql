@@ -1,4 +1,4 @@
--- Undo of 20270505220000_watchdog_reads_the_spray_record.sql. One transaction. Newest first: it refuses while any later migration is in
+-- Undo of 20270507140000_watchdog_reads_the_spray_record.sql. One transaction. Newest first: it refuses while any later migration is in
 -- the ledger.
 --
 -- Puts back 20270507130000's body of the check. The next check of a job, or of all jobs, writes the warnings the old way again.
@@ -14,13 +14,13 @@ LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505220000_watchdog_reads_the_spray_record') THEN
-    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: 20270505220000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507140000_watchdog_reads_the_spray_record') THEN
+    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: 20270507140000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270505220000_watchdog_reads_the_spray_record' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507140000_watchdog_reads_the_spray_record' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -28,7 +28,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = 'f72da2d107e2d778eb0902fe8ebc5812' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: the check is not the body, setting or grants 20270505220000 wrote. Find out what changed it first.';
+    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: the check is not the body, setting or grants 20270507140000 wrote. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -633,5 +633,5 @@ BEGIN
 END
 $postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270505220000_watchdog_reads_the_spray_record';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507140000_watchdog_reads_the_spray_record';
 COMMIT;

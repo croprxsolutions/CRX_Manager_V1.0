@@ -1,4 +1,4 @@
--- 20270505220000_watchdog_reads_the_spray_record
+-- 20270507140000_watchdog_reads_the_spray_record
 -- refresh_watchdog_flags, flags 1 and 4, for a job finished with Complete Job. Its acres and the day it was sprayed are on the spray
 -- record that Complete Job files. As-applied entries may be there too, and may cover only part of the job, or none of it.
 -- Both queries stay as they were, and so does every line they give. Each is followed by one that reads the record, only for a job (and

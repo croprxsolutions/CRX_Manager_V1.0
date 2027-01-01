@@ -1,6 +1,6 @@
 # The Watchdog reads the spray record of a job finished with Complete Job
 
-Found in the field work's own list on 2026-12-30. One migration, `20270505220000_watchdog_reads_the_spray_record.sql`, with its own undo. It changes no stored row, price, stock or who may do what. Both warnings stay warnings. The check runs when somebody opens the Watchdog page, the Office Cockpit, or a job or invoice with its banner.
+Found in the field work's own list on 2026-12-30. One migration, `20270507140000_watchdog_reads_the_spray_record.sql`, with its own undo. It changes no stored row, price, stock or who may do what. Both warnings stay warnings. The check runs when somebody opens the Watchdog page, the Office Cockpit, or a job or invoice with its banner.
 
 A job's acres and a day are on the spray record that Complete Job files. As-applied entries may be there too, and may cover only part of the job, or none of it. A tank job has no such record: its passes are its record, and it reads as before.
 

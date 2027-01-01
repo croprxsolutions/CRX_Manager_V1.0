@@ -207,9 +207,10 @@ check("an agent doesn't merge a .github/ change into staging (Taha, 13 Nov)", ()
     if (/git\/trees\/c{40}/.test(a)) { if (trees.old instanceof Error) throw trees.old; return trees.old ?? "t".repeat(40); }
     throw new Error(`unexpected ${a}`);
   };
-  const run = (files, trees) => stagingDestructiveProblem({ repo: "o/r", gh: gh(files, trees), number: 5, headSha: "a".repeat(40), baseSha: "b".repeat(40) });
+  const run = (files, trees, base) => stagingDestructiveProblem({ repo: "o/r", gh: gh(files, trees), number: 5, headSha: "a".repeat(40), baseSha: "b".repeat(40), base });
   assert.match(run("modified\t.github/workflows/release-flow.yml\t\n"), /\.github\/workflows\/release-flow\.yml.*Taha merges it, never an agent/);
   assert.match(run("removed\t.github/CODEOWNERS\t\n"), /\.github\/CODEOWNERS/, "a deletion counts");
+  assert.match(run("modified\t.github/CODEOWNERS\t\n", {}, "dev"), /CODEOWNERS.*needs Max.s \(kalin-mv\) Approve and a person merges it, never an agent \(ship\.md › Dev\)/, "into Dev it is Max's Approve and a person (Serhii, 2026-12-30)");
   assert.match(run("renamed\tdocs/old.yml\t.github/workflows/ci.yml\n"), /\.github\/workflows\/ci\.yml/, "a move out of .github/ counts");
   assert.match(run("modified\tsrc/a.ts\t\nadded\t.github/scripts/x.mjs\t\n"), /\.github\/scripts\/x\.mjs/, "one .github file among others");
   assert.equal(run("modified\tsrc/.github-like.ts\t\nmodified\tdocs/github/a.md\t\n"), null, "only the top-level .github/ folder");

@@ -78,7 +78,7 @@ import { claimOrRefuse, claimsFileFor } from "./pr-claim-lib.mjs";
 import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "./coderabbit-skip-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
-import { devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
+import { devGuardFileProblem, devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 
 import { stagingMergeProblem } from "./sol-risk-lib.mjs";
 
@@ -560,10 +560,17 @@ function gateRequest(request) {
   }
   const notInDev = base === "dev" ? devMergeProblem(pr) : null;
   if (notInDev) deny(`PR MERGE GATE: this merge into Dev is refused: ${notInDev}.`);
-  // Dev gets the same two owner gates (Mason, 2026-12-27); the back-merge and release-freeze checks are staging's alone.
+  // Dev gets the .github/ check too (Mason, 2026-12-27); the back-merge, release-freeze and Taha-lane checks are staging's alone.
   if (base === "staging" || base === "dev") {
-    const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid });
+    const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid, base });
     if (destructive) deny(`PR MERGE GATE: this merge into ${pr.baseRefName} is refused: ${destructive}.`);
+  }
+  // Dev needs no Approve from Taha, no override code and no hold (Mason, 2026-12-31); only guard files wait for a person.
+  if (base === "dev") {
+    const guardFiles = devGuardFileProblem(prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid, readSql: false }));
+    if (guardFiles) deny(`PR MERGE GATE: this merge into Dev is refused: ${guardFiles}.`);
+  }
+  if (base === "staging") {
     // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his or Max's Approve on this head.
     const lane = tahaLaneGate({
       prefix: "PR MERGE GATE",

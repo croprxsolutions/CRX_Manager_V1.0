@@ -9,7 +9,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { devGuardFileProblem, isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
@@ -135,7 +135,9 @@ export function teammateLines(n, teammates) {
 
 // `ready-for-taha` (Mason, 2026-11-24): waits for Taha's Approve on the CURRENT head.
 // His latest approve/changes-requested/dismissed review on the head decides, as on GitHub.
+// Never on a PR into Dev, which needs nothing from him even when a bot adds the label (Mason, 2026-12-31).
 export function tahaApprovalLine(n, view) {
+  if (view.baseRefName === "Dev") return null;
   if (!(view.labels || []).some((l) => l.name === "ready-for-taha")) return null;
   const head = String(view.headRefOid || "").toLowerCase();
   const verdict = (view.reviews || []).filter((r) => String(r.author?.login || "").toLowerCase() === TAHA_LOGIN
@@ -267,6 +269,12 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
     return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem.reason}`;
   }
   return `  TAHA LANE: needs Taha's${guardOnly ? " or Max's (kalin-mv)" : ""} GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
+}
+
+// A PR into Dev: no Taha lane, no hold (Mason, 2026-12-31); only guard files wait for a person, as in the merge gate.
+export function devGuardFileLine(files) {
+  const problem = devGuardFileProblem(files);
+  return problem ? `  GUARD FILES: NOT READY for an agent merge - ${problem}` : "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)";
 }
 
 const NO_CHALLENGE = /\bnot (yet )?(run|done)\b|\bskipped\b|\bpending\b|\btbd\b/i;
@@ -476,9 +484,9 @@ if (isCommand) {
       try {
         teammates = readTeammateComments(gh, { ...TEAMMATE_REPO, number: Number(n) });
       } catch {} // stays null: printed as UNREADABLE, never as 0
-      const laneBase = ["staging", "Dev"].includes(view.baseRefName);
-      const files = laneBase ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }) : null;
-      const lane = laneBase ? tahaLaneLine(n, {
+      const intoDev = view.baseRefName === "Dev";
+      const files = intoDev || view.baseRefName === "staging" ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid, readSql: !intoDev }) : null;
+      const lane = intoDev ? devGuardFileLine(files) : view.baseRefName === "staging" ? tahaLaneLine(n, {
         files,
         tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead, guardOnly }),
       }) : null;

@@ -11,7 +11,7 @@ import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
   findTahaLaneOverride, findTahaUnavailableOverride, isGuardOnlyPr, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, maxApprovedHead, recordTahaLaneOverride,
   pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub,
-  devMergeProblem,
+  devGuardFileProblem, devMergeProblem,
 } from "./taha-lane-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -886,6 +886,28 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   ok(/Taha's own pull request/.test(dev({ author: { login: "TahaKhanAbdalli" }, autoMergeRequest: null })), "Taha's own PR is refused, whatever the case of his login");
   for (const pr of [{}, { author: null }, { author: { login: " " } }, undefined]) ok(/fail closed/.test(dev(pr)), "an unreadable author refuses");
   ok(/auto-merge is armed/.test(dev({ author: { login: "crx-mason" }, autoMergeRequest: { enabledAt: "x" } })), "an armed auto-merge refuses");
+}
+
+// Dev has no Taha lane (Mason, 2026-12-31): only guard files wait for a person there, and staging keeps every rule.
+{
+  const f = (...names) => names.map((filename) => ({ filename }));
+  const gate = (files) => tahaLaneGate({ prefix: "T", pullRequest: 7, headSha: "a".repeat(40), files, dirs: [] });
+  const lane = f("src/pages/Quotes.tsx", "supabase/migrations/20270501000000_x.sql");
+  eq(devGuardFileProblem(lane), null, "lane files do not hold a Dev PR");
+  ok(/TAHA LANE BLOCK/.test(gate(lane)), "the same files still hold a staging PR");
+  for (const name of [".claude/hooks/pr-merge-guard.mjs", ".claude/hooks/new-hook.mjs", ".codex/hooks/x.mjs", ".husky/pre-push", ".claude/settings.json", ".codex/hooks.json", "scripts/apply-migration-file.mjs"]) {
+    const why = devGuardFileProblem(f("docs/a.md", name));
+    ok(why?.includes(name) && /Mason merges it by hand\. It needs no Approve from Taha/.test(why), `a guard file holds a Dev PR for Mason: ${name}`);
+    ok(/TAHA LANE BLOCK/.test(gate(f(name))), `the same guard file still holds a staging PR for Taha: ${name}`);
+  }
+  ok(/new-hook/.test(devGuardFileProblem([{ filename: "docs/old.mjs", previous_filename: ".claude/hooks/new-hook.mjs" }])), "a guard file renamed away counts");
+  ok(/needs Max's \(kalin-mv\) Approve and a person/.test(devGuardFileProblem(f(".github/workflows/ci.yml", ".claude/hooks/x.mjs"))), ".github/ names Max's Approve");
+  for (const bad of [null, undefined, [], [{}], [{ filename: "" }]]) ok(/fail closed/.test(devGuardFileProblem(bad)), "an unreadable or empty list refuses");
+  ok(/cut-short/.test(devGuardFileProblem(Array.from({ length: 250 }, (_, i) => ({ filename: `docs/${i}.md` })))), "a list that may be cut short refuses");
+  const H = "a".repeat(40);
+  const asked = [];
+  const list = prFilesOnGitHub({ repo: "o/r", number: 7, headSha: H, readSql: false, gh: (args) => { asked.push(args.join(" ")); return ["added", "supabase/migrations/20270501000000_x.sql", "", H, ""].join("\t"); } });
+  ok(list.length === 1 && !("sql" in list[0]) && asked.length === 1, "readSql: false lists a migration without reading it");
 }
 
 console.log(`taha-lane-lib tests: ${pass} passed`);

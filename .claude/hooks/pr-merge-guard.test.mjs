@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
+import { solRiskPathProblem } from "./sol-risk-lib.mjs";
+import { isTahaLanePath } from "./taha-lane-lib.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -813,10 +815,14 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/if \(!risk\.risky\) \{[\s\S]{0,400}?advisoryQueue\.push\(request\);\s*return;\s*\}/.test(gateRequestSource.slice(riskCall)),
     "the low-risk allow point is guarded by risk.risky");
   ok(/import \{ agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, GATED_MERGE_BASES, mainCommitsInPrOnGitHub, solRiskOnGitHub \} from "\.\/sol-risk-lib\.mjs";/.test(guardSource), "the guard uses the shared risk module");
-  // Taha lane block (#2303; behaviour in taha-lane-lib.test.mjs and the Codex gate test): inside the staging-or-Dev branch,
+  // Taha lane block (#2303; behaviour in taha-lane-lib.test.mjs and the Codex gate test): inside the staging branch only,
   // bound to the head being merged, with the gate itself telling Taha, and a refusal denies.
-  ok(/if \(base === "staging" \|\| base === "dev"\) \{\s*const destructive = stagingDestructiveProblem\([\s\S]{0,2500}?const lane = tahaLaneGate\(\{[\s\S]{0,200}?pullRequest: Number\(pr\.number\),\s*headSha: pr\.headRefOid,\s*tellTaha: \(body\) => tellTahaOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), body \}\),\s*tahaApproved: \(\{ exactHead, guardOnly \}\) => tahaApprovedOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), headSha: pr\.headRefOid, exactHead, guardOnly \}\),\s*files: prFilesOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, number: Number\(pr\.number\), headSha: pr\.headRefOid \}\),[\s\S]{0,300}?if \(lane\) deny\(lane\);/.test(gateRequestSource),
-    "a staging or Dev merge refuses a .github/ change, runs the Taha lane gate at the PR's head, checks Taha's sign-off on that head, reads its SQL at that head, and denies on its refusal");
+  ok(/if \(base === "staging" \|\| base === "dev"\) \{\s*const destructive = stagingDestructiveProblem\([\s\S]{0,600}?if \(destructive\) deny\(/.test(gateRequestSource), "a staging or Dev merge refuses a .github/ change");
+  ok(/if \(base === "dev"\) \{\s*const guardFiles = devGuardFileProblem\(prFilesOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, number: Number\(pr\.number\), headSha: pr\.headRefOid, readSql: false \}\)\);\s*if \(guardFiles\) deny\(/.test(gateRequestSource),
+    "a Dev merge refuses guard files, read at the PR's head (Mason, 2026-12-31)");
+  ok(gateRequestSource.indexOf("devGuardFileProblem(") < gateRequestSource.indexOf("advisoryQueue.push(request)"), "that refusal runs before any allow point too");
+  ok(/if \(base === "staging"\) \{\s*(?:\/\/[^\n]*\n\s*)*const lane = tahaLaneGate\(\{[\s\S]{0,200}?pullRequest: Number\(pr\.number\),\s*headSha: pr\.headRefOid,\s*tellTaha: \(body\) => tellTahaOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), body \}\),\s*tahaApproved: \(\{ exactHead, guardOnly \}\) => tahaApprovedOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, pullRequest: Number\(pr\.number\), headSha: pr\.headRefOid, exactHead, guardOnly \}\),\s*files: prFilesOnGitHub\(\{ repo: request\.repo, gh: hardGateGh, number: Number\(pr\.number\), headSha: pr\.headRefOid \}\),[\s\S]{0,300}?if \(lane\) deny\(lane\);/.test(gateRequestSource),
+    "a staging merge, and only a staging one, runs the Taha lane gate at the PR's head, checks Taha's sign-off on that head, reads its SQL at that head, and denies on its refusal");
   ok(/const notInDev = base === "dev" \? devMergeProblem\(pr\) : null;\s*if \(notInDev\) deny\(/.test(gateRequestSource),
     "a merge into Dev refuses Taha's own PR and an armed auto-merge");
   ok(gateRequestSource.indexOf("devMergeProblem(pr)") < gateRequestSource.indexOf("advisoryQueue.push(request)"), "that refusal runs before any allow point");
@@ -1177,6 +1183,81 @@ ok(
     }
   }
   ok(run("claude/feature", ...spellings[0]) === null, "the same stand-in PR into a feature branch is not refused, so the refusals above are about the base");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// The real guard process on a whole PR into Dev (Mason, 2026-12-31): no Taha lane there, only guard files and .github/ wait
+// for a person. GitHub is answered by a preload; cwd is outside any repository, so no Sol proof exists and nothing is recorded.
+{
+  const dir = mkdtempSync(path.join(tmpdir(), "crx-dev-merge-"));
+  const preload = path.join(dir, "fake-gh.cjs");
+  const log = path.join(dir, "gh.log");
+  writeFileSync(preload, `
+    const cp = require("node:child_process"), fs = require("node:fs");
+    const real = cp.execFileSync;
+    const pr = JSON.parse(process.env.FAKE_PR), HEAD = "a".repeat(40), BASE = "b".repeat(40);
+    cp.execFileSync = (cmd, args, ...rest) => {
+      if (cmd !== "gh") return real(cmd, args, ...rest);
+      const call = args.join(" ");
+      fs.appendFileSync(process.env.FAKE_LOG, call.replace(/\\s+/g, " ").slice(0, 200) + "\\n");
+      const files = pr.files || [];
+      if (args[0] === "pr" && args[1] === "view") return JSON.stringify({ number: 999999, url: "https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/999999",
+        title: "feat: x", author: { login: pr.author || "masonwells1" }, baseRefName: pr.base, baseRefOid: BASE, headRefName: "claude/no-such-branch-" + process.pid, headRefOid: HEAD,
+        mergeStateStatus: "CLEAN", reviewDecision: pr.review || "", reviews: [], commits: [{ oid: HEAD }], body: "",
+        statusCheckRollup: [{ __typename: "CheckRun", name: "Lint", status: "COMPLETED", conclusion: pr.check || "SUCCESS" }] });
+      if (call.includes("/pulls/999999/files")) {
+        if (pr.filesUnreadable) throw new Error("HTTP 502");
+        return files.map((f) => ["modified", f, "", ...(call.includes("contents_url") ? [HEAD, ""] : [])].join("\\t")).join("\\n");
+      }
+      if (call.includes(".merge_base_commit.sha")) return BASE;
+      if (call.includes("/git/trees/")) return "c".repeat(40);
+      if (call.includes("/compare/" + BASE + "...staging")) return "[]";
+      if (call.includes("/compare/")) return JSON.stringify({ status: "ahead", ahead_by: 1, head: HEAD, files: files.map((filename) => ({ filename, status: "modified", patch: "@@ -1 +1 @@\\n-a\\n+b", additions: 1, deletions: 1, changes: 2 })) });
+      if (args[1] === "graphql") {
+        const list = (nodes = []) => ({ totalCount: nodes.length, pageInfo: { hasPreviousPage: false, hasNextPage: false, endCursor: null }, nodes });
+        const said = pr.comment ? [{ author: { __typename: "User", login: "TahaKhanAbdalli" }, url: "https://x/1", body: pr.comment }] : [];
+        return JSON.stringify({ data: { repository: { pullRequest: { number: 999999, author: { login: "masonwells1" }, headRefOid: HEAD, baseRepository: { nameWithOwner: "croprxsolutions/CRX_Manager_V1.0" },
+          labels: list(), commits: list([{ commit: { oid: HEAD } }]), comments: list(said), reviews: list(), reviewThreads: list() } } } });
+      }
+      throw new Error("unexpected gh call: " + call.slice(0, 200));
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  // null when the merge is allowed, else the refusal. Also fails on any call that would write to GitHub.
+  const run = (pr) => {
+    writeFileSync(log, "");
+    const res = spawnSync(process.execPath, ["--require", preload, HOOK], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 999999 --squash --match-head-commit " + "a".repeat(40) }, session_id: "dev-merge-test", cwd: dir }),
+      encoding: "utf8", timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: dir, FAKE_LOG: log, FAKE_PR: JSON.stringify({ base: "Dev", ...pr }) },
+    });
+    const calls = readFileSync(log, "utf8");
+    ok(res.status === 0 && calls.includes("pr view"), "the guard read the stand-in PR");
+    ok(!/-X POST|--add-|requested_reviewers|timeline|contents\//.test(calls), "a Dev merge posts nothing, asks for no reviewer and reads no Taha review or migration SQL");
+    return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  // A file in Taha's lane that is off the Sol list, so the whole gate can be seen to allow it with no proof and no Approve.
+  const LANE = "src/components/invoices/InvoiceAmountDue.test.tsx";
+  ok(isTahaLanePath(LANE) && solRiskPathProblem(LANE) === null, "the stand-in lane file is Taha's and off the Sol list");
+  eq(run({ files: [LANE] }), null, "a lane PR into Dev merges with no Taha Approve, code or hold");
+  eq(run({ files: ["src/utils/x.test.ts"] }), null, "an ordinary PR into Dev merges");
+  const MONEY = ["src/pages/Quotes.tsx", "src/pages/InvoiceDetail.tsx"];
+  for (const files of [MONEY, ["supabase/migrations/20270501000000_drop_invoices.sql"]]) {
+    const why = run({ files });
+    ok(/needs a clean/.test(why) && !/taha/i.test(why), `a money or migration PR with no Sol proof is refused for the proof alone: ${why}`);
+  }
+  for (const file of [".claude/hooks/pr-merge-guard.mjs", ".claude/hooks/pr-claim-lib.mjs", ".codex/hooks/x.mjs", ".husky/pre-push", ".claude/settings.json", ".codex/hooks.json", "scripts/apply-migration-file.mjs"]) {
+    const why = run({ files: ["docs/a.md", file] });
+    ok(why?.includes(file) && /never lands a change to its own guards/.test(why) && /Mason merges it by hand/.test(why) && /needs no Approve from Taha/.test(why) && !/override|--add-reviewer/.test(why),
+      `a guard-file PR into Dev is Mason's to merge, with no Taha Approve: ${file}`);
+  }
+  ok(/needs Max's \(kalin-mv\) Approve and a person merges it, never an agent \(ship\.md › Dev\)/.test(run({ files: [".github/workflows/ci.yml"] })), "a .github/ change into Dev needs Max's Approve and a person");
+  ok(/fail closed/.test(run({ files: [LANE], filesUnreadable: true })), "an unreadable file list refuses");
+  ok(/fail closed/.test(run({ files: [] })), "an empty file list refuses");
+  ok(/Taha's own pull request/.test(run({ files: [LANE], author: "TahaKhanAbdalli" })), "Taha's own PR into Dev stays a person's");
+  ok(/CHANGES_REQUESTED/.test(run({ files: [LANE], review: "CHANGES_REQUESTED" })), "a standing change request still refuses");
+  ok(/fully green/.test(run({ files: [LANE], check: "FAILURE" })), "a failed check still refuses");
+  ok(/no answer yet/.test(run({ files: [LANE], comment: "Please check this" })), "a teammate's unanswered comment still refuses");
+  for (const files of [[LANE], MONEY, [".claude/hooks/pr-merge-guard.mjs"]]) ok(/no agent merges into staging/.test(run({ base: "staging", files })), `the same PR into staging is still refused: ${files[0]}`);
   rmSync(dir, { recursive: true, force: true });
 }
 

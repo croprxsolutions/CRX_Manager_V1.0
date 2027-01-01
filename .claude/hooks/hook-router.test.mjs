@@ -258,6 +258,8 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   for (const [why, args] of [
     ["no clean Sol proof", { proofs: {} }],
     ["not in Taha's lane", { files: otherFiles }],
+    ["a PR into Dev (Mason, 2026-12-31)", { pr: { baseRefName: "Dev" } }],
+    ["a PR into Dev that GitHub shows behind the push", { pr: { baseRefName: "Dev", headRefOid: OTHER } }],
     ["draft", { pr: { isDraft: true } }],
     ["Taha's own PR (author)", { pr: { author: { login: "TahaKhanAbdalli" } } }],
     ["Taha's own PR (branch)", { pr: { headRefName: "taha/billing" } }],

@@ -20,7 +20,10 @@ vi.mock('../../lib/db', async () => {
     ...actual,
     supabase: {
       from: (table: string) => buildInMemoryQuery(H.tables[table] ?? []),
-      rpc: H.rpc,
+      rpc: (...args: unknown[]) => {
+        const answer = Promise.resolve(H.rpc(...args));
+        return Object.assign(answer, { abortSignal: () => answer });
+      },
       auth: { getUser: () => Promise.resolve({ data: { user: { id: 'user-1' } } }) },
     },
   };
@@ -171,5 +174,6 @@ describe('Prepay Credits: Edit Balance', () => {
     await saveBalance('0');
     await waitFor(() => expect(calls('edit_prepay_credit')).toHaveLength(1));
     expect(calls('edit_prepay_credit')[0][1]).toMatchObject({ p_credit_id: 'k1', p_new_balance_cents: 0 });
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('Updated prepay credit')));
   });
 });

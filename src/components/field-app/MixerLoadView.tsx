@@ -14,7 +14,7 @@ interface MixerLoadViewProps {
   products: Choice[];
   warehouses: Choice[];
   saving: boolean;
-  /** The load changed after its first save and every job on it is still open, so an earlier leftover may need recording again. */
+  /** The load was corrected after its leftover was recorded, or may have been, and a job on it is still open: it is recorded again. */
   leftoverMayBeOld: boolean;
   backLabel: string;
   onBack: () => void;
@@ -45,7 +45,7 @@ const FLAG_TEXT: Record<string, string> = {
 const flagText = (flag: string) => FLAG_TEXT[flag] ?? flag.toLowerCase().replaceAll('_', ' ');
 
 /** Shown until a leftover is recorded (the database takes one per load revision), and folded away after a correction. */
-function LeftoverEntry({ again, saving, onLeftover }: { again: boolean; saving: boolean; onLeftover: MixerLoadViewProps['onLeftover'] }) {
+function LeftoverEntry({ again, certain, saving, onLeftover }: { again: boolean; certain: boolean; saving: boolean; onLeftover: MixerLoadViewProps['onLeftover'] }) {
   const [open, setOpen] = useState(!again);
   const [leftover, setLeftover] = useState<LeftoverDisposition | ''>('');
   const [gallons, setGallons] = useState('');
@@ -54,7 +54,11 @@ function LeftoverEntry({ again, saving, onLeftover }: { again: boolean; saving: 
   if (!open) {
     return (
       <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
-        <p>This load was corrected. If its leftover was recorded before the correction, record it again: the job cannot close until then.</p>
+        <p>
+          {certain
+            ? 'This load was corrected after its leftover was recorded. Record the leftover again, even if it is the same: the job cannot close until then.'
+            : 'This load was corrected. If its leftover was recorded before the correction, record it again: the job cannot close until then.'}
+        </p>
         <Button variant="secondary" size="lg" disabled={saving} onClick={() => setOpen(true)}>Record leftover again</Button>
       </section>
     );
@@ -137,7 +141,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, left
 
       {/* Hidden, not removed, while correcting: a cancelled correction keeps what was typed here. */}
       {(!load.leftover_disposition || leftoverMayBeOld) && (
-        <div hidden={correcting}><LeftoverEntry again={leftoverMayBeOld} saving={saving} onLeftover={onLeftover} /></div>
+        <div hidden={correcting}><LeftoverEntry again={leftoverMayBeOld} certain={load.leftover_is_current === false} saving={saving} onLeftover={onLeftover} /></div>
       )}
 
       {correcting ? (

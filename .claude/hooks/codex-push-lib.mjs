@@ -983,7 +983,7 @@ const RISKY_PATH_RES = [
   /(^|\/)\.codex\/hooks\.json$/i,
 ];
 export function riskyFiles(files) {
-  return (files || []).filter((f) => RISKY_PATH_RES.some((re) => re.test(String(f || ""))));
+  return (files || []).filter((f) => RISKY_PATH_RES.some((re) => re.test(String(f || "").trim())));
 }
 
 // This gate exists to protect the CRX Manager production app repo. It has no
@@ -1492,6 +1492,52 @@ export function contentIsRisky(diffText) {
   return RISKY_CONTENT_RE.test(String(diffText || ""));
 }
 
+// ── how both push guards read a main-bound diff ──────────────────────────────
+// The local copy of GitHub's main, by its full name.
+export const MAIN_REF = "refs/remotes/origin/main";
+// These options are stated so that every computer reads a change the same way.
+const PLAIN_DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
+// Both sides of a move, with names separated by NUL, which is how Git gives them unchanged.
+export const changedFilesArgs = (range) => [...PLAIN_DIFF, "--no-renames", "--name-only", "-z", range];
+export const splitChangedFiles = (output) => {
+  const text = String(output ?? "");
+  return (text.includes("\0") ? text.split("\0") : text.split(/\r?\n/).map((name) => name.trim())).filter(Boolean);
+};
+// A file name inside a message: as it is when it is ordinary, escaped otherwise.
+export const fileNameForMessage = (name) => {
+  const safe = sanitizeForMessage(name, 200);
+  return safe === `"${name}"` ? name : safe;
+};
+const PLAIN_CONTENT = [...PLAIN_DIFF, "--find-renames", "--unified=3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"];
+export const contentDiffArgs = (range) => [...PLAIN_CONTENT, range];
+// The first content read leaves out files that are not text. This second one shows every file.
+export const allContentDiffArgs = (range) => [...PLAIN_CONTENT, "--text", range];
+export const ALL_CONTENT_MAX_BYTES = 64 * 1024 * 1024;
+// Text files are judged in full and binary files on their text: random bytes spell short words by chance,
+// so there a match counts when it is a line of plain text, or part of 12 plain characters or more.
+// It stops with an error after 4 s, which both guards turn into a refusal, well before a hook's own time limit.
+export function allContentIsRisky(diffText, { limitMs = 4_000 } = {}) {
+  const stopAt = performance.now() + limitMs;
+  const checkTime = () => {
+    if (performance.now() > stopAt) throw new Error("this change takes too long to inspect; split it into smaller pushes");
+  };
+  return String(diffText || "").split("\ndiff --git ").some((file) => {
+    checkTime();
+    if (!file.includes("\0")) return contentIsRisky(file);
+    // Letters of every language count; U+FFFD is what bytes that are not text turn into.
+    const plain = (at) => { const code = file.charCodeAt(at); return code === 9 || (code >= 32 && code <= 126) || (code > 159 && code !== 0xfffd); };
+    for (const match of file.matchAll(riskyContentScanner())) {
+      checkTime();
+      let start = match.index;
+      let end = start + match[0].length;
+      while (start > 0 && plain(start - 1)) start -= 1;
+      while (end < file.length && plain(end)) end += 1;
+      if (end - start >= 12 || ((start === 0 || /[\r\n]/.test(file[start - 1])) && (end === file.length || /[\r\n]/.test(file[end])))) return true;
+    }
+    return false;
+  });
+}
+
 // ── diagnosis only: WHICH pattern fired, and in which file ───────────────────
 // `contentIsRisky` answers yes/no; the guards then had to describe WHY, and both
 // hard-coded a list of four identifiers (`_cents`, `financial_audit_log`,
@@ -1709,7 +1755,8 @@ export function riskyContentMatches(diffText) {
 // embedding/override set, invisible math operators, the bidi isolates, and BOM.
 const UNSAFE_DISPLAY_RE = new RegExp(
   "[\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u061C\\u180E\\u200B-\\u200F"
-  + "\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]",
+  + "\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]"
+  + "|\\uDB40[\\uDC00-\\uDC7F]", // the invisible tag characters
   "g",
 );
 

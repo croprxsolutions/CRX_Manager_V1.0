@@ -1,5 +1,5 @@
-import type { WorkEntryWeatherDraft } from './applicatorPhoneApi';
-import { localDateTimeValue, type SegmentInput, type TappedTime } from './applicatorPhoneFormUtils';
+import type { ApplicatorLoadChoice, ApplicatorWorkEntryDraft, RestrictedUseFieldDefinition, WorkEntryWeatherDraft } from './applicatorPhoneApi';
+import { getSegmentDrafts, localDateTimeValue, type SegmentInput, type TappedTime } from './applicatorPhoneFormUtils';
 
 /** The unsaved work entry kept on the phone (useFormDraft), restored when the applicator reopens the field. */
 export interface WorkEntrySnapshot {
@@ -26,6 +26,7 @@ export interface WorkEntrySnapshot {
 type Row = Record<string, unknown>;
 
 const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isTextMap = (value: unknown) => isRow(value) && Object.values(value).every((item) => typeof item === 'string');
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
 function tapped(value: unknown): TappedTime | null {
@@ -64,6 +65,33 @@ export function readWorkEntrySnapshot(stored: unknown): WorkEntrySnapshot | null
   };
 }
 
+const DRAFT_PREFIX = 'crx_form_draft_';
+
+/** Whether what useFormDraft stored (its envelope, as text) is still exactly this form. */
+export function isDraftOf(stored: string | null, form: WorkEntrySnapshot): boolean {
+  try {
+    const { data } = JSON.parse(stored ?? '{}') as { data?: unknown };
+    return JSON.stringify(readWorkEntrySnapshot(data)) === JSON.stringify(readWorkEntrySnapshot(form));
+  } catch {
+    return false;
+  }
+}
+
+export const storedDraftKey = (draftKey: string) => DRAFT_PREFIX + draftKey;
+
+/** Removes the typed draft only while it is still this form: another tab may have typed a newer one. */
+export function dropDraftOf(draftKey: string, form: WorkEntrySnapshot | null) {
+  if (form && holdsDraftOf(draftKey, form)) localStorage.removeItem(storedDraftKey(draftKey));
+}
+
+export function holdsDraftOf(draftKey: string, form: WorkEntrySnapshot): boolean {
+  try {
+    return isDraftOf(localStorage.getItem(storedDraftKey(draftKey)), form);
+  } catch {
+    return false;
+  }
+}
+
 export function phoneTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
 }
@@ -100,4 +128,39 @@ export function isBlankSnapshot(snapshot: WorkEntrySnapshot, plannedRate: number
   ];
   return texts.every((value) => value.trim() === '') && !snapshot.pauseField && !snapshot.noCrew
     && snapshot.crewMemberIds.length === 0 && snapshot.carrierRateGpa === (plannedRate === null ? '' : String(plannedRate));
+}
+
+interface DraftContext {
+  jobId: string;
+  fieldId: string;
+  applicatorId: string;
+  loadChoices: ApplicatorLoadChoice[];
+  restrictedFields: RestrictedUseFieldDefinition[];
+  /** The checked members who are still active. */
+  crewMemberIds: string[];
+}
+
+/** The entry the form's answers would send. */
+export function workEntryDraftOf(form: WorkEntrySnapshot, context: DraftContext): ApplicatorWorkEntryDraft {
+  const { jobId, fieldId, applicatorId, loadChoices, restrictedFields, crewMemberIds } = context;
+  const { startedAt, finishedAt, startedNow, finishedNow, gaugeOutcome } = form;
+  return {
+    jobId,
+    fieldId,
+    applicatorId,
+    startedAt,
+    finishedAt,
+    startedNow: startedNow?.local === startedAt ? startedNow : null,
+    finishedNow: finishedNow?.local === finishedAt ? finishedNow : null,
+    segments: getSegmentDrafts(form.segments, loadChoices),
+    gauge: gaugeOutcome === 'ran_dry' || gaugeOutcome === 'carried' || gaugeOutcome === 'to_tote'
+      ? { disposition: gaugeOutcome, gallonsLeft: form.gallonsLeft } : null,
+    weather: form.weather,
+    // A refresh can replace the questions, so send only the answers on screen.
+    restrictedUseValues: Object.fromEntries(restrictedFields.map((prompt) => [prompt.promptId, form.restrictedUseValues[prompt.promptId] ?? ''])),
+    notes: form.notes,
+    pause: form.pauseField ? { acresLeft: form.acresLeft, resumeNote: form.resumeNote } : null,
+    carrierRateGpa: form.carrierRateGpa,
+    crewMemberIds,
+  };
 }

@@ -7,7 +7,7 @@ import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
 import type { FieldWorkPassSaveResult } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
-import { getTankSizeProblem, loadTankSizes, SAVED_TANK_FINISH_MESSAGE, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
+import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankCode } from './tankCode';
 
 export interface RestrictedUseFieldDefinition {
@@ -520,6 +520,8 @@ export function isUncertainApplicatorSaveError(error: unknown): boolean {
 
 // Mason "Up to 5%": the close check accepts calibration drift within 5% of what the tank held.
 const TANK_TOLERANCE = 0.05;
+// Floating-point rounding must not move an entry over an exact limit.
+const ROUNDING_GALLONS = 1e-6;
 
 // Gallons the supplied saved entries already sprayed from the tank.
 export function earlierTankGallons(entries: ApplicatorWorkEntrySummary[], loadId: string): number {
@@ -533,19 +535,23 @@ function tankGallonsUsed(segment: WorkEntrySegmentDraft, carrierRateGpa: string,
 }
 
 export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier = 0): string | null {
-  const savedLeft = segment.savedLeftoverGallons;
+  // A finish given now takes the place of one from before a correction; until then the old gallons keep counting.
+  const outOfDate = isFinishOutOfDate(segment);
+  const savedLeft = outOfDate && gauge ? null : segment.savedLeftoverGallons;
   const used = tankGallonsUsed(segment, carrierRateGpa, savedLeft === null ? gauge : null, earlier);
   if (segment.tankGallons === null || !used) return null;
   if (savedLeft !== null) {
-    // Allow for floating-point rounding when the pass exactly fills the tank.
-    if (used.sprayed + savedLeft <= segment.tankGallons + 1e-6) return null;
+    if (used.sprayed + savedLeft <= segment.tankGallons + ROUNDING_GALLONS) return null;
+    if (outOfDate) {
+      return `This tank's finish was recorded with ${savedLeft} gallons left. This pass would use more than the tank held. Check the acres and rate, or record the tank's finish again below. If the mixer or the office records it, tap Reload loads.`;
+    }
     if (savedLeft === 0) {
       return "This tank was already recorded as finished. This pass would use more than the tank held. Check the acres and rate, or ask the office to review the tank's finish.";
     }
     return `This tank was already finished with ${savedLeft} gallons left. This pass would use more than the tank held. Check the acres and rate, or ask the office to review the tank's finish before saving.`;
   }
   const limit = segment.tankGallons * (1 + TANK_TOLERANCE);
-  if (used.sprayed + used.left <= limit) return null;
+  if (used.sprayed + used.left <= limit + ROUNDING_GALLONS) return null;
   const earlierText = earlier > 0 ? ` plus ${Math.round(earlier)} from earlier entries` : '';
   return `${segment.acres.trim()} acres at ${carrierRateGpa.trim()} gal/ac is ${Math.round(used.sprayed - earlier)} gallons${earlierText}${used.left > 0 ? ` plus ${used.left} left` : ''}, but this tank held ${segment.tankGallons} gallons. Check the acres, rate, or gallons left.`;
 }
@@ -554,22 +560,22 @@ export function tankOverdrawMessage(segment: WorkEntrySegmentDraft, carrierRateG
 // another job's field, so the applicator confirms instead of being refused (Mason 2026-12-07).
 export function tankShortMessage(segment: WorkEntrySegmentDraft, carrierRateGpa: string, gauge: WorkEntryGaugeDraft | null, earlier = 0): string | null {
   const used = tankGallonsUsed(segment, carrierRateGpa, gauge, earlier);
-  if (segment.tankGallons === null || !gauge || !used || used.sprayed + used.left >= segment.tankGallons * (1 - TANK_TOLERANCE)) return null;
+  if (segment.tankGallons === null || !gauge || !used || used.sprayed + used.left >= segment.tankGallons * (1 - TANK_TOLERANCE) - ROUNDING_GALLONS) return null;
   return `${Math.round(segment.tankGallons - used.sprayed - used.left)} gallons from this tank are not accounted for. Check the gallons left.`;
 }
 
-export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
+export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft, now = new Date()) {
   if (draft.segments.length === 0) throw new ApplicatorEntryInvalidError('Choose the load you sprayed.');
   // One tank per entry (Mason 2026-12-07), so each tank's leftover reading is recorded.
   if (draft.segments.length > 1) throw new ApplicatorEntryInvalidError('Save each tank as its own entry.');
   const gaugeSegment = draft.segments[0];
   const sizeProblem = getTankSizeProblem(gaugeSegment);
   if (sizeProblem !== null) throw new ApplicatorEntryInvalidError(sizeProblem);
-  if (gaugeSegment.savedLeftoverGallons !== null && draft.gauge !== null) throw new ApplicatorEntryInvalidError(SAVED_TANK_FINISH_MESSAGE);
+  if (isFinishRecorded(gaugeSegment) && draft.gauge !== null) throw new ApplicatorEntryInvalidError(savedFinishMessage(gaugeSegment) ?? '');
   if (!(Number(draft.carrierRateGpa) > 0)) throw new ApplicatorEntryInvalidError('Enter the gallons per acre you sprayed.');
   const overTank = tankOverdrawMessage(gaugeSegment, draft.carrierRateGpa, draft.gauge);
   if (overTank) throw new ApplicatorEntryInvalidError(overTank);
-  const timing = timingProblem(draft, gaugeSegment.mixedAt);
+  const timing = timingProblem(draft, gaugeSegment.mixedAt, now);
   if (timing) throw new ApplicatorEntryInvalidError(timing);
   const weather = draft.weather;
   const hasWeather = [weather.windSpeedMph, weather.windDirection, weather.temperatureF, weather.humidityPercent].some((v) => v.trim() !== '');
@@ -616,8 +622,10 @@ export function buildWorkPassPayload(draft: ApplicatorWorkEntryDraft) {
 export async function saveApplicatorWorkEntry(
   draft: ApplicatorWorkEntryDraft,
   idempotencyKey: string,
+  /** When it was first sent: a resend is not judged by a phone clock changed since. */
+  sentAt = new Date(),
 ): Promise<{ recordId: string; duplicate: boolean }> {
-  const { pass, loadFinished } = buildWorkPassPayload(draft);
+  const { pass, loadFinished } = buildWorkPassPayload(draft, sentAt);
   const { data, error } = await supabaseUntyped.rpc('save_field_work_pass', {
     p_job_id: draft.jobId,
     p_pass: pass,
@@ -641,10 +649,30 @@ export async function markApplicatorJobDone(jobId: string, idempotencyKey: strin
   assertRpcResult(data, 'set_field_job_done');
 }
 
+// The whole entry is refused, so say how to save the work and who can record the finish.
+const FINISH_REFUSED_NEXT = 'Nothing was saved. Ask the mixer or the office to record this tank\'s finish. If the gallons fit, you can save this work first with Load not finished yet.';
+const FINISH_REFUSALS: Record<string, string> = {
+  FIELD_LOAD_CARRY_REQUIRES_LAST: `This rig has mixed another tank since, so this one can't be marked Gallons left, staying in the tank. ${FINISH_REFUSED_NEXT}`,
+  FIELD_LOAD_CARRY_ALREADY_TAKEN: `The next tank already took what was left in this one, so its finish can't change here. ${FINISH_REFUSED_NEXT}`,
+};
+
+/** The request reached the server without a valid sign-in: an expired one, or none at all (only signed-in users may call these). */
+export function isSignInEnded(error: unknown): boolean {
+  if (!isRow(error)) return false;
+  return /^(PGRST30[123]|42501)$/.test(String(error.code)) || String(error.message).startsWith('FIELD_WORK_AUTH:');
+}
+
 /** The database's own sentence from a FIELD_* refusal ("FIELD_LOAD_CHANGED: This load changed..."), else the fallback. */
 export function applicatorErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApplicatorEntryInvalidError) return error.message;
+  if (isSignInEnded(error)) return 'Your sign-in has ended. Sign out, then sign in again.';
   const message = isRow(error) && typeof error.message === 'string' ? error.message : '';
-  const match = /^(?:FIELD_[A-Z_]+|JOB_[A-Z_]+):\s*(.+)$/s.exec(message);
-  return match ? match[1] : fallback;
+  const match = /^((?:FIELD|JOB)_[A-Z_]+):\s*(.+)$/s.exec(message);
+  return match ? FINISH_REFUSALS[match[1]] ?? match[2] : fallback;
+}
+
+/** What to do when the database refused the finish answer itself, to keep on the form; null for any other error. */
+export function finishRefusalMessage(error: unknown): string | null {
+  const message = applicatorErrorMessage(error, '');
+  return Object.values(FINISH_REFUSALS).includes(message) ? message : null;
 }

@@ -29,6 +29,7 @@ import {
   contractSettled,
   runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
 import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
+import { gitCommandsSeen } from "../.claude/hooks/git-test-env.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 import { testParts } from "./lib/test-parts.mjs";
 // Blocks run in parts side by side (scripts/lib/test-parts.mjs); a new block needs no number to run.
@@ -859,7 +860,10 @@ if (part(5)) {
     },
   };
   try {
-    main(["--commit", "HEAD"], stub);
+    // Every Git command but the first, which only finds the checkout, reads the history as it is stored.
+    const seen = gitCommandsSeen(() => main(["--commit", "HEAD"], stub), { logFile: path.join(dir, ".git", "commands.log"), settings: ["GIT_GRAFT_FILE", "GIT_ADVICE"] });
+    assert.ok(seen.commands.some(({ args }) => args.includes("show")), "the log holds the reviewed diff");
+    for (const { args, received } of seen.commands.slice(1)) assert.deepEqual(received, { GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" }, `settings of git ${args.join(" ")}`);
     main(["--commit", "HEAD", "--settled", path.join(dir, "own.md")], stub);
     main(["--commit", "HEAD", "--sol", "--reason", "test"], stub);
     main(["--uncommitted"], stub);

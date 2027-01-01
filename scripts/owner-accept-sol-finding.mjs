@@ -35,6 +35,7 @@ import {
   promptHookSeen,
   writeApprovalRequest,
 } from "../.claude/hooks/owner-approval-lib.mjs";
+import { fileNameForMessage } from "../.claude/hooks/codex-push-lib.mjs";
 import { readLocalProofs } from "./write-codex-push-proof.mjs";
 import { pullRequestUrlFor,
   DECISION_LOG_PATH,
@@ -63,6 +64,8 @@ function die(msg) {
   process.exit(1);
 }
 
+// Every Git command below reads objects and their history as they are stored.
+Object.assign(process.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" });
 const checkout = process.cwd();
 const stateDir = stateDirOf(checkout);
 const git = (args) => String(execFileSync("git", args, { cwd: checkout, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] })).trim();
@@ -80,9 +83,9 @@ const showAt = (sha, p) => {
     return String(execFileSync("git", ["show", `${sha}:${p}`], { cwd: checkout, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }));
   } catch { return null; }
 };
-const gates = gateFilesIn(git(["diff", "--name-only", "--no-renames", `${record.base_sha}...${head}`]).split(/\r?\n/).filter(Boolean),
+const gates = gateFilesIn(git(["diff", "--name-only", "--no-renames", "-z", `${record.base_sha}...${head}`]).split("\0").filter(Boolean), // names as Git stores them
   (p) => [showAt(forkPoint, p), showAt(head, p)]);
-if (gates.length) die(`this pull request changes gate or approval files (${gates.slice(0, 5).join(", ")}); a Sol review that was not clean cannot vouch for them, so its findings must be fixed, not accepted.`);
+if (gates.length) die(`this pull request changes gate or approval files (${gates.slice(0, 5).map(fileNameForMessage).join(", ")}); a Sol review that was not clean cannot vouch for them, so its findings must be fixed, not accepted.`);
 
 // The pull request the acceptance names: this branch, open against main or (staging-first, #1363) staging,
 // at this exact head.

@@ -450,6 +450,8 @@ export function runLunaReview({
 // filter (git diff HEAD runs those on working-tree files) and fsmonitor are all switched off.
 function gitRunner(repoRoot) {
   const run = (args) => spawnSync(fixedGitExecutable(), args, {
+    // History as it is stored, without Git's tip about that setting in an error message.
+    env: { ...process.env, GIT_GRAFT_FILE: "/dev/null", GIT_ADVICE: "0" },
     cwd: repoRoot, encoding: "utf8", maxBuffer: MAX_CAPTURE_BYTES, windowsHide: true, shell: false,
   });
   const filterNames = new Set(

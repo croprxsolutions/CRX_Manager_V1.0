@@ -3165,6 +3165,18 @@
         "inventory",
         "regression"
       ]
+    },
+    "tank_leftover_current": {
+      "chain": "smoke-tank-leftover-current.sql",
+      "description": "REQUIRES 20270504230000. Every saved field tank says whether its leftover was recorded for the mix it holds now, as its own row does; no login can execute the private read, and only a signed-in one can record a leftover. Each step of a tank beside what closing its job says, a carried leftover already taken, and the undo run in scripts/smoke/prove-field-tank-leftover-current-real-schema.mjs. Writes nothing. Terminal rollback.",
+      "covers": [
+        "_field_load_public_json",
+        "record_field_load_leftover"
+      ],
+      "area": [
+        "inventory",
+        "regression"
+      ]
     }
   }
 }

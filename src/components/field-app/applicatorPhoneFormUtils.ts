@@ -1,5 +1,6 @@
 import type {
   ApplicatorLoadChoice,
+  GaugeDisposition,
   WorkEntrySegmentDraft,
 } from './applicatorPhoneApi';
 
@@ -101,7 +102,7 @@ const FUTURE_TIME_MESSAGE = 'The start or finish time is in the future. Enter wh
 export const SKIPPED_TIME_MESSAGE = "That time did not happen: the clocks moved forward an hour. Enter the time again, or tap Now.";
 
 // Work is logged after it happens; five minutes covers a phone clock running a little fast.
-function isFutureTime(at: Date | null, now = new Date()): boolean {
+function isFutureTime(at: Date | null, now: Date): boolean {
   return at !== null && floorToMinute(at) > floorToMinute(new Date(now.getTime() + 5 * 60_000));
 }
 
@@ -112,13 +113,13 @@ function isBeforeMixed(start: Date | null, mixedAt: string | null): boolean {
   return !Number.isNaN(mixed.getTime()) && floorToMinute(start) < floorToMinute(mixed);
 }
 
-export function timingProblem({ startedAt, finishedAt, startedNow = null, finishedNow = null }: WorkTimes, mixedAt: string | null = null): string | null {
+export function timingProblem({ startedAt, finishedAt, startedNow = null, finishedNow = null }: WorkTimes, mixedAt: string | null = null, now = new Date()): string | null {
   const start = instantOf(startedAt, startedNow);
   const finish = instantOf(finishedAt, finishedNow);
   if ((startedAt !== '' && start === null) || (finishedAt !== '' && finish === null)) return SKIPPED_TIME_MESSAGE;
   if (start !== null && finish !== null && finish < start) return 'The finish time is before the start time.';
   if (isBeforeMixed(start, mixedAt)) return `This tank was mixed at ${new Date(mixedAt as string).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. The start time must be after that.`;
-  return isFutureTime(start) || isFutureTime(finish) ? FUTURE_TIME_MESSAGE : null;
+  return isFutureTime(start, now) || isFutureTime(finish, now) ? FUTURE_TIME_MESSAGE : null;
 }
 
 export function areSegmentsReady(segments: SegmentInput[], loadChoices: ApplicatorLoadChoice[]): boolean {
@@ -135,7 +136,7 @@ export function getSegmentDrafts(segments: SegmentInput[], loadChoices: Applicat
     const choice = pickedChoice(segment, loadChoices);
     return choice ? [{ loadId: choice.loadId, revisionId: choice.revisionId, observedRevisionId: choice.observedRevisionId,
       vehicleId: choice.vehicleId, acres: segment.acres, tankGallons: choice.tankGallons,
-      savedLeftoverGallons: choice.savedLeftoverGallons, tankSizeProblem: choice.tankSizeProblem, mixedAt: choice.mixedAt }] : [];
+      savedLeftoverGallons: choice.savedLeftoverGallons, savedFinish: choice.savedFinish, tankSizeProblem: choice.tankSizeProblem, mixedAt: choice.mixedAt }] : [];
   });
 }
 
@@ -161,8 +162,24 @@ export interface SaveReadiness {
   signedIn: boolean;
 }
 
-function isPositive(value: string): boolean {
+export function isPositive(value: string): boolean {
   return value.trim() !== '' && Number(value) > 0 && Number.isFinite(Number(value));
+}
+
+export function isGaugeDisposition(value: string): value is GaugeDisposition {
+  return value === 'ran_dry' || value === 'carried' || value === 'to_tote';
+}
+
+// An answer is required (Mason 2026-12-07): a finished tank left unanswered would carry nothing into the next load.
+export function isGaugeReady(outcome: string, gallonsLeft: string, finishAlreadyRecorded: boolean): boolean {
+  if (finishAlreadyRecorded) return outcome === 'not_finished';
+  return outcome === 'not_finished' || outcome === 'ran_dry' || (isGaugeDisposition(outcome) && isPositive(gallonsLeft));
+}
+
+// A paused field must say how many acres are left (zero or more).
+export function isPauseReady(paused: boolean, acresLeft: string): boolean {
+  const acres = Number(acresLeft);
+  return !paused || (acresLeft.trim() !== '' && Number.isFinite(acres) && acres >= 0);
 }
 
 /** The first answer, top to bottom on the form, that still stops the save; null when the entry can be saved. */

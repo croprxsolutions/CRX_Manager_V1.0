@@ -49,6 +49,8 @@ export interface FieldLoad {
   carried_in_gallons: number;
   leftover_gallons: number | null;
   leftover_disposition: LeftoverDisposition | null;
+  /** The leftover was recorded for the mix the tank holds now (20270504230000); missing before that change. */
+  leftover_is_current?: boolean;
   current_revision_id: string;
   requires_review: boolean;
   review_flags: string[];
@@ -301,6 +303,7 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   LEFTOVER_NONE_REQUIRES_DRY_LOAD: '"None" is only for a dry load with no water. Pick ran dry, carried or to tote.',
   RAN_DRY_REQUIRES_ZERO_GALLONS: 'Ran dry means 0 gallons left.',
   LEFTOVER_GALLONS_REQUIRED: 'Enter how many gallons were left.',
+  FIELD_LOAD_CARRY_ALREADY_TAKEN: 'The next tank already took this leftover, so it cannot change. Enter it the same as shown on this tank.',
   FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE: {
     mixer: 'You can only change a load you confirmed or one on your own job. Ask the office.',
     tankSize: "Your login can't check this tank's size. Ask the office.",

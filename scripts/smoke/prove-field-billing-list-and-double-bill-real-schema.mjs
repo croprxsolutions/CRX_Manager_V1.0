@@ -159,8 +159,10 @@ async function cases(x) {
   const undone = undo(); sweep(); const undoneCounts = counts();
   same('U2', 'Undone, the flags and the function are as they were, the list function is gone, it runs once, and the migration can be applied again', 'applied | as before | gone | 20270507080000 is not in the ledger, so what came later is unknown | applied',
     `${undone} | ${undoneCounts.replace('three payers 2', 'three payers 3') === before ? 'as before' : undoneCounts} | ${val("SELECT CASE WHEN to_regprocedure('public.get_field_jobs_on_hold()') IS NULL THEN 'gone' ELSE 'STILL THERE' END;")} | ${undo()} | ${applyMine()}`);
+  psql('GRANT EXECUTE ON FUNCTION public.get_field_jobs_on_hold() TO service_role;'); const granted = undo(); psql('REVOKE EXECUTE ON FUNCTION public.get_field_jobs_on_hold() FROM service_role;');
   body('must be > 0', 'must be over 0'); const changed = undo();
-  same('U3', 'The undo is refused when the sweep is not the body this migration wrote', 'a function is not the body 20270507080000 wrote. Find out what changed it first.', changed);
+  const notMine = 'a function is not the body, or has not the grants, 20270507080000 wrote. Find out what changed it first.';
+  same('U3', 'The undo is refused when the sweep is not the body this migration wrote, or when somebody else may run the list', `${notMine} | ${notMine}`, `${changed} | ${granted}`);
   return 'stop';
 }
 

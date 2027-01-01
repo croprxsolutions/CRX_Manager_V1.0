@@ -99,7 +99,7 @@ export function restoreDeliveryEntry(userId: string | undefined, deliveryId: str
   const planned = new Map(lines.map(({ id, quantity }) => [id, quantity]));
   let planChanged = false;
   for (const [id, kept] of Object.entries(isRow(stored.lines) ? stored.lines : {})) {
-    if (!isRow(kept) || !isAmount(kept.delivered)) continue;
+    if (!isRow(kept) || !isAmount(kept.delivered) || !isAmount(kept.planned)) continue;
     if (planned.get(id) === kept.planned && kept.delivered <= kept.planned) quantities[id] = kept.delivered;
     else planChanged = true;
   }

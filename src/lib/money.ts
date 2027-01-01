@@ -49,6 +49,16 @@ export function formatUSD(dollars: number): string {
   return usdFormatter.format(dollars);
 }
 
+/**
+ * Format a per-unit price already in DOLLARS: always cents ($7.20), and any finer digits the price
+ * really has, to a millionth of a dollar ($7.1255). `grouping` false leaves out the thousands commas (CSV).
+ */
+export function formatUnitUSD(dollars: number, grouping = true): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6, useGrouping: grouping,
+  }).format(dollars);
+}
+
 // Below 2^46 dollars, adjacent IEEE-754 values are still less than one cent
 // apart. Given the report RPC's whole-cent PostgreSQL numeric invariant, the
 // JSON-decoded number therefore identifies one unique cent value. At and above

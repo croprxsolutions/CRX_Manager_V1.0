@@ -2038,10 +2038,41 @@
         "regression"
       ]
     },
+    "before_spraying_notice_farms": {
+      "chain": "smoke-before-spraying-notice-farms.sql",
+      "container_prover": "prove-before-spraying-notice-farms-real-schema.mjs",
+      "description": "REQUIRES 20270507020000. Who the notice before spraying tells: on a tank-stock job the farms on the Field Setup split in force on the job's date, or today once that has passed, of each field with work still expected, also one the crew added with acres left, and not a farm whose field is finished or that is only on the job's own split; on an ordinary job the owner of a field with no split. Preview and saved notice agree, with the job's date; the preview gives every item it should and no address, and adds up the acres left on spots with no field linked. A sales rep needs Job Schedule. Needs an active admin, terminal rollback. The prover asks every example before and after the apply, days around Central midnight, the farms billing names once the expected work is sprayed, retries made before it, who may ask, and the undo.",
+      "covers": [
+        "preview_job_pre_notice",
+        "_job_pre_notice_farms",
+        "_job_pre_notice_fields",
+        "record_job_pre_notifications",
+        "_record_job_pre_notifications_replay_impl_20261015"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
+    "notice_farms_and_days": {
+      "chain": "smoke-notice-farms-and-days.sql",
+      "container_prover": "prove-notice-farms-and-days-real-schema.mjs",
+      "description": "REQUIRES 20270507010000. Which farms the notice after spraying is recorded for: on a tank-stock job every farm set to pay for a kept pass, each with its own last spray day, a field added in the field under another farm, and no field listed for a farm that did not pay on every pass; on an ordinary job the owner of a sprayed field with no split. Preview and saved notice agree, the preview gives every item it should and no address, nobody while a correction is open, a sales rep with only Field Invoices may ask. Needs an active admin, terminal rollback. The prover asks every example before and after the apply, retries made before it, corrections, bills made, voided and sent back, who may ask, and the undo.",
+      "covers": [
+        "preview_job_post_notice",
+        "_job_post_notice_farms",
+        "record_job_post_notifications",
+        "_record_job_post_notifications_replay_impl_20261015"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "post_notice_only_sprayed_growers": {
       "chain": "smoke-post-notice-only-sprayed-growers.sql",
       "container_prover": "prove-post-notice-only-sprayed-growers-real-schema.mjs",
-      "description": "Migration 20270504130000 (#3269): jobs completed through complete_job, then record_job_post_notifications tells only customers with more than 0 acres on the filed spray record (one payer; two growers with either at 0; shared field; job-only payer; added field-work field; older record without the sprayed marker; no fields). An older record with no field rows tells everyone as before; the activity line names the job's customer only when told. All zero or ended unsprayed gives NO_RECIPIENTS with no notice, activity or receipt; a same-key retry returns the first answer, less any customer who does not qualify now; an applicator is refused. The container prover adds the answers before the apply, the refusals, unchanged grants and the reverse script. Terminal rollback.",
+      "description": "Migration 20270504130000 (#3269): jobs completed through complete_job, then record_job_post_notifications records only customers with more than 0 acres on the filed spray record (one payer; two growers with either at 0; shared field; job-only payer; older record without the sprayed marker; no fields). The tank-stock part, a field added in the field, runs only while 20270507010000 is not applied; from then on notice_farms_and_days covers those jobs. An older record with no field rows tells everyone as before; the activity line names the job's customer only when told. All zero or ended unsprayed gives NO_RECIPIENTS with no notice, activity or receipt; a same-key retry returns the first answer, less any customer who does not qualify now; an applicator is refused. The container prover adds the answers before the apply, the refusals, unchanged grants and the reverse script. Terminal rollback.",
       "covers": ["record_job_post_notifications", "_record_job_post_notifications_replay_impl_20261015"],
       "area": [
         "lifecycle",

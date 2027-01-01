@@ -205,11 +205,13 @@ describe('JobDetail — office Complete Job (#3439)', () => {
       : Promise.resolve({ data: null, error: null })));
     mountAt('/jobs/job-x');
     await screen.findByRole('heading', { name: 'J-0001' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send Pre-Notification' })).toBeEnabled());
     const dialog = await openDialog();
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(within(dialog).getByLabelText('Wind Speed (mph)')).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Send Pre-Notification' })).toBeDisabled();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'Complete Job' })).toBeInTheDocument();
     await act(async () => { reply({ data: { record_number: 'AR-8' }, error: null }); });
@@ -1191,68 +1193,34 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       const confirm = await screen.findByRole('alertdialog');
       await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
     };
-    const records = (result: { data: unknown; error: unknown }) => {
-      const serve = mockFrom.getMockImplementation()!;
-      mockFrom.mockImplementation((table: string) => (table === 'application_records' ? buildChain(result) : serve(table)));
+    /** What the server says about who would be told; the rest answers as it did. */
+    const told = (farms: Array<Record<string, unknown>> | null) => {
+      const serve = mockRpc.getMockImplementation() ?? (() => Promise.resolve({ data: null, error: null }));
+      mockRpc.mockImplementation((fn: string, args: unknown) => (fn !== 'preview_job_post_notice' ? serve(fn, args)
+        : Promise.resolve(farms ? { data: { farms }, error: null } : { data: null, error: { message: 'down' } })));
     };
+    const alpha = { customer_id: 'cust-1', farm_name: 'Farm Alpha', account_number: null, spray_day: '2026-08-02', day_source: 'spray_record', has_email: true, field_ids: null };
+    beforeEach(() => told([alpha]));
 
-    it("the grower's notice names the day an older record is filed under, not the start day", async () => {
+    it('the window lists each farm with the day the server gives it, not the start day', async () => {
       await show('2026-08-03T15:00:00Z');
-      records({ data: { application_date: '2026-08-02' }, error: null });
-      await sendNotice();
-      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
-      const said = JSON.stringify(calls('record_job_post_notifications')[0][1]);
-      expect(said).toContain('2026-08-02');
-      expect(said).not.toMatch(/2026-08-0[13]/);
-    });
-
-    it('when the filed day cannot be read, nothing is sent', async () => {
-      await show('2026-08-03T15:00:00Z');
-      records({ data: null, error: { message: 'down' } });
-      await sendNotice();
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Could not read the day this job was sprayed, so nothing was sent. down'));
-      expect(calls('record_job_post_notifications')).toHaveLength(0);
-    });
-
-    const passes = (answer: { data: unknown; error: unknown }) => {
-      const serve = mockFrom.getMockImplementation()!;
-      mockFrom.mockImplementation((table: string) => {
-        if (table !== 'application_records') return serve(table);
-        const chain = buildChain({ data: null, error: null });
-        chain.not = () => buildChain(answer); // only the read of the passes asks for records that have one
-        return chain;
-      });
-    };
-
-    it("the grower's notice for a field-work job names the day of its last pass", async () => {
-      await show('2026-08-03T15:00:00Z');
-      passes({ data: [
-        { id: 'p1', application_date: '2026-08-05', application_record_fields: [{ field_id: 'f1', acres: 10 }] },
-        { id: 'p2', application_date: '2026-08-04', application_record_fields: [{ field_id: 'f1', acres: 30 }] },
-      ], error: null });
-      await sendNotice();
-      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
-      const said = JSON.stringify(calls('record_job_post_notifications')[0][1]);
-      expect(said).toContain('2026-08-05');
-      expect(said).not.toMatch(/2026-08-0[134]/);
-    });
-
-    it('when the passes of a field-work job cannot be read, nothing is sent', async () => {
-      await show('2026-08-03T15:00:00Z');
-      passes({ data: null, error: { message: 'down' } });
-      await sendNotice();
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Could not read the day this job was sprayed, so nothing was sent. down'));
-      expect(calls('record_job_post_notifications')).toHaveLength(0);
-    });
-
-    it("the grower's notice names the start day when no record is filed", async () => {
-      await show('2026-08-03T15:00:00Z');
+      told([alpha, { ...alpha, customer_id: 'cust-2', farm_name: 'Farm Beta', spray_day: '2026-08-05', day_source: 'job_date' }]);
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
+      expect(confirm).toHaveTextContent('This emails 2 farms sprayed on job J-0001, the whole job: Farm Alpha (sprayed Aug 2), Farm Beta (sprayed Aug 5).');
+      expect(confirm).toHaveTextContent('No spray day is on record for Farm Beta; Aug 5 is used.');
       await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
       await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
-      expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).toContain('2026-08-03');
-      expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).not.toContain('2026-08-01');
+      expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).not.toMatch(/Farm (Alpha|Beta)|2026-08/);
+    });
+
+    it('when the server cannot say who would be told, nothing is sent', async () => {
+      await show('2026-08-03T15:00:00Z');
+      told(null);
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send Post-Notification' })); }); // read at the button, so no window opens
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', "We couldn't check who would be told, so nothing was sent. Try again."));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(calls('record_job_post_notifications')).toHaveLength(0);
     });
 
     it.each([
@@ -1268,9 +1236,10 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       vi.mocked(Sentry.captureException).mockClear();
       keyResets.record_job_post_notifications.mockClear();
       mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message } });
+      told([alpha]);
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
-      expect(confirm).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
+      expect(confirm).toHaveTextContent('Farm Alpha (sprayed Aug 2)');
       await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', says));
       const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
@@ -1280,17 +1249,18 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     });
 
     it.each([
-      ['before', 'scheduled', /Pre-Notification/, 'jobs'],
-      ['after', 'completed', /Post-Notification/, 'jobs, field-invoices'],
-    ])('a notice %s spraying whose email is refused because the page went off says so, and is not marked as sent', async (_when, status, button, pages) => {
+      ['before', 'scheduled', /Pre-Notification/, 'jobs', '0 sent; 1 email(s) failed.'],
+      ['after', 'completed', /Post-Notification/, 'jobs, field-invoices', '0 sent. The email service would not send to Farm Alpha. Call them.'],
+    ])('a notice %s spraying whose email is refused because the page went off says so, and is not marked as sent', async (_when, status, button, pages, said) => {
       who.role = 'sales_rep';
       dbStatus = status;
       serveJob(makeJob({ status, started_at: '2026-08-03T15:00:00Z', completed_at: '2026-08-03T16:00:00Z' }));
       mountAt('/jobs/job-x');
       await screen.findByRole('heading', { name: 'J-0001' });
-      mockRpc.mockImplementation(async (name: string) => ({ error: null, data: /^record_job_/.test(name) ? {
-        recipients_with_email: 1, recipients_without_email: 0,
-        recipients: [{ customer_id: 'cust-1', has_email: true, email: 'grower@example.invalid', notification_id: 'notice-1', email_idempotency_key: 'notice-key' }],
+      const list = { job_date: '2026-08-01', marked_done: false, no_fields: false, double_entry_fields: [], unlinked_acres: 0, farms: [alpha], split_only_farms: [] };
+      mockRpc.mockImplementation(async (name: string) => ({ error: null, data: /^preview_job_/.test(name) ? list : /^record_job_/.test(name) ? {
+        job_date: list.job_date, recipients_with_email: 1, recipients_without_email: 0,
+        recipients: [{ ...alpha, field_ids: null, email: 'grower@example.invalid', notification_id: 'notice-1', email_idempotency_key: 'notice-key' }],
       } : { success: true } }));
       // The email function's own answer, read by the app's real mail client.
       const refuse = vi.fn(async () => new Response(JSON.stringify({ error: `PAGE_ACCESS_DENIED: ${pages}` }), { status: 403 }));
@@ -1300,12 +1270,92 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
         await waitFor(() => expect(open).toBeEnabled());
         await act(async () => { fireEvent.click(open); });
         await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').at(-1)!); });
-        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 email(s) failed. You do not have access to this page. Ask an administrator if you need access'));
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `${said} You do not have access to this page. Ask an administrator if you need access`));
         expect(refuse).toHaveBeenCalledOnce();
         expect(calls('confirm_job_notification_sent')).toHaveLength(0);
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+
+    const alreadySent = { id: 'n-1', job_id: 'job-x', notification_type: 'post', customer_id: 'cust-1', recipient_email: 'a@example.test', status: 'sent',
+      sent_at: '2026-08-04T15:00:00Z', created_at: '2026-08-04T15:00:00Z', customer: { farm_name: 'Farm Alpha' } };
+    const log = (rows: unknown[]) => {
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => (table === 'job_notifications' ? buildChain({ data: rows, error: null }) : serve(table)));
+    };
+
+    it('a notice sent from the invoice while this page was open is seen at the press', async () => {
+      await show('2026-08-03T15:00:00Z');
+      expect(await screen.findByRole('button', { name: 'Send Post-Notification' })).toBeEnabled();
+      log([alreadySent]);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send Post-Notification' })); });
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent('This job already has post-notifications sent to 1 customer.');
+    });
+
+    it('one sent while the window was open stops the send, and the window asks again', async () => {
+      await show('2026-08-03T15:00:00Z');
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Send Post-Notification' })); });
+      const first = await screen.findByRole('alertdialog');
+      log([alreadySent]);
+      await act(async () => { fireEvent.click(within(first).getAllByRole('button').at(-1)!); });
+      const again = await screen.findByRole('alertdialog');
+      expect(again).toHaveTextContent('Nothing was sent yet: something changed while this window was open.');
+      expect(calls('record_job_post_notifications')).toHaveLength(0);
+      await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Re-send Anyway' })); });
+      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
+    });
+
+    it('the notice names the job as just read, not as on the form', async () => {
+      await show('2026-08-03T15:00:00Z');
+      current = { ...current, job_number: 'J-0099' };
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
+      const confirm = await screen.findByRole('alertdialog');
+      expect(confirm).toHaveTextContent('sprayed on job J-0099, the whole job');
+      await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
+      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
+      expect(calls('record_job_post_notifications')[0][1]).toMatchObject({ p_subject: 'Spraying notice for job J-0099' });
+    });
+
+    it('a try marked Failed is warned about here too', async () => {
+      await show('2026-08-03T15:00:00Z');
+      await screen.findByRole('button', { name: 'Send Post-Notification' });
+      log([{ ...alreadySent, status: 'failed', sent_at: null }]);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send Post-Notification' })); });
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent('An earlier try to Farm Alpha is marked Failed, but its email may have gone out. Check with them first.');
+    });
+
+    it('a job ended unsprayed by someone else since asks for a reload and sends nothing', async () => {
+      await show('2026-08-03T15:00:00Z');
+      const button = await screen.findByRole('button', { name: 'Send Post-Notification' });
+      current = { ...current, field_ended_unsprayed_at: '2026-08-04T15:00:00Z' };
+      await act(async () => { fireEvent.click(button); });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Nothing was sent. This job changed while you had it open: reload the page, then send the notice.'));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Post-Notification/ })).toBeNull();
+    });
+
+    it('a job that changed after the first email was tried: the result is said, and no "Nothing was sent"', async () => {
+      const beta = { ...alpha, customer_id: 'cust-2', farm_name: 'Farm Beta' };
+      await show('2026-08-03T15:00:00Z');
+      let looks = 0;
+      const serve = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((fn: string, args: unknown) => {
+        if (fn === 'preview_job_post_notice') {
+          if (++looks < 4) return Promise.resolve({ data: { farms: [alpha, beta] }, error: null }); // the button, Send, Farm Alpha
+          current = { ...current, field_ended_unsprayed_at: '2026-08-04T15:00:00Z' };
+          return Promise.resolve({ data: { farms: [alpha] }, error: null });
+        }
+        return fn !== 'record_job_post_notifications' ? serve(fn, args) : Promise.resolve({ error: null, data: { recipients_with_email: 2, recipients_without_email: 0,
+          // Without a server key Farm Alpha's email is refused before it leaves.
+          recipients: [alpha, beta].map((f) => ({ ...f, notification_id: `n-${f.customer_id}`, email: 'x@example.test', email_idempotency_key: null })) } });
+      });
+      await sendNotice();
+      await waitFor(() => expect(screen.queryByRole('button', { name: /Post-Notification/ })).toBeNull());
+      const said = mockToast.mock.calls.map(([, text]) => String(text));
+      expect(said).toContainEqual(expect.stringContaining('The email service would not send to Farm Alpha.'));
+      expect(said).toContainEqual(expect.stringContaining('Not tried: Farm Beta, because the list changed.'));
+      expect(said.join(' ')).not.toContain('Nothing was sent');
     });
 
     it('the notice before spraying says when Job Schedule was switched off', async () => {
@@ -1317,10 +1367,25 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       mockRpc.mockResolvedValue({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } });
       const open = await screen.findByRole('button', { name: /Pre-Notification/ });
       await waitFor(() => expect(open).toBeEnabled());
-      await act(async () => { fireEvent.click(open); });
-      await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').at(-1)!); });
+      await act(async () => { fireEvent.click(open); }); // read at the button, so no window opens
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
-      expect(calls('record_job_pre_notifications')).toHaveLength(1);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(calls('record_job_pre_notifications')).toHaveLength(0);
     });
+  });
+});
+
+describe('JobDetail: the notice log', () => {
+  // Row security gives crew no log rows and no error, so an empty answer tells them nothing.
+  it.each([
+    ['applicator', 'The office can see which notices were sent.', 'No notifications have been sent yet.'],
+    ['admin', 'No notifications have been sent yet.', 'The office can see which notices were sent.'],
+  ])('an empty log reads right to the %s', async (role, shown, hidden) => {
+    who.role = role;
+    mockRpc.mockResolvedValue({ data: [], error: null });
+    serveJob(makeJob({ status: 'scheduled', applicator_id: 'user-1' }));
+    mountAt('/jobs/job-x');
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByText(hidden)).not.toBeInTheDocument();
   });
 });

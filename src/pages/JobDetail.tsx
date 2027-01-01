@@ -21,12 +21,16 @@ import { supabase, assertRpcResult, assertTransferDataPresent, assertTransferRes
 import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useUnconfirmedRecipeSaves } from '../hooks/useUnconfirmedRecipeSaves';
+import { JobChangedBar } from '../components/jobs/ReloadJob';
+import { useJobNoticeLog } from '../hooks/useJobNoticeLog';
+import { useJobPostNotice } from '../hooks/useJobPostNotice';
+import { emailInTime, jobTakesNotice, markSent, noticeGroundOf, NoticeUnread, READ_LIMIT_MS, readNoticeJob, RECORD_LIMIT_MS, within } from '../lib/jobPostNotice';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readFiledSpray, readFiledSprayDay, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readFiledSpray, reportCrop, savedJobStillShown, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
@@ -53,7 +57,7 @@ import {
   buildLoaderVesselOptions,
   capacityForLoaderVesselSelection,
 } from '../lib/loaderVesselOptions';
-import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice } from '../lib/jobSaveHelpers';
+import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice, wpsNamedCopies, wpsNoticeCopies } from '../lib/jobSaveHelpers';
 import { useFieldCentroid } from '../components/jobs/useFieldCentroid';
 import { useLastPassDay } from '../components/jobs/useLastPassDay';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -165,7 +169,7 @@ import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRep
 import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
-import type { JobStatus, Customer, Product, Field, JobVehicle, Profile, BlendRecipe, BlendRecipeItem, LinkedEntityType, JobNotification, UnitConversion } from '../types';
+import type { JobStatus, Customer, Product, Field, JobVehicle, Profile, BlendRecipe, BlendRecipeItem, LinkedEntityType, UnitConversion } from '../types';
 
 import type { Database, Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
@@ -180,21 +184,24 @@ import {
   TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLING_COLUMNS,
 } from '../lib/costFields';
 import { JOB_CHANGED_SINCE_LOADED_MESSAGE, readJobEditVersion, withOwnDispatches, type JobEditVersion } from '../lib/jobStaleEdit';
-import { sendEmail } from '../lib/emailService';
+import { EmailUnconfirmedError } from '../lib/emailService';
 import {
   parsePreNotificationTemplate,
   renderPreNotification,
   buildPreNotificationEmailPayload,
   countSentPreNotifications,
   describePreNotificationSend,
+  preNoticeChangedWords,
+  preNoticeLogState,
+  preNoticeNobodyWords,
+  preNoticeWords,
+  type PreNoticeList,
+  sendAgainWords,
+  sendCounts,
 } from '../lib/preNotification';
+import { markOwed, PRE_NOTICE_TOO_LATE, preNoticeLogText, preNoticeRef, preNoticeRefusal, preNoticeStopNow, preNoticeTryIsOver, readPreNoticeList, savedAsConfirmed, type OwedMark } from '../lib/jobPreNotice';
 import {
-  parsePostNotificationTemplate,
-  renderPostNotification,
-  buildPostNotificationEmailPayload,
-  countSentPostNotifications,
-  describePostNotificationSend,
-  postNoticeRefusal,
+  describeJobNoticeSend,
 } from '../lib/postNotification';
 import { pageRefusal } from '../lib/pageRefusal';
 
@@ -346,6 +353,9 @@ const statusVariant: Record<JobStatus, BadgeVariant> = {
   cancelled: 'default',
   invoiced: 'success',
 };
+
+/** The notice before spraying as the window shows it: ref is what a try stands on, log the earlier notices, words the whole text. */
+interface PreNoticeSeen { list: PreNoticeList; ref: string; log: string; words: string }
 
 // One page of sections (Style D). The old tab keys stay valid in ?tab= deep links (the
 // Jobs list's "Map / Logs" action opens ?tab=map_logs); each now scrolls to its section.
@@ -561,7 +571,7 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
         split_pct: entry.split_pct?.toString() ?? '', is_primary: entry.is_primary,
       }));
     } else if (job.customer_id) {
-      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true });
+      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true, job_customer: true });
     }
   }
   return { shares, defaultsError, unreadFieldIds: [] };
@@ -1150,10 +1160,12 @@ export default function JobDetail() {
   };
   const [jobDate, setJobDate] = useState(todayInBusinessTz);
   // The day the job was started (Central), which its spray record is filed under; jobDate is only the day it was planned for.
-  // An older record can have another day, so the notice after spraying reads the record itself (readFiledSprayDay).
+  // An older record can have another day, so the notice after spraying asks the server for each farm's own (preview_job_post_notice).
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
   // Field work closed with nothing sprayed: there is nobody to tell. A correction that adds acres takes the mark off.
   const [endedUnsprayed, setEndedUnsprayed] = useState(false);
+  /** The saved job is no longer the one on this page: until a reload it saves, sends and cancels nothing. */
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
   // The harvest wait counts from the last of the planned day, the start day and the last pass logged, so it never ends too soon.
   const { lastPassLogged, onPassesRead } = useLastPassDay(isNew ? undefined : id, status);
   const harvestWaitFrom = [jobDate, sprayedDay ?? '', lastPassLogged ?? ''].sort()[2];
@@ -1235,139 +1247,151 @@ export default function JobDetail() {
   // #11: Chemical Application Report (per-job chemical-centric PDF) print in progress.
   const [generatingChemReport, setGeneratingChemReport] = useState(false);
   // Field-app parity #40: per-job customer pre-notification log + send action.
-  const [jobNotifications, setJobNotifications] = useState<JobNotification[]>([]);
-  const [loadingNotifications, setLoadingNotifications] = useState(false);
-  // #40 MED (Codex review): TRUE only after a SUCCESSFUL log load. The sent-count
-  // (alreadySentPreCount) is only trustworthy once we've actually read the log — a
-  // FAILED load leaves jobNotifications=[] with loadingNotifications=false, which
-  // would otherwise read as "0 sent" and silently enable the FIRST-send flow on a
-  // job that already has sent notices. Gate the send on this so we FAIL CLOSED.
-  const [notificationsLoaded, setNotificationsLoaded] = useState(false);
-  // #40 MED (Codex re-review): a FAILED load must be VISIBLE (not a silently-disabled
-  // Send button + a misleading "no notifications" empty state) → drives an error+Retry
-  // panel. And notifLoadReqRef drops a STALE in-flight response from a PREVIOUSLY viewed
-  // job (this component is reused across /jobs/:id navigation) so the new job's Send
-  // control is never computed from the old job's log.
-  const [notificationsLoadError, setNotificationsLoadError] = useState(false);
-  const notifLoadReqRef = useRef<string | null>(null);
+  // The send stays off until the log was SUCCESSFULLY read: a failed read must never look like "nobody was told yet". Admins and
+  // sales reps only, as the log's row security (it carries co-billed customers' emails).
+  const noticeLog = useJobNoticeLog(!isNew && id && isEditable ? id : null);
+  const { rows: jobNotifications, loading: loadingNotifications, loaded: notificationsLoaded, failed: notificationsLoadError, read: loadJobNotifications } = noticeLog;
   const [sendingPreNotice, setSendingPreNotice] = useState(false);
-  const [showPreNoticeConfirm, setShowPreNoticeConfirm] = useState(false);
+  /** The window before the notice goes out: exactly the list and the words the person says yes to. */
+  const [askedPreNotice, setAskedPreNotice] = useState<(PreNoticeSeen & { changed: string }) | null>(null);
   const { getKey: getPreNoticeKey, resetKey: resetPreNoticeKey } = useIdempotencyKey('record_job_pre_notifications', profile?.id || '');
   // #40 MED: how many pre-notifications have ALREADY been confirmed 'sent' for this
   // job. > 0 means a click is a RE-SEND — relabel the control + warn in the confirm
   // modal that confirming notifies those customers a SECOND time (a stray double
   // click should NOT silently re-notify; only an explicit, informed confirm proceeds).
-  const alreadySentPreCount = countSentPreNotifications(jobNotifications);
-  const preSendCopy = describePreNotificationSend(alreadySentPreCount);
-  // Field-app parity #41: post-application notice send action (AFTER application).
-  // Reuses the SAME jobNotifications log + load + fail-closed gating as #40; only the
-  // type ('post') + lifecycle gate (completed/invoiced) differ. The re-send-safety
-  // count is over 'post' rows so a pre send never relabels the post control (or v.v.).
-  const [sendingPostNotice, setSendingPostNotice] = useState(false);
-  const [showPostNoticeConfirm, setShowPostNoticeConfirm] = useState(false);
-  const { getKey: getPostNoticeKey, resetKey: resetPostNoticeKey } = useIdempotencyKey('record_job_post_notifications', profile?.id || '');
-  const alreadySentPostCount = countSentPostNotifications(jobNotifications);
-  const postSendCopy = describePostNotificationSend(alreadySentPostCount);
+  const preSendCopy = describePreNotificationSend(countSentPreNotifications(jobNotifications));
+  // The try the next Send finishes: its key, the list it stands on, and whether an email may have left under it.
+  const preTry = useRef<{ key: string; ref: string; emailed: boolean } | null>(null);
+  const silentPreKeys = useRef<string[]>([]);
+  const preOwed = useRef<OwedMark[]>([]);
+  const retirePreTry = useCallback(() => {
+    if (preTry.current && !preTry.current.emailed) silentPreKeys.current.push(preTry.current.key);
+    preTry.current = null;
+    resetPreNoticeKey();
+  }, [resetPreNoticeKey]);
+  const pageOpen = useRef(false);
+  const changedElsewhereRef = useLatestRef(changedElsewhere);
+  const statusRef = useLatestRef<string>(status);
+  useLayoutEffect(() => {
+    pageOpen.current = true;
+    return () => { pageOpen.current = false; };
+  }, []);
+  // Field-app parity #41: the notice after spraying, shared with the job's invoice (useJobPostNotice). The re-send count is over
+  // 'post' rows, so a pre send never relabels the post control (or v.v.).
+  const jobChangedNoNotice = (quiet = false) => {
+    setChangedElsewhere(true);
+    if (!quiet) toast('error', 'Nothing was sent. This job changed while you had it open: reload the page, then send the notice.');
+  };
+  const postNotice = useJobPostNotice({
+    jobId: isNew || !id ? null : id,
+    place: id ?? '',
+    log: noticeLog,
+    readGround: async () => {
+      const job = await readNoticeJob(id!);
+      return jobTakesNotice(job) ? noticeGroundOf(job) : jobChangedNoNotice;
+    },
+    refusal: () => (isDirty ? 'Save the job before sending a post-notification — it must match the saved record.' : null),
+    lastCheck: async () => (!isBatchJob || await savedJobStillShown(id!, { jobDate, customerId }) ? null : jobChangedNoNotice),
+  });
+  const { close: closePostNotice } = postNotice;
+  const postSendCopy = describeJobNoticeSend({ jobNumber: postNotice.asking?.jobNumber ?? jobNumber, farms: postNotice.asking?.farms ?? [], rows: postNotice.asking?.rows ?? jobNotifications, open: postNotice.open });
 
-  // Field-app parity #40: load the per-job customer notification log. Read-only;
-  // the job_notifications RLS policy allows ONLY admin/sales (the log carries
-  // co-billed customer emails). Skip the query entirely for any other role so we
-  // don't fire a guaranteed-RLS-denied read that gets swallowed into the empty
-  // state AND logged to Sentry as noise every time (Codex #40 P3).
-  const loadJobNotifications = useCallback(async () => {
-    if (isNew || !id || !isEditable) { setJobNotifications([]); setNotificationsLoaded(false); setNotificationsLoadError(false); return; }
-    if (routeIdRef.current !== id) return; // a send that finished after another job came on screen must not list its customers there
-    const reqId = id;                  // the job this load is FOR
-    notifLoadReqRef.current = reqId;   // mark it the latest requested job
-    setLoadingNotifications(true);
-    setNotificationsLoaded(false); // reset until THIS load confirms the count is trustworthy
-    setNotificationsLoadError(false);
+  /**
+   * Who would be told now and who was told before, read together. Null when nothing may be sent, and then the person is told why.
+   * emailed: some of the try at hand is already out.
+   */
+  const lookAtPreNotice = async (emailed = preTry.current?.emailed === true): Promise<PreNoticeSeen | null> => {
     try {
-      const { data, error } = await supabase
-        .from('job_notifications')
-        .select('id, job_id, notification_type, customer_id, recipient_email, channel, subject, message, status, sent_at, sent_by, idempotency_key, created_at, customer:customers(farm_name)')
-        .eq('job_id', reqId)
-        // #40 LOW: order by created_at (NOT NULL on every row), NOT sent_at — a
-        // failed/unsent row has sent_at=NULL and Postgres sorts NULLS FIRST, which
-        // floated failed rows ABOVE real sends and read the log backwards.
-        .order('created_at', { ascending: false });
-      // #40 MED (Codex re-review): a newer job's load superseded this one — drop the
-      // stale result so we never compute the new job's Send control off the old log.
-      if (notifLoadReqRef.current !== reqId) return;
-      if (error) throw error;
-      setJobNotifications((data as unknown as JobNotification[]) ?? []);
-      setNotificationsLoaded(true); // ONLY a clean read makes the sent-count safe to send off
+      const [list, rows] = await Promise.all([readPreNoticeList(id!, emailed), loadJobNotifications(true)]);
+      if (!pageOpen.current) return null;
+      const ref = preNoticeRef(list);
+      // A try for another list can never be finished, so its key goes now (contract, Screen).
+      if (preTry.current && preTry.current.ref !== ref) retirePreTry();
+      if (!rows || list.farms.length === 0) {
+        toast('error', rows ? preNoticeNobodyWords(list, emailed) : `We couldn't check previous notices, so nothing ${emailed ? 'more ' : ''}was sent. Try again.`);
+        return null;
+      }
+      const words = preNoticeWords({ jobNumber, list, rows, today: todayInBusinessTz(), openKey: preTry.current?.key ?? null, silentKeys: silentPreKeys.current });
+      return { list, ref, log: preNoticeLogState(rows), words };
     } catch (err) {
-      if (notifLoadReqRef.current !== reqId) return; // stale — don't clobber the current job's state
-      Sentry.captureException(toSentryError(err), { extra: { context: 'load_job_notifications', jobId: reqId } });
-      setJobNotifications([]);
-      setNotificationsLoaded(false); // failed load: count is NOT trustworthy → keep the send disabled
-      setNotificationsLoadError(true); // ...but make it VISIBLE + retryable (don't strand the user)
-    } finally {
-      if (notifLoadReqRef.current === reqId) setLoadingNotifications(false);
+      if (pageOpen.current) toast('error', err instanceof NoticeUnread ? err.message : 'Failed to send pre-notification');
+      Sentry.captureException(toSentryError(err instanceof NoticeUnread ? err.reason : err), { extra: { context: 'check_pre_notification', jobId: id } });
+      return null;
     }
-  }, [id, isNew, isEditable]);
+  };
 
-  // Send a before-application pre-notification to the job's resolved share
-  // customer(s). Flow: (1) record the per-recipient log via the SECURITY DEFINER
-  // RPC (resolves the distinct share customers; EVERY row starts 'failed'); (2) for
-  // each recipient WITH an email, send through the gated send-email edge fn using
-  // the OWNER-EDITABLE template, then confirm the row -> 'sent' ONLY on a successful
-  // send (so the log never shows 'Sent' for an email that didn't leave). The
-  // outbound idempotency key is the DETERMINISTIC per-recipient key the RPC returns,
-  // so a retry de-dupes at the edge and a recipient already emailed isn't emailed
-  // twice. The action key is preserved on any failure so a retry reuses it.
-  const handleSendPreNotification = async () => {
-    if (isNew || !id) return;
-    // #40 MED (Codex review) FAIL CLOSED: never decide first-send vs re-send off a
-    // log we haven't SUCCESSFULLY read — alreadySentPreCount reads 0 both when there
-    // are genuinely no notices AND when the load FAILED, so a failed/incomplete load
-    // would skip the re-send warning and re-notify customers. Require a confirmed
-    // load (notificationsLoaded) — the button is also disabled in both cases.
-    if (loadingNotifications || !notificationsLoaded) {
-      toast('error', 'Could not load the notification log yet — reload the page before sending, so an already-sent notice is not duplicated.');
-      return;
-    }
-    // Codex #40 P2 (save-first): the subject/body are built from CURRENT form state
-    // but the RPC resolves recipients from the PERSISTED job. Block on unsaved edits
-    // so we never email the saved customers with in-progress (or stale) details —
-    // same guard the WPS/compliance actions use.
-    if (isDirty) {
-      toast('error', 'Save the job before sending a pre-notification — it must match the saved record.');
-      return;
-    }
+  // Codex #40 P2 (save-first): the server works from the SAVED job, so an unsaved edit would not be in the notice.
+  const preNoticeNeedsSave = () => {
+    if (isDirtyRef.current) toast('error', 'Save the job before sending a pre-notification — it must match the saved record.');
+    return isDirtyRef.current;
+  };
+  /** Asked again after each wait of Send: the person may have left, and the field work on this page may have closed the job. */
+  const preNoticeMustStop = (emailed: boolean) => {
+    if (!pageOpen.current) toast('error', `Job ${jobNumber}: ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Open the job and check the list before you send it again.`);
+    else if (!['scheduled', 'in_progress'].includes(statusRef.current)) toast('error', PRE_NOTICE_TOO_LATE);
+    else if (changedElsewhereRef.current) toast('error', `The job was changed somewhere else, so ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Reload the job and check the list.`);
+    else return preNoticeNeedsSave();
+    return true;
+  };
+
+  /** The button: read the list, then ask. */
+  const openPreNotice = async () => {
+    if (isNew || !id || preNoticeNeedsSave()) return;
     setSendingPreNotice(true);
-    const key = getPreNoticeKey();
+    await markOwed(preOwed, profile?.id, (error) => Sentry.captureException(toSentryError(error), { extra: { context: 'mark_pre_notification_sent', jobId: id } }));
+    const seen = await lookAtPreNotice();
+    if (seen) setAskedPreNotice({ ...seen, changed: '' });
+    setSendingPreNotice(false);
+  };
+
+  // Send the before-spraying notice to the farms the server names. Flow: (0) read the list and the log again; anything that is not
+  // what the window showed opens a fresh window instead; (1) record the per-recipient log via the SECURITY DEFINER RPC (EVERY row
+  // starts 'failed') and compare what it saved with what was confirmed, before the first email; (2) for each recipient WITH an
+  // email, send through the gated send-email edge fn using the OWNER-EDITABLE template and the job's SAVED day, then confirm the
+  // row -> 'sent' ONLY on a successful send (so the log never shows 'Sent' for an email that didn't leave). The outbound
+  // idempotency key is the DETERMINISTIC per-recipient key the RPC returns, so a retry de-dupes at the edge. The action key is
+  // kept after an uncertain failure, so a retry finishes the same try, and retired after a definite "not this list".
+  const handleSendPreNotification = async (confirmed: PreNoticeSeen) => {
+    if (isNew || !id || preNoticeNeedsSave()) return;
+    setSendingPreNotice(true);
+    const emailedBefore = preTry.current?.emailed === true;
+    /** Nothing goes out on this yes: the person sees the new list and says yes again. */
+    const askAgain = async (what: Parameters<typeof preNoticeChangedWords>[0], now?: PreNoticeSeen | null) => {
+      const seen = now === undefined ? await lookAtPreNotice(emailedBefore) : now;
+      if (!seen && pageOpen.current) return; // told why already
+      if (!preNoticeMustStop(emailedBefore) && seen) setAskedPreNotice({ ...seen, changed: preNoticeChangedWords(what, emailedBefore) });
+    };
     try {
+      const seen = await lookAtPreNotice();
+      if (!seen || seen.ref !== confirmed.ref || seen.log !== confirmed.log || seen.words !== confirmed.words) {
+        await askAgain(seen && seen.ref === confirmed.ref ? 'other' : 'farms', seen);
+        return;
+      }
       // Resolve the editable template (criterion #5). ABORT on a failed read — a
       // null-on-error would silently fall back to the hard-coded default and email
       // the WRONG (not owner-edited) wording to the customer (Codex #40 P2). A
       // genuinely-absent row (no error, data null) correctly uses the default.
-      const { data: tplRow, error: tplErr } = await supabase
+      const { data: tplRow, error: tplErr } = await within(READ_LIMIT_MS, supabase
         .from('app_settings')
         .select('setting_value')
         .eq('setting_key', 'pre_application_notice_template')
-        .maybeSingle();
+        .maybeSingle(), () => new Error(`Could not load the pre-notification message in time, so nothing ${emailedBefore ? 'more ' : ''}was sent. Try again.`));
       if (tplErr) throw new Error(`Could not load the pre-notification message: ${tplErr.message}`);
       const template = parsePreNotificationTemplate((tplRow as { setting_value?: string } | null)?.setting_value ?? null);
 
-      // Render once with the primary customer's name for the recorded log subject/
-      // message; per-recipient bodies are re-rendered with each farm name below.
-      const primaryFarm = customers.find((c) => c.id === customerId)?.farm_name ?? '';
-      const recorded = renderPreNotification(template, {
-        customer: primaryFarm,
-        jobNumber,
-        jobDate,
-      });
-
       // 1) Record the per-recipient log (admin/sales only; resolves recipients).
-      const rpcRes = await supabase.rpc('record_job_pre_notifications', {
+      if (preNoticeMustStop(emailedBefore)) return;
+      const key = getPreNoticeKey();
+      const thisTry = preTry.current ??= { key, ref: seen.ref, emailed: false };
+      const logText = preNoticeLogText(jobNumber, seen.list, template);
+      // No answer in time leaves the key in place: the next press finishes this same try.
+      const rpcRes = await within(RECORD_LIMIT_MS, supabase.rpc('record_job_pre_notifications', {
         p_job_id: id,
-        p_subject: recorded.subject,
-        p_message: recorded.body,
+        p_subject: logText.subject,
+        p_message: logText.message,
         p_performed_by: profile?.id ?? undefined,
         p_idempotency_key: key,
-      });
+      }), () => new Error(`The server did not answer in time, so no ${emailedBefore ? 'other ' : ''}email was sent. Try again.`));
       // Throw the RPC error FIRST so the machine-readable code (INSUFFICIENT_ROLE /
       // JOB_NOT_PRE_NOTIFIABLE) reaches the hasRpcCode branches below — asserting a
       // null data on a raise would otherwise swallow it as a generic no-data error
@@ -1375,6 +1399,8 @@ export default function JobDetail() {
       if (rpcRes.error) throw rpcRes.error;
       const result = assertRpcResult<{
         success: boolean;
+        /** The job's date the server used. An older database does not give it. */
+        job_date?: string | null;
         recipients_with_email: number;
         recipients_without_email: number;
         recipients: Array<{
@@ -1386,14 +1412,29 @@ export default function JobDetail() {
           email_idempotency_key: string | null;
         }>;
       }>(rpcRes.data, 'record_job_pre_notifications');
+      // A repeated try answers with its first list and date, so the list itself, with its warnings, is asked for once more.
+      const listNow = savedAsConfirmed(result, seen.list) ? await readPreNoticeList(id, emailedBefore) : null;
+      if (!listNow || JSON.stringify(listNow) !== JSON.stringify(seen.list)) {
+        const onlyWarnings = listNow !== null && preNoticeRef(listNow) === seen.ref;
+        if (!onlyWarnings) retirePreTry();
+        await askAgain(onlyWarnings ? 'other' : 'farms');
+        return;
+      }
+      if (preNoticeMustStop(emailedBefore)) return;
 
       // 2) Send the actual email to each recipient WITH an email; confirm -> 'sent'
       // only on success.
       let emailedOk = 0;
       let emailErr = 0;
+      let notRecorded = 0;
+      let unclear = 0;
       let pageOff: string | null = null;
+      let stopped: Awaited<ReturnType<typeof preNoticeStopNow>> = null;
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
+        // The list was read right before the first email; before each later one it is read again.
+        if (emailedOk + emailErr + notRecorded + unclear > 0) stopped = await preNoticeStopNow(id, seen.list);
+        if (stopped) break;
         if (!r.email_idempotency_key) {
           // codex-driven hunt cycle 7 — fail-closed (matches FieldApplicationInvoice):
           // a recipient WITH an email must carry a deterministic edge idempotency key.
@@ -1403,11 +1444,12 @@ export default function JobDetail() {
           Sentry.captureMessage('job pre-notification recipient missing email_idempotency_key', { level: 'warning', extra: { jobId: id, customerId: r.customer_id } });
           continue;
         }
+        let out: OwedMark | null = null;
         try {
           const rendered = renderPreNotification(template, {
-            customer: r.farm_name ?? primaryFarm,
+            customer: r.farm_name ?? 'Customer',
             jobNumber,
-            jobDate,
+            jobDate: seen.list.jobDate,
           });
           const payload = buildPreNotificationEmailPayload({
             customerEmail: r.email,
@@ -1420,52 +1462,51 @@ export default function JobDetail() {
           // retry reuses it so the edge fn de-dupes the same recipient's send.
           // Guaranteed present by the fail-closed guard above.
           payload.idempotency_key = r.email_idempotency_key;
-          await sendEmail(payload);
+          thisTry.emailed = true;
+          // Sent by an earlier press: what it said then is not known here, so the log keeps the text it was saved with.
+          const wentBefore = (await emailInTime(payload)).deduplicated === true;
           // Flip THIS row failed -> sent now that the email actually went out, and
           // store the EXACT per-recipient text that was emailed so the audit row
-          // matches what the (co-billed) customer received. The RPC is naturally
-          // idempotent per notification_id; a fresh key per call is sent only because the
-          // server is moving to require one (KI-10), and a fresh key never replays.
-          const confirmRes = await supabase.rpc('confirm_job_notification_sent', {
-            p_notification_id: r.notification_id,
-            p_subject: rendered.subject,
-            p_message: rendered.body,
-            p_performed_by: profile?.id ?? undefined,
-            // eslint-disable-next-line local-rules/idempotency-key-from-hook -- fresh per call is intended: repeat-safe call that sent no key before (KI-10)
-            p_idempotency_key: crypto.randomUUID(),
-          });
-          if (confirmRes.error) throw confirmRes.error;
-          assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
+          // matches what the (co-billed) customer received.
+          out = { notificationId: r.notification_id, text: wentBefore ? null : rendered };
+          await markSent(out.notificationId, out.text, profile?.id);
           emailedOk += 1;
         } catch (sendErr) {
           pageOff ??= pageRefusal(sendErr);
-          // Row stays 'failed' — honest. Keep the action key so a retry de-dupes.
-          emailErr += 1;
+          // The row stays 'failed' until it is marked. Keep the action key so a retry de-dupes.
+          if (out) {
+            notRecorded += 1;
+            preOwed.current.push(out);
+          } else if (sendErr instanceof EmailUnconfirmedError) unclear += 1;
+          else emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'send_pre_notification_email', jobId: id, customerId: r.customer_id } });
         }
       }
 
       if (profile) {
-        logActivity({ event: 'job_pre_notification_sent', description: `Pre-application notice for job ${jobNumber}: ${result.recipients_with_email} recipient(s) with email, ${emailedOk} emailed`, performedBy: profile.id, entityType: 'job', entityId: id });
+        logActivity({ event: 'job_pre_notification_sent', description: `Pre-application notice for job ${jobNumber}: ${result.recipients_with_email} recipient(s) with email, ${emailedOk + notRecorded} emailed`, performedBy: profile.id, entityType: 'job', entityId: id });
       }
 
       const noEmail = result.recipients_without_email;
-      if (emailErr > 0) {
-        // Do NOT reset the key — a retry reuses it so already-sent recipients
+      // The result still matters after the person moved on; then it says which job it is about.
+      const about = pageOpen.current ? '' : `Job ${jobNumber}: `;
+      if (stopped || emailErr + notRecorded + unclear > 0) {
+        if (stopped?.over) retirePreTry(); // its list can never be finished
+        // Otherwise do NOT reset the key — a retry reuses it so already-sent recipients
         // de-dupe at the edge and aren't emailed twice.
         // #40 LOW: include the no-email count (co-billed recipients recorded
         // 'failed' for lack of an address), mirroring the success-branch wording —
         // otherwise they're silently under-reported.
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
+        toast('error', `${about}${sendCounts(emailedOk, emailErr, notRecorded, unclear)}${noEmailSuffix} ${pageOff ?? (about ? 'Open the job and check the list before you send it again.' : stopped?.words ?? sendAgainWords(emailErr, unclear))}`);
       } else if (emailedOk === 0) {
-        // No email actually went out (every billed customer lacks an email on
+        // No email actually went out (every farm on the list lacks an email on
         // file). Surface this as a warning — NOT a "sent" success — so the user
         // doesn't believe the customer was notified (Codex #40 P3). Reset the key:
         // there is nothing to retry-dedupe (no send succeeded), and the recorded
         // 'failed' rows already show who had no email.
-        resetPreNoticeKey();
-        toast('error', `No email sent — ${noEmail} billed customer(s) have no email on file. Add an email and try again.`);
+        retirePreTry();
+        toast('error', `${about}No email sent — ${noEmail} farm(s) on the list have no email on file. Add an email and try again.`);
       } else {
         // Clean success — reset the key so the NEXT distinct action gets a fresh
         // key. The guard against an ACCIDENTAL duplicate is the warning modal (#40
@@ -1474,203 +1515,41 @@ export default function JobDetail() {
         // would instead make a DELIBERATE re-send silently de-dupe at the edge (no
         // email sent) while the UI reports success (Codex #40-fix P2) — so reset it
         // and let the modal, not the key, prevent the unintended re-fire.
-        resetPreNoticeKey();
+        retirePreTry();
         if (noEmail > 0) {
-          toast('success', `Pre-notification sent to ${emailedOk} customer(s). ${noEmail} had no email on file (logged as failed).`);
+          toast('success', `${about}Pre-notification sent to ${emailedOk} customer(s). ${noEmail} had no email on file (logged as failed).`);
         } else {
-          toast('success', `Pre-notification sent to ${emailedOk} customer(s).`);
+          toast('success', `${about}Pre-notification sent to ${emailedOk} customer(s).`);
         }
       }
       await loadJobNotifications();
     } catch (err) {
+      const over = preNoticeTryIsOver(err);
+      if (over) {
+        retirePreTry();
+        await askAgain(over);
+        return;
+      }
       // Keep the key so a retry de-dupes the recorded log on the same intent.
-      let msg = pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send pre-notification');
-      if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
-      else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_PRE_NOTIFIABLE)) msg = 'A pre-notification can only be sent on a scheduled or in-progress job.';
-      toast('error', msg);
-      Sentry.captureException(toSentryError(err), { extra: { context: 'send_pre_notification', jobId: id } });
+      if (!pageOpen.current) preNoticeMustStop(emailedBefore); // names the job
+      else toast('error', preNoticeRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send pre-notification'));
+      Sentry.captureException(toSentryError(err instanceof NoticeUnread ? err.reason : err), { extra: { context: 'send_pre_notification', jobId: id } });
     } finally {
       setSendingPreNotice(false);
     }
   };
 
-  // Send an after-application post-notification to the job's resolved share
-  // customer(s). Close mirror of handleSendPreNotification — same RECORD -> SEND ->
-  // CONFIRM flow, same fail-closed gating on a successfully-loaded log, same
-  // save-first guard, same deterministic per-recipient idempotency. Differs only in
-  // the RPC (record_job_post_notifications), the template setting key, and the
-  // honest error mapping for the post lifecycle gate.
-  const handleSendPostNotification = async () => {
-    if (isNew || !id) return;
-    // FAIL CLOSED: never decide first-send vs re-send off a log we haven't
-    // SUCCESSFULLY read (a failed load reads as "0 sent" and would skip the re-send
-    // warning). Require a confirmed load — the button is also disabled in both cases.
-    if (loadingNotifications || !notificationsLoaded) {
-      toast('error', 'Could not load the notification log yet — reload the page before sending, so an already-sent notice is not duplicated.');
-      return;
+  const [wpsToCheck, setWpsToCheck] = useState<{ jobId: string | undefined; files: number } | null>(null);
+  const markWpsPrinted = async () => {
+    // Stamp the printed status (ChemMan "Printed" column) + who printed it.
+    // Best-effort: a failed stamp must not block the already-generated PDF.
+    if (!isNew && id) {
+      try { await stampJobPrinted(id); } catch { /* non-blocking */ }
     }
-    // The subject/body are built from CURRENT form state but the RPC resolves
-    // recipients from the PERSISTED job. Block on unsaved edits so we never email the
-    // saved customers with in-progress (or stale) details.
-    if (isDirty) {
-      toast('error', 'Save the job before sending a post-notification — it must match the saved record.');
-      return;
-    }
-    setSendingPostNotice(true);
-    const key = getPostNoticeKey();
-    try {
-      // Resolve the editable template (criterion #4). ABORT on a failed read — a
-      // null-on-error would silently fall back to the hard-coded default and email
-      // the WRONG (not owner-edited) wording. A genuinely-absent row (no error, data
-      // null) correctly uses the default.
-      const { data: tplRow, error: tplErr } = await supabase
-        .from('app_settings')
-        .select('setting_value')
-        .eq('setting_key', 'post_application_notice_template')
-        .maybeSingle();
-      if (tplErr) throw new Error(`Could not load the post-notification message: ${tplErr.message}`);
-      const template = parsePostNotificationTemplate((tplRow as { setting_value?: string } | null)?.setting_value ?? null);
-
-      // Render once with the primary customer's name for the recorded log subject/
-      // message; per-recipient bodies are re-rendered with each farm name below.
-      const primaryFarm = customers.find((c) => c.id === customerId)?.farm_name ?? '';
-      // The day the spray record is filed under. Read now, not taken from the start time: older records can differ. A failed
-      // read stops here, so nobody is told a guessed day. A field-work job: the day of its last pass.
-      let filedDay: string | null;
-      try {
-        filedDay = await readFiledSprayDay(id);
-      } catch (dayErr) {
-        throw new Error(`Could not read the day this job was sprayed, so nothing was sent. ${sanitizeError(dayErr)}`);
-      }
-      const noticeDay = filedDay ?? sprayedDay ?? jobDate;
-      const recorded = renderPostNotification(template, {
-        customer: primaryFarm,
-        jobNumber,
-        jobDate: noticeDay,
-      });
-
-      // 1) Record the per-recipient log (admin/sales only; resolves recipients).
-      const rpcRes = await supabase.rpc('record_job_post_notifications', {
-        p_job_id: id,
-        p_subject: recorded.subject,
-        p_message: recorded.body,
-        p_performed_by: profile?.id ?? undefined,
-        p_idempotency_key: key,
-      });
-      // Throw the RPC error FIRST so the machine-readable code reaches the hasRpcCode
-      // branches below (asserting null data on a raise would swallow it generically).
-      if (rpcRes.error) throw rpcRes.error;
-      const result = assertRpcResult<{
-        success: boolean;
-        recipients_with_email: number;
-        recipients_without_email: number;
-        recipients: Array<{
-          notification_id: string;
-          customer_id: string;
-          farm_name: string | null;
-          email: string | null;
-          has_email: boolean;
-          email_idempotency_key: string | null;
-        }>;
-      }>(rpcRes.data, 'record_job_post_notifications');
-
-      // 2) Send the actual email to each recipient WITH an email; confirm -> 'sent'
-      // only on success.
-      let emailedOk = 0;
-      let emailErr = 0;
-      let pageOff: string | null = null;
-      for (const r of result.recipients) {
-        if (!r.has_email || !r.email) continue;
-        if (!r.email_idempotency_key) {
-          // codex-driven hunt cycle 7 — fail-closed (matches FieldApplicationInvoice):
-          // a recipient WITH an email must carry a deterministic edge idempotency key.
-          // Without one, SKIP (logged 'failed') rather than send with no key — a retry
-          // would otherwise double-send this customer's post-application notice.
-          emailErr += 1;
-          Sentry.captureMessage('job post-notification recipient missing email_idempotency_key', { level: 'warning', extra: { jobId: id, customerId: r.customer_id } });
-          continue;
-        }
-        try {
-          const rendered = renderPostNotification(template, {
-            customer: r.farm_name ?? primaryFarm,
-            jobNumber,
-            jobDate: noticeDay,
-          });
-          const payload = buildPostNotificationEmailPayload({
-            customerEmail: r.email,
-            customerId: r.customer_id,
-            jobId: id,
-            subject: rendered.subject,
-            body: rendered.body,
-          });
-          // Deterministic edge idempotency key from the RPC (NOT Date.now()): a retry
-          // reuses it so the edge fn de-dupes the same recipient's send.
-          // Guaranteed present by the fail-closed guard above.
-          payload.idempotency_key = r.email_idempotency_key;
-          await sendEmail(payload);
-          // Flip THIS row failed -> sent now that the email actually went out, and
-          // store the EXACT per-recipient text emailed. confirm_job_notification_sent
-          // is REUSED from #40 (notification_type-agnostic). Fresh key per call: see above.
-          const confirmRes = await supabase.rpc('confirm_job_notification_sent', {
-            p_notification_id: r.notification_id,
-            p_subject: rendered.subject,
-            p_message: rendered.body,
-            p_performed_by: profile?.id ?? undefined,
-            // eslint-disable-next-line local-rules/idempotency-key-from-hook -- fresh per call is intended: repeat-safe call that sent no key before (KI-10)
-            p_idempotency_key: crypto.randomUUID(),
-          });
-          if (confirmRes.error) throw confirmRes.error;
-          assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
-          emailedOk += 1;
-        } catch (sendErr) {
-          pageOff ??= pageRefusal(sendErr);
-          // Row stays 'failed' — honest. Keep the action key so a retry de-dupes.
-          emailErr += 1;
-          Sentry.captureException(toSentryError(sendErr), { extra: { context: 'send_post_notification_email', jobId: id, customerId: r.customer_id } });
-        }
-      }
-
-      if (profile) {
-        logActivity({ event: 'job_post_notification_sent', description: `Post-application notice for job ${jobNumber}: ${result.recipients_with_email} recipient(s) with email, ${emailedOk} emailed`, performedBy: profile.id, entityType: 'job', entityId: id });
-      }
-
-      const noEmail = result.recipients_without_email;
-      if (emailErr > 0) {
-        // Do NOT reset the key — a retry reuses it so already-sent recipients de-dupe.
-        const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
-      } else if (emailedOk === 0) {
-        // No email actually went out (every billed customer lacks an email on file).
-        // Surface as a warning — NOT a "sent" success. Reset the key: nothing to
-        // retry-dedupe, and the recorded 'failed' rows already show who had no email.
-        resetPostNoticeKey();
-        toast('error', `No email sent — ${noEmail} billed customer(s) have no email on file. Add an email and try again.`);
-      } else {
-        // Clean success — reset the key so the NEXT distinct action gets a fresh key.
-        // The guard against an ACCIDENTAL duplicate is the warning modal (a re-send is
-        // relabelled + warns "will notify a second time" and only proceeds on an
-        // explicit "Re-send Anyway" click).
-        resetPostNoticeKey();
-        if (noEmail > 0) {
-          toast('success', `Post-notification sent to ${emailedOk} customer(s). ${noEmail} had no email on file (logged as failed).`);
-        } else {
-          toast('success', `Post-notification sent to ${emailedOk} customer(s).`);
-        }
-      }
-      await loadJobNotifications();
-    } catch (err) {
-      // Keep the key so a retry de-dupes the recorded log on the same intent.
-      const refusal = postNoticeRefusal(err);
-      let msg = refusal?.message ?? pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
-      if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
-      else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
-      if (refusal?.newKey) resetPostNoticeKey();
-      toast('error', msg);
-      if (!refusal) Sentry.captureException(toSentryError(err), { extra: { context: 'send_post_notification', jobId: id } });
-    } finally {
-      setSendingPostNotice(false);
-    }
+    if (profile) logActivity({ event: 'wps_notice_printed', description: `WPS pre-application notice generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
   };
+  /** A field without its payers would leave a farm without its copy. The crew's read gives every field a row, unless it failed. */
+  const fieldsWithoutPayers = () => (isCrew ? namedFields(fieldRows, (fieldId) => !shareRows.some((s) => s.field_id === fieldId)) : [...payersLoadingFields, ...payersNotReadFields]);
 
   const handleWpsNotice = async () => {
     // #5: the notice is built from current form state, so it MUST reflect the saved
@@ -1678,6 +1557,11 @@ export default function JobDetail() {
     // and applicator must match the persisted record, not in-progress form values.
     if (!canGenerateWpsNotice({ isDirty })) {
       toast('error', 'Save the job before printing the WPS notice — it must match the saved record.');
+      return;
+    }
+    const notRead = fieldsWithoutPayers();
+    if (notRead.length > 0) {
+      toast('error', `The billing split for ${notRead.join(', ')} is not loaded, so the WPS notice could miss a farm. Try again when it is.`);
       return;
     }
     setPrintingWps(true);
@@ -1712,23 +1596,28 @@ export default function JobDetail() {
         // KI-195: a sprayed job prints the EPA number it kept (a failed read lands in the catch below).
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
+      // A crew member's customer list can lack a payer whose name came with the job.
+      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
+      const farms = wpsNoticeCopies(fieldRows.filter((f) => f.field_id).map((f) => {
+        const fld = allFields.find((af) => af.id === f.field_id);
+        return {
+          id: f.field_id,
+          ownerId: fld?.customer_id ?? null,
+          payerIds: shareRows.filter((s) => s.field_id === f.field_id && !s.job_customer).map((s) => s.customer_id),
+          line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
+        };
+      }), customerId, farmName);
+      const { named, refusal } = wpsNamedCopies(farms, isCrew);
+      if (refusal) {
+        toast('error', refusal);
+        return;
+      }
       await generateWpsNoticePdf({
         job_number: jobNumber || 'draft',
-        customer_name: customers.find((c) => c.id === customerId)?.farm_name || 'Customer',
+        farms: named,
         application_date: jobDate,
         scheduled_time: scheduledTime || null,
         applicator_name: applicators.find((a) => a.id === applicatorId)?.full_name || null,
-        fields: fieldRows
-          .filter((f) => f.field_id)
-          .map((f) => {
-            const fld = allFields.find((af) => af.id === f.field_id);
-            return {
-              field_name: fld?.field_name || 'Field',
-              county: fld?.county || null,
-              state: fld?.state || null,
-              acres: parseFloat(f.acres_to_treat) || 0,
-            };
-          }),
         products: chemRows
           .filter((c) => c.product_id)
           .map((c) => {
@@ -1744,17 +1633,15 @@ export default function JobDetail() {
             };
           }),
       });
-      // Stamp the printed status (ChemMan "Printed" column) + who printed it.
-      // Best-effort: a failed stamp must not block the already-generated PDF.
-      if (!isNew && id) {
-        try { await stampJobPrinted(id); } catch { /* non-blocking */ }
-      }
-      if (profile) logActivity({ event: 'wps_notice_printed', description: `WPS pre-application notice generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
+      // Several files: the browser can hold some back, and only the person sees which ones arrived.
+      if (farms.length > 1) setWpsToCheck({ jobId: id, files: farms.length });
+      else await markWpsPrinted();
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'wps_notice_pdf' } });
       toast('error', 'Failed to generate WPS notice');
+    } finally {
+      setPrintingWps(false);
     }
-    setPrintingWps(false);
   };
 
   // Shared builder: assemble the SHARED ApplicatorSheetData from current (saved)
@@ -2972,12 +2859,12 @@ export default function JobDetail() {
   // #2188 (Sol r2): a job found deleted closes any dialog already open, so none can still act on it.
   // A layout effect, so the closing happens before the screen is painted and no click can land first (Luna MED).
   useLayoutEffect(() => {
-    if (deletedAt === null) return;
+    if (deletedAt === null && !changedElsewhere) return;
     setPrintOptionsOpen(false); setFieldPickerOpen(false); setShowLicenseOverrideConfirm(false);
     setShowCompleteConfirm(false); setShowCancelConfirm(false); setShowTransferConfirm(false);
-    setShowPreNoticeConfirm(false); setShowPostNoticeConfirm(false); setDispatchWizardOpen(false);
+    setAskedPreNotice(null); closePostNotice(); setDispatchWizardOpen(false);
     setShowRecipeModal(false); setShowSaveRecipeModal(false);
-  }, [deletedAt]);
+  }, [deletedAt, changedElsewhere, closePostNotice]);
 
   const fetchJob = useCallback(async () => {
     // Ticket for THIS run (see loadGenerationRef). A post-save / post-start refetch
@@ -3160,6 +3047,7 @@ export default function JobDetail() {
     });
     setStatus(j.status);
     setEndedUnsprayed(j.field_ended_unsprayed_at != null);
+    setChangedElsewhere(false);
     setDeletedAt(j.deleted_at ?? null);
     setCustomerId(j.customer_id);
     setJobDate(j.job_date);
@@ -3542,23 +3430,15 @@ export default function JobDetail() {
   const firstFieldId = fieldRows.find((r) => r.field_id)?.field_id ?? null;
   const jobFieldCentroid = useFieldCentroid(firstFieldId);
 
-  // Field-app parity #40: load the customer notification log for a saved job (the
-  // Notifications section is always on the page now, so it loads with the job).
-  useEffect(() => {
-    if (!isNew && id) {
-      void loadJobNotifications();
-    }
-  }, [isNew, id, loadJobNotifications]);
-
   // Codex #40 re-review P1: the pre-notice idempotency key is intentionally KEPT on
   // a failed send (for retry), but useIdempotencyKey stores it in a ref that
   // survives while JobDetail stays mounted across /jobs/:id navigation. Reset it
   // when the job id changes so a send on a DIFFERENT job can never replay the prior
   // job's cached recipient list / confirm the prior job's rows.
   useEffect(() => {
+    preTry.current = null;
     resetPreNoticeKey();
-    resetPostNoticeKey();
-  }, [id, resetPreNoticeKey, resetPostNoticeKey]);
+  }, [id, resetPreNoticeKey]);
 
   // ── Per-field customer-share validation: the rows a save sends must total 100% for each field, and none is half-filled ──
   const fieldSplitProblem = (fieldId: string) => splitProblem(shareRows.filter((s) => s.field_id === fieldId));
@@ -5254,13 +5134,17 @@ export default function JobDetail() {
   // A failed customers/fields/products read closes editing until a retry succeeds.
   const isDeleted = !isNew && deletedAt !== null;
   // #2188: a deleted job offers nothing that changes it (edit, start, complete, cancel, transfer, print stamps, notices, logs).
-  const officeCanChange = isEditable && !isDeleted;
+  const officeCanChange = isEditable && !isDeleted && !changedElsewhere;
+  const takesPreNotice = officeCanChange && !isNew && Boolean(id) && (status === 'scheduled' || status === 'in_progress');
   const canEditUnlessStarting = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
     && !(isNew && saving);
   // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
   // #4401: the same while Save runs: its reload would silently drop anything typed meanwhile.
-  const canEdit = canEditUnlessStarting && !starting && !saving;
+  // Also while the notice before spraying is checked and sent: a save or a new status meanwhile would make it an old one.
+  const canEdit = canEditUnlessStarting && !starting && !saving && !sendingPreNotice;
+  // The other way round: no notice is started or sent while this page still cancels, completes, starts or saves the job.
+  const jobChangeUnderWay = cancelling || completing || starting || saving;
   const canChangeService = canChangeJobService(
     { isNew, createdBy: savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.createdBy : null },
     { isAdmin, id: profile?.id },
@@ -5371,7 +5255,7 @@ export default function JobDetail() {
             </>
           )}
           {canCancel && (
-            <Button icon={<Ban className="w-4 h-4" />} variant="danger" onClick={() => otherRep.ask(() => setShowCancelConfirm(true))} loading={cancelling}>
+            <Button icon={<Ban className="w-4 h-4" />} variant="danger" onClick={() => otherRep.ask(() => setShowCancelConfirm(true))} loading={cancelling} disabled={sendingPreNotice}>
               
               Cancel Job
             </Button>
@@ -5394,7 +5278,7 @@ export default function JobDetail() {
                 void handleStart();
               }}
               loading={starting}
-              disabled={starting}
+              disabled={starting || sendingPreNotice}
             >
               
               Start Job
@@ -5417,7 +5301,7 @@ export default function JobDetail() {
                 if (!unansweredCompletion) void completionAcres.load();
               }}
               // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
-              disabled={starting}
+              disabled={starting || sendingPreNotice}
             >
 
               Complete Job
@@ -5444,13 +5328,15 @@ export default function JobDetail() {
               Create Task
             </Button>
           )}
-          {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={() => otherRep.ask(() => void latestHandleSave.current(false))} loading={saving}>
+          {(canEdit || (saving && (isNew || canEditUnlessStarting)) || (sendingPreNotice && canEditUnlessStarting)) && (
+            <Button icon={<Save className="w-4 h-4" />} onClick={() => otherRep.ask(() => void latestHandleSave.current(false))} loading={saving} disabled={sendingPreNotice}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}
         </div>
       </div>
+
+      {changedElsewhere && <JobChangedBar />}
 
       {isDeleted && (
         <div role="alert" className="flex items-center gap-2 px-4 py-2.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
@@ -6426,7 +6312,9 @@ export default function JobDetail() {
               Complete Job. Distinct from the per-pass as-applied entries above. */}
           <div className="border-t border-gray-100 p-4 sm:p-5">
             <h3 className="font-heading text-lg font-semibold text-nav-dark mb-3">Completion Weather Snapshot</h3>
-            {!isNew && (status === 'completed' || status === 'invoiced') ? (
+            {!isNew && isBatchJob ? (
+              <p className="text-sm text-secondary py-2">On a tank job the weather is recorded with each pass, in the list above.</p>
+            ) : !isNew && (status === 'completed' || status === 'invoiced') ? (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div><span className="text-xs text-secondary">Wind Speed</span><p className="font-medium">{appliedInfo.wind_speed || '-'} mph</p></div>
                 <div><span className="text-xs text-secondary">Wind Direction</span><p className="font-medium">{appliedInfo.wind_direction || '-'}</p></div>
@@ -6491,17 +6379,16 @@ export default function JobDetail() {
             <div className="flex items-center gap-2">
               {/* #40 Codex P2: a PRE-application notice only on a not-yet-applied job
                   (scheduled / in_progress); hidden on completed / invoiced / cancelled. */}
-              {officeCanChange && !isNew && id && (status === 'scheduled' || status === 'in_progress') && (
+              {takesPreNotice && (
                 <Button icon={<Bell className="w-4 h-4" />}
                   size="sm"
                   variant={preSendCopy.isResend ? 'secondary' : 'primary'}
-                  onClick={() => setShowPreNoticeConfirm(true)}
+                  onClick={() => void openPreNotice()}
                   loading={sendingPreNotice}
                   // #40 MED (Codex review): block until the log has SUCCESSFULLY loaded.
-                  // A still-loading OR failed load leaves alreadySentPreCount=0, which
-                  // would give the FIRST-send modal and bypass the re-send warning on a
-                  // job that already has sent notices. notificationsLoaded fails closed.
-                  disabled={sendingPreNotice || loadingNotifications || !notificationsLoaded}
+                  // A still-loading OR failed load would label a re-send as a first send.
+                  // notificationsLoaded fails closed; the press reads the log again.
+                  disabled={sendingPreNotice || jobChangeUnderWay || loadingNotifications || !notificationsLoaded}
                 >
                   {preSendCopy.buttonLabel}
                 </Button>
@@ -6513,9 +6400,9 @@ export default function JobDetail() {
                 <Button icon={<Bell className="w-4 h-4" />}
                   size="sm"
                   variant={postSendCopy.isResend ? 'secondary' : 'primary'}
-                  onClick={() => setShowPostNoticeConfirm(true)}
-                  loading={sendingPostNotice}
-                  disabled={sendingPostNotice || loadingNotifications || !notificationsLoaded}
+                  onClick={() => void postNotice.press()}
+                  loading={postNotice.busy}
+                  disabled={postNotice.busy || loadingNotifications || !notificationsLoaded}
                 >
                   {postSendCopy.buttonLabel}
                 </Button>
@@ -6534,11 +6421,11 @@ export default function JobDetail() {
             <div className="text-center py-6">
               <p className="text-sm text-red-600">Couldn't load the notification log.</p>
               <p className="text-xs text-secondary mt-1">Sending is disabled until it loads, so an already-sent notice isn't duplicated.</p>
-              <Button size="sm" variant="secondary" className="mt-3" onClick={loadJobNotifications}>Retry</Button>
+              <Button size="sm" variant="secondary" className="mt-3" onClick={() => void loadJobNotifications()}>Retry</Button>
             </div>
           ) : jobNotifications.length === 0 ? (
             <p className="text-sm text-secondary text-center py-6">
-              No notifications have been sent yet.
+              {isCrew ? 'The office can see which notices were sent.' : 'No notifications have been sent yet.'}
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -6583,8 +6470,8 @@ export default function JobDetail() {
           )}
           <p className="mt-3 text-xs text-secondary">
             {isCrew
-              ? 'Pre- and post-application notifications are sent to the job’s payers by email.'
-              : "The pre- and post-notification messages are configured in Settings (editable wording) and go to the job's billed customer(s) by email. This history carries over to the job's field-application invoice."}
+              ? 'Notifications go out by email: before spraying to the farms the office confirms, after spraying to the job’s payers.'
+              : "The pre- and post-notification messages are configured in Settings (editable wording) and go out by email: the pre-notification to the farms its window lists as getting the email, the post-notification to the job's billed customer(s). This history carries over to the job's field-application invoice."}
           </p>
           </div>
         </SectionCard>
@@ -6915,19 +6802,28 @@ export default function JobDetail() {
         loading={transferring}
       />
 
-      {/* #40: Send Pre-Notification Confirm (customer-facing — explicit confirm). On
-          a RE-SEND (the job already has 'sent' pre rows) the title/copy/label switch
-          to an explicit warning that confirming notifies those customers a SECOND
-          time (#40 MED — no silent duplicate; deliberate re-send must be informed). */}
+      {/* #40: Send Pre-Notification Confirm (customer-facing — explicit confirm): the farms, the job's day, what to check first and
+          who was told before. Here with the page's other windows, never inside a sticky column, where Send could not be pressed.
+          A look that ends after the job was cancelled, completed, deleted or changed elsewhere opens nothing. */}
       <ConfirmModal
-        open={showPreNoticeConfirm}
-        onClose={() => setShowPreNoticeConfirm(false)}
-        onConfirm={() => { setShowPreNoticeConfirm(false); handleSendPreNotification(); }}
+        open={wpsToCheck !== null && wpsToCheck.jobId === id}
+        onClose={() => setWpsToCheck(null)}
+        onConfirm={() => { setWpsToCheck(null); void markWpsPrinted(); }}
+        title="Did every WPS file arrive?"
+        message={`The notice is ${wpsToCheck?.files} files, one for each farm. Check your downloads: the browser may have held some back. If one is missing, choose Not all, let this page download several files, and print again.`}
+        confirmLabel={`All ${wpsToCheck?.files} arrived`}
+        cancelLabel="Not all"
+        variant="warning"
+      />
+      <ConfirmModal
+        open={askedPreNotice !== null && takesPreNotice}
+        onClose={() => setAskedPreNotice(null)}
+        onConfirm={() => { setAskedPreNotice(null); if (askedPreNotice) void handleSendPreNotification(askedPreNotice); }}
         title={preSendCopy.confirmTitle}
-        message={preSendCopy.confirmMessage}
+        message={askedPreNotice ? `${askedPreNotice.changed}${askedPreNotice.words}` : ''}
         confirmLabel={preSendCopy.confirmLabel}
         variant="warning"
-        loading={sendingPreNotice}
+        loading={jobChangeUnderWay}
       />
 
       {/* #41: Send Post-Notification Confirm (customer-facing — explicit confirm). On
@@ -6935,14 +6831,14 @@ export default function JobDetail() {
           to an explicit warning that confirming notifies those customers a SECOND time
           (no silent duplicate; deliberate re-send must be informed). */}
       <ConfirmModal
-        open={showPostNoticeConfirm}
-        onClose={() => setShowPostNoticeConfirm(false)}
-        onConfirm={() => { setShowPostNoticeConfirm(false); handleSendPostNotification(); }}
+        open={postNotice.windowOpen && (postNotice.working !== null || officeCanChange)}
+        loading={postNotice.working !== null}
+        onClose={postNotice.close}
+        onConfirm={() => void postNotice.confirm()}
         title={postSendCopy.confirmTitle}
-        message={postSendCopy.confirmMessage}
+        message={postNotice.working ?? `${postNotice.asking?.changed ?? ''}${postSendCopy.confirmMessage}`}
         confirmLabel={postSendCopy.confirmLabel}
         variant="warning"
-        loading={sendingPostNotice}
       />
 
       {/* U13 (#15-21/#111): job-scoped Dispatch Locations wizard. */}

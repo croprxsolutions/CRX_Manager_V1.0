@@ -62,9 +62,10 @@ const RPC_WRAPPED_CAPTURE_PATTERN =
 const RPC_WRAPPED_BLOCK_CAPTURE_PATTERN =
   /=\s*await\s+\w+\s*\(\s*(?:async\s*)?\(?\s*\w+\s*\)?\s*=>\s*\{(?:(?!supabase(?:Untyped)?\s*\.\s*rpc)[\s\S])*?supabase(?:Untyped)?\s*\.\s*rpc\s*\(\s*['"]([^'"]+)['"]/g;
 
-// A deadline wrapper resolves to the same response: `= await withMapReadDeadline(supabase.rpc('name', …))`.
+// A deadline wrapper resolves to the same response: `= await withMapReadDeadline(supabase.rpc('name', …))`, or
+// `= await within(LIMIT_MS, supabase.rpc('name', …))` (src/lib/jobPostNotice.ts, 2027-01-01).
 const RPC_DEADLINE_CAPTURE_PATTERN =
-  /=\s*await\s+withMapReadDeadline\s*\(\s*supabase(?:Untyped)?\s*\.\s*rpc\s*\(\s*['"]([^'"]+)['"]/g;
+  /=\s*await\s+(?:withMapReadDeadline\s*\(|within\s*\(\s*\w+\s*,)\s*supabase(?:Untyped)?\s*\.\s*rpc\s*\(\s*['"]([^'"]+)['"]/g;
 
 // `assertRpcResult(...)` invocations. The optional `<...>` group handles
 // generic-type uses like `assertRpcResult<{ id: string }>(data, 'rpc_name')`,

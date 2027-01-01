@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   overrideSaveApplicatorId,
   shouldReassignApplicatorAfterSave,
-  canGenerateWpsNotice,
+  canGenerateWpsNotice, wpsNoticeCopies,
 } from './jobSaveHelpers';
 
 const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; // newly-selected (e.g. expired) applicator
@@ -41,6 +41,27 @@ describe('shouldReassignApplicatorAfterSave (#4 — reassign runs AFTER the save
   });
   it('override + no applicator selected -> false', () => {
     expect(shouldReassignApplicatorAfterSave({ licenseOverride: true, applicatorId: '', savedApplicatorId: B })).toBe(false);
+  });
+});
+
+describe('wpsNoticeCopies', () => {
+  const names: Record<string, string> = { a: 'Smith Farm', b: 'Jones Farm' };
+  const copies = (...fields: Array<[string, string | null, string[]]>) =>
+    wpsNoticeCopies(fields.map(([id, ownerId, payerIds]) => ({ id, ownerId, payerIds, line: id })), 'a', (id) => names[id]).map((c) => `${c.farm_name}: ${c.fields.join(' ')}`);
+  it('gives each farm only the fields it owns or pays for, the job customer first', () => {
+    expect(copies(['creek', 'b', []], ['home', 'a', ['a']], ['shared', 'b', ['a', 'b']])).toEqual(['Smith Farm: home shared', 'Jones Farm: creek shared']);
+  });
+  it('gives the job customer no copy of fields that are all somebody else\'s', () => {
+    expect(copies(['creek', 'b', []])).toEqual(['Jones Farm: creek']);
+  });
+  it('a farm without a name still has its own copy, and is not given one', () => {
+    expect(copies(['home', 'a', []], ['far', 'gone', []], ['hill', 'gone too', []])).toEqual(['Smith Farm: home', 'null: far', 'null: hill']);
+  });
+  it('a field the page does not list is on no other farm\'s copy', () => {
+    expect(copies(['home', 'a', []], ['lost', null, []], ['lost too', null, ['b']])).toEqual(['Smith Farm: home', 'null: lost', 'Jones Farm: lost too', 'null: lost too']);
+  });
+  it('a job without fields has one copy for its customer', () => {
+    expect(copies()).toEqual(['Smith Farm: ']);
   });
 });
 

@@ -11,6 +11,8 @@ export interface ShareRow {
   payerLabel?: string;
   /** Filled in because the field has no split anywhere: the box says so until its customer or percent is edited, or it is saved. */
   owner_filled_in?: true;
+  /** Crew only: the job's customer, shown because no split was found. It is not known to pay for the field. */
+  job_customer?: true;
 }
 
 /** Who pays for a field when the job has no split saved for it. */

@@ -570,7 +570,6 @@
       "max-lines-per-function JobDetail": 1,
       "complexity JobDetail": 1,
       "complexity JobDetail > handleSendPreNotification": 1,
-      "complexity JobDetail > handleSendPostNotification": 1,
       "max-lines": 1,
       "complexity JobDetail > buildSheetDataFromState": 1,
       "complexity JobDetail > handleLoaderWorksheet": 1,

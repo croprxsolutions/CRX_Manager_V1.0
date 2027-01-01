@@ -1,7 +1,9 @@
 /**
  * The two emails a grower gets after spraying name the day the field was sprayed, never the day it was planned (Mason,
- * 2026-12-26). Invented data on the local test copy; every email request is caught here and none is sent.
- *  1. A field-work job planned for Dec 1: grower A sprayed Dec 6 and 7, grower B Dec 8, and a pass on Dec 10 taken out.
+ * 2026-12-26), and each grower's own last day (2026-12-29). Invented data on the local test copy; every email request is caught here
+ * and none is sent.
+ *  1. A field-work job planned for Dec 1: grower A sprayed Dec 6 and 7, grower B Dec 8, and a pass on Dec 10 taken out. The notice
+ *     from the job page and from B's invoice, and the proof, which shows each grower only their own field.
  *  2. An ordinary job planned for Dec 1 and completed as sprayed on Dec 3.
  */
 import { randomUUID } from 'node:crypto';
@@ -10,7 +12,7 @@ import { localSql } from './local-db';
 
 const PLANNED = '2026-12-01';
 const login = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
-type Email = { to: string; subject: string; html: string };
+type Email = { to: string; subject: string; html: string; customer_id: string; resource_type?: string; resource_id?: string };
 
 const asUser = (actor: string, sql: string) => localSql(`BEGIN;
   SELECT set_config('request.jwt.claims','{"sub":"${actor}","role":"authenticated"}',true) \\g /dev/null
@@ -22,9 +24,9 @@ const setRole = (actor: string, role: string) => localSql(`BEGIN; SET LOCAL sess
   UPDATE public.profiles SET role = '${role}' WHERE id = '${actor}'; COMMIT;`);
 
 function makeJob(actor: string, kind: 'batch' | 'at_completion') {
-  const [job, growerA, growerB, north, south, product, rig, line, load, crew, invoice] = Array.from({ length: 11 }, () => randomUUID());
+  const [job, growerA, growerB, north, south, product, rig, line, load, crew, invoice, invoiceB, group] = Array.from({ length: 13 }, () => randomUUID());
   const tag = job.slice(0, 8);
-  const c = { job, growerA, growerB, north, south, product, rig, line, load, invoice, tag, number: `DAY-${tag}`,
+  const c = { job, growerA, growerB, north, south, product, rig, line, load, invoice, invoiceB, group, tag, number: `DAY-${tag}`,
     emailA: `grower-a-${tag}@fixture.example.test`, emailB: `grower-b-${tag}@fixture.example.test` };
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers (id, farm_name, is_active, assigned_tier, email) VALUES
@@ -51,18 +53,27 @@ function makeJob(actor: string, kind: 'batch' | 'at_completion') {
 }
 type Case = ReturnType<typeof makeJob>;
 
-/** A draft field invoice of the job, opened by the page that sends the proof. Field-work jobs cannot be billed yet. */
+/** Two draft field invoices of the job, one group: A's is opened by the page that sends the proof, B's by the invoice page. */
 const addInvoice = (c: Case) => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-  INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, invoice_date, season, status, job_id, total_amount_cents, created_by)
-    VALUES ('${c.invoice}', 'DAY-INV-${c.tag}', '${c.growerA}', 'field_application', '2026-12-12', public.compute_season('2026-12-12'), 'draft', '${c.job}', 0, '${actor}');
-  INSERT INTO public.field_app_locations (invoice_id, field_id, applied_acres, sort_order) VALUES ('${c.invoice}', '${c.north}', 20, 0);
+  INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, invoice_date, season, status, job_id, total_amount_cents, created_by, invoice_group_id)
+    VALUES ('${c.invoice}', 'DAY-INV-${c.tag}', '${c.growerA}', 'field_application', '2026-12-12', public.compute_season('2026-12-12'), 'draft', '${c.job}', 0, '${actor}', '${c.group}'),
+      ('${c.invoiceB}', 'DAY-INV-B-${c.tag}', '${c.growerB}', 'field_application', '2026-12-12', public.compute_season('2026-12-12'), 'draft', '${c.job}', 0, '${actor}', '${c.group}');
+  INSERT INTO public.field_app_locations (invoice_id, invoice_group_id, field_id, applied_acres, sort_order) VALUES ('${c.invoice}', '${c.group}', '${c.north}', 20, 0);
   COMMIT;`);
 
-async function openApp(page: Page): Promise<Email[]> {
+/** Like the email service, it refuses a proof that names another customer's invoice. */
+async function openApp(page: Page, c: Case): Promise<Email[]> {
   const caught: Email[] = [];
+  const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
   await page.route('**/functions/v1/send-email', async (route) => {
-    if (route.request().method() === 'POST') caught.push(route.request().postDataJSON() as Email);
-    await route.fulfill({ json: { success: true }, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+    if (route.request().method() === 'POST') {
+      const email = route.request().postDataJSON() as Email;
+      if (email.resource_type === 'invoice' && email.resource_id !== (email.customer_id === c.growerA ? c.invoice : c.invoiceB)) {
+        return route.fulfill({ status: 400, json: { success: false, error: 'Invoice resource does not match the server-derived notification invoice' }, headers });
+      }
+      caught.push(email);
+    }
+    return route.fulfill({ json: { success: true }, headers });
   });
   await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
   await page.goto('/login');
@@ -73,13 +84,16 @@ async function openApp(page: Page): Promise<Email[]> {
   return caught;
 }
 
+/** The email is caught before the page has marked it, so leaving the page or counting lines waits for the last marking. */
+const allMarked = (c: Case, lines: number) => expect.poll(() => localSql(`SELECT count(*) FROM public.job_notifications WHERE job_id = '${c.job}' AND status = 'sent';`)).toBe(String(lines));
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const daysIn = (html: string) => [...new Set(text(html).match(/2026-12-\d\d/g) ?? [])].sort();
 const show = (name: string, email: Email) => console.warn(`EMAIL ${name} | to ${email.to} | ${email.subject} | ${text(email.html).slice(0, 700)}`);
 
-async function sendFromJob(page: Page, c: Case) {
+async function sendFromJob(page: Page, c: Case, says = c.number) {
   await page.goto(`/jobs/${c.job}`);
   await page.getByRole('button', { name: /Post-Notification/ }).click();
+  await expect(page.getByRole('alertdialog')).toContainText(says);
   await page.getByRole('alertdialog').getByRole('button').last().click();
 }
 
@@ -134,13 +148,31 @@ test('a field-work job: both emails name the last day sprayed, and a pass taken 
     .toBe('2026-12-06,2026-12-07,2026-12-08');
   addInvoice(c);
 
-  const caught = await openApp(page);
-  await sendFromJob(page, c);
+  const caught = await openApp(page, c);
+  const ownDays = () => {
+    expect(daysIn(caught.find((email) => email.to === c.emailA)!.html)).toEqual(['2026-12-07']);
+    expect(daysIn(caught.find((email) => email.to === c.emailB)!.html)).toEqual(['2026-12-08']);
+  };
+  const list = `This emails 2 farms sprayed on job ${c.number}, the whole job: Invented Farm A ${c.tag} (sprayed Dec 7), Invented Farm B ${c.tag} (sprayed Dec 8).`;
+  await sendFromJob(page, c, list);
   await expect.poll(() => caught.length).toBe(2);
-  for (const email of caught) {
-    show('field-work job page', email);
-    expect(daysIn(email.html)).toEqual(['2026-12-08']);
-  }
+  for (const email of caught) show('field-work job page', email);
+  ownDays();
+  await allMarked(c, 2);
+
+  caught.length = 0;
+  await page.goto(`/field-invoices/${c.invoiceB}`);
+  await page.getByRole('region', { name: 'Spraying notice' }).getByRole('button', { name: 'Send spraying notice again' }).click();
+  const window = page.getByRole('alertdialog');
+  await expect(window).toContainText(list);
+  await window.screenshot({ path: test.info().outputPath('field-work-invoice-window.png') });
+  await window.getByRole('button', { name: 'Send spraying notice again' }).click();
+  await expect.poll(() => caught.length).toBe(2);
+  for (const email of caught) show('field-work invoice', email);
+  ownDays();
+  await allMarked(c, 4);
+  expect(localSql(`SELECT count(*) FROM public.job_notifications n JOIN public.customers cu ON cu.id = n.customer_id WHERE n.job_id = '${c.job}' AND n.status = 'sent'
+    AND n.message LIKE '%' || cu.farm_name || '%' AND n.message LIKE '%' || CASE cu.id WHEN '${c.growerA}' THEN '2026-12-07' ELSE '2026-12-08' END || '%';`)).toBe('4');
 
   caught.length = 0;
   const preview = await openProof(page, c);
@@ -150,8 +182,14 @@ test('a field-work job: both emails name the last day sprayed, and a pass taken 
   await preview.getByRole('button', { name: /^(Re-s|S)end Proof$/ }).click();
   await expect.poll(() => caught.length).toBe(2);
   for (const email of caught) show('field-work proof', email);
-  expect(daysIn(caught.find((email) => email.to === c.emailA)!.html)).toEqual(['2026-12-07']);
-  expect(daysIn(caught.find((email) => email.to === c.emailB)!.html)).toEqual(['2026-12-08']);
+  ownDays();
+  await allMarked(c, 6);
+  // Each farm sees its own field only.
+  for (const [to, own, other] of [[c.emailA, 'North', 'South'], [c.emailB, 'South', 'North']]) {
+    const proof = text(caught.find((email) => email.to === to)!.html);
+    expect(proof).toContain(`Invented ${own} ${c.tag}`);
+    expect(proof).not.toContain(`Invented ${other} ${c.tag}`);
+  }
 });
 
 test('an ordinary job: both emails name its filed day, and a failed read sends nothing', async ({ page }) => {
@@ -162,23 +200,29 @@ test('an ordinary job: both emails name its filed day, and a failed read sends n
       "sprayed_on":"2026-12-03"}'::jsonb, '${actor}'::uuid, 'complete-${c.job}') \\g /dev/null`);
   addInvoice(c);
 
-  const caught = await openApp(page);
+  const caught = await openApp(page, c);
   await page.route('**/rest/v1/application_records?*', (route) => route.fulfill({ status: 400, json: { message: 'invented outage' } }));
-  await sendFromJob(page, c);
-  await expect(page.getByText(/Could not read the day this job was sprayed, so nothing was sent/).first()).toBeVisible();
+  await page.route('**/rest/v1/rpc/preview_job_post_notice', (route) => route.fulfill({ status: 400, json: { message: 'invented outage' } }));
+  await page.goto(`/jobs/${c.job}`);
+  await page.getByRole('button', { name: /Post-Notification/ }).click();
+  await expect(page.getByText("We couldn't check who would be told, so nothing was sent. Try again.").first()).toBeVisible();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   const refused = await openProof(page, c);
   await expect(page.getByText(/Could not read the day this job was sprayed, so nothing was sent/).first()).toBeVisible();
   await expect(refused).toHaveCount(0);
   expect(caught).toHaveLength(0);
   expect(localSql(`SELECT count(*) FROM public.job_notifications WHERE job_id = '${c.job}';`)).toBe('0');
   await page.unroute('**/rest/v1/application_records?*');
+  await page.unroute('**/rest/v1/rpc/preview_job_post_notice');
 
   await sendFromJob(page, c);
   await expect.poll(() => caught.length).toBe(2);
+  await allMarked(c, 2);
   const proof = await openProof(page, c);
   await expect(proof).toContainText('2026-12-03');
   await proof.getByRole('button', { name: /^(Re-s|S)end Proof$/ }).click();
   await expect.poll(() => caught.length).toBe(4);
+  await allMarked(c, 4);
   for (const email of caught) {
     show('ordinary job', email);
     expect(daysIn(email.html)).toEqual(['2026-12-03']);

@@ -33,10 +33,11 @@ The money is right in each of these; only the acres beside it, and so the margin
 
 `node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs` (Docker, network off): each case before and after, each season's and each farm's money against its invoices, who may read it, a season of 8,000 bills within 5 seconds, the undo, and the change applied again.
 
+Its tank bills are made by the app's own functions, from the crew's tanks and passes to `invoice_field_job`, posting, voiding and sending back: one payer on two fields, two payers of different parts, one of the two voided, chemical only, and a set sent back and billed again. By hand are only the three cases the app cannot make (a field not in the list, a bill taken back with its invoice still posted, a bill with field rows of its own) and the big season. The proof fails when one of those lacks a key the app saves for a payer's field.
+
 ## Cold review
 
 An Opus reviewer read the first draft on 2026-12-30. Fixed: a tank bill with one payer has no group on its invoice, so it was read from the job's plan (HIGH); a bill made before payers were locked could be read with a later split (rule 4); the size test had no spray records, Split Billing or tank bills. Accepted: money by field is an estimate by acres (rule 5); a job with a sprayed field without saved payers reads as before (rule 7).
 
-Two Opus reviewers read the version for Dev on 2027-01-01. Fixed: acres counted twice when two farms pay different parts of one field (rule 5), splits of three equal payers (rule 4), the check on the locks. The proof writes its tank bills by hand in the shape `invoice_field_job` saves.
-
+Two Opus reviewers read the version for Dev on 2027-01-01. Fixed: acres counted twice when two farms pay different parts of one field (rule 5), splits of three equal payers (rule 4), the check on the locks.
 A security review the same day found no access problem and no bill counted twice, dropped or put on the wrong farm. Its three small points are the known gaps above.

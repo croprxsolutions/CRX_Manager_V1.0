@@ -47,6 +47,8 @@ export interface ApplicatorWorkEntrySummary {
   resumeNote: string | null;
   /** Gallons this entry sprayed from each tank (acres times its rate). */
   tankUse: { loadId: string; gallons: number }[];
+  /** The field was not in the plan when this was recorded. */
+  onExtraField?: boolean;
 }
 
 export interface ApplicatorPhoneJob {
@@ -298,6 +300,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       acresSprayed: nullableNumber(pass.applied_acres) ?? 0,
       resumeNote: nullableString(passField?.resume_note),
       tankUse: tankUseOf(pass),
+      onExtraField: passField?.extra_field === true,
     }];
   });
   return { readyForReview: value.ready_for_review === true, fields, entries };
@@ -385,8 +388,9 @@ interface SentFields {
   all: Set<string>;
 }
 
-/** An extra field is on the job only through a pass on it, and has no planned acres. A planned field can have none either. */
-const inPlan = (field: ApplicatorPhoneField) => !!field.plannedAcres || !field.sprayedAcres;
+/** A field is listed because it is in the plan or because of an entry on it, which says so. Its acres do not tell: a planned field can have none. */
+const inPlan = (field: ApplicatorPhoneField, work: FieldJobWork | null) => !!field.plannedAcres
+  || !work?.entries.some((entry) => entry.fieldId === field.fieldId && entry.onExtraField);
 
 /** What was sent to the signed-in applicator, by job, as the database decides it (get_dispatched_list). */
 async function loadSentFields(): Promise<Map<string, SentFields>> {
@@ -464,10 +468,10 @@ export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRo
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
       // Only a field of the plan needs its own assignment: the database takes a pass on an extra field under any open one.
-      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: inPlan(field) && !sent.open.has(field.fieldId) })) : fields,
+      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: inPlan(field, work) && !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
       // As the database decides it: every planned field. An extra field somebody recorded does not count.
-      othersMarkDone: sent !== undefined && (fields && !fields.every((field) => !inPlan(field) || sent.all.has(field.fieldId))),
+      othersMarkDone: sent !== undefined && (fields && !fields.every((field) => !inPlan(field, work) || sent.all.has(field.fieldId))),
     };
   });
 }

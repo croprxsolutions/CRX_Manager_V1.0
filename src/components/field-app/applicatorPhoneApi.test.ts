@@ -165,6 +165,7 @@ describe('applicatorPhoneApi', () => {
     const jobRow = (id: string, applicatorId: string | null) => ({ id, applicator_id: applicatorId, job_number: id, status: 'in_progress', job_date: '2026-11-25' });
     const sent = (jobId: string, fieldId: string, dispatchStatus = 'dispatched') => ({ job_id: jobId, field_id: fieldId, dispatch_status: dispatchStatus });
     const twoFields = { ...fieldWork, fields: [fieldWork.fields[0], { ...fieldWork.fields[0], field_id: 'field-2', field_name: 'South 30' }] };
+    const passOn = (fieldId: string, extraField: boolean) => ({ ...fieldWork.passes[0], record_id: `pass-${fieldId}`, field: { ...fieldWork.passes[0].field, field_id: fieldId, extra_field: extraField } });
     let dispatches: unknown[] = [];
     let jobsCrew: MockQueryBuilder;
 
@@ -198,7 +199,7 @@ describe('applicatorPhoneApi', () => {
       const lookup = mocks.untypedRpc.getMockImplementation()!;
       const extra = { ...fieldWork.fields[0], field_id: 'field-3', field_name: 'Extra', planned_acres: 0, sprayed_acres: 4 };
       mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
-        ? Promise.resolve({ data: { ...twoFields, fields: [...twoFields.fields, extra] }, error: null }) : lookup(name)));
+        ? Promise.resolve({ data: { ...twoFields, fields: [...twoFields.fields, extra], passes: [...fieldWork.passes, passOn('field-3', true)] }, error: null }) : lookup(name)));
       expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: [{ notSentToMe: false }, { notSentToMe: false }, { fieldId: 'field-3', notSentToMe: false }] });
       mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work' ? Promise.resolve({ data: null, error: new Error('dropped') }) : lookup(name)));
       expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: null, fields: null });
@@ -210,6 +211,10 @@ describe('applicatorPhoneApi', () => {
       const noAcres = { ...twoFields.fields[1], planned_acres: 0, sprayed_acres: 0 };
       mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
         ? Promise.resolve({ data: { ...twoFields, fields: [twoFields.fields[0], noAcres] }, error: null }) : lookup(name)));
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: true, fields: [{ notSentToMe: false }, { notSentToMe: true }] });
+      // Nor once somebody else has sprayed it: the pass says that it is not an extra field.
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
+        ? Promise.resolve({ data: { ...twoFields, fields: [twoFields.fields[0], { ...noAcres, sprayed_acres: 12 }], passes: [...fieldWork.passes, passOn('field-2', false)] }, error: null }) : lookup(name)));
       expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: true, fields: [{ notSentToMe: false }, { notSentToMe: true }] });
     });
 

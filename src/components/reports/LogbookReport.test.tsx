@@ -189,6 +189,26 @@ it('says volume and products are for the whole record on By Field, where acres a
   expect(headings()).toContain('Volume');
 });
 
+it('exports amounts to four decimals, not as the long ones some spray records hold', async () => {
+  rpc.mockImplementation(() => pagedRpcReply({ data: [{ ...row('Record A'), total_acres: 40.1, total_volume: 0,
+    product_data: [{ product_name: 'Herbicide', quantity: 7.974999999999999, unit: 'gal' }, { product_name: 'Dye', quantity: 0.0625, unit: 'gal' }, { product_name: 'Marker', quantity: 0.00002, unit: 'gal' }, { product_name: 'Water', quantity: 0, unit: 'gal' }] }], error: null }));
+  render(<LogbookReport />);
+  await screen.findByRole('option', { name: 'Farm A' });
+  changeCustomer('farm-a');
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  await screen.findByText('Record A');
+  const createUrl = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  const csv = await fileText(createUrl.mock.lastCall?.[0]);
+  expect(csv).toContain('Herbicide (7.975 gal), Dye (0.0625 gal), Marker (0.00002 gal), Water (0 gal)');
+  expect(csv).toMatch(/,"?40\.1"?,"?0"?,/);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  const pdf = (key: string) => downloadReportPdf.mock.lastCall?.[0].columns.find((c: { key: string }) => c.key === key).format;
+  expect([pdf('total_acres')(40.10000000000001), pdf('total_volume')(0)]).toEqual(['40.1', '0']);
+});
+
 it('puts each state beside its own county when one aerial record covers several (#3807)', async () => {
   rpc.mockImplementation(() => pagedRpcReply({ data: [
     { ...row('Two states'), field_county: 'Adams IN, Paulding OH', field_state: null },

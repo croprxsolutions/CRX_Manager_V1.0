@@ -10,6 +10,7 @@ const READS = /from\((['"`])application_records\1\)|(['"`])(get_logbook_by_\w+|g
 const EXEMPT: Record<string, string> = {
   'components/field-invoices/sprayedForSplit.ts': 'reads only records without a field-work pass, which a correction never marks (start_field_job_correction)',
   'lib/lotRpc.ts': 'passes the rows to LotTrace, which shows the mark',
+  'lib/recordFarms.ts': 'reads only the fields and owners of records LotTrace already shows with the mark',
   'pages/BlendTicketDetail.tsx': 'asks only whether a blend ticket has a record',
   'pages/BlendTickets.tsx': 'asks only whether a blend ticket has a record',
 };

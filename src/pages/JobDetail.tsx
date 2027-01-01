@@ -26,7 +26,7 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readFiledSprayDay, readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readFiledSpray, readFiledSprayDay, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
@@ -1767,7 +1767,9 @@ export default function JobDetail() {
     // since-deactivated ones (allProducts is is_active=true only) — mirrors the
     // WPS-notice label fetch so a retired product still prints its compliance data.
     const finished = status === 'completed' || status === 'invoiced';
-    const sprayed = !isNew && id ? await readSprayedFigures(id, { office: !isCrew, finished, includeBatch }) : null;
+    const { sprayed, filedApplication } = !isNew && id
+      ? await readFiledSpray(id, { office: !isCrew, finished, includeBatch, withApplication: strict })
+      : { sprayed: null, filedApplication: undefined };
     const pids = sprayed?.batch ? [] : [...new Set(chemRows.map((c) => c.product_id).filter(Boolean))];
     const labelById = new Map<string, { rei_hours: number | null; phi_days: number | null; epa_registration: string | null; product_form: ProductForm | null }>();
     if (pids.length > 0) {
@@ -1855,6 +1857,7 @@ export default function JobDetail() {
       vehicle_name: vehicles.find((v) => v.id === vehicleId)?.vehicle_name || null,
       loader_comment: loaderComment || null,
       filedPasses: sprayed?.batch?.passes,
+      filedApplication,
       fields: sprayedFields(sprayed, fieldRows
         .filter((f) => f.field_id)
         .map((f) => {

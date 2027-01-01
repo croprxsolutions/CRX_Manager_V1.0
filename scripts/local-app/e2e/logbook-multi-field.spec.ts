@@ -52,6 +52,13 @@ test('a job on three fields of two farms shows on each field and for each farm',
     }
     await page.screenshot({ path: test.info().outputPath('by-customer.png'), fullPage: true });
 
+    // The Record Book finds it under the neighbor too, and names both farms and every field.
+    await page.goto('/application-records');
+    await page.getByLabel('Filter by customer').selectOption(neighbor);
+    await expect(line.getByRole('cell', { name: `Invented Logbook Farm ${tag}, Invented Neighbor ${tag}`, exact: true })).toBeVisible();
+    await expect(line.getByRole('cell', { name: [0, 1, 2].map(name).join(', '), exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('record-book.png'), fullPage: true });
+
     await page.goto(`/fields/${fields[1]}/dashboard`);
     await expect(page.getByText(`INVENTED-${tag}`).locator('visible=true')).toBeVisible();
     await expect(line.getByRole('cell', { name: '25.5', exact: true })).toBeVisible();

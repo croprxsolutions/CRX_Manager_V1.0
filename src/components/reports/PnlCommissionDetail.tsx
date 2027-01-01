@@ -27,7 +27,7 @@ const EntryBadge = ({ entry }: { entry: PnlCommissionEntry }) => {
 
 /** Opens in a new tab, so the report and its dates stay as they are. */
 function RecordLink({ to, children }: { to: string; children: string }) {
-  return <Link to={to} target="_blank" rel="noopener noreferrer" className={`${LINK} max-md:inline-flex max-md:min-h-11 max-md:items-center`}>{children}<span className="sr-only"> (opens in a new tab)</span></Link>;
+  return <Link to={to} target="_blank" rel="noopener noreferrer" className={`${LINK} max-xl:inline-flex max-xl:min-h-11 max-xl:items-center`}>{children}<span className="sr-only"> (opens in a new tab)</span></Link>;
 }
 
 function Source({ entry }: { entry: PnlCommissionEntry }) {
@@ -183,7 +183,6 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
   return (
     <Modal open onClose={onClose} size="large" title="Commissions" subtitle={`${day(startDate)} to ${day(endDate)}`}>
       <div ref={body} tabIndex={-1} className="space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
-        <p role="status" className="sr-only">{detail ? `Net commission ${money(detail.netCents)}` : failed ? '' : 'Loading commission detail'}</p>
         {failed ? <LoadFailedState title="The commission detail could not be loaded" onRetry={retry} /> : !detail ? (
           <div className="space-y-3" aria-hidden="true">
             <div className="h-20 rounded-lg bg-gray-100 motion-safe:animate-pulse" />
@@ -201,6 +200,7 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
             <Entries detail={detail} datesReversed={startDate > endDate} />
           </>
         )}
+        <p role="status" className="sr-only">{detail ? `Net commission ${money(detail.netCents)}` : failed ? '' : 'Loading commission detail'}</p>
       </div>
     </Modal>
   );

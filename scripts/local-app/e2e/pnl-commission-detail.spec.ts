@@ -85,11 +85,12 @@ test('the P&L shows cents, and Commissions opens to the entries that make it up'
   for (const width of [1440, 1180, 820, 430, 390, 360]) {
     await page.setViewportSize({ width, height: 900 });
     await noSidewaysScroll(page, `P&L at ${width}`);
-    if (width <= 820) await tall(openers(page).nth(1), `table button at ${width}`);
+    await tall(openers(page).nth(1), `table button at ${width}`);
     await page.screenshot({ path: test.info().outputPath(`pnl-${width}.png`), fullPage: true });
     await openers(page).nth(1).click();
     await expectTotals(page, plus(18540, -1438));
     await expect(dialog(page).getByText(fixture.repName).first()).toBeVisible();
+    if (width <= 1180) await tall(dialog(page).getByRole('link', { name: new RegExp(o1) }).first(), `order link at ${width}`);
     await noSidewaysScroll(page, `detail at ${width}`);
     expect(await dialog(page).locator('[data-modal-body]').evaluate((el) => el.scrollWidth <= el.clientWidth), `detail fits at ${width}`).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`detail-${width}.png`) });

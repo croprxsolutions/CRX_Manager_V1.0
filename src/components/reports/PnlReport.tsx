@@ -36,7 +36,7 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
   const columns: Column<PnLRow>[] = [
     {
       key: 'line_item', header: 'Line Item', render: (r) => (r.line_item === COMMISSIONS_LINE ? (
-        <button {...openDetail} className={`inline-flex min-h-11 flex-wrap items-center gap-x-3 rounded text-left md:min-h-10 ${FOCUS} disabled:opacity-50`}>
+        <button {...openDetail} className={`inline-flex min-h-11 flex-wrap items-center gap-x-3 rounded text-left ${FOCUS} disabled:opacity-50`}>
           {r.line_item} <span className="text-sm">{viewDetails}</span>
         </button>
       ) : <span className={r.line_item === 'Net Profit' || r.line_item === 'Revenue' ? 'font-bold text-nav-dark' : ''}>{r.line_item}</span>),

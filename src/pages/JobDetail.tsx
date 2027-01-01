@@ -209,10 +209,10 @@ import { pageRefusal } from '../lib/pageRefusal';
 // pricing tier or default service: crew never price or create jobs.
 // Crew also see who to call and where the farm ships to (Mason, 2026-12-06): every column here must exist on the view.
 const CREW_JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, phone, contact_name, shipping_address';
-const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id';
+const JOB_CUSTOMER_COLUMNS = 'id, farm_name, account_number, assigned_tier, default_application_service_id, default_application_service:application_services(is_active)';
 // The contact fields come only from the crew read; office reads leave them off.
 type JobCustomer = Pick<Customer, 'id' | 'farm_name' | 'account_number' | 'assigned_tier' | 'default_application_service_id'>
-  & Partial<Pick<Customer, 'phone' | 'contact_name' | 'shipping_address'>>;
+  & Partial<Pick<Customer, 'phone' | 'contact_name' | 'shipping_address'>> & { default_application_service?: { is_active: boolean } | null };
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -5399,7 +5399,8 @@ export default function JobDetail() {
                 // Customer B's job and bill the wrong per-acre fee).
                 if (isNew && (!applicationServiceId || svcAutoFilledRef.current)) {
                   const selected = customers.find((c) => c.id === newCustomerId);
-                  const def = selected?.default_application_service_id ?? null;
+                  // A switched-off service is hidden for new work, so a default left on one fills nothing in (#2908).
+                  const def = selected?.default_application_service?.is_active ? selected.default_application_service_id ?? null : null;
                   changeService(def);
                   svcAutoFilledRef.current = def !== null;
                 }

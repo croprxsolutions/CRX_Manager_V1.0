@@ -121,8 +121,9 @@ beforeEach(() => {
     table === 'jobs' ? job
       : table === 'customers' ? [
         { id: 'cust-1', farm_name: 'Invented Farm', default_application_service_id: null },
-        { id: 'cust-2', farm_name: 'Invented Farm Two', default_application_service_id: 'svc-1' },
-        { id: 'cust-3', farm_name: 'Invented Farm Three', default_application_service_id: 'svc-1' },
+        { id: 'cust-2', farm_name: 'Invented Farm Two', default_application_service_id: 'svc-1', default_application_service: { is_active: true } },
+        { id: 'cust-3', farm_name: 'Invented Farm Three', default_application_service_id: 'svc-1', default_application_service: { is_active: true } },
+        { id: 'cust-4', farm_name: 'Invented Farm Four', default_application_service_id: 'svc-off', default_application_service: { is_active: false } },
       ]
         : table === 'vehicles' ? [
           { id: 'rig-1', vehicle_name: 'Rig One', vehicle_type: 'ground', status: 'active' },
@@ -315,6 +316,18 @@ describe('each choice gets its own look-up', () => {
     await waitFor(() => expect(saves()).toHaveLength(1));
     // Empty, so the database puts svc-2's own vehicle on the job.
     expect(saves()[0]).toMatchObject({ vehicle_id: null, application_service_id: 'svc-2' });
+  });
+
+  it("fills in no service for a customer whose default was switched off, and takes the last customer's default off (#2908)", async () => {
+    open();
+    await ready();
+    await pick(picker('Customer *'), 'cust-3');
+    expect(service().value).toBe('svc-1');
+    await pick(picker('Customer *'), 'cust-4');
+    expect(service()).toHaveDisplayValue('No service fee');
+    await save();
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect(saves()[0]).toMatchObject({ customer_id: 'cust-4', application_service_id: null });
   });
 
   it('leaves a cleared vehicle cleared when the next customer has the same default service', async () => {

@@ -205,6 +205,13 @@ Migration `20270507023000_field_job_invoices`. How it settles what the text abov
 
 **The two undo files** find out what was applied later from the migration ledger, and refuse too while any other function, put in by hand, uses one they take away. "Later" goes by the ledger's version, which our apply step and production stamp with the time of the apply, so a lower-numbered migration applied afterwards (another branch's) holds the undo back too. Only on a ledger that keeps the files' own numbers as versions would it not be noticed: there, check by hand what was applied since.
 
+## After PR 2: the list and the double-bill check (2026-12-25)
+
+`20270507080000`, after `20270504070000` and `20270507023000`.
+
+- **Possible Double-Bill** counts the invoices one billing of a tank-stock job made (`field_job_billings.invoice_ids`) once. Every other invoice of the job counts by itself, so a second set, an ordinary invoice beside a set, and an ordinary job billed twice or split are flagged as today. A blend ticket's invoice names only its ticket; when that ticket's job has a set with a live invoice (not voided, cancelled or deleted), the set's invoices are flagged for it too. The ticket's own invoice, which names no job, gets no flag of its own. It stays a warning. A false flag clears at the next check; one an office user put away stays put away.
+- **Jobs on hold.** `get_field_jobs_on_hold()` names the jobs of the Unbilled list that field billing does not take: `NOTHING_SPRAYED`, or `BEFORE_START_DATE` by the same rule as Make invoices (a job CRX has billed once is not held). It gives the job's id and first spray day, no customer and no money, to the people who may read the job's invoices. With no start date set only `NOTHING_SPRAYED` is named. If the call fails, the screen offers billing as before: Make invoices refuses such a job by itself.
+
 ## States, timing and undo
 
 | Situation | Result |

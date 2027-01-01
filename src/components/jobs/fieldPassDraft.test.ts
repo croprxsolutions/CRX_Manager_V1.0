@@ -162,9 +162,33 @@ describe('an edited pass', () => {
     const later = { ...saved, record_id: 'R2', start_at: '2026-06-02T14:00:00Z', spray_date: '2026-06-02', applied_acres: 0 };
     expect(notes([left, later])).toEqual([]);
     expect(notes([left, { ...later, review_decision: 'removed' }])).toHaveLength(1);
-    // Two that start together: Finish goes by the higher id.
-    expect(notes([left, { ...later, start_at: left.start_at }])).toEqual([]);
-    expect(notes([left, { ...later, record_id: 'R0', start_at: left.start_at }])).toHaveLength(1);
+  });
+
+  it('goes by the order of the list for a pass that keeps its times, and by the times for the others', () => {
+    const CLOSE = /^Before Finish, you may need to close/;
+    const open = (over: Partial<FieldWorkPass> = {}) => ({ ...saved, field: { ...saved.field, acres_left: 10 }, ...over });
+    const together = (record_id: string, end_at: string | null) => ({ ...saved, record_id, end_at, applied_acres: 0 });
+    const closes = (pass: FieldWorkPass | null, form: PassForm, passes: FieldWorkPass[]) => passNotes(form, { pass, tanks }, { ...job, passes }).some((note) => CLOSE.test(note));
+    // All start together. The list is in the database's order, whatever the ids and whichever finish is missing.
+    for (const [ours, theirs] of [[saved.end_at, '2026-06-01T23:00:00Z'], [saved.end_at, saved.end_at], [saved.end_at, null], [null, saved.end_at], [null, null]]) {
+      const pass = open({ end_at: ours });
+      for (const id of ['R0', 'R2']) {
+        const other = together(id, theirs);
+        expect(closes(pass, formFromPass(pass), [pass, other])).toBe(false);
+        expect(closes(pass, formFromPass(pass), [other, pass])).toBe(true);
+      }
+    }
+    // A finish typed now moves the pass, so its old place no longer counts. Saved: 11:00 AM; the other finished at noon.
+    const noon = together('R0', '2026-06-01T17:00:00Z'), pass = open();
+    expect(closes(pass, { ...formFromPass(pass), endTime: '1:00 PM' }, [pass, noon])).toBe(true);
+    expect(closes(pass, { ...formFromPass(pass), endTime: '11:30 AM' }, [pass, noon])).toBe(false);
+    // A new pass: a later finish on file is later; where a finish is missing, the new one is taken as the last.
+    const start = '2026-06-02T15:15:00.000Z', added = missed({ acresLeft: '10' });
+    const onFile = (end_at: string | null) => [{ ...together('R9', end_at), start_at: start, spray_date: '2026-06-02' }];
+    expect(closes(null, { ...added, endTime: '11:00 AM' }, onFile('2026-06-02T18:00:00Z'))).toBe(false);
+    expect(closes(null, { ...added, endTime: '2:00 PM' }, onFile('2026-06-02T18:00:00Z'))).toBe(true);
+    expect(closes(null, { ...added, endTime: '11:00 AM' }, onFile(null))).toBe(true);
+    expect(closes(null, added, onFile('2026-06-02T18:00:00Z'))).toBe(true);
   });
 
   it('says when the pass or its correction moved on after the form was opened', () => {

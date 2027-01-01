@@ -23,9 +23,13 @@ export const mixRowKey = (revisionId: unknown, row: object) => {
   return JSON.stringify([revisionId, product_id, amount, unit, rate_per_acre ?? null]);
 };
 
-/** The rows tied to no job: added at the tank, so their amount is for the whole tank and not for one job's part. */
-const addedRows = (load: FieldLoad) => new Set((load.revisions ?? []).flatMap((revision) => (revision.inputs ?? [])
-  .filter((row) => row.originating_job_id === null).map((row) => mixRowKey(revision.revision_id, row))));
+/** The rows tied to no job: added at the tank, so their amount is for the whole tank and not for one job's part. One that reads the same
+ *  as a job's own row of that mix is left out: the phone's list cannot tell which of the two it holds. */
+const addedRows = (load: FieldLoad) => new Set((load.revisions ?? []).flatMap((revision) => {
+  const keys = (added: boolean) => (revision.inputs ?? []).filter((row) => (row.originating_job_id === null) === added).map((row) => mixRowKey(revision.revision_id, row));
+  const planned = new Set(keys(false));
+  return keys(true).filter((key) => !planned.has(key));
+}));
 
 export function getTankSizeProblem(tank: TankSize | undefined): string | null {
   return tank?.tankGallons === null ? tank.tankSizeProblem ?? TANK_SIZE_READ_PROBLEM : null;

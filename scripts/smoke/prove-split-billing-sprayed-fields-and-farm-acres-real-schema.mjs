@@ -358,13 +358,13 @@ try {
   const skipSet = split(skipJob, some).billing_set_id;
   assert.deepEqual([onInvoices(skipSet), named(skipSet)], [right[0], ownFields]);
   // The farm the job's own invoice link names leaves the split: the next save passes, and the link moves to a farm still on it.
-  const SHARED = field(MILLER, 'Shared ground', [[MILLER, 50], [HAYES, 50]]), sharedJob = sprayedJob(MILLER, { [SHARED]: 40 });
+  const HALVES = field(MILLER, 'Half ground', [[MILLER, 50], [HAYES, 50]]), sharedJob = sprayedJob(MILLER, { [HALVES]: 40 });
   const link = () => scalar(`SELECT c.farm_name || ' ' || i.status FROM public.jobs j JOIN public.invoices i ON i.id = j.invoice_id JOIN public.customers c ON c.id = i.customer_id WHERE j.id = '${sharedJob}';`);
-  const sharedSet = split(sharedJob, { [SHARED]: 40 }).billing_set_id, linked = link();
+  const sharedSet = split(sharedJob, { [HALVES]: 40 }).billing_set_id, linked = link();
   const [leaves, stays] = linked.startsWith('Miller') ? [MILLER, HAYES] : [HAYES, MILLER], staysName = stays === MILLER ? 'Miller Farm' : 'Hayes Farm';
-  seedSql(`DELETE FROM public.field_billing_defaults WHERE field_id = '${SHARED}' AND customer_id = '${leaves}'; UPDATE public.field_billing_defaults SET split_pct = 100, is_primary = true WHERE field_id = '${SHARED}';
+  seedSql(`DELETE FROM public.field_billing_defaults WHERE field_id = '${HALVES}' AND customer_id = '${leaves}'; UPDATE public.field_billing_defaults SET split_pct = 100, is_primary = true WHERE field_id = '${HALVES}';
     DELETE FROM public.job_field_shares WHERE job_id = '${sharedJob}';`);
-  assert.equal(split(sharedJob, { [SHARED]: 40 }, sharedSet).billing_set_id, sharedSet);
+  assert.equal(split(sharedJob, { [HALVES]: 40 }, sharedSet).billing_set_id, sharedSet);
   assert.equal(link(), `${staysName} draft`);
   assert.match(onInvoices(sharedSet), new RegExp(`^${staysName} 40\\.00 ac \\d+$`));
   console.log(`[a farm leaves] the job pointed at ${linked}; after the next save it points at ${link()}, the only invoice left: ${onInvoices(sharedSet)}`);

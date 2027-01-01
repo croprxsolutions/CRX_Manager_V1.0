@@ -365,9 +365,9 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._field_job_payer_rates(uuid)', 'bec0d80c30d29a9bd8600fae6fca103f', 's', '{postgres=X/postgres}'),
-      ('public._field_job_bill_basis(uuid)', '8edbe51c8d18a74cfb415723708f6e0e', 's', '{postgres=X/postgres}'),
+      ('public._field_job_bill_basis(uuid)', '304c1d4837ac924c0c163eac59c7ad9d', 's', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '245c77f9e78a13a4061f64858dd5204e', 's', '{postgres=X/postgres}'),
-      ('public._field_job_total_reasons(jsonb,jsonb)', 'ca232297dabaa89ddeea770e3006a3c4', 'i', '{postgres=X/postgres}'),
+      ('public._field_job_total_reasons(jsonb,jsonb)', 'b6d539421587df9d54bf4c3fbf6674f0', 'i', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '4a4be0a5440ebc51f396a6bac732f5f8', 's', '{postgres=X/postgres}')) AS pin(sig, body_md5, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR NOT p.prosecdef OR p.provolatile::text <> pin.volatile

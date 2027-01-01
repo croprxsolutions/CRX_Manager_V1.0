@@ -1,4 +1,4 @@
--- 20270506190000_tank_lists_show_added_products
+-- 20270507000000_tank_lists_show_added_products
 -- A product added at the tank (a row tied to no job) was missing from the applicator phone's list of the job's tanks and from the mixer's
 -- "Last mix" line, though the office review, the spray record and the bill have it. Both lists kept only the rows tied to the job.
 -- Now they also name what was added. It belongs to the whole tank, so every job on the tank lists it, also when it is a product that one

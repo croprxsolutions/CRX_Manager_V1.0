@@ -1,6 +1,6 @@
 # The tank lists name what was added at the tank
 
-One migration, `20270506190000_tank_lists_show_added_products`, with its own undo. It re-creates two reads, `get_job_field_loads` (the applicator phone's list of a job's tanks) and `get_mixable_jobs` (the mixer's "Last mix" line), with one condition changed in each. Two screens word the new rows. No stored row, price, stock or permission changes.
+One migration, `20270507000000_tank_lists_show_added_products`, with its own undo. It re-creates two reads, `get_job_field_loads` (the applicator phone's list of a job's tanks) and `get_mixable_jobs` (the mixer's "Last mix" line), with one condition changed in each. Two screens word the new rows. No stored row, price, stock or permission changes.
 
 ## Rules
 

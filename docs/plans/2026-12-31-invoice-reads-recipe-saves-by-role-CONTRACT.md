@@ -35,8 +35,8 @@ No screen, table, column, function name, grant or index changes. The only rows t
 - **Completion:** stock, order lines, invoice rows, audit log and notices are the same. Double click, retry and a lost reply behave as
   today; a retry is matched on key, person and request, never on the reply.
 - **Role changes** take effect on the next statement, as with every other row rule.
-- **Saved replies:** a completion running at the moment of the apply can still save one older reply, so the release re-counts them
-  afterwards (expected 0).
+- **Saved replies:** the file waits for a completion that is running, and a new one waits for the file, so no older reply is
+  saved after the clearing. The release still re-counts them (expected 0).
 - **Rollout:** database only; works with the app already deployed. The two files do not depend on each other. On live they follow the two
   held crew-price files with lower stamps, or are re-stamped.
 - **Undo:** correct forward, keeping the role test. The reverse scripts are for the proof's throwaway database.
@@ -53,7 +53,7 @@ No screen, table, column, function name, grant or index changes. The only rows t
 6. When a rep or admin saves through the save function or deletes from the page, then it works as before; a rep cannot change
    another rep's recipe.
 7. When a file is run outside one transaction, twice, or over a rule or function it was not written against, then it refuses and
-   changes nothing.
+   changes nothing. When a completion is running, the invoice file waits or stops; one that starts during the file replies without amounts.
 8. When a driver opens a completed delivery in the local app, then the page loads with no error and no amount.
 
 Proof: `node scripts/smoke/prove-invoice-reads-recipe-saves-by-role-real-schema.mjs` (cases 1 to 7) and

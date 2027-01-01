@@ -35,8 +35,10 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.invoice_reads_by_role_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
   END IF;
-  -- First, so the rule cannot change after the checks below.
-  LOCK TABLE public.invoices IN ACCESS EXCLUSIVE MODE;
+  -- First, so the rule cannot change after the checks below. Deliveries too: a completion reads its delivery before it
+  -- reaches the body replaced here, so a running one finishes before this file starts (or the file stops after 1 second and
+  -- is run again), and a new one waits and then runs the new body. No older reply can be saved after the clearing below.
+  LOCK TABLE public.deliveries, public.invoices IN ACCESS EXCLUSIVE MODE;
   IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL')) <> 1
      OR (SELECT regexp_replace(qual, '\s+', ' ', 'g') FROM pg_catalog.pg_policies
           WHERE schemaname = 'public' AND tablename = 'invoices' AND policyname = 'invoices_select' AND cmd = 'SELECT'

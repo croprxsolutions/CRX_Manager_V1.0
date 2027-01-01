@@ -13,6 +13,7 @@
  * Prints INVOICE_READS_RECIPE_SAVES_PROOF_PASS.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,6 +30,14 @@ const readsSql = read(file(READS)), savesSql = read(file(SAVES));
 const smoke = (name) => read(path.join(ROOT, 'scripts', 'smoke', name));
 const run = (sql, flags = ['-1']) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags],
   { input: sql, allowFailure: true });
+// A second connection, for the checks that need two at once.
+const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
+const background = (sql) => new Promise((resolve) => {
+  const child = spawn('docker', PSQL); let out = '', err = '';
+  child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });
+  child.on('close', (status) => resolve({ status, out, err })); child.stdin.end(sql);
+});
+const until = async (sql, label) => { for (let i = 0; i < 100; i += 1) { if (scalar(sql) === 't') return; await new Promise((r) => { setTimeout(r, 100); }); } throw new Error(`never happened: ${label}`); };
 const migrated = (name) => { const r = applyAsOneMessage(file(name), { allowFailure: true }); assert.equal(r.status, 0, `${name} failed:\n${r.stderr}`); assert.match(r.stderr, /POSTFLIGHT_OK/); };
 const undone = (script, name) => {
   assert.match(run(smoke(script)).stderr, /REVERSE_FAIL: for the proof database only/);
@@ -226,6 +235,11 @@ try {
   refused(readsSql, `CREATE OR REPLACE FUNCTION public.get_invoice_early_pay(p_invoice_ids uuid[]) RETURNS jsonb LANGUAGE sql AS $x$ SELECT '[]'::jsonb $x$;`, /PREFLIGHT_FAIL: get_invoice_early_pay or the completion body/);
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
   refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
+  // A completion still running: the file gives up after its 1 second and changes nothing.
+  const running = background(`BEGIN; ${claims(DRIVER)} ${upload('nowPlain', 'irr-running')} SELECT 'done' FROM (SELECT ${complete('nowPlain', 'irr-running')}) x; SET application_name = 'irr-running'; SELECT pg_sleep(4); ROLLBACK;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-running' AND query LIKE '%pg_sleep%');`, 'the completion is open');
+  assert.match(run(readsSql).stderr, /lock timeout/);
+  const ran = await running; assert.equal(ran.status, 0, ran.err); assert.match(ran.out, /done/);
   assert.equal(state(), state0, 'a refused file changes nothing');
   migrated(READS);
   assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: invoices_select is not the rule/);
@@ -312,12 +326,20 @@ try {
   assert.deepEqual(saved(), saved1, 'the removed amounts stay removed');
   console.log('UNDONE: rules, function text, owners, grants and reads are exactly as before; saved replies stay without amounts');
   // Last, for keeps: a completion under the new rule also passes the checks that run only at commit.
-  migrated(READS);
-  const kept = attempt(DRIVER, `${upload('nowPlain', 'irr-kept')} ${asUser(`r := ${complete('nowPlain', 'irr-kept')};`)} v := r::text;`, { commit: true });
-  assert.equal(amounts(okJson(kept)), 0);
+  // It starts while the file is being applied, waits for it, and already replies without amounts.
+  // The signature is uploaded first, in its own request, as the app does it.
+  psql(upload('nowPlain', 'irr-kept'));
+  const applying = background(`BEGIN; SET application_name = 'irr-applying';\n${readsSql.replace('$preflight$;', '$preflight$;\nSELECT pg_sleep(3);')}\nCOMMIT;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-applying' AND query LIKE '%pg_sleep(3)%' AND wait_event = 'PgSleep');`, 'the file is holding its locks');
+  const keeping = background(`SET application_name = 'irr-keeping'; BEGIN; ${claims(DRIVER)} SET LOCAL ROLE authenticated; SELECT 'reply ' || ${complete('nowPlain', 'irr-kept')}::text; COMMIT;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-keeping' AND wait_event_type = 'Lock');`, 'the completion waits for the file');
+  const [apply, kept] = await Promise.all([applying, keeping]);
+  assert.equal(apply.status, 0, apply.err); assert.match(apply.err, /POSTFLIGHT_OK/); assert.equal(kept.status, 0, kept.err);
+  const keptReply = JSON.parse(/^reply (.*)$/m.exec(kept.out)[1]);
+  assert.equal(numbers(keptReply).length, 1); assert.equal(amounts([keptReply, saved()['key complete_delivery irr-kept'].result]), 0);
   assert.equal(scalar(`SELECT count(*) || ':' || (SELECT status FROM public.deliveries WHERE id = '${del('nowPlain')}') FROM public.invoices WHERE delivery_id = '${del('nowPlain')}' AND total_amount_cents = 4000;`), '1:completed');
   assert.equal(rowCount(readsOf(DRIVER).invoices), 0);
-  console.log('KEPT: applied again after the undo, a committed driver completion saves its delivery and priced draft invoice');
+  console.log('AT THE SAME TIME: with a completion open the file stops and changes nothing; a completion that starts during the file waits, then saves its delivery and priced draft invoice and replies without amounts');
   console.log('INVOICE_READS_RECIPE_SAVES_PROOF_PASS');
 } catch (e) { console.error(e.stack); code = 1; } finally { if (!REUSE) removeContainer(); }
 process.exit(code);

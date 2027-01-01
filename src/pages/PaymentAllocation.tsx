@@ -51,6 +51,8 @@ import { Sentry } from '../lib/sentry';
 import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
 import { requireConfirmedReceipt } from '../lib/paymentReceipt';
 import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
+import AccountPositionNote from '../components/invoices/AccountPositionNote';
+import { useOpenCredits } from '../hooks/useOpenCredits';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
@@ -330,6 +332,10 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   const [prepayBalanceCents, setPrepayBalanceCents] = useState<number | null>(null);
   // Only the newest prepay read, for the customer still chosen, may set the balance.
   const prepayReadSeq = useRef(0);
+  // That read is still running: the balance is not known yet, which is not a failed read.
+  const [prepayReading, setPrepayReading] = useState(false);
+  // The customer's open credit memos, shown beside what they owe. Read again with every invoice load.
+  const { credits, loadCredits, clearCredits } = useOpenCredits(role === 'sales_rep' ? profile?.id ?? null : null);
 
   // Payment fields
   const [checkAmountInput, setCheckAmountInput] = useState('');
@@ -417,6 +423,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     const seq = ++invoiceLoadSeq.current;
     const isCurrent = () => mountedRef.current && seq === invoiceLoadSeq.current;
     setLoadingInvoices(true);
+    void loadCredits(customerId);
     // The previous customer's invoices must never stay on screen to be paid against.
     setLineEdit(null);
     if (!keepAllocations) setInvoices([]);
@@ -494,13 +501,17 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       setInvoices(mapped);
     }
     setLoadingInvoices(false);
-  }, [toast]);
+  }, [toast, loadCredits]);
 
   const selectCustomer = useCallback((c: CustomerOption) => {
     setCustomerBoxText(null);
     // Re-picking the farm already chosen reloads its invoices (one may have been posted since) and keeps
     // the typed check and the amounts on invoices still open. A saved check still starts fresh.
     if (selectedCustomer?.id === c.id && !lastResult) {
+      // The list just searched holds the prepay balance as it is now.
+      prepayReadSeq.current += 1;
+      setPrepayReading(false);
+      setPrepayBalanceCents(c.prepay_balance_cents);
       fetchInvoices(c.id, true);
       return;
     }
@@ -522,6 +533,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
+    setPrepayReading(false);
     setPrepayBalanceCents(c.prepay_balance_cents);
     setLastResult(null);
     setRetryRefused(false);
@@ -541,7 +553,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     setSelectedCustomer(null);
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
+    setPrepayReading(false);
     setPrepayBalanceCents(null);
+    clearCredits();
     earlyPayPrior.current.clear();
     setLineEdit(null);
     setInvoices([]);
@@ -555,7 +569,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     }
     setLastResult(null);
     setRetryRefused(false);
-  }, [lastResult, startingPaymentDate]);
+  }, [lastResult, startingPaymentDate, clearCredits]);
 
   // The customer changes only when one is picked from the list. A stray keystroke keeps the
   // chosen customer and the typed allocations; Escape or "keep" puts the name back. While a search
@@ -909,6 +923,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       if (selectedCustomerIdRef.current === payment.customerId) {
         toast('warning', STALE_LIST_MESSAGE);
         fetchInvoices(payment.customerId);
+        void refreshPrepayBalance(payment.customerId);
       } else toast('warning', "Nothing was saved: that customer's open invoices changed since the check was allocated.");
     } else if (retryRefused) setRetryRefused(true);
     else if (dateRefusal) refuseDate(dateRefusal);
@@ -1040,8 +1055,11 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   const refreshPrepayBalance = async (customerId: string) => {
     const seq = ++prepayReadSeq.current;
     setPrepayBalanceCents(null);
+    setPrepayReading(true);
     const { data, error } = await supabase.from('customers').select('prepay_balance_cents').eq('id', customerId).maybeSingle();
-    if (!mountedRef.current || seq !== prepayReadSeq.current || error || !data) return;
+    if (!mountedRef.current || seq !== prepayReadSeq.current) return;
+    setPrepayReading(false);
+    if (error || !Number.isSafeInteger(data?.prepay_balance_cents) || !data) return;
     setPrepayBalanceCents(data.prepay_balance_cents);
   };
 
@@ -1329,6 +1347,19 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                 {exceedsLimit(totalAllocated) && (
                   <p role="alert" className="mb-3 text-sm text-red-600">Combined allocations cannot exceed $9,999,999,999.99.</p>
                 )}
+                {/* Never another customer's credits: the read names whose they are. */}
+                {!invoicesNotReady && credits.customerId === selectedCustomer.id && (
+                  <AccountPositionNote
+                    owedCents={invoices.reduce((s, i) => s + i.balance_cents, 0)}
+                    prepayCents={prepayBalanceCents}
+                    prepayLoading={prepayReading}
+                    credits={credits}
+                    seesWholeAccount={role === 'admin' || role === 'office'}
+                    disabled={submitting}
+                    // All three figures again, so the net never mixes a fresh credit with an older invoice balance.
+                    onRetry={() => { void fetchInvoices(selectedCustomer.id, true); void refreshPrepayBalance(selectedCustomer.id); }}
+                  />
+                )}
                 {officeOnlyCents > 0 && !invoicesNotReady && (
                   <p role="note" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                     This customer also owes an opening balance of {formatPaymentCents(officeOnlyCents)}. Only an admin or Office can record a payment on it, so send that payment to the office. If one check covers both, send the whole check. Auto-Allocate skips it, and any amount left over here becomes prepay credit.
@@ -1363,7 +1394,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
                   <LoadFailedState
                     title="Open invoices could not be loaded, so the check cannot be applied"
                     // Retrying keeps any amounts still on screen (a failed re-pick reload keeps them).
-                    onRetry={() => { void fetchInvoices(selectedCustomer.id, true); }}
+                    onRetry={() => { void fetchInvoices(selectedCustomer.id, true); void refreshPrepayBalance(selectedCustomer.id); }}
                   />
                 ) : invoices.length === 0 ? (
                   <div className="text-center py-12 text-secondary text-sm">

@@ -56,7 +56,7 @@ describe('CustomerSummaryBar', () => {
     render(<CustomerSummaryBar customerId="abc-123" />);
 
     expect(await screen.findByText('Not shown')).toBeInTheDocument();
-    expect(screen.getByText('AR Balance').closest('button, div')?.parentElement?.textContent).not.toContain('$');
+    expect(screen.getByText('AR after credit memos').closest('button, div')?.parentElement?.textContent).not.toContain('$');
     expect(screen.getByText('3')).toBeInTheDocument();
     expect(screen.getByText('Tier 2')).toBeInTheDocument();
   });

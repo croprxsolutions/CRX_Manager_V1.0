@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Tests for the Sentry alert's pure parts. The Sentry and Slack calls are proven by a real run.
 import assert from "node:assert/strict";
-import { issueQuery, issueWindow, nextPage, readLookback, slackText } from "./sentry-slack-alerts.mjs";
+import { issueQuery, issuesUrl, issueWindow, nextPage, readLookback, slackText } from "./sentry-slack-alerts.mjs";
 
 // ── windows join up, so an issue is neither missed nor posted twice ─────────
 const runAt = "2026-10-30T12:40:00Z";
@@ -24,6 +24,12 @@ for (const bad of ["-1", "abc", "9999"]) assert.throws(() => readLookback(bad), 
 // ── the search keeps both ends of the window ───────────────────────────────
 const query = issueQuery({ since: "A", until: "B" });
 assert.ok(query.includes("issue.priority:high") && query.includes("firstSeen:>=A") && query.includes("firstSeen:<B"));
+
+// ── only the live app posts, and an error seen on Dev first still does ─────
+const search = new URL(issuesUrl({ since: "A", until: "B" })).searchParams;
+assert.deepEqual(search.getAll("environment"), ["production"], "Dev site errors stay out of Slack");
+assert.ok(!search.get("query").includes("environment"), "in the query text, firstSeen would not be the live app's own");
+assert.equal(search.get("query"), query);
 
 // ── every page is read, so a burst of errors is not lost ──────────────────
 const lastPage = '<https://x/?cursor=a>; rel="previous"; results="false", <https://x/?cursor=b>; rel="next"; results="false"';

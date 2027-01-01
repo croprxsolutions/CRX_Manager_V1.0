@@ -23,6 +23,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
 import { CUSTOMER_PARAM } from '../../hooks/useCustomerParam';
 import ApplyPrepayModal, { type EarlyPayOffers, type PrepayBucket, type UnpaidInvoice } from './ApplyPrepayModal';
+import { prepayOriginKey, prepayOriginLabel } from './prepayOrigin';
 import UnconfirmedPrepayBatch from './UnconfirmedPrepayBatch';
 import { usePrepayBatchSave, usePrepaySaveRunning, type PendingAllocation } from './usePrepayBatchSave';
 
@@ -64,7 +65,7 @@ function useCustomerPrepay(selectedCustomerId: string) {
     const [bucketsRes, invoicesRes] = await Promise.all([
       fetchAllRows<PrepayBucket>((from, to) => pageWithList(supabase
         .from('prepay_credits')
-        .select('id, customer_id, reference_number, bucket_label, original_amount_cents, balance_cents, created_at', { count: 'exact' })
+        .select('id, customer_id, reference_number, bucket_label, original_amount_cents, balance_cents, created_at, payment_method, source_type, source_reference, allocation_set_id, payment:allocation_sets(customer_id, payment_method, check_number, reference_number, payment_date)', { count: 'exact' })
         .eq('customer_id', selectedCustomerId)
         .gt('balance_cents', 0)
         .order('created_at', { ascending: true })
@@ -302,9 +303,9 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
   const pendingByInvoice = (invoiceId: string) =>
     pendingAllocations.filter((a) => a.invoice_id === invoiceId).reduce((s, a) => s + a.amount_cents, 0);
 
-  // Group buckets by reference_number (check #)
+  // One card per check, or per payment the money was left over from.
   const checkGroups = buckets.reduce<Record<string, PrepayBucket[]>>((acc, b) => {
-    const key = b.reference_number || 'No Check #';
+    const key = prepayOriginKey(b);
     if (!acc[key]) acc[key] = [];
     acc[key].push(b);
     return acc;
@@ -362,18 +363,23 @@ function CustomerPrepayPanels({ selectedCustomerId, customerName, onOpenCustomer
                 <DollarSign className="w-4 h-4 text-crx-green" /> Prepay Buckets
                 <Badge variant="success">{fmt(buckets.reduce((s, b) => s + b.balance_cents, 0))}</Badge>
               </h3>
+              {buckets.some((b) => b.bucket_label) && (
+                <p className="text-xs text-secondary">
+                  Labels such as {buckets.find((b) => b.bucket_label)?.bucket_label} are notes about what the money is for. They do not limit which invoice it can pay.
+                </p>
+              )}
 
-              {Object.entries(checkGroups).map(([checkRef, group]) => {
+              {Object.entries(checkGroups).map(([groupKey, group]) => {
                 const groupTotal = group.reduce((s, b) => s + b.balance_cents, 0);
                 const groupPending = group.reduce((s, b) => s + pendingByBucket(b.id), 0);
                 const fullyApplied = groupTotal - groupPending <= 0;
 
                 return (
-                  <Card key={checkRef}>
+                  <Card key={groupKey}>
                     <div className="flex items-center justify-between mb-3">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold text-nav-dark">
-                          Check #{checkRef}
+                          {prepayOriginLabel(group[0])}
                         </span>
                         {fullyApplied ? (
                           <Badge variant="success"><CheckCircle2 className="w-3 h-3 mr-1" />Fully Allocated</Badge>

@@ -187,6 +187,8 @@ vi.mock('../components/invoices/InvoicePrintDialog', () => ({
 
 import '../test-utils/paymentLocks';
 import InvoiceDetail from './InvoiceDetail';
+// A router with a history to go Back in, for the split post question.
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 import { downloadInvoicePdfPages, loadBillSplitPayers, loadInvoicePdfDataById, readablePayerPages } from '../lib/invoicePdf';
 
@@ -2467,6 +2469,79 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     } finally {
       Object.assign(savedInvoice, { discount_earned_cents: 0 });
     }
+  });
+
+  describe('a split sale names everyone its Post bills', () => {
+    const grouped = { ...savedInvoice, invoice_group_id: 'grp-1' };
+    const member = (id: string, number: string, farm: string, cents: number) => ({
+      id, invoice_number: number, invoice_post_version: id === 'inv-123' ? 'v1:loaded' : 'v1:other', status: 'draft', customer_id: `cust-${id}`,
+      total_amount_cents: cents, customer: { farm_name: farm }, invoice_items: [],
+    });
+    const mockGroup = (members: unknown[]) => {
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        if (table !== 'invoices') return base(table);
+        let filter = '';
+        const chain: Record<string, unknown> = new Proxy({}, {
+          get(_t, prop) {
+            if (prop === 'then') {
+              const data = filter === 'id' ? grouped : filter === 'invoice_group_id' ? members : [];
+              return (resolve: (v: unknown) => unknown) => resolve({ data, error: null });
+            }
+            return (col: unknown) => { if (prop === 'eq' && !filter) filter = String(col); return chain; };
+          },
+        });
+        return chain;
+      });
+    };
+
+    it('lists both payers and totals, and posts nothing until it is confirmed', async () => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      const confirm = await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' });
+      expect(confirm).toHaveTextContent('Farm A $100.00 (INV-0200); Farm B $63.28 (INV-0201). Total $163.28.');
+      expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.objectContaining({
+        p_invoice_group_id: 'grp-1', p_expected_versions: { 'inv-123': 'v1:loaded', 'inv-124': 'v1:other' },
+      })));
+    });
+
+    it('a payer draft saved as a misc charge still names everyone it posts with', async () => {
+      Object.assign(grouped, { invoice_type: 'misc_charge' });
+      try {
+        mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+        await openLoaded();
+        fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+        expect(await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' })).toBeInTheDocument();
+      } finally {
+        Object.assign(grouped, { invoice_type: 'chemical_sale' });
+      }
+    });
+
+    it('browser Back to another invoice closes the confirm, so it never names one sale and posts another', async () => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      expect(await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' })).toBeInTheDocument();
+      await act(async () => { await router.navigate(-1); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await act(async () => { await router.navigate(1); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
+    });
+
+    it('a group of one keeps the one-invoice words', async () => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000)]);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      expect(await screen.findByRole('alertdialog', { name: 'Post this invoice?' })).toBeInTheDocument();
+    });
   });
 
   it('still opens the confirm when the RUP check reads cleanly', async () => {

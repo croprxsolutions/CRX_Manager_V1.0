@@ -9,11 +9,9 @@ import { localToday, todayInBusinessTz } from '../../lib/dateUtils';
 import { prepayFullCents } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
 import type { PendingAllocation } from './usePrepayBatchSave';
+import { prepayOriginLabel, type PrepayOriginFields } from './prepayOrigin';
 
-export interface PrepayBucket {
-  id: string;
-  customer_id: string;
-  reference_number: string | null;
+export interface PrepayBucket extends PrepayOriginFields {
   bucket_label: string | null;
   original_amount_cents: number;
   balance_cents: number;
@@ -115,10 +113,14 @@ export default function ApplyPrepayModal({ applyBucket, invoices, earlyPayOffers
                 {fmt(applyBucket.balance_cents - pendingByBucket(applyBucket.id))}
               </span>
             </div>
-            {applyBucket.reference_number && (
-              <p className="text-xs text-secondary mt-1">Check #{applyBucket.reference_number}</p>
-            )}
+            <p className="text-xs text-secondary mt-1">{prepayOriginLabel(applyBucket)}</p>
           </div>
+
+          {applyBucket.bucket_label && (
+            <p role="note" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              “{applyBucket.bucket_label}” is only a note about what this money is for. It can pay any invoice below, whatever that invoice is for, so check it is what the customer wants.
+            </p>
+          )}
 
           <div className="space-y-3 max-h-64 overflow-y-auto">
             {invoices.map((inv) => {

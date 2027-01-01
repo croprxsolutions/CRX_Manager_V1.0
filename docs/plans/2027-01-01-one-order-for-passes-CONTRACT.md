@@ -4,7 +4,7 @@ One migration, `20270506090000_one_order_for_passes`, with its own undo, and one
 
 ## Rules
 
-A field's latest pass says whether acres are left. Passes go by start time, as before. When two start in the same minute:
+A field's latest pass says whether acres are left. Passes go by start time, as before. The phone and the job page both save whole minutes, also for a time set with Now, so the saved times are the same when two start in the same minute. Then:
 
 1. the one that finished later is the later one; a pass with no finish time counts from when it was first saved, and entering the finish corrects that;
 2. then the one first saved later;

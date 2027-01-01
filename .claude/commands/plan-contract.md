@@ -86,7 +86,7 @@ Then post the settled outcome and the key proof cases to Mason in plain English,
 
 ## Step 5: Build and prove
 
-- Build what the contract settled. If the build needs a material change, return to the affected decision and challenge before building on it. A note in the PR is not enough.
+- Build what the contract settled. If the build or a review finding would change a business rule the contract settled or took over from earlier work (Taha's and Max's included), don't change it first: ask Mason at once in one plain question, with the finding and your recommendation. A recorded decision, cited by date, can answer what is wanted; it never dismisses a finding that the code loses or misstates money, stock or records. Any other material change returns to the affected decision and challenge before building on it. A note in the PR is not enough.
 - Before Luna, every proof case must pass, with expected and observed results and the commit and environment recorded in the PR.
   - Check every changed or newly relied-on query or RPC against a real migrated database, with the caller's real arguments, filters and ordering.
   - Run the permission cases as the effective caller, including the denied ones.

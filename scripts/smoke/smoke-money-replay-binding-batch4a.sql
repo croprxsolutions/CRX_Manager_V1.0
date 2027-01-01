@@ -386,6 +386,11 @@ BEGIN
   -- --------------------------------------------------------------------------------------------
   -- e. transfer_invoice_to_job: the key reused for a different job invoice is refused.
   -- --------------------------------------------------------------------------------------------
+  -- Since 20270508160000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.products SET tier1_price = 50, tier2_price = 50, tier3_price = 50 WHERE id = v_product;
+  UPDATE public.cost_history SET new_tier1_price = 50, new_tier2_price = 50, new_tier3_price = 50, changed_at = changed_at - interval '1 year' WHERE product_id = v_product;
+  SET LOCAL session_replication_role = origin;
   FOR v_i IN 1..2 LOOP
     INSERT INTO public.jobs (job_number, customer_id, status, job_date, season, total_price_cents, total_cost_cents, created_by)
     VALUES ('[SMOKE] MRB4A JOB-' || v_i || '-' || v_suffix, v_customer, 'scheduled', CURRENT_DATE - 3, v_year, 20000, 8000, v_admin)

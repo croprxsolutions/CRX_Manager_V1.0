@@ -6,8 +6,8 @@
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
  * the candidate, seeds invented users, two customers and two products, then:
- *   1. BEFORE: smoke-commission-follows-returns.sql fails each return case (A-H, J, L-N, P-Z) with its own words, none
- *      because its fixture failed; the controls (I, K, O) pass; the covering chains are recorded;
+ *   1. BEFORE: smoke-commission-follows-returns.sql fails each return case (A-H, J, L-N, P-AF, AH-AJ) with its own words, none
+ *      because its fixture failed; the controls (I, K, O, AG) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing; CLOSED MONTH: with
  *      today's month closed the backfill's take-backs have nowhere to land, so the apply stops (check_period_open);
  *   3. APPLY (one message, committed) while a month close is under way and a writer holds the credited sale's row lock and
@@ -19,7 +19,7 @@
  *   6. ATTACK: credit vs post on the same sale (both orders), two credits at once, a void vs a new credit, a replayed
  *      credit and a replayed void: no deadlock, and the cents are the same as one after the other; a credit naming no
  *      sale on its header or lines, voided, puts its sale's commission back; CLOSED MONTH: Cancel Remaining after the credit's month closed, the rows replaced as Fix Delivery replaces them,
- *      and a replaced row hard-deleted each leave that month exactly as it was, the change landing in the open month;
+ *      each leave that month exactly as it was, the change landing in the open month; a hard delete is refused;
  *      the reverse then stops by name on the closed month's take-back; with today's month closed a change to a
  *      take-back is refused and nothing moves;
  *   7. RE-APPLY: refused by the preflight;
@@ -101,6 +101,7 @@ const RED = [
   ['AF', /\(AF\) the cheaper-billed line back: want 105\.60\/70\.40\|176\.00 earned 17600, got 211\.20\/140\.80\|352\.00 earned 31680/, 'lines repriced differently'],
   ['AH', /\(AH\) a twelfth back: want 4\.45\|4\.86 earned 445, got 4\.86\|4\.86 earned 486/, 'an exact half cent'],
   ['AI', /\(AI\) 13\.39 of 120\.01 back: want 329\.46\|370\.83 earned 32946, got 370\.83\|370\.83 earned 37083/, 'a hair under a half cent'],
+  ['AJ', /\(AJ\) 25 of 50\.00001 back: want 158\.40\/105\.60\|264\.00 earned 26400, got 211\.20\/140\.80\|352\.00 earned 35200/, 'a line ordered with more decimals than an invoice holds'],
   ['S', /\(S\) a legacy \$120\.00 row, 20 of 100 returned: want 96\.00\/128\.00\|320\.00, got 120\.00\/160\.00\|400\.00/, 'a writer\'s row is not re-based'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched'],
@@ -514,7 +515,7 @@ async function closedMonth() {
   console.log('[case] 6e CLOSED MONTH: billed and credited last month, the month closed, Cancel Remaining today: the closed month keeps its $57.15 of take-backs and the other $22.85 lands today (its billed share moves as it did before this change)');
   // (the real Fix Delivery is refused on such a sale, 5f; this copies what it writes, for a row an older fix replaced)
   // 6h the rows replaced as Fix Delivery replaces them (its restore: cancelled, then copied with the
-  // link), then a replaced row hard-deleted: the closed month keeps its take-backs, nothing moves in either month.
+  // link), then a hard delete of the live row or the sale, refused: the closed month keeps its take-backs, nothing moves in either month.
   psql(`BEGIN; ${claims(ADMIN)}
     CREATE TEMP TABLE crt_old ON COMMIT DROP AS SELECT id FROM public.commissions WHERE order_id = '${order}' AND status = 'pending';
     UPDATE public.commissions SET status = 'cancelled' WHERE id IN (SELECT id FROM crt_old);
@@ -619,8 +620,8 @@ COMMIT;\n` });
 
 // 6n. 300 random sales: billed in parts at random prices and days, credited, voided, days passing into later months, months
 // closing, half of them with steps taken before the change was applied. After each step the rows, every earlier day and the
-// running total are compared with a second calculation written from the contract. Then three mistakes are put back, one at a
-// time and rolled back: the check must fail on each. Four parts at once, each on its own connection, all rolled back.
+// running total are compared with a second calculation written from the contract. Then three mistakes are put back, one in
+// each run: the check must fail on each. Every run has its own connection and is rolled back.
 async function randomSales() {
   const body = lf(path.join(SMOKE, 'random-commission-returns.sql'));
   const candidate = lf(CAND_PATH);
@@ -873,7 +874,7 @@ COMMIT;\n` });
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-AI): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-AJ): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES
@@ -966,7 +967,26 @@ COMMIT;\n` });
       assert.equal(tie.status, 0, `DIRECT EDIT: ${tie.out}`);
       assert.equal(scalar(`SELECT sum(cents) FROM public.commission_return_takebacks WHERE order_id = '${order}';`), want, `DIRECT EDIT: invoice_id set to ${to}`);
     }
-    console.log('[case] 5e DIRECT EDIT: an admin adding, writing, hiding or re-tying a commission row on a sale with a return: the sale settles at once, in the rows and the take-backs, and the commission history ends on the settled amounts');
+    // a row moved to another sale by hand: what its first sale took back is given back there and taken again on the other,
+    // whichever sale settles first, and settling either again writes nothing
+    const other = sale('direct-move');
+    deliver(other, 100, 'direct-move');
+    ret(other, 20, 'direct-move', { issue: true });
+    const plain = sale('direct-plain');
+    deliver(plain, 100, 'direct-plain');
+    const moved = scalar(`SELECT id FROM public.commissions WHERE order_id = '${order}' AND split_percentage = 40;`);
+    const where = () => scalar(`SELECT (SELECT commission_amount || '+' || returned_cents FROM public.commissions WHERE id = '${moved}')
+      || ' ' || (SELECT string_agg(COALESCE((SELECT sum(t.cents) FROM public.commission_return_takebacks t WHERE t.commission_id = '${moved}' AND t.order_id = o.id), 0)::text, '/' ORDER BY o.n)
+           FROM unnest(ARRAY['${order}', '${other}', '${plain}']::uuid[]) WITH ORDINALITY AS o(id, n));`);
+    assert.equal(where(), '128.00+3200 3200/0/0', 'DIRECT MOVE: the fixture');
+    for (const [to, want] of [[other, '128.00+3200 0/3200/0'], [order, '128.00+3200 3200/0/0'], [plain, '160.00+0 0/0/0'], [order, '128.00+3200 3200/0/0']]) {
+      const move = await session(`UPDATE public.commissions SET order_id = '${to}' WHERE id = '${moved}';`);
+      assert.equal(move.status, 0, `DIRECT MOVE: ${move.out}`);
+      assert.equal(where(), want, 'DIRECT MOVE: the row and its take-backs after the move');
+      for (const again of [order, other, plain, order]) scalar(`SELECT public._settle_order_commission_20270306('${again}');`);
+      assert.equal(where(), want, 'DIRECT MOVE: settling the sales again moved it');
+    }
+    console.log('[case] 5e DIRECT EDIT: an admin adding, writing, hiding, re-tying or moving a commission row on a sale with a return: the sale settles at once, in the rows and the take-backs, and the commission history ends on the settled amounts');
   }
   // 6. ATTACK
   await attack();
@@ -996,6 +1016,7 @@ COMMIT;\n` });
     }
     if (what === 'paid') {
       assert.equal(scalar(`BEGIN; UPDATE public.commissions SET commission_amount = commission_amount ${only}; SELECT returned_cents FROM public.commissions ${only}; ROLLBACK;`), '4800', 'GUARD: the same amount written on a paid row lost its return');
+      assert.equal(scalar(`BEGIN; UPDATE public.commissions SET commission_amount = commission_amount + 0.004 ${only}; SELECT commission_amount || '+' || returned_cents FROM public.commissions ${only}; ROLLBACK;`), '192.00+4800', 'GUARD: a part of a cent written on a paid row lost its return');
     }
     psql(`SET session_replication_role = replica; UPDATE public.commissions SET ${undo} ${only};`, { user: 'supabase_admin' });
   }

@@ -41,9 +41,12 @@
 -- closed month's billed commission; the take-backs here do not. Lines with different margins are prorated by revenue, as
 -- M4 and the P&L already do.
 --
+-- An admin writing a commission row by hand locks the row before its sale, the other way round from a credit: at the same
+-- moment PostgreSQL can cancel one of the two, whole; it is done again.
+--
 -- ROLLBACK: scripts/smoke/commission-follows-credited-returns-reverse.sql, as its own reviewed migration, proven by
--- scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs. It puts the rows back first, and stops by name
--- if a closed month's take-backs do not net to zero; from then on a fix goes forward as a new migration.
+-- scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs. It stops by name if a closed
+-- month holds any take-back, then puts the rows back; from then on a fix goes forward as a new migration.
 --
 -- ORDERING: after 20270308140000_commission_settles_on_posting and 20270409110000_return_credit_invoice_line.
 
@@ -92,7 +95,7 @@ BEGIN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: needs M4 (20270308140000) and A2 (20270409110000)';
   END IF;
   -- The two functions re-emitted below, and the M4 functions they rest on, exactly as Dev has them (read 2027-01-01 from
-  -- the replay of edaa6a4569).
+  -- the replay of edaa6a4569; the same at f31b61aeeb).
   SELECT string_agg(f.name, ', ') INTO v_bad
     FROM (VALUES
       ('public._settle_order_commission_20270306(uuid)', 'cab4541d7dfad65ba21d183c9795653e', true,
@@ -120,6 +123,15 @@ BEGIN
         AND p.proacl = f.acl);
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: drifted: %', v_bad;
+  END IF;
+  -- The functions that write rows and leave the returns to the settle still call it.
+  SELECT string_agg(f.name, ', ') INTO v_bad
+    FROM unnest(ARRAY['_insert_commissions_for_order', 'fix_delivery', 'cancel_order', 'void_commission_payment']) AS f(name)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = f.name)
+      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = f.name
+                    AND position('_settle_order_commission_20270306' IN p.prosrc) = 0);
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_PREFLIGHT: no longer settles: %', v_bad;
   END IF;
   -- M4's three triggers, which this file relies on and does not change (whole definitions, every name qualified).
   PERFORM set_config('search_path', 'pg_catalog', true);
@@ -159,14 +171,15 @@ AS $function$
   -- line with no order line, at its own price), as the commission was worked out. invoiced_cents: as the sale line charged
   -- them, as the P&L earned them. Never the credit's own cents (tax, discount; KI-184). Only lines the P&L counts as
   -- billed. Later billing never changes either. A line is its order line's sale, or with no order line its invoice's
-  -- (M4's rule): an older invoice can name no sale itself. The P&L never earned such an invoice, so the reports give
-  -- nothing back for it: counted_cents is returned_cents without those, and invoiced_cents leaves them out too.
-  -- p_order_id NULL: every sale. Divided to 20 places and kept to 16, so the one rounding to a cent is exact.
+  -- (M4's rule): an older invoice can name no sale itself, or another one. The P&L never earned such an invoice on this
+  -- sale, so the reports give nothing back for it here: counted_cents is returned_cents without those, and invoiced_cents leaves them out too.
+  -- p_order_id NULL: every sale. Units count at the four decimals an invoice line holds, so a line ordered at 50.00001 is
+  -- billed in full at 50. Divided to 20 places and kept to 16, so the one rounding to a cent is exact.
   SELECT COALESCE(oi.order_id, si.order_id), ci.invoice_date,
-         round(sum(CASE WHEN oi.total_units_needed > 0 THEN round(-cl.quantity * oi.total_price * 100, 20) / oi.total_units_needed
+         round(sum(CASE WHEN round(oi.total_units_needed, 4) > 0 THEN round(-cl.quantity * oi.total_price * 100, 20) / round(oi.total_units_needed, 4)
                         WHEN oi.id IS NOT NULL THEN -cl.quantity * oi.price_per_unit * 100
                         ELSE round(s.extended_cents * (-cl.quantity), 20) / s.quantity END), 16),
-         round(COALESCE(sum(CASE WHEN oi.total_units_needed > 0 THEN round(-cl.quantity * oi.total_price * 100, 20) / oi.total_units_needed
+         round(COALESCE(sum(CASE WHEN round(oi.total_units_needed, 4) > 0 THEN round(-cl.quantity * oi.total_price * 100, 20) / round(oi.total_units_needed, 4)
                         WHEN oi.id IS NOT NULL THEN -cl.quantity * oi.price_per_unit * 100
                         ELSE round(s.extended_cents * (-cl.quantity), 20) / s.quantity END)
                           FILTER (WHERE si.order_id = COALESCE(oi.order_id, si.order_id)), 0), 16),
@@ -197,7 +210,7 @@ CREATE FUNCTION public._order_billed_booked_cents_20270420(p_order_id uuid, p_th
  SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT COALESCE(round(sum(x.cents), 16), 0)
-    FROM (SELECT CASE WHEN oi.total_units_needed > 0 THEN round(ii.quantity * oi.total_price * 100, 20) / oi.total_units_needed
+    FROM (SELECT CASE WHEN round(oi.total_units_needed, 4) > 0 THEN round(ii.quantity * oi.total_price * 100, 20) / round(oi.total_units_needed, 4)
                       ELSE ii.quantity * oi.price_per_unit * 100 END AS cents, ii.invoice_id, ii.product_id, ii.charge_type, ii.is_application_fee
             FROM public.order_items oi
             JOIN public.invoice_items ii ON ii.order_item_id = oi.id
@@ -255,13 +268,13 @@ BEGIN
     IF NEW.replaces_commission_id IS NOT NULL THEN
       NEW.returned_cents := COALESCE((SELECT r.returned_cents FROM public.commissions r
                                        WHERE r.id = NEW.replaces_commission_id
-                                         AND r.commission_amount = NEW.commission_amount), 0);
+                                         AND r.commission_amount = round(NEW.commission_amount, 2)), 0);
     ELSE
       NEW.returned_cents := 0;
     END IF;
   ELSIF NEW.returned_cents IS DISTINCT FROM OLD.returned_cents THEN
     RAISE EXCEPTION 'COMMISSION_RETURNED_CENTS_BY_SETTLE_ONLY: what returns took off a commission row is worked out, never typed in';
-  ELSIF NEW.status = 'paid' AND NEW.commission_amount = OLD.commission_amount THEN
+  ELSIF NEW.status = 'paid' AND round(NEW.commission_amount, 2) = OLD.commission_amount THEN
     NULL;  -- the settle never comes back to a paid row, so the same dollars written again must not lose its record
   ELSE
     -- any write of the amount, even of the same dollars (Cancel Remaining can write what a return left)
@@ -304,7 +317,7 @@ CREATE TABLE public.commission_return_takebacks (
   commission_id uuid NOT NULL,  -- no foreign key: a take-back outlives its row (see the delete guard below)
   recognized_on date NOT NULL,
   cents bigint NOT NULL CHECK (cents <> 0),
-  created_by uuid DEFAULT auth.uid(),  -- whoever was signed in when it was written; empty when nobody was (the apply)
+  created_by uuid DEFAULT auth.uid(),  -- whoever was signed in when it was written; empty when nobody was (the apply, the server role)
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 COMMENT ON TABLE public.commission_return_takebacks IS
@@ -416,12 +429,13 @@ BEGIN
       FROM (SELECT c.id FROM public.commissions c WHERE c.order_id = p_order_id AND c.invoice_id IS NULL
             UNION
             SELECT t.commission_id FROM public.commission_return_takebacks t WHERE t.order_id = p_order_id) k
-      -- counted as the reports count it; anything else (deleted, replaced): target 0
+      -- counted as the reports count it; anything else (deleted, replaced, moved to another sale): target 0. Only this
+      -- sale's own entries count as done, so a row moved between sales is given back here and taken back there.
       LEFT JOIN public.commissions c
         ON c.id = k.id AND c.order_id = p_order_id AND c.invoice_id IS NULL AND c.deleted_at IS NULL
        AND (c.status <> 'cancelled' OR NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id))
       CROSS JOIN LATERAL (SELECT COALESCE(sum(t.cents), 0) AS done FROM public.commission_return_takebacks t
-                           WHERE t.commission_id = k.id AND t.recognized_on <= v_day) d
+                           WHERE t.order_id = p_order_id AND t.commission_id = k.id AND t.recognized_on <= v_day) d
       CROSS JOIN LATERAL (SELECT c.commission_amount * 100 + c.returned_cents AS whole,
                                  c.status = 'pending' AND NOT EXISTS (
                                    SELECT 1 FROM public.commission_payment_items cpi
@@ -516,7 +530,8 @@ BEGIN
                          JOIN invoice_items s ON s.order_item_id = oi.id
                          JOIN invoice_items cl ON cl.return_credit_source_item_id = s.id
                         WHERE oi.order_id = p_order_id)
-            OR EXISTS (SELECT 1 FROM commissions c WHERE c.order_id = p_order_id AND c.returned_cents <> 0);
+            OR EXISTS (SELECT 1 FROM commissions c WHERE c.order_id = p_order_id AND c.returned_cents <> 0)
+            OR EXISTS (SELECT 1 FROM commission_return_takebacks t WHERE t.order_id = p_order_id);
   v_base := v_gross;
   IF v_touched THEN
     -- What returns take, of the booked total: the billed units less the units that came back, at their booked price, each
@@ -549,7 +564,7 @@ BEGIN
        -- moved belong to their writers, whatever base they sit on. (returns) A return moves every pending row.
        AND (v_discounted OR c.discount_settled_at IS NOT NULL OR (v_touched AND c.invoice_id IS NULL));
     IF v_ids IS NULL THEN
-      PERFORM public._commission_return_ledger_20270420(p_order_id);  -- (returns) paid and batched rows too
+      IF v_touched THEN PERFORM public._commission_return_ledger_20270420(p_order_id); END IF;  -- (returns) paid and batched rows too
       RETURN 0;
     END IF;
     v_whole := NOT EXISTS (SELECT 1 FROM commissions c
@@ -644,7 +659,7 @@ BEGIN
         OR (c.order_profit IS DISTINCT FROM v_base
             AND (r.gov OR abs(r.before / 100.0 - public.compute_commission_amount(v_gross, r.pct)) < 0.05));
     IF v_moving IS NULL THEN
-      PERFORM public._commission_return_ledger_20270420(p_order_id);  -- (returns)
+      IF v_touched THEN PERFORM public._commission_return_ledger_20270420(p_order_id); END IF;  -- (returns)
       RETURN 0;
     END IF;
     EXIT WHEN v_moving <@ v_locked;
@@ -665,7 +680,7 @@ BEGIN
    WHERE c.id = r.id AND c.id = ANY (v_moving);
   GET DIAGNOSTICS v_count = ROW_COUNT;
   PERFORM set_config('crx.commission_return_settle', 'off', true);
-  PERFORM public._commission_return_ledger_20270420(p_order_id);  -- (returns)
+  IF v_touched THEN PERFORM public._commission_return_ledger_20270420(p_order_id); END IF;  -- (returns)
   RETURN v_count;
 END
 $function$;
@@ -782,6 +797,7 @@ BEGIN
     SELECT x.id FROM unnest(v_written) AS x(id)
      WHERE x.id IS NOT NULL
        AND (EXISTS (SELECT 1 FROM commission_return_takebacks t WHERE t.order_id = x.id)
+            OR EXISTS (SELECT 1 FROM commissions c WHERE c.order_id = x.id AND c.returned_cents <> 0)
             OR EXISTS (SELECT 1 FROM public._order_returned_cents_20270420(x.id)))
      ORDER BY 1
   LOOP

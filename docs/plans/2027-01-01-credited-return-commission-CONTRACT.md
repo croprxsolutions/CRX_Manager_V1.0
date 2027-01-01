@@ -1,6 +1,6 @@
 # Credited returns take back commission — behavior contract
 
-Date: 2027-01-01. Base: `origin/Dev` at `edaa6a4569` (started on `a190f3f39e`). Covers KI-13 (return part) and KI-184 (issue #4531).
+Date: 2027-01-01. Base: `origin/Dev` at `edaa6a4569` (started on `a190f3f39e`, now on `f31b61aeeb`). Covers KI-13 (return part) and KI-184 (issue #4531).
 
 ## Origin
 
@@ -126,7 +126,7 @@ every posted credit at once, including one dated later; only the reports wait fo
 **Units never billed.** A return of delivered units that were never billed has a $0 credit and no memo, so it takes
 nothing back, as today (X9). Billing the rest of the sale does not correct that (follow-up).
 
-**Direct admin edits.** An admin can add or write a commission row directly; no screen does. On a sale with a credited return
+**Direct admin edits.** An admin can add, write or move a commission row directly; no screen does. On a sale with a credited return
 the sale settles at once, whichever column was written and after every row's own history entry, so the rows, the reports and
 the commission history stay together.
 
@@ -187,8 +187,8 @@ Each runs as a real caller through the real functions, in a disposable database 
 - 300 random sales, the calendar moving through month changes and closes, compared with a second calculation after every
   step: no earlier day ever changes, and the total through today and each day ahead is right. It must fail when any of three
   planted mistakes is put in.
-- An amount a hair under a half cent rounds down.
-- An admin's direct edit of one row, two rows in one statement, or the row's invoice link: rows, reports and history agree.
+- An amount a hair under a half cent rounds down. A line ordered with more than four decimals is billed in full at four.
+- An admin's direct edit of one row, two rows in one statement, the row's invoice link or its sale: rows, reports and history agree.
 - A row an older writer priced on another base is reduced in proportion and keeps its base, both ways.
 - Cents: three reps whose rows and reports agree to the cent; a 5-cent sale split three ways never goes
   negative; a 10-cent sale returned in parts to nothing leaves nothing.

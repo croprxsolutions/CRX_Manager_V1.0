@@ -49,7 +49,7 @@ BEGIN
                      'public._commission_direct_edit_settles_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM 'f2906e11074260f1143fa80cc6223e64,4fe2862ec2bc443dde59da79e197ab1c,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,0871a11b7a8b0e0ba29f4ffdb3bae34d,9e626d96b931c8b34c4da7aafd0b8a0f,e7c9a42e0d3c3fa5c34e9561f64d860e,dd460299a198450663876573163a3ebf,f712bda556766c6b458163ea7f9e5149' THEN
+     IS DISTINCT FROM '3f87d57a82b855736c012d6855966350,6927727fc68680334b2d4a3edd4e3363,765a291a152c67c3f656584342ad4242,ce3508eb3bbc0b12bea088f4ddff0b52,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,e3790a377b44205f23d6f0271b953559,9e626d96b931c8b34c4da7aafd0b8a0f,642b8177e39113b015156aa30d7f61fb,dd460299a198450663876573163a3ebf,b94ecd19e7df28e88471a80992f6fc34' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270508150000';
   END IF;
   SELECT string_agg(x.m::text, ', ' ORDER BY x.m) INTO v_bad

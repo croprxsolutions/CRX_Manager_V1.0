@@ -1,9 +1,9 @@
 -- ============================================================================
--- ROLLED-BACK smoke: a credited return reduces the rep's commission, and the profit reports take it back in the
--- credit's month (KI-13 return part, KI-184)
+-- ROLLED-BACK smoke: a credited return reduces the rep's commission, and the profit reports take it back on the
+-- day it happens (KI-13 return part, KI-184)
 -- ----------------------------------------------------------------------------
 -- RED-FIRST (8 Dec): written before 20270508150000_commission_follows_credited_returns.sql. On staging every return
--- case below fails with its own label; the controls (I, K) pass. After the migration the whole chain passes.
+-- case below fails with its own label; the controls (I, K, O, AG) pass. After the migration the whole chain passes.
 --
 -- Mason, 3 Dec: "A credited return reduces the rep's commission (10 ordered, 6 billed, 2 returned → commission on 4).
 -- Before M16 payouts." Every sale: 100 gal at $10.00, cost $6.00 ($400.00 profit), split 60/40 unless noted.
@@ -54,6 +54,8 @@
 --   AG N's 5¢ sale, 1 back (1¢ off the first row), that row paid, the credit voided: the P&L earns the whole 5¢ again
 --   AH 1.2 gal at $12.01 ($4.86 commission), 0.1 back: exactly 40.5¢, rounded up: $4.45 left and earned
 --   AI 120.01 gal on a $370.83 commission, 13.39 back: 4,137.49996¢ is not a half cent: $41.37 off, $329.46 left
+--   AJ Two lines at $10, one ordered as 50.00001 gal and billed (50 gal) at $20; 25 of it back: $88.00 off the rows and off
+--      the P&L alike
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -1019,9 +1021,49 @@ BEGIN
     v_fails := v_fails || ' (AI) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AJ: a line ordered with more decimals than an invoice line can hold is still billed in full.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 60, v_rep2, 40) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT aj-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+          'quantity', 50.00001, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'Gal'),
+        jsonb_build_object('product_id', v_product2, 'product_name', '[SMOKE] Commission follows returns 2',
+          'quantity', 50, 'price_per_unit', 10, 'unit_cost', 6.96, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-aj-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 50, 'aj-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', CASE WHEN ii.product_id = v_product THEN 2000 ELSE ii.unit_price_cents END,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: repriced',
+          'extended_cents', round(ii.quantity * CASE WHEN ii.product_id = v_product THEN 2000 ELSE ii.unit_price_cents END)::bigint,
+          'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-aj-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'aj-' || v_suffix);
+    v_ret := (create_return(jsonb_build_object('customer_id', v_customer, 'order_id', v_order, 'reason', 'damaged'),
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', 25, 'condition', 'unopened', 'restock', false))
+         FROM order_items oi WHERE oi.order_id = v_order AND oi.product_id = v_product), 'smk-crt-ret-aj-' || v_suffix) ->> 'return_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM approve_return(v_ret, v_admin, 'smk-crt-ap-aj-' || v_suffix);
+    PERFORM receive_return(v_ret, v_admin, 'smk-crt-rc-aj-' || v_suffix);
+    PERFORM issue_return_credit(v_ret, v_admin, 'smk-crt-ic-aj-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '158.40/105.60|264.00 earned 26400' THEN
+      v_fails := v_fails || ' (AJ) 25 of 50.00001 back: want 158.40/105.60|264.00 earned 26400, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AJ) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AI)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AJ)';
 END
 $smoke$;

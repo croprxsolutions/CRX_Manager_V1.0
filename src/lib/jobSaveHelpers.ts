@@ -46,3 +46,27 @@ export function shouldReassignApplicatorAfterSave(opts: {
 export function canGenerateWpsNotice(opts: { isDirty: boolean }): boolean {
   return !opts.isDirty;
 }
+
+/**
+ * The copies of a WPS notice, the job customer's first: each farm gets one, with only the fields it owns or pays for, so no farm reads
+ * about another farm's fields. ownerId null: this page does not list the field, so the field gets a copy of its own without a name.
+ */
+export function wpsNoticeCopies<F>(
+  fields: ReadonlyArray<{ id: string; ownerId: string | null; payerIds: string[]; line: F }>,
+  jobCustomerId: string,
+  nameOf: (customerId: string) => string | undefined,
+): Array<{ farm_name: string; fields: F[] }> {
+  const copies = new Map<string, { farm_name: string; fields: F[] }>();
+  const copyOf = (key: string, name: string | undefined) => {
+    const copy = copies.get(key) ?? { farm_name: name || 'Customer', fields: [] };
+    copies.set(key, copy);
+    return copy;
+  };
+  const farmsOf = ({ ownerId, payerIds }: { ownerId: string | null; payerIds: string[] }) => new Set([ownerId, ...payerIds].filter((id): id is string => !!id));
+  if (fields.length === 0 || fields.some((field) => farmsOf(field).has(jobCustomerId))) copyOf(jobCustomerId, nameOf(jobCustomerId));
+  for (const field of fields) {
+    for (const farm of farmsOf(field)) copyOf(farm, nameOf(farm)).fields.push(field.line);
+    if (!field.ownerId) copyOf(`field ${field.id}`, undefined).fields.push(field.line);
+  }
+  return [...copies.values()];
+}

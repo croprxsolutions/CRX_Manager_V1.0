@@ -9,6 +9,8 @@ import {
   describePreNotificationSend,
   type PreNotificationTokens,
   type PreNotificationEmailInput,
+  sendAgainWords,
+  sendCounts,
 } from './preNotification';
 
 const tokens: PreNotificationTokens = {
@@ -176,5 +178,17 @@ describe('describePreNotificationSend', () => {
     const c = describePreNotificationSend(1);
     expect(c.confirmMessage).toContain('1 customer.');
     expect(c.confirmMessage).not.toContain('1 customers');
+  });
+});
+
+describe('sendCounts', () => {
+  it('keeps an email that went out apart from one that failed', () => {
+    expect(sendCounts(1, 1, 0)).toBe('1 sent; 1 email(s) failed.');
+    expect(sendCounts(1, 0, 1)).toBe('1 sent; 1 went out but could not be recorded as sent.');
+    expect(sendCounts(2, 0, 0)).toBe('2 sent.');
+    expect(sendAgainWords(0)).toContain('Nobody is emailed twice');
+    expect(sendAgainWords(1)).toBe('Fix and click Send again to retry.');
+    // Without a clear answer the next press emails again, under the same key; it does not only record.
+    expect(sendAgainWords(0, 1)).toBe('Click Send again on this page to try those emails again. Nobody is emailed twice.');
   });
 });

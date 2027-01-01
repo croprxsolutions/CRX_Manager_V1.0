@@ -1,0 +1,11 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507010000_notice_farms_and_days.sql` (canonical LF SQL sha256: `4eac3d284fc86d13f7cd13c279fda4133a9dec9b33d951388c178c8a670bc956`). The notice after spraying is for the farms that were set to pay for the acres sprayed, each with its own last spray day.
+
+- New private `_job_post_notice_farms(uuid)`: the one place that decides. Tank-stock job: `_field_job_pass_payers`, billing's own answer per pass. Ordinary job: the fields on the filed spray record, by the job's split, else Field Setup now, else the field's owner, else the job's customer (a safety net).
+- New `preview_job_post_notice(uuid)` for signed-in callers: the same list, read only, behind sending's own role and page checks.
+- Replaces the body of `_record_job_post_notifications_replay_impl_20261015` (from `20270504130000`), which now takes its farms from the private list and also answers `spray_day` and `field_ids`. A retry gets its stored answer, with only the stored `field_ids` the farm still pays for and none added; the days stay as stored. The wrapper of `20270506200000` stays as it is.
+
+It changes no row, and no grant, signature or refusal code; the replaced body gets its own comment. The preflight pins the replaced body, the wrapper and the nine functions that decide the answer by md5, settings and grants. **Order:** after `20270506200000` and `20270505030000`, in the same step as the new screens: never live, and never in the practice app, without them. Apply it with the migration runner: the undo needs its ledger row.
+
+Contract: `docs/plans/2026-12-29-notice-farms-and-days-CONTRACT.md`. Proof: `node scripts/smoke/prove-notice-farms-and-days-real-schema.mjs` (Docker, network off). Rollback, also in one step: the screens first, then `scripts/smoke/notice-farms-and-days-reverse.sql` (one transaction, as postgres; refuses while a later migration is in the ledger). It goes before `field-page-locks-reverse.sql` and `post-notice-only-sprayed-growers-reverse.sql`.
+
+After the live apply: the `record_job_post_notifications` entry in `scripts/db-invariant-sweeps/allowlist.json` pins the earlier body, so `npm run db-sweeps:live` flags it until that pin is reviewed and refreshed.

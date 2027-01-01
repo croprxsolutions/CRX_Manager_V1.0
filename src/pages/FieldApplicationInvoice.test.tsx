@@ -18,7 +18,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react';
-import { sendEmail } from '../lib/emailService';
+import { EmailUnconfirmedError, sendEmail } from '../lib/emailService';
 import FieldApplicationInvoice from './FieldApplicationInvoice';
 import FieldApplicationInvoiceRoute from '../components/FieldApplicationInvoiceRoute';
 import { readFileSync } from 'node:fs';
@@ -868,6 +868,8 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
   });
 });
 
+const listedFarm = (customer_id: string, spray_day: string, field_ids: unknown = null) => ({ customer_id, farm_name: customer_id, account_number: null, spray_day, day_source: 'spray_record', has_email: true, field_ids });
+
 describe('FieldApplicationInvoice — proof preview', () => {
   it.each(['success', 'failure', 'nobody sprayed', 'refused', 'page off', 'page off at the email'])('keeps the preview open through send until %s', async (outcome) => {
     mockUseParams.mockReturnValue({ id: 'inv-solo' });
@@ -884,6 +886,7 @@ describe('FieldApplicationInvoice — proof preview', () => {
       if (name === 'get_job_proof_data') return { data: {
         job_id: 'job-1', job_number: 'J-1', application_date: '2026-04-29', fields: [], products: [],
       }, error: null };
+      if (name === 'preview_job_post_notice') return { data: { farms: [listedFarm('cust-1', '2026-04-29')] }, error: null };
       if (name === 'record_job_post_notifications' && outcome === 'page off') {
         return { data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs, field-invoices' } };
       }
@@ -894,7 +897,7 @@ describe('FieldApplicationInvoice — proof preview', () => {
       if (name === 'record_job_post_notifications') return { data: {
         recipients_with_email: 1, recipients_without_email: 0,
         recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
-          notification_id: 'notice-1', email_idempotency_key: 'test-key' }],
+          notification_id: 'notice-1', email_idempotency_key: 'test-key', field_ids: null, spray_day: '2026-04-29' }],
       }, error: null };
       return { data: { success: true }, error: null };
     });
@@ -934,6 +937,9 @@ describe('FieldApplicationInvoice — proof preview', () => {
       expect(contexts.some((hint) => hint?.includes('invoice_send_post_notification"'))).toBe(outcome === 'refused');
       // Nobody to tell is a definite answer, so the next try has a new key. A try that failed keeps its key.
       expect(keyResets.record_job_post_notifications?.mock.calls ?? []).toHaveLength(outcome === 'refused' ? 0 : 1);
+      // Its proof is about farms that are not told any more. After a failure the preview stays.
+      if (outcome === 'refused') expect(dialog).toBeInTheDocument();
+      else await waitFor(() => expect(dialog).not.toBeInTheDocument());
       return;
     }
     await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
@@ -970,7 +976,26 @@ describe('FieldApplicationInvoice — the day the proof states', () => {
   let completion: Answer;
   let passes: Answer;
   let hold: Promise<void> | undefined;
-  beforeEach(() => { hold = undefined; });
+  /** The fields and day the server gives this farm. Null: its record does not say which fields were sprayed. */
+  let ofFarm: Record<string, unknown>;
+  /** The day today's list gives it, and what the server says of a second farm (none until a test adds one). */
+  let today: string;
+  let second: Record<string, unknown> | null;
+  let preview: () => Answer;
+  const sentText = () => mockRpc.mock.calls.filter(([name]) => name === 'confirm_job_notification_sent').map(([, args]) => args as Record<string, unknown>);
+  const logReads = () => mockFrom.mock.calls.filter(([table]) => table === 'job_notifications').length;
+  const keysDropped = () => keyResets.record_job_post_notifications?.mock.calls.length ?? 0;
+  beforeEach(() => {
+    hold = undefined;
+    ofFarm = { field_ids: null, spray_day: '2026-05-01' };
+    today = '2026-05-01';
+    second = null;
+    preview = () => ({ data: { farms: [listedFarm('cust-1', today, ofFarm.field_ids ?? null), ...(second ? [listedFarm('cust-2', '2026-05-02', second.field_ids ?? null)] : [])] } });
+    completion = { data: { application_date: '2026-05-01' } };
+    passes = { data: [] };
+    vi.mocked(sendEmail).mockReset();
+    keyResets.record_job_post_notifications?.mockClear();
+  });
 
   const open = async (element = <FieldApplicationInvoice />) => {
     mockUseParams.mockReturnValue({ id: 'inv-solo' });
@@ -1003,14 +1028,16 @@ describe('FieldApplicationInvoice — the day the proof states', () => {
         // Grower 1 owns f1. On f2 only 0 acres are theirs.
         fields: args.p_customer_id ? [field('f1'), field('f2', 0)] : [field('f1'), field('f2')],
       }, error: null };
+      if (name === 'preview_job_post_notice') return { error: null, ...preview() };
       if (name === 'record_job_post_notifications') return { data: {
         recipients_with_email: 1, recipients_without_email: 0,
         recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
-          notification_id: 'notice-1', email_idempotency_key: 'test-key' }],
+          notification_id: 'notice-1', email_idempotency_key: 'test-key', ...ofFarm },
+        ...(second ? [{ customer_id: 'cust-2', farm_name: 'West Farm', has_email: true, email: 'west@example.invalid', notification_id: 'notice-2', email_idempotency_key: 'west-key', ...second }] : [])],
       }, error: null };
       return { data: { success: true }, error: null };
     });
-    vi.mocked(sendEmail).mockResolvedValue({ success: true });
+    if (!vi.mocked(sendEmail).getMockImplementation()) vi.mocked(sendEmail).mockResolvedValue({ success: true });
     const page = render(element);
     const button = await screen.findByRole('button', { name: 'Send Proof' });
     await waitFor(() => expect(button).toBeEnabled());
@@ -1058,6 +1085,265 @@ describe('FieldApplicationInvoice — the day the proof states', () => {
     const { html } = vi.mocked(sendEmail).mock.calls[0][0];
     expect(html).toContain('7.5 ac');
     expect(html).not.toMatch(/10 ac|f2/);
+  });
+
+  it('sends each farm only the fields the server gives it, with its own day', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1'), pass('c', '2026-05-04', 'f2')] };
+    ofFarm = { field_ids: ['f1'], spray_day: '2026-05-01' };
+    await open();
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('f1');
+    expect(html).not.toContain('f2');
+    expect(html).toContain('2026-05-01');
+    expect(html).not.toMatch(/2026-04-29|2026-05-0[24]/);
+    const [, marked] = mockRpc.mock.calls.find(([name]) => name === 'confirm_job_notification_sent')!;
+    expect((marked as { p_message: string }).p_message).toContain('2026-05-01');
+    expect((marked as { p_message: string }).p_message).not.toContain('f2');
+  });
+
+  it('a field the older read by customer does not give a farm is still in its proof', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    ofFarm = { field_ids: ['f1'], spray_day: '2026-05-01' };
+    await open();
+    const answer = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (...args: unknown[]) => {
+      const reply = await answer(...args) as { data: Record<string, unknown> };
+      return args[0] === 'get_job_proof_data' && (args[1] as Record<string, unknown>).p_customer_id ? { ...reply, data: { ...reply.data, fields: [] } } : reply;
+    });
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('f1');
+    expect(html).not.toContain('f2');
+  });
+
+  it('a proof that would leave out a sprayed field is not sent', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    ofFarm = { farm_name: 'West Farm', field_ids: ['f1', 'f9'], spray_day: '2026-05-01' };
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'No proof was sent to West Farm: its sprayed fields cannot all be shown here. Call them.'));
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('the day is that of the fields shown, not of a later pass on a field that is not', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1'), pass('c', '2026-05-04', 'f2')] };
+    ofFarm = { field_ids: ['f1'], spray_day: '2026-05-04' };
+    today = '2026-05-04';
+    await open();
+    await send();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    const { html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('2026-05-02');
+    expect(html).not.toContain('2026-05-04');
+  });
+
+  it('fields that change hands while it is being sent stop the rest, also on the same day', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-01', 'f1')] };
+    ofFarm = { field_ids: ['f1'], spray_day: '2026-05-01' };
+    await open();
+    let looks = 0;
+    preview = () => ({ data: { farms: [listedFarm('cust-1', today, (looks += 1) === 1 ? ['f1'] : ['f2'])] } });
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Stopped, because the list changed')));
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('an address added since the last try starts a new try', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    ofFarm = { field_ids: ['f1'], spray_day: '2026-05-01', has_email: false, email: null };
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('their email addresses changed since the last try')));
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(keysDropped()).toBe(1);
+  });
+
+  it('a proof that went out but could not be recorded is not called failed', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    await open();
+    const answer = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (...args: unknown[]) => (args[0] === 'confirm_job_notification_sent' ? { data: null, error: { message: 'connection lost' } } : answer(...args)));
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('0 sent; 1 went out but could not be recorded as sent. Click Send again')), { timeout: 4000 });
+    const { logActivity } = await import('../lib/activityLogger');
+    expect(logActivity).toHaveBeenCalledWith(expect.objectContaining({ event: 'job_post_notification_sent', description: expect.stringMatching(/, 1 emailed /) }));
+  });
+
+  it('an unrecorded proof is recorded before the person can send again to another list', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    ofFarm = { farm_name: 'North Farm', field_ids: ['f1'], spray_day: '2026-05-01' };
+    second = { field_ids: ['f2'], spray_day: '2026-05-02' };
+    await open();
+    const answer = mockRpc.getMockImplementation()!;
+    let down = true;
+    let looks = 0;
+    mockRpc.mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === 'confirm_job_notification_sent' && down) return { data: null, error: { message: 'connection lost' } };
+      // The list changes after North Farm's email went out: its look and the one at Send still show both farms.
+      if (args[0] === 'preview_job_post_notice' && ++looks === 3) return { data: { farms: [listedFarm('cust-1', '2026-05-01')] }, error: null };
+      return answer(...args);
+    });
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Stopped, because the list changed: 0 sent; 1 went out but could not be recorded as sent.')), { timeout: 4000 });
+    expect(sendEmail).toHaveBeenCalledOnce();
+    const saved = recorded().length;
+    const again = async () => {
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /Your Field Was Sprayed/ })).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: /Send Proof/ }));
+      await send();
+    };
+
+    await again();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The earlier proof to North Farm went out but still could not be recorded as sent. Nothing more was sent. Try again in a moment.'), { timeout: 4000 });
+    down = false;
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The earlier proof to North Farm is now recorded as sent. Nothing more was sent. Open the proof again; sending it emails them a second time.'));
+    expect(sentText().at(-1)).toMatchObject({ p_notification_id: 'notice-1', p_message: expect.stringContaining('f1') });
+    expect(recorded()).toHaveLength(saved);
+    expect(sendEmail).toHaveBeenCalledOnce();
+  });
+
+  it('a proof stopped because the page was switched off says so', async () => {
+    await open();
+    const answer = mockRpc.getMockImplementation()!;
+    let looks = 0;
+    mockRpc.mockImplementation(async (...args: unknown[]) => (args[0] === 'preview_job_post_notice' && ++looks === 2
+      ? { data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs, field-invoices' } } : answer(...args)));
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Stopped, because the list could not be checked again: 0 sent. You do not have access to this page. Ask an administrator if you need access'));
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('an email without a clear answer is not called failed, and the same key finishes it', async () => {
+    vi.mocked(sendEmail).mockRejectedValueOnce(new EmailUnconfirmedError('pending')).mockResolvedValue({ success: true, deduplicated: true });
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 got no clear answer and may have gone out. Click Send again on this page to try those emails again. Nobody is emailed twice.'));
+    expect(keysDropped()).toBe(0);
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Proof sent to 1 customer(s).'));
+    expect(vi.mocked(sendEmail).mock.calls.map(([email]) => email.idempotency_key)).toEqual(['test-key', 'test-key']);
+  });
+
+  it('a farm with none of its fields left to show gets no proof, and is named', async () => {
+    completion = { data: null };
+    passes = { data: [pass('a', '2026-05-02', 'f1')] };
+    ofFarm = { farm_name: 'West Farm', field_ids: ['f9'], spray_day: '2026-05-01' };
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'No proof was sent to West Farm: its sprayed fields cannot all be shown here. Call them.'));
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+  });
+
+  it('an answer that does not say which fields are whose sends nothing, and that try is let go', async () => {
+    ofFarm = {};
+    await open();
+    const before = logReads();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', "We couldn't check which fields belong to each farm, so nothing was sent. Try again."));
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(keysDropped()).toBe(1);
+    await waitFor(() => expect(logReads()).toBeGreaterThan(before)); // its lines are saved as Failed
+  });
+
+  it('a database that does not give the list saves and sends nothing', async () => {
+    preview = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } });
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', "We couldn't check who would be told, so nothing was sent. Try again."));
+    expect(recorded()).toHaveLength(0);
+    expect(keysDropped()).toBe(0);
+  });
+
+  const CHANGED = 'Nothing more was sent: the farms, their days, their fields or their email addresses changed since the last try. Open the proof again and check it before you send.';
+  it.each<[string, () => void]>([
+    ['the day was corrected', () => { today = '2026-05-03'; }], // the server gives the first try its first day back
+    ['a field went to another farm', () => { ofFarm = { field_ids: ['f1'], spray_day: '2026-05-01' }; }],
+    ['another farm is told too', () => { preview = () => ({ data: { farms: [listedFarm('cust-1', today), listedFarm('cust-2', today)] } }); }],
+  ])('%s between two tries: the second sends nothing, drops the key and closes the old proof', async (_what, change) => {
+    ofFarm = { field_ids: ['f1', 'f2'], spray_day: '2026-05-01' };
+    vi.mocked(sendEmail).mockRejectedValueOnce(new Error('refused')).mockResolvedValue({ success: true });
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 email(s) failed. Fix and click Send again to retry.'));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: /Your Field Was Sprayed/ })).toBeInTheDocument());
+    expect(keysDropped()).toBe(0);
+    const before = logReads();
+    change();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', CHANGED));
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(keysDropped()).toBe(1);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Your Field Was Sprayed/ })).toBeNull());
+    expect(logReads()).toBeGreaterThan(before);
+  });
+
+  it('nothing changed between two tries: the second finishes the first', async () => {
+    ofFarm = { field_ids: ['f2', 'f1'], spray_day: '2026-05-01' };
+    vi.mocked(sendEmail).mockRejectedValueOnce(new Error('refused')).mockResolvedValue({ success: true });
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 email(s) failed. Fix and click Send again to retry.'));
+    ofFarm = { field_ids: ['f1', 'f2'], spray_day: '2026-05-01' };
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Proof sent to 1 customer(s).'));
+    expect(sentText()[0]).toMatchObject({ p_subject: expect.stringContaining('J-1'), p_message: expect.stringContaining('f2') });
+  });
+
+  it('an email the service had already sent is marked without a text', async () => {
+    vi.mocked(sendEmail).mockResolvedValue({ success: true, deduplicated: true });
+    await open();
+    await send();
+    await waitFor(() => expect(sentText()).toHaveLength(1));
+    expect(sentText()[0]).toMatchObject({ p_notification_id: 'notice-1' });
+    expect([sentText()[0].p_subject, sentText()[0].p_message]).toEqual([undefined, undefined]);
+  });
+
+  it('a correction that opens after the list was saved stops the first email, and the one after a farm that was skipped', async () => {
+    const opens = () => { preview = () => ({ data: null, error: { message: 'APPLICATION_RECORD_BEING_CORRECTED: x' } }); };
+    second = { field_ids: ['f2'], spray_day: '2026-05-02' };
+    for (const skipped of [false, true]) {
+      mockToast.mockClear();
+      ofFarm = { farm_name: 'North Farm', field_ids: skipped ? ['f9'] : ['f1'], spray_day: '2026-05-01' };
+      preview = () => ({ data: { farms: [listedFarm('cust-1', today, ofFarm.field_ids), listedFarm('cust-2', '2026-05-02', ['f2'])] } });
+      const page = await open();
+      const answer = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        const said = await answer(name, args);
+        if (name === 'record_job_post_notifications') opens();
+        return said;
+      });
+      await send();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Stopped, because the list changed: 0 sent. Open the proof again and check it before you send.'));
+      page.unmount();
+    }
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void, string, number]>([
+    ['a correction opened', () => { preview = () => ({ data: null, error: { message: 'APPLICATION_RECORD_BEING_CORRECTED: x' } }); }, 'changed: 1 sent. Open the proof again and check it before you send.', 1],
+    ['the list changed', () => { today = '2026-05-03'; }, 'changed: 1 sent. Open the proof again and check it before you send.', 1],
+    ['the list cannot be read', () => { preview = () => ({ data: null, error: { message: 'down' } }); }, 'could not be checked again: 1 sent. Click Send again to finish.', 0],
+  ])('%s after the first email: the second farm gets none', async (_what, change, says, dropped) => {
+    second = { field_ids: ['f2'], spray_day: '2026-05-02' };
+    vi.mocked(sendEmail).mockImplementation(async () => { change(); return { success: true }; });
+    await open();
+    await send();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', `Stopped, because the list ${says}`));
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(keysDropped()).toBe(dropped);
   });
 
   it('opens no preview and sends nothing when the day cannot be read', async () => {

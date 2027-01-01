@@ -7,9 +7,10 @@
  * the wrong payer is saved, not because an answer is missing. Real billing: scripts/smoke/prove-job-field-payer-real-schema.mjs.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const { mockFrom, mockRpc, mockToast, unsaved, auth, stockPath } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, unsaved, auth, stockPath, wpsNotice } = vi.hoisted(() => ({
+  wpsNotice: vi.fn(),
   mockFrom: vi.fn(), mockRpc: vi.fn(), mockToast: vi.fn(), unsaved: { dirty: false },
   // null: the page is told nothing about the job's stock, so the Field Setup comparison (last describe) stays off.
   stockPath: { path: null as 'at_completion' | 'batch' | 'unknown' | null },
@@ -42,6 +43,7 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
   },
 }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
+vi.mock('../lib/wpsNoticePdf', () => ({ generateWpsNoticePdf: wpsNotice }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 // Loads late and reports its own errors; nothing here is about loader worksheets.
 vi.mock('../components/jobs/LoaderWorksheetsPanel', () => ({ LoaderWorksheetsPanel: () => null }));
@@ -89,6 +91,7 @@ const LISTED_FIELDS = [
 
 const LISTED_CUSTOMERS = [{ id: 'smith', farm_name: 'Smith Farm', assigned_tier: 1, is_active: true },
   { id: 'jones', farm_name: 'Jones Farm', assigned_tier: 2, is_active: true }];
+const WEEDOUT_LINE = { id: 'chem-1', product_id: 'weed', product: { product_name: 'Weedout' }, rate_per_acre: 1, rate_unit: 'pt', quantity: 40, unit: 'pt', sort_order: 0 };
 /** What a test adds to the page's own lists; null customers: that list fails to load. */
 let moreFields: typeof LISTED_FIELDS = [];
 const WEEDOUT = { id: 'weed', product_name: 'Weedout', product_form: 'liquid', inventory_unit: 'Gal', is_active: true };
@@ -164,7 +167,7 @@ beforeEach(() => {
       return listedCustomers ? rows(listedCustomers) : chain(() => ({ data: null, error: { message: 'connection lost' } }));
     }
     if (table === 'fields') return fieldsTable();
-    if (table === 'products') return rows([WEEDOUT]);
+    if (table === 'products' || table === 'products_crew') return rows([WEEDOUT]);
     if (table === 'field_billing_defaults') return oldPayerTable();
     return rows([]);
   });
@@ -297,6 +300,55 @@ describe('a job field with no saved split', () => {
     await openJob({ status });
     expect(screen.getByText(words)).toBeInTheDocument();
     expect(percents()).toEqual([]);
+  });
+
+  it('a closed tank job says where its weather is, an ordinary one shows its own', async () => {
+    stockPath.path = 'batch';
+    await openJob({ status: 'completed' });
+    expect(screen.getByText('On a tank job the weather is recorded with each pass, in the list above.')).toBeInTheDocument();
+    expect(screen.queryByText('Wind Speed')).toBeNull();
+    cleanup();
+    stockPath.path = 'at_completion';
+    await openJob({ status: 'completed' });
+    expect(screen.getByText('Wind Speed')).toBeInTheDocument();
+  });
+
+  it('prints a WPS notice copy for each farm with a field or a share on the job', async () => {
+    answer = () => north([pays('smith', 50, false), pays('jones', 50)]);
+    await openJob({ job_field_shares: HALF.map((share) => ({ field_id: 'north', ...share })),
+      job_chemicals: [WEEDOUT_LINE] });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await waitFor(() => expect(wpsNotice).toHaveBeenCalledWith(expect.objectContaining({
+      farms: [{ farm_name: 'Smith Farm', fields: [expect.objectContaining({ field_name: 'North 40' })] },
+        { farm_name: 'Jones Farm', fields: [expect.objectContaining({ field_name: 'North 40' })] }] })));
+  });
+
+  it('a WPS notice waits for every payer, so no farm is left without its copy', async () => {
+    answer = () => FAILED;
+    await openJob({ job_chemicals: [WEEDOUT_LINE] });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    expect(errors()).toContain('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no split anywhere: the owner, not the job\'s customer the crew page shows', { data: [], error: null }, ['Jones Farm']],
+    ['Field Setup\'s payers', { data: [{ field_id: 'north', customer_id: 'smith', split_pct: 100, is_primary: true }], error: null }, ['Smith Farm', 'Jones Farm']],
+    ['a split that could not be read', { data: null, error: { message: 'connection lost' } }, null],
+  ])('the WPS notice a crew member prints, with %s', async (_name, reply, farms) => {
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? chain(() => reply) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    await openJob();
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    if (farms) expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
+    else {
+      expect(wpsNotice).not.toHaveBeenCalled();
+      expect(errors()).toContain('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
+    }
   });
 
   it('tells two fields with the same name apart', async () => {

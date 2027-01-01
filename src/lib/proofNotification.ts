@@ -29,6 +29,8 @@ import { buildEmailHtml, type SendEmailParams } from './emailService';
 import { escapeHtml } from '../../supabase/functions/_shared/deliveryReceiptHtml.ts';
 import { formatRei, formatPhi, phiHarvestWarning } from './labelGuardrails';
 import { jobEpaText } from './jobEpa';
+import { markSent } from './jobPostNotice';
+import { pageRefusal } from './pageRefusal';
 
 // ── The proof-data shape (mirrors get_job_proof_data's jsonb return) ─────────
 
@@ -307,6 +309,63 @@ export function earliestHarvestDate(fields: ReadonlyArray<Pick<ProofField, 'harv
     }
   }
   return earliest;
+}
+
+/**
+ * One farm's part of the proof: only the fields the server says it pays for on every pass, with the last day those were sprayed. The
+ * farm's own last day can be later, from a field that is not shown.
+ * Null when one of them cannot be shown (taken off the job since), or there is none: a proof never leaves a field out. Without a field list from the server the proof stays as the server scoped it (dayAsToday).
+ */
+export function proofOfFarm(proof: JobProofData, farm: { field_ids: string[] | null; spray_day: string }, dayAsToday: (fieldIds: string[]) => string | null): JobProofData | null {
+  const { field_ids: ids } = farm;
+  if (ids === null) {
+    return { ...proof, application_date: dayAsToday(proof.fields.filter((f) => Number(f.acres) > 0).map((f) => f.field_id)) ?? proof.application_date };
+  }
+  const fields = proof.fields.filter((f) => ids.includes(f.field_id));
+  if (fields.length === 0 || ids.some((id) => !fields.some((f) => f.field_id === id))) return null;
+  const last = dayAsToday(ids);
+  return { ...proof, fields, application_date: last && last < farm.spray_day ? last : farm.spray_day };
+}
+
+/** What a try would send each farm: its day and its fields. The same try may only be finished while this is the same. */
+export interface ProofFarm { customer_id: string; has_email: boolean; spray_day?: string; field_ids?: string[] | null }
+export const proofScope = (farms: ReadonlyArray<ProofFarm>): string => JSON.stringify(farms.map((f) => JSON.stringify([f.customer_id, f.spray_day, f.field_ids && [...f.field_ids].sort()])).sort());
+/** The proof cannot go out as it was asked: that try is let go, and the person looks at a new proof. */
+export class ProofOutdated extends Error {}
+
+/** A proof that is out while its line in the log still says Failed. text: what it said, when this page knows. */
+export interface UnrecordedProof { notificationId: string; farm: string; text: { subject: string; body: string } | null }
+/**
+ * Before anything else goes out, records what an earlier press could not. tryIsOpen: the next email still has the earlier key, so
+ * nobody gets a second one. Without it the log has to say "sent" before the person decides to send again.
+ */
+export async function settleUnrecorded(owed: { current: UnrecordedProof[] }, performedBy: string, tryIsOpen: boolean): Promise<void> {
+  if (owed.current.length === 0) return;
+  const farms = (some: UnrecordedProof[]) => [...new Set(some.map((one) => one.farm))].join(', ');
+  const all = farms(owed.current);
+  for (const one of owed.current) {
+    try {
+      await markSent(one.notificationId, one.text, performedBy);
+    } catch (error) {
+      if (pageRefusal(error)) throw error;
+      throw new Error(`The earlier proof to ${farms(owed.current)} went out but still could not be recorded as sent. Nothing more was sent. Try again in a moment.`, { cause: error });
+    }
+    owed.current = owed.current.filter((other) => other !== one);
+  }
+  if (!tryIsOpen) throw new ProofOutdated(`The earlier proof to ${all} is now recorded as sent. Nothing more was sent. Open the proof again; sending it emails them a second time.`);
+}
+/**
+ * Stops a proof whose farms, days or fields are not certain or no longer those of the first try. A repeated try gets its first days
+ * and email addresses back from the server, so all of it is compared with today's list.
+ */
+export function assertProofCurrent(saved: ReadonlyArray<ProofFarm>, today: ReadonlyArray<{ customerId: string; day: string; hasEmail: boolean; fieldIds: string[] | null }>, firstScope: string | null): void {
+  if (saved.some((f) => f.field_ids === undefined || !f.spray_day)) {
+    throw new ProofOutdated("We couldn't check which fields belong to each farm, so nothing was sent. Try again.");
+  }
+  const list = (farms: Array<[string, string | undefined, boolean, string[] | null | undefined]>) => JSON.stringify(farms.map(([id, day, hasEmail, fields]) => JSON.stringify([id, day, hasEmail, fields && [...fields].sort()])).sort());
+  if (list(saved.map((f) => [f.customer_id, f.spray_day, f.has_email, f.field_ids])) !== list(today.map((f) => [f.customerId, f.day, f.hasEmail, f.fieldIds])) || (firstScope !== null && firstScope !== proofScope(saved))) {
+    throw new ProofOutdated('Nothing more was sent: the farms, their days, their fields or their email addresses changed since the last try. Open the proof again and check it before you send.');
+  }
 }
 
 /**

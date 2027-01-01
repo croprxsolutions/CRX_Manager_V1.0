@@ -22332,6 +22332,7 @@ export type Database = {
       }
       preview_fix_delivery: { Args: { p_delivery_id: string }; Returns: Json }
       preview_ingredients_tab: { Args: { p_rows: Json }; Returns: Json }
+      preview_job_post_notice: { Args: { p_job_id: string }; Returns: Json }
       preview_move_product_size: {
         Args: { p_product_id: string; p_to_parent_id: string }
         Returns: Json

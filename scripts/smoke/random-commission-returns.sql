@@ -1,7 +1,8 @@
 -- Part of prove-commission-follows-credited-returns-real-schema.mjs (step 6n), which runs it as the superuser of its own
 -- disposable container after SET crt.seed and crt.trials. Never a live chain: it always ends in an exception.
--- Random sales: billing at random prices and days, credits, voids, month closes. After every step the settle runs and the
--- ledger is compared with a second calculation written here from the contract, not from the migration. Rolled back.
+-- Random sales: billing at random prices and days, credits, voids, days passing into later months, month closes. After every
+-- step the settle runs and the ledger is compared with a second calculation written here from the contract, not from the
+-- migration. The prover swaps the ledger function's clock for crt.now first, so the calendar here really moves. Rolled back.
 -- Triggers are off, so each step writes exactly what it says and the settle is called by hand.
 SET session_replication_role = replica;
 -- what the contract says the reports take back through a day, before rounding
@@ -17,13 +18,13 @@ CREATE FUNCTION pg_temp.want(p_order uuid, p_day date, p_booked numeric, p_total
 DO $fuzz$
 DECLARE
   c_trials int := current_setting('crt.trials')::int;
-  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
-  v_m0 date := date_trunc('month', v_today)::date;
+  v_start date := (now() AT TIME ZONE 'America/Chicago')::date;
+  v_today date; v_m0 date;
   v_to orders; v_ti order_items; v_tc commissions; v_tv invoices; v_tl invoice_items;
   v_order uuid; v_n int; v_step int; v_kind int; v_total bigint; v_booked bigint; v_trial int;
-  v_closed date; v_sum0 jsonb; v_sum1 jsonb; v_day date; v_item record; v_line record; v_memo record;
+  v_closed date; v_past text; v_day date; v_item record; v_line record; v_memo record;
   v_q numeric; v_p bigint; v_inv uuid; v_a numeric; v_b numeric; v_part numeric; v_left numeric; v_bill numeric; v_back numeric;
-  v_want numeric; v_got numeric; v_rows int; v_cnt bigint; v_take numeric; v_checks bigint := 0; v_steps bigint := 0; v_fulls bigint := 0; v_closes bigint := 0; v_msg text; v_sql text; v_quiet int; v_live boolean;
+  v_want numeric; v_got numeric; v_rows int; v_cnt bigint; v_last_cnt bigint; v_take numeric; v_checks bigint := 0; v_steps bigint := 0; v_fulls bigint := 0; v_closes bigint := 0; v_msg text; v_sql text; v_quiet int; v_rolls bigint := 0;
 BEGIN
   SELECT format('INSERT INTO invoices (%1$s) SELECT %1$s FROM jsonb_populate_record($1, $2)', string_agg(quote_ident(attname), ', ')) INTO v_sql
     FROM pg_attribute WHERE attrelid = 'public.invoices'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '';
@@ -36,11 +37,11 @@ BEGIN
   SELECT l.* INTO v_tl FROM invoice_items l WHERE l.invoice_id = v_tv.id AND l.product_id IS NOT NULL AND l.charge_type IS NULL LIMIT 1;
   FOR v_trial IN 1 .. c_trials LOOP
     DELETE FROM accounting_periods;
-    v_closed := (v_m0 - interval '4 months')::date;  -- months before this are closed
-    v_sum0 := '{}';
-    v_order := gen_random_uuid();
+    v_today := v_start - floor(random() * 31)::int;
+    v_m0 := date_trunc('month', v_today)::date;
+    v_closed := (v_m0 - interval '2 months')::date;  -- months before this are closed
+    v_order := gen_random_uuid(); v_last_cnt := NULL;
     v_quiet := CASE WHEN random() < 0.5 THEN 1 + floor(random() * 7)::int ELSE 0 END;  -- steps taken before the change was applied
-    v_live := v_quiet = 0;
     v_n := 1 + floor(random() * 3)::int;
     FOR i IN 1 .. v_n LOOP
       v_q := (1 + floor(random() * 40)) / (CASE WHEN random() < 0.3 THEN 4 ELSE 1 END);
@@ -60,8 +61,8 @@ BEGIN
       INSERT INTO commissions SELECT (jsonb_populate_record(v_tc, jsonb_build_object('id', gen_random_uuid(), 'order_id', v_order,
         'split_percentage', v_b, 'commission_amount', v_p / 100.0, 'returned_cents', 0, 'order_profit', v_total / 100.0, 'recipient', 'FUZZ ' || i))).*;
     END LOOP;
-    FOR v_step IN 1 .. 12 LOOP
-      v_kind := floor(random() * 10)::int;
+    FOR v_step IN 1 .. 16 LOOP
+      v_kind := floor(random() * 13)::int;
       -- a day in any open month, now and then next month
       v_day := CASE WHEN random() < 0.1 THEN v_today + 1 + floor(random() * 40)::int
                     ELSE v_closed + floor(random() * (v_today - v_closed + 1))::int END;
@@ -98,37 +99,30 @@ BEGIN
         CONTINUE WHEN NOT FOUND;
         v_day := v_memo.invoice_date;
         UPDATE invoices SET status = 'voided' WHERE id = v_memo.id;
+      ELSIF v_kind <= 11 THEN  -- days pass, often into the next month
+        v_today := v_today + 1 + floor(random() * 40)::int;
+        IF date_trunc('month', v_today)::date > v_m0 THEN v_rolls := v_rolls + 1; END IF;
+        v_m0 := date_trunc('month', v_today)::date; v_day := v_today;
       ELSE  -- close the oldest open month
         CONTINUE WHEN v_closed >= v_m0;
         INSERT INTO accounting_periods (period_start, period_end, status) VALUES (v_closed, (v_closed + interval '1 month - 1 day')::date, 'closed');
-        v_sum0 := v_sum0 || jsonb_build_object(v_closed::text, COALESCE((SELECT sum(cents) FROM commission_return_takebacks WHERE order_id = v_order AND date_trunc('month', recognized_on)::date = v_closed), 0));
         v_closed := (v_closed + interval '1 month')::date; v_closes := v_closes + 1;
       END IF;
       v_steps := v_steps + 1;
       v_msg := format('seed %s trial %s step %s kind %s day %s order %s', current_setting('crt.seed'), v_trial, v_step, v_kind, v_day, v_order);
       CONTINUE WHEN v_step <= v_quiet;
-      SELECT COALESCE(jsonb_object_agg(m, c), '{}') INTO v_sum1 FROM (SELECT date_trunc('month', recognized_on)::date m, sum(cents) c FROM commission_return_takebacks WHERE order_id = v_order GROUP BY 1) q;
+      PERFORM set_config('crt.now', (v_today + time '12:00')::text || ' America/Chicago', true);
+      SELECT string_agg(id || ':' || recognized_on || ':' || cents, ',' ORDER BY id) INTO v_past FROM commission_return_takebacks WHERE order_id = v_order AND recognized_on < v_today;
       PERFORM _settle_order_commission_20270306(v_order);
       SELECT count(*) INTO v_cnt FROM commission_return_takebacks WHERE order_id = v_order;
       PERFORM _settle_order_commission_20270306(v_order);
       IF (SELECT count(*) FROM commission_return_takebacks WHERE order_id = v_order) <> v_cnt THEN RAISE EXCEPTION 'FUZZ: settling twice wrote again: %', v_msg; END IF;
-      -- a closed month never moves
-      FOR v_item IN SELECT key, value FROM jsonb_each_text(v_sum0) LOOP
-        IF COALESCE((SELECT sum(cents) FROM commission_return_takebacks WHERE order_id = v_order AND date_trunc('month', recognized_on)::date = v_item.key::date), 0) <> v_item.value::numeric THEN
-          RAISE EXCEPTION 'FUZZ: closed month % moved: %', v_item.key, v_msg; END IF;
-      END LOOP;
-      -- an open month before the step's own month never moves, unless it is today's (it takes what a closed month could not)
-      IF v_kind <= 8 AND v_live AND EXISTS (SELECT 1 FROM generate_series(v_closed, date_trunc('month', v_day)::date - 1, interval '1 month') g(m)
-           WHERE g.m::date <> v_m0 AND abs(COALESCE((SELECT sum(cents) FROM commission_return_takebacks WHERE order_id = v_order AND date_trunc('month', recognized_on)::date = g.m::date), 0)
-                 - COALESCE((v_sum1 ->> g.m::date::text)::numeric, 0)) > v_n) THEN
-        RAISE EXCEPTION 'FUZZ: an earlier open month moved: %', v_msg; END IF;
-      v_live := true;
-      -- every open month before this one holds exactly its own change
-      SELECT g.m::date, x.got, x.want INTO v_item FROM generate_series(v_closed, v_m0 - 1, interval '1 month') g(m)
-        CROSS JOIN LATERAL (SELECT COALESCE((SELECT sum(cents) FROM commission_return_takebacks WHERE order_id = v_order AND date_trunc('month', recognized_on)::date = g.m::date), 0) AS got,
-          pg_temp.want(v_order, (g.m + interval '1 month - 1 day')::date, v_booked, v_total) - pg_temp.want(v_order, g.m::date - 1, v_booked, v_total) AS want) x
-       WHERE abs(x.got - x.want) > 1 + 2 * v_n LIMIT 1;
-      IF FOUND THEN RAISE EXCEPTION 'FUZZ: open month % took %, its own change is %: %', v_item.m, v_item.got, round(v_item.want, 2), v_msg; END IF;
+      -- no day before today is ever written, so no past month moves, closed or open
+      IF (SELECT string_agg(id || ':' || recognized_on || ':' || cents, ',' ORDER BY id) FROM commission_return_takebacks WHERE order_id = v_order AND recognized_on < v_today) IS DISTINCT FROM v_past THEN
+        RAISE EXCEPTION 'FUZZ: a day before today moved: %', v_msg; END IF;
+      -- days passing, or a month closing, change nothing by themselves (a day that was ahead already has its own entry)
+      IF v_kind > 8 AND v_cnt <> v_last_cnt THEN RAISE EXCEPTION 'FUZZ: the calendar alone wrote a take-back: %', v_msg; END IF;
+      v_last_cnt := v_cnt;
       -- the rows: what is left is the whole less the booked share of the units that came back
       SELECT COALESCE(sum(l.quantity * round(oi.total_price * 100) / oi.total_units_needed) FILTER (WHERE l.quantity > 0), 0),
              COALESCE(-sum(l.quantity * round(oi.total_price * 100) / oi.total_units_needed) FILTER (WHERE l.quantity < 0), 0)
@@ -136,8 +130,8 @@ BEGIN
       SELECT sum(commission_amount) * 100, min(commission_amount) INTO v_got, v_a FROM commissions WHERE order_id = v_order;
       IF v_a < 0 OR abs(v_got - (v_total - v_total * v_take / v_booked)) > 0.5001 THEN
         RAISE EXCEPTION 'FUZZ: rows hold % of %, want % back of %: %', v_got, v_total, v_take, v_booked, v_msg; END IF;
-      -- the reports, through today or later: every day from the last closed month on that has nothing carried over
-      FOR v_day IN SELECT d::date FROM generate_series(CASE WHEN v_sum0 = '{}' THEN v_closed ELSE v_today END, v_today + 45, interval '5 days') d LOOP
+      -- the reports, through today and each day ahead
+      FOR v_day IN SELECT d::date FROM generate_series(v_today, v_today + 45, interval '5 days') d LOOP
         v_want := pg_temp.want(v_order, v_day, v_booked, v_total);
         SELECT COALESCE(sum(cents), 0) INTO v_got FROM commission_return_takebacks WHERE order_id = v_order AND recognized_on <= v_day;
         v_checks := v_checks + 1;
@@ -146,6 +140,7 @@ BEGIN
       END LOOP;
     END LOOP;
   END LOOP;
-  RAISE EXCEPTION 'FUZZ_PASS: % sales, % steps, % report days, % month closes', c_trials, v_steps, v_checks, v_closes;
+  IF v_rolls < c_trials OR v_closes < c_trials / 4 THEN RAISE EXCEPTION 'FUZZ: only % month changes and % closes were tried', v_rolls, v_closes; END IF;
+  RAISE EXCEPTION 'FUZZ_PASS: % sales, % steps, % report days, % month changes, % month closes', c_trials, v_steps, v_checks, v_rolls, v_closes;
 END
 $fuzz$;

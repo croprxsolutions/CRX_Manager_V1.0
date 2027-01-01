@@ -1,4 +1,4 @@
--- Rollback of 20270507200000_commission_follows_credited_returns.sql (its own reviewed migration when needed; proven by
+-- Rollback of 20270508150000_commission_follows_credited_returns.sql (its own reviewed migration when needed; proven by
 -- scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs). Run as ONE transaction, at a quiet time.
 -- Puts back the settle and the report as they were (20270308140000, 20270206110000), puts every pending row a return
 -- reduced back to its amount before returns, then drops the new triggers and helpers, the take-back ledger and
@@ -9,6 +9,10 @@ SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE commission_follows_credited_returns_reverse_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
+-- The month locks first, as a close takes them, so the two can never wait for each other (as the apply).
+SELECT public._lock_accounting_months(ARRAY(
+  SELECT g.m::date FROM generate_series(date_trunc('month', now() AT TIME ZONE 'America/Chicago') - interval '36 months',
+                                        date_trunc('month', now() AT TIME ZONE 'America/Chicago') + interval '12 months', interval '1 month') AS g(m)), false);
 -- The apply's own lock order, each table once at the strongest level used below (dropping a trigger needs the strongest).
 LOCK TABLE public.accounting_periods IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.invoices, public.invoice_items IN ACCESS EXCLUSIVE MODE;
@@ -29,9 +33,9 @@ BEGIN
      OR to_regclass('public.commission_return_takebacks') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.commissions'::regclass
                      AND attname = 'returned_cents' AND NOT attisdropped) THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270507200000 is not applied';
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270508150000 is not applied';
   END IF;
-  -- The twelve bodies exactly as 20270507200000 wrote them, so this never overwrites a later change.
+  -- The twelve bodies exactly as 20270508150000 wrote them, so this never overwrites a later change.
   IF (SELECT string_agg(md5(replace(prosrc, chr(13), '')), ',' ORDER BY oid::regprocedure::text COLLATE "C") FROM pg_proc
        WHERE oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
                      'public._report_commission_cents_20270203(date,date)'::regprocedure,
@@ -45,16 +49,14 @@ BEGIN
                      'public._commission_direct_edit_settles_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM 'df5c17cf9eff57682e9e6f53045f42b0,1abed7463a4b91786da8621d98da4317,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,b1b4d0a68e18cf3b2b5c9a9978893287,9e626d96b931c8b34c4da7aafd0b8a0f,b43dc4d7d428336d335dd3986f050f4d,dd460299a198450663876573163a3ebf,c24fd7c87050f61282a4ee77faf59774' THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270507200000';
+     IS DISTINCT FROM 'f2906e11074260f1143fa80cc6223e64,4fe2862ec2bc443dde59da79e197ab1c,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,0871a11b7a8b0e0ba29f4ffdb3bae34d,9e626d96b931c8b34c4da7aafd0b8a0f,e7c9a42e0d3c3fa5c34e9561f64d860e,dd460299a198450663876573163a3ebf,f712bda556766c6b458163ea7f9e5149' THEN
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270508150000';
   END IF;
-  -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
-  -- goes: stop by name (a credit and its void in one month net to zero and change nothing).
   SELECT string_agg(x.m::text, ', ' ORDER BY x.m) INTO v_bad
     FROM (SELECT ap.period_start AS m
             FROM public.commission_return_takebacks t
             JOIN public.accounting_periods ap ON ap.status = 'closed' AND t.recognized_on BETWEEN ap.period_start AND ap.period_end
-           GROUP BY ap.period_start HAVING sum(t.cents) <> 0) x;
+           GROUP BY ap.period_start) x;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: %', v_bad;
   END IF;
@@ -81,6 +83,7 @@ DROP TRIGGER invoices_credit_settles_source_sales_20270420 ON public.invoices;
 DROP TRIGGER invoice_items_credit_insert_settles_20270420 ON public.invoice_items;
 DROP TRIGGER invoice_items_credit_delete_settles_20270420 ON public.invoice_items;
 DROP TRIGGER commissions_takeback_refuses_delete_20270420 ON public.commissions;
+DROP TRIGGER commissions_direct_insert_settles_20270420 ON public.commissions;
 DROP TRIGGER commissions_direct_edit_settles_20270420 ON public.commissions;
 DROP TRIGGER orders_takeback_refuses_delete_20270420 ON public.orders;
 DROP TRIGGER commissions_returned_cents_follows_writer_20270420 ON public.commissions;

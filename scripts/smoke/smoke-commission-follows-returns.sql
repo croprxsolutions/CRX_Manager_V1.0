@@ -2,7 +2,7 @@
 -- ROLLED-BACK smoke: a credited return reduces the rep's commission, and the profit reports take it back in the
 -- credit's month (KI-13 return part, KI-184)
 -- ----------------------------------------------------------------------------
--- RED-FIRST (8 Dec): written before 20270507200000_commission_follows_credited_returns.sql. On staging every return
+-- RED-FIRST (8 Dec): written before 20270508150000_commission_follows_credited_returns.sql. On staging every return
 -- case below fails with its own label; the controls (I, K) pass. After the migration the whole chain passes.
 --
 -- Mason, 3 Dec: "A credited return reduces the rep's commission (10 ordered, 6 billed, 2 returned → commission on 4).
@@ -53,6 +53,7 @@
 --   AF Two lines booked at $10, one billed at $8; that one returned whole: $176.00 left and the P&L earns $176.00
 --   AG N's 5¢ sale, 1 back (1¢ off the first row), that row paid, the credit voided: the P&L earns the whole 5¢ again
 --   AH 1.2 gal at $12.01 ($4.86 commission), 0.1 back: exactly 40.5¢, rounded up: $4.45 left and earned
+--   AI 120.01 gal on a $370.83 commission, 13.39 back: 4,137.49996¢ is not a half cent: $41.37 off, $329.46 left
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -996,9 +997,31 @@ BEGIN
     v_fails := v_fails || ' (AH) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AI: a hair under a half cent rounds down: one rounding, never two.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 100, NULL, NULL) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ai-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+        'quantity', 120.01, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ai-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    -- fixture: a writer's own amount (so its base stays)
+    UPDATE commissions SET commission_amount = 370.83, order_profit = 370.83 WHERE order_id = v_order;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 120.01, 'ai-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ai-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 13.39, 'ai-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '329.46|370.83 earned 32946' THEN
+      v_fails := v_fails || ' (AI) 13.39 of 120.01 back: want 329.46|370.83 earned 32946, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AI) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AH)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AI)';
 END
 $smoke$;

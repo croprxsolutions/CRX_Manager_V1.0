@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * (First written by Muhammad Taha Khan on taha/commission-credited-returns; carried onto Dev 2027-01-01.)
- * Real-schema proof for 20270507200000_commission_follows_credited_returns.sql (a credited return reduces the rep's
+ * Real-schema proof for 20270508150000_commission_follows_credited_returns.sql (a credited return reduces the rep's
  * commission; Mason, 3 Dec: "10 ordered, 6 billed, 2 returned → commission on 4", before M16 payouts).
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
@@ -10,9 +10,9 @@
  *      because its fixture failed; the controls (I, K, O) pass; the covering chains are recorded;
  *   2. AUTOCOMMIT: run statement by statement the file stops at its preflight and changes nothing; CLOSED MONTH: with
  *      today's month closed the backfill's take-backs have nowhere to land, so the apply stops (check_period_open);
- *   3. APPLY (one message, committed) while a writer holds the credited sale's row lock and then writes its commission
- *      rows: no deadlock, POSTFLIGHT_OK; the sale is settled by the backfill, its take-back dated today
- *      (the open month);
+ *   3. APPLY (one message, committed) while a month close is under way and a writer holds the credited sale's row lock and
+ *      then writes its commission rows, with default grants to an extra login: no deadlock, POSTFLIGHT_OK; every sale
+ *      credited before it is settled by the backfill, its take-back dated today;
  *   4. AFTER: the chain passes; every covering chain shows exactly what it showed before;
  *   5. ROLES: a rep reads returned_cents on his own rows; the helpers are not callable by anon or authenticated; an
  *      admin's credit through the API role moves the rows;
@@ -36,7 +36,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, applyAsOneMessage, buildContainer, claims, docker, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270507200000_commission_follows_credited_returns.sql';
+const CANDIDATE = '20270508150000_commission_follows_credited_returns.sql';
 const CAND_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-commission-follows-returns.sql';
@@ -100,6 +100,7 @@ const RED = [
   ['AE', /\(AE\) rounded lines, all back: want 0\.00\/0\.00\|0\.00 earned 0, got 4\.30\/2\.86\|7\.16 earned 716/, 'line totals rounded up'],
   ['AF', /\(AF\) the cheaper-billed line back: want 105\.60\/70\.40\|176\.00 earned 17600, got 211\.20\/140\.80\|352\.00 earned 31680/, 'lines repriced differently'],
   ['AH', /\(AH\) a twelfth back: want 4\.45\|4\.86 earned 445, got 4\.86\|4\.86 earned 486/, 'an exact half cent'],
+  ['AI', /\(AI\) 13\.39 of 120\.01 back: want 329\.46\|370\.83 earned 32946, got 370\.83\|370\.83 earned 37083/, 'a hair under a half cent'],
   ['S', /\(S\) a legacy \$120\.00 row, 20 of 100 returned: want 96\.00\/128\.00\|320\.00, got 120\.00\/160\.00\|400\.00/, 'a writer\'s row is not re-based'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched'],
@@ -378,11 +379,11 @@ async function attack() {
   await closedMonth();
   await todayClosed();
   await closeRace();
-  randomSales();
+  await randomSales();
 }
 
-// 6j. Billed and credited last month, the month still open, the credit voided today: last month's commission goes back up
-// with its sales, and this month does not move.
+// 6j. Billed and credited last month, the month still open, the credit voided today: the correction counts today (Mason,
+// 2027-01-01), so last month keeps its take-back and this month gets it back.
 function openMonthVoid() {
   const order = sale('open-void');
   const lastMonth = "(date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) - interval '1 month')::date";
@@ -400,9 +401,9 @@ function openMonthVoid() {
   assert.equal(byMonth(), '8000 0', 'OPEN MONTH: the fixture');
   tx(`SELECT public.void_invoice('${memo}', 'Real-schema proof: credited in error', 'crt-open-void-${RUN}'); ${step}`);
   assert.equal(rows(order), '240.00+0/160.00+0|400.00', 'OPEN MONTH: the void did not put the commission back');
-  assert.equal(byMonth(), '0 0', 'OPEN MONTH: the void must undo the take-back in the month it was made');
+  assert.equal(byMonth(), '8000 -8000', 'OPEN MONTH: the void must count today, and last month must not move');
   assert.equal(scalar(`SELECT bool_and(created_by = '${ADMIN}') FROM public.commission_return_takebacks WHERE order_id = '${order}';`), 't', 'OPEN MONTH: who voided it is not on record');
-  console.log('[case] 6j OPEN MONTH: a credit dated last month, voided today while last month is open: last month nets to zero, this month does not move, and the entries name who did it');
+  console.log('[case] 6j OPEN MONTH: a credit dated last month, voided today while last month is open: last month keeps its $80.00, this month gets $80.00 back, and the entries name who did it');
 }
 
 // 6m. Two lines booked alike, one billed at twice the price: half of the dear line credited last month, the other half
@@ -551,9 +552,13 @@ async function closedMonth() {
   const refused = psqlFile('/tmp/rev.sql', ['-1']);
   assert.notEqual(refused.status, 0, 'CLOSED MONTH: the reverse must stop');
   assert.match(refused.stderr, /COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: /);
+  // also when the closed month's take-backs net to zero (fixture, rolled back with the refused reverse): their record would go
+  const netted = psqlFile('/tmp/rev.sql', ['-1', '-c', `INSERT INTO public.commission_return_takebacks (order_id, commission_id, recognized_on, cents)
+    SELECT order_id, commission_id, recognized_on, -cents FROM public.commission_return_takebacks WHERE recognized_on < (${lastMonth} + interval '1 month')::date;`]);
+  assert.match(netted.stderr, /COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH/, `CLOSED MONTH: take-backs that net to zero must stop the reverse too: ${netted.stderr}`);
   assert.equal(bodies(), before, 'CLOSED MONTH: a stopped reverse changed a body');
   psql(`SET session_replication_role = replica; DELETE FROM public.accounting_periods WHERE period_start = ${lastMonth};`, { user: 'supabase_admin' });
-  console.log('[case] 6f CLOSED MONTH: the reverse stops by name while a closed month holds a take-back, changing nothing');
+  console.log('[case] 6f CLOSED MONTH: the reverse stops by name while a closed month holds a take-back, also when they net to zero, changing nothing');
 }
 
 /** 60 gal at $10 (cost $6) and 10 gal at cost ($24), split 60/40. */
@@ -567,8 +572,8 @@ function mixedSale(tag) {
     COMMIT;`);
 }
 
-// 6k. Last month closing at the same moment as a Cancel Remaining that would change last month's take-back: the change
-// waits for the close, is refused whole, and its retry lands today. Nothing is written into the closed month.
+// 6k. This month closing at the same moment as a Cancel Remaining that would write a take-back today: the change waits for
+// the close and is refused whole; nothing is written into the closed month. With the month open again its retry lands today.
 async function closeRace() {
   const tag = 'close-race';
   const order = mixedSale(tag);
@@ -582,10 +587,11 @@ async function closeRace() {
       || COALESCE(sum(cents) FILTER (WHERE recognized_on >= (${lastMonth} + interval '1 month')::date), 0)
     FROM public.commission_return_takebacks WHERE order_id = '${order}';`);
   assert.equal(ledger(), '5715 0', 'CLOSE RACE: the fixture');
+  const thisMonth = "date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date)::date";
   docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/close.sql'], { input: `SET session_replication_role = replica;
 BEGIN;
-SELECT public._lock_accounting_months(ARRAY[${lastMonth}], true);
-INSERT INTO public.accounting_periods (period_start, period_end, status) VALUES (${lastMonth}, (${lastMonth} + interval '1 month - 1 day')::date, 'closed');
+SELECT public._lock_accounting_months(ARRAY[${thisMonth}], true);
+INSERT INTO public.accounting_periods (period_start, period_end, status) VALUES (${thisMonth}, (${thisMonth} + interval '1 month - 1 day')::date, 'closed');
 SELECT pg_sleep(3);
 COMMIT;\n` });
   const closing = new Promise((resolve) => {
@@ -604,32 +610,40 @@ COMMIT;\n` });
   assert.match(met.out, /falls in closed accounting period/, `CLOSE RACE: the change must be refused: ${met.out}`);
   assert.ok(waited >= 1500, `CLOSE RACE: it ended ${waited} ms in, so the two never met`);
   assert.equal(ledger(), '5715 0', 'CLOSE RACE: a refused change wrote a take-back');
+  psql(`SET session_replication_role = replica; DELETE FROM public.accounting_periods WHERE period_start = ${thisMonth};`, { user: 'supabase_admin' });
   const retry = await session(cancel);
   assert.equal(retry.status, 0, `CLOSE RACE: the retry failed: ${retry.out}`);
   assert.equal(ledger(), '5715 2285', 'CLOSE RACE: the retry must land today');
-  psql(`SET session_replication_role = replica; DELETE FROM public.accounting_periods WHERE period_start = ${lastMonth};`, { user: 'supabase_admin' });
-  console.log('[case] 6k CLOSE RACE: last month closing while a Cancel Remaining would change its take-back: the change waits, is refused whole, and its retry lands today; nothing enters the closed month');
+  console.log('[case] 6k CLOSE RACE: this month closing while a Cancel Remaining would write a take-back: the change waits and is refused whole, nothing enters the closed month; once the month is open again its retry lands today');
 }
 
-// 6n. 300 random sales: billed in parts at random prices and days, credited, voided, months closing, half of them with
-// steps taken before the change was applied. After each step the rows, every open month, every closed month and the running
-// total are compared with a second calculation written from the contract. Then the two mistakes an earlier review found
-// are put back, one at a time and rolled back: the check must fail on each.
-function randomSales() {
+// 6n. 300 random sales: billed in parts at random prices and days, credited, voided, days passing into later months, months
+// closing, half of them with steps taken before the change was applied. After each step the rows, every earlier day and the
+// running total are compared with a second calculation written from the contract. Then three mistakes are put back, one at a
+// time and rolled back: the check must fail on each. Four parts at once, each on its own connection, all rolled back.
+async function randomSales() {
   const body = lf(path.join(SMOKE, 'random-commission-returns.sql'));
-  const run = (seed, before = '') => psql(`BEGIN; ${before}\nSET LOCAL crt.seed = '${seed}'; SET LOCAL crt.trials = '150';\n${body}`, { user: 'supabase_admin', allowFailure: true }).stderr;
-  for (const seed of ['0.2', '-0.5']) assert.match(run(seed), /FUZZ_PASS: 150 sales/, `RANDOM (seed ${seed})`);
   const candidate = lf(CAND_PATH);
   const from = candidate.indexOf('CREATE FUNCTION public._commission_return_ledger_20270420(');
-  const ledger = candidate.slice(from, candidate.indexOf('$function$;', from) + 10).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
-  for (const [what, a, b] of [
-    ['a later credit re-prices an earlier one', 'v_full := v_booked > 0 AND', 'v_full := v_billed = v_all_billed AND v_returned = v_all_returned AND v_booked > 0 AND'],
-    ["a closed month's correction lands on an open day in between", "v_carry := COALESCE((SELECT jsonb_object_agg(u.id, u.cents) FROM unnest(v_ids, v_cents) AS u(id, cents)), '{}');", "v_carry := '{}';"],
-  ]) {
-    assert.equal(ledger.split(a).length, 2, `RANDOM: cannot put back: ${what}`);
-    assert.match(run('0.2', `${ledger.replace(a, () => b)};`), /ERROR:\s+FUZZ: /, `RANDOM: the check does not notice that ${what}`);
-  }
-  console.log('[case] 6n RANDOM: 300 random sales agree with a second calculation after every step (rows, each open month, each closed month, the total); with either reviewed mistake put back the check fails');
+  const swap = (sql, what, a, b) => { assert.equal(sql.split(a).length, 2, `RANDOM: cannot put in: ${what}`); return sql.replace(a, () => b); };
+  // the function as shipped, reading the test's own clock
+  const ledger = swap(candidate.slice(from, candidate.indexOf('$function$;', from) + 11).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'),
+    'the clock', 'clock_timestamp()', "current_setting('crt.now')::timestamptz");
+  const run = (seed, sql) => new Promise((resolve) => {
+    const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { cwd: ROOT });
+    let out = '';
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', () => resolve(out));
+    child.stdin.end(`BEGIN; ${sql}\nSET LOCAL crt.seed = '${seed}'; SET LOCAL crt.trials = '150';\n${body}`);
+  });
+  const passes = ['0.2', '-0.5'].map(async (seed) => assert.match(await run(seed, ledger), /FUZZ_PASS: 150 sales/, `RANDOM (seed ${seed})`));
+  await Promise.all(passes);
+  await Promise.all([
+    ['how much was billed today depends on later days', 'v_full := v_booked > 0 AND', 'v_full := v_part - v_left = v_take AND v_booked > 0 AND'],
+    ['a change is written on an earlier day', 'WHERE x.d > v_today', 'WHERE x.d IS NOT NULL'],
+    ['billing dated later is counted now or never', 'WHERE x.d > v_today', 'WHERE false'],
+  ].map(async ([what, a, b]) => assert.match(await run('0.2', swap(ledger, what, a, b)), /ERROR:\s+(FUZZ: |Date .* falls in closed accounting period)/, `RANDOM: the check does not notice that ${what}`)));
+  console.log('[case] 6n RANDOM: 300 random sales, the calendar moving through month changes and closes, agree with a second calculation after every step (rows, every earlier day, the total through today and ahead); with any of three mistakes put back the check fails');
 }
 
 // 6i today's month closed: a Cancel Remaining that would change a take-back is refused and nothing moves. 6e's sale, all
@@ -742,7 +756,7 @@ async function main() {
       docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/rev.sql'], { input: lf(path.join(SMOKE, REVERSE)) });
       assert.equal(psqlFile('/tmp/rev.sql', ['-1']).status, 0, 'REUSE: the reverse failed');
     }
-    psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270507200000';");
+    psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270508150000';");
   }
   assert.equal(bodies(), M4_BODIES, 'the settle and report bodies must be M4\'s (the candidate pins them)');
   // 1. BEFORE
@@ -753,7 +767,7 @@ async function main() {
   deliver(old, 100, 'backfill');
   ret(old, 20, 'backfill', { issue: true });
   assert.equal(rowsOld(old), '240.00/160.00|400.00', 'BEFORE: a credited return already moves commission');
-  // Two more, credited last month (open) and two months ago (closed): the first lands in its own month, the second today.
+  // Two more, credited last month (open) and two months ago (closed): both land today.
   const monthsAgo = (n) => `(date_trunc('month', (now() AT TIME ZONE 'America/Chicago')::date) - interval '${n} month')::date`;
   const oldOpen = sale('backfill-open');
   const oldClosed = sale('backfill-closed');
@@ -800,7 +814,7 @@ async function main() {
   // 3. APPLY, while a writer holds the credited sale's row lock for 3 s and then writes its commission rows.
   docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/writer.sql'], { input: `BEGIN;
 SELECT 1 FROM public.orders WHERE id = '${old}' FOR NO KEY UPDATE;
-SELECT pg_sleep(3);
+SELECT pg_sleep(4.5);
 UPDATE public.commissions SET commission_amount = commission_amount WHERE order_id = '${old}';
 COMMIT;\n` });
   const writer = new Promise((resolve) => {
@@ -810,36 +824,62 @@ COMMIT;\n` });
     child.stderr.on('data', (d) => { out += d; });
     child.on('close', (status) => resolve({ status, out }));
   });
+  // and a close of last month under way: it holds its month and has read commissions, and then writes its period (undone here)
+  docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/closer.sql'], { input: `SET session_replication_role = replica;
+BEGIN;
+SELECT public._lock_accounting_months(ARRAY[${monthsAgo(1)}], true);
+SELECT count(*) FROM public.commissions;
+SELECT pg_sleep(2);
+INSERT INTO public.accounting_periods (period_start, period_end, status) VALUES (${monthsAgo(1)}, (${monthsAgo(0)} - 1), 'closed');
+DELETE FROM public.accounting_periods WHERE period_start = ${monthsAgo(1)};
+COMMIT;\n` });
+  const closer = new Promise((resolve) => {
+    const child = spawn('docker', ['exec', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', '/tmp/closer.sql'], { cwd: ROOT });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (status) => resolve({ status, out }));
+  });
+  // (fixture: a login that default privileges hand every new table, sequence and function, as a reporting login can be)
+  psql(`CREATE ROLE crt_reporting NOLOGIN;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO crt_reporting;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO crt_reporting;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO crt_reporting;`, { user: 'supabase_admin' });
   await pause(800);
   const applyStarted = Date.now();
   const applied = applyAsOneMessage(CAND_PATH, { allowFailure: true });
   const applyWaited = Date.now() - applyStarted;
   const held = await writer;
+  const closedBy = await closer;
+  psql(`ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM crt_reporting;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM crt_reporting;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM crt_reporting;`, { user: 'supabase_admin' });
+  assert.equal(closedBy.status, 0, `APPLY: the month close failed\n${closedBy.out}\n${applied.stderr}`);
   assert.ok(!/deadlock detected/.test(`${held.out}\n${applied.stderr}`), `APPLY: deadlock with an order writer\n${held.out}\n${applied.stderr}`);
   assert.equal(held.status, 0, `APPLY: the order writer failed\n${held.out}`);
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
-  assert.ok(applyWaited >= 1500, `APPLY: it ended ${applyWaited} ms in, so it never met the writer`);
+  assert.ok(applyWaited >= 3000, `APPLY: it ended ${applyWaited} ms in, so it never met the close and the writer`);
   assert.match(applied.stderr, /POSTFLIGHT_OK/);
   assert.match(applied.stderr, /COMMISSION_FOLLOWS_RETURNS: [1-9]\d* pending commission row\(s\) settled/);
   assert.equal(rows(old), '192.00+4800/128.00+3200|320.00', 'APPLY: the backfill did not settle a sale credited before it');
   assert.equal(scalar(`SELECT string_agg(t.recognized_on || ':' || t.cents, ',' ORDER BY t.cents DESC) FROM public.commission_return_takebacks t
     WHERE t.order_id = '${old}';`), `${today}:4800,${today}:3200`, 'APPLY: the take-backs are not dated today');
   const dates = (order) => scalar(`SELECT string_agg(DISTINCT t.recognized_on::text, ',') || ' ' || sum(t.cents) FROM public.commission_return_takebacks t WHERE t.order_id = '${order}';`);
-  assert.equal(dates(oldOpen), `${scalar(`SELECT ${monthsAgo(1)} + 9;`)} 8000`, 'APPLY: a credit in an open month lands there');
+  assert.equal(dates(oldOpen), `${today} 8000`, 'APPLY: a credit in an earlier open month lands today');
   assert.equal(dates(oldClosed), `${today} 8000`, 'APPLY: a credit in a closed month lands today');
   assert.equal(dates(oldBetween), `${today} 8000`, 'APPLY: a closed month\'s correction must not land on a later invoice\'s open month');
   psql(`SET session_replication_role = replica; DELETE FROM public.accounting_periods WHERE period_start = ${monthsAgo(2)};`, { user: 'supabase_admin' });
-  console.log(`[case] 3 APPLY: one message, while an order writer held the credited sale and then wrote its commission rows: no deadlock (the apply waited ${Math.round(applyWaited / 100) / 10} s for it), POSTFLIGHT_OK; the sale is settled ($240.00/$160.00 → $192.00/$128.00), its take-backs dated today; a sale credited last month (open) has them there, one credited in a closed month has them today, also when the rest was billed in the open month between`);
+  console.log(`[case] 3 APPLY: one message, while last month was being closed and an order writer held the credited sale and then wrote its commission rows: no deadlock (the apply waited ${Math.round(applyWaited / 100) / 10} s for them), and a login with default grants got none of it, POSTFLIGHT_OK; the sale is settled ($240.00/$160.00 → $192.00/$128.00), its take-backs dated today, like those of sales credited last month and in a closed month`);
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-AH): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-AI): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES
   assert.equal(scalar(`BEGIN; ${claims(REP)} SET LOCAL ROLE authenticated;
     SELECT string_agg(returned_cents::text, ',') FROM public.commissions WHERE order_id = '${old}'; ROLLBACK;`), '4800', 'ROLES: the rep reads his own returned_cents');
-  for (const role of ['anon', 'authenticated', 'service_role', 'metabase_ro']) {
+  for (const role of ['anon', 'authenticated', 'service_role', 'metabase_ro', 'crt_reporting']) {
     for (const fn of ['public._order_returned_cents_20270420(uuid)', 'public._commission_split_cents_20270420(numeric,uuid[],numeric[],numeric)',
       'public._commission_return_ledger_20270420(uuid)', 'public._order_billed_cents_20270420(uuid,date)', 'public._order_billed_booked_cents_20270420(uuid,date,boolean)']) {
       assert.equal(scalar(`SELECT has_function_privilege('${role}', '${fn}', 'EXECUTE');`), 'f', `ROLES: ${role} can run ${fn}`);
@@ -871,7 +911,7 @@ COMMIT;\n` });
     SELECT count(*) FROM public.commission_return_takebacks; ROLLBACK;`);
   assert.equal(ledgerSeen(REP), '0', 'ROLES: a rep reads the take-back ledger');
   assert.notEqual(ledgerSeen(ADMIN), '0', 'ROLES: an admin cannot read the take-back ledger');
-  assert.equal(scalar("SELECT has_table_privilege('anon', 'public.commission_return_takebacks', 'SELECT') OR has_table_privilege('authenticated', 'public.commission_return_takebacks', 'INSERT,UPDATE,DELETE') OR has_table_privilege('metabase_ro', 'public.commission_return_takebacks', 'SELECT') OR has_sequence_privilege('service_role', 'public.commission_return_takebacks_id_seq', 'USAGE,UPDATE');"), 'f', 'ROLES: the ledger is writable, or readable by anon or the reporting login');
+  assert.equal(scalar("SELECT has_table_privilege('anon', 'public.commission_return_takebacks', 'SELECT') OR has_table_privilege('authenticated', 'public.commission_return_takebacks', 'INSERT,UPDATE,DELETE') OR has_table_privilege('metabase_ro', 'public.commission_return_takebacks', 'SELECT') OR has_sequence_privilege('service_role', 'public.commission_return_takebacks_id_seq', 'USAGE,UPDATE') OR has_table_privilege('crt_reporting', 'public.commission_return_takebacks', 'SELECT') OR has_sequence_privilege('crt_reporting', 'public.commission_return_takebacks_id_seq', 'USAGE,SELECT,UPDATE');"), 'f', 'ROLES: the ledger is writable, or readable by anon or the reporting login');
   console.log('[case] 5 ROLES: a rep reads returned_cents on his rows (only them) and no take-back; an admin reads the take-backs; nobody signed in can write them; no API role or reporting login can run the helpers; an admin\'s credit through the API role moves the rows');
   await reportsAsTheOfficeSeesThem();
   writerInventory();
@@ -909,11 +949,24 @@ COMMIT;\n` });
     const edit = await session(`UPDATE public.commissions SET commission_amount = 200 ${only};`);
     assert.equal(edit.status, 0, `DIRECT EDIT: ${edit.out}`);
     assert.equal(figures(), '160.00+4000 7200', 'DIRECT EDIT: a written amount must give up its share at once');
+    // the commission history ends on the settled amounts, for one row and for two written by one statement
+    const lastHistory = () => scalar(`SELECT string_agg((SELECT h.amount_cents FROM public.commission_earned_state_ledger h WHERE h.commission_id = c.id ORDER BY h.id DESC LIMIT 1)::text, '/' ORDER BY c.split_percentage DESC)
+      FROM public.commissions c WHERE c.order_id = '${order}' AND c.deleted_at IS NULL;`);
+    assert.equal(lastHistory(), '16000/12800', 'DIRECT EDIT: the history must end on the settled amount');
+    const both = await session(`UPDATE public.commissions SET commission_amount = CASE split_percentage WHEN 60 THEN 240 ELSE 160 END WHERE order_id = '${order}' AND deleted_at IS NULL;`);
+    assert.equal(both.status, 0, `DIRECT EDIT: ${both.out}`);
+    assert.equal(`${rows(order)} ${lastHistory()}`, '192.00+4800/128.00+3200|320.00 19200/12800', 'DIRECT EDIT: two rows in one statement');
     const hide = await session(`UPDATE public.commissions SET deleted_at = now() ${only};`);
     assert.equal(hide.status, 0, `DIRECT EDIT: ${hide.out}`);
     assert.equal(scalar(`SELECT sum(cents) FROM public.commission_return_takebacks WHERE order_id = '${order}';`), '3200', 'DIRECT EDIT: a hidden row must leave no take-back behind');
     psql(`SET session_replication_role = replica; UPDATE public.commissions SET returned_cents = 0 ${only};`, { user: 'supabase_admin' });  // (the reverse below names a hidden row)
-    console.log('[case] 5e DIRECT EDIT: an admin adding, writing or hiding a commission row on a sale with a return: the sale settles at once, in the rows and the take-backs');
+    // a row tied to an invoice by hand is no longer an order commission to the reports: its take-back goes, and comes back with it
+    for (const [to, want] of [[`'${scalar(`SELECT id FROM public.invoices WHERE order_id = '${order}' AND invoice_type = 'chemical_sale';`)}'`, '0'], ['NULL', '3200']]) {
+      const tie = await session(`UPDATE public.commissions SET invoice_id = ${to} WHERE order_id = '${order}' AND split_percentage = 40;`);
+      assert.equal(tie.status, 0, `DIRECT EDIT: ${tie.out}`);
+      assert.equal(scalar(`SELECT sum(cents) FROM public.commission_return_takebacks WHERE order_id = '${order}';`), want, `DIRECT EDIT: invoice_id set to ${to}`);
+    }
+    console.log('[case] 5e DIRECT EDIT: an admin adding, writing, hiding or re-tying a commission row on a sale with a return: the sale settles at once, in the rows and the take-backs, and the commission history ends on the settled amounts');
   }
   // 6. ATTACK
   await attack();

@@ -19,6 +19,9 @@ the profit reports, in the month it happens. Voiding the credit puts it back.
   2026-08-09 recovered 2026-10-13; reaffirmed 2026-11-13 and 2026-12-03.)
 - Commission counts in profit when its sale is invoiced, by the share billed (`DECISION_LOG` 2026-11-13).
 - A closed month's figures never change; a correction lands in the open month (M7).
+- A commission correction counts on the day it happens, not in the month of the credit it corrects (Mason, 2027-01-01,
+  choosing between the two; also Taha's choice of 2026-12-08). A credit of December 30 voided on January 2 leaves December
+  reduced and gives the commission back in January, even while December is open.
 - Commission already paid on a returned sale comes off the next payout (`DECISION_LOG` 2026-10-15). Payouts are off
   until M16. **Not built here:** a paid or batched row keeps its amount.
 - Commission is on profit after the standing discount, never on tax (M4, `20270308140000`).
@@ -87,22 +90,22 @@ out. Where the invoice charges the booked price, both give the same cents.
    billed in full at or above its booking, they earn exactly the pending rows, to the cent. They earn zero when everything
    billed came back. A sale billed below its booking earns its lower billed share in the reports, with or without a
    return, as today.
-5. Take-back entries are never edited or deleted. Each change is a new entry. It is dated with the billing or credit it
-   belongs to while that month is open, and otherwise today (America/Chicago). So a credit dated last month and voided
-   this month nets to zero in last month, where its sales figures move too. An entry is the difference to the right total
-   for that day, not a mirror of an older entry, so a void after a later repricing still lands on the right amount. A
-   later credit never re-prices an earlier one. What a closed month can no longer take is written today, never on an open
-   day in between.
-6. Nothing is ever written into a closed month. When today's own month is closed, a credit or void that would change a
-   take-back is refused and rolls back whole. The same when a past month closes at that very moment; the retry lands today.
+5. Take-back entries are never edited or deleted. Each change is a new entry, dated the day it happens (America/Chicago). Only
+   a bill or credit dated later than that gets its entry on its own later day. No entry is ever written on an earlier day,
+   so no past month changes, closed or open. An entry is the difference to the right total for its day, not a mirror of an
+   older entry, so a void after a later repricing still lands on the right amount.
+6. Nothing is ever written into a closed month. When today's own month is closed, or closes at that very moment, a credit or
+   void that would change a take-back is refused and rolls back whole.
 7. A sale that never had a return credit gets exactly M4's result.
 
 **What can still move a closed month.** The billed side of the commission is worked out from today's booked total and
 profit, as it has been since `20270206110000`. A later discount, or a Cancel Remaining on a mixed-margin sale, can change
-it. That is not new and not fixed here (follow-up). The take-backs added here do not move.
+it. That is not new and not fixed here (follow-up). The take-backs added here do not move. Voiding a sale's own invoice
+also takes its billed commission out of the invoice's month, as today, while the take-back's correction counts on the day of
+the void; the total over both months is right.
 
-**Existing rows.** Every sale with a live credited return is settled once by the migration. A take-back lands in its
-credit's month while that is open, else on the day it runs. No closed month moves. No writer before this one reduced commission for a return, so nothing is reduced twice. Credits
+**Existing rows.** Every sale with a live credited return is settled once by the migration. Their take-backs are
+dated the day it runs (a credit dated later: its own day). No past month moves. No writer before this one reduced commission for a return, so nothing is reduced twice. Credits
 that name no sale line take nothing back; they cannot be valued. `returned_cents` defaults to 0, which means "no return
 has reduced this row". Code already deployed never reads or writes it.
 
@@ -123,11 +126,14 @@ every posted credit at once, including one dated later; only the reports wait fo
 **Units never billed.** A return of delivered units that were never billed has a $0 credit and no memo, so it takes
 nothing back, as today (X9). Billing the rest of the sale does not correct that (follow-up).
 
-**Direct admin edits.** An admin can add, write or hide a commission row directly; no screen does. On a sale with a credited
-return the sale settles at once, so the rows and the reports stay together.
+**Direct admin edits.** An admin can add or write a commission row directly; no screen does. On a sale with a credited return
+the sale settles at once, whichever column was written and after every row's own history entry, so the rows, the reports and
+the commission history stay together.
 
 **Accepted cents.** With three or more people on a sale, a further return can move one cent between them (largest
-remainder), and a tie goes by row id. The sale's total is always exact.
+remainder), and a tie goes by row id. The sale's total is always exact. Each amount is
+rounded to the cent once. On a row already paid or batched, a later change worth about a cent can stay unbooked in the reports
+until the sale's return changes again; payouts are off until M16, which settles such rows.
 
 **Accepted edge.** A product line billed without its order line, above its booked price, can absorb part of another line's
 return on the rows. Today's screens always link the line; older data may not.
@@ -136,8 +142,7 @@ return on the rows. Today's screens always link the line; older data may not.
 
 1. **One rounding, not two.** In the reproduction below the earlier SQL wrote a $16.62 row, a $16.63 base, and a P&L
    take-back of $2.37 against the row's $2.38. Rules 2 to 4 remove that.
-2. **The rows measure a return at the booked price**, not the invoice price (section 2, Basis), and take-backs dated in the credit's own month
-   while it is open.
+2. **The rows measure a return at the booked price**, not the invoice price (section 2, Basis).
 3. **Returns are a separate step after M4's arithmetic.** The earlier SQL mixed the two, so on a discounted sale with one
    row already paid, or a row with its own base, a return or its void could leave a stale amount or base.
 4. **Smaller.** M4's three triggers and its line function are not touched. Only the settle and the report are replaced.
@@ -151,10 +156,10 @@ return on the rows. Today's screens always link the line; older data may not.
 ## 4. Delivery
 
 Database only, one PR into `Dev`. The deployed app is compatible on both sides of it. Recovery is a tested rollback
-script, shipped later as its own reviewed migration if needed; it stops by name if a closed month holds a take-back.
+script, shipped later as its own reviewed migration if needed; it stops by name if a closed month holds any take-back.
 After that, a fix goes forward: a new migration settles again and the corrections land in the open month.
 
-Apply at a quiet time: it locks invoices, orders and commissions while it runs. Each wait for a lock is at most 5
+Apply at a quiet time: it takes the month locks a month close takes, then locks invoices, orders and commissions while it runs. Each wait for a lock is at most 5
 seconds; past that it stops with nothing written.
 
 ## 5. Proof cases
@@ -174,12 +179,16 @@ Each runs as a real caller through the real functions, in a disposable database 
 - A row paid before the return keeps its amount, and the P&L takes the share back.
 - A discounted sale with one row paid: the pending row gives up its share; the void restores it.
 - Billed in a closed month, returned now: the closed month does not move. Credited last month, voided now with last month
-  open: last month nets to zero and this month does not move.
-- Today's month closed: the credit is refused and nothing moves.
+  open: last month keeps its take-back and this month gives it back.
+- Today's month closed, or closing at that moment: the change is refused and nothing moves.
+- The apply while a month close is under way: no deadlock. A login with default grants gets none of the new objects.
 - The real Fix Delivery, refused on a sale with a credited return; rows an older fix replaced; a hard delete refused.
-- Two credits at different prices in two open months; a closed month's correction with an open month in between.
-- 300 random sales compared with a second calculation after every step, which must fail when either of those two mistakes
-  is put back.
+- Two credits at different prices in two months: each takes back its own.
+- 300 random sales, the calendar moving through month changes and closes, compared with a second calculation after every
+  step: no earlier day ever changes, and the total through today and each day ahead is right. It must fail when any of three
+  planted mistakes is put in.
+- An amount a hair under a half cent rounds down.
+- An admin's direct edit of one row, two rows in one statement, or the row's invoice link: rows, reports and history agree.
 - A row an older writer priced on another base is reduced in proportion and keeps its base, both ways.
 - Cents: three reps whose rows and reports agree to the cent; a 5-cent sale split three ways never goes
   negative; a 10-cent sale returned in parts to nothing leaves nothing.
@@ -193,7 +202,7 @@ Each runs as a real caller through the real functions, in a disposable database 
 
 ## Open business decisions
 
-None. Recovery of commission already paid stays with M16.
+None. The dating question was Mason's and is answered in section 1. Recovery of commission already paid stays with M16.
 
 ## Challenge
 
@@ -217,5 +226,6 @@ None. Recovery of commission already paid stays with M16.
   guard covers the two tables that hold the history).
 
 Database reviews of the built change, 2027-01-01 (two Claude reviewers): a rollback that could not finish, a sale billed
-below its booking, and a void in a later month were real and are fixed above. The rest were fixed, became proof cases, or
+below its booking, and a void in a later month were real and are fixed above. (The last was first fixed by dating each
+correction in its credit's own month; reviews kept finding faults in that, and Mason settled it on 2027-01-01: the day it happens.) The rest were fixed, became proof cases, or
 are follow-ups.

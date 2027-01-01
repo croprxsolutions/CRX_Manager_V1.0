@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270507080000_field_billing_list_and_double_bill.sql` (canonical LF SQL sha256: `ae52a5d229b6d19bd52524928135c1786ac40b4cba8a478bedc47f0e587872a9`). Field job billing (slice 3): two things the walk through the screens found.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507080000_field_billing_list_and_double_bill.sql` (canonical LF SQL sha256: `057929f2883bc30b6adee6f9c0401e6318d8a9bbb4ce5e1f550b83f7da310caf`). Field job billing (slice 3): two things the walk through the screens found.
 
 - Re-emits `refresh_watchdog_flags` (it starts only from the body of `20270504070000`, pinned by md5 before and after, with that file's argument types and exact grants; argument defaults are not checked, and it writes that file's own): flag 3 only, the invoices one tank-stock billing made count once in "Possible Double-Bill", and the invoice of a blend ticket of that job counts beside them while one of them is live.
 - Adds the read-only `get_field_jobs_on_hold()` (`authenticated` only; admin, and a sales rep whose Jobs page is on).

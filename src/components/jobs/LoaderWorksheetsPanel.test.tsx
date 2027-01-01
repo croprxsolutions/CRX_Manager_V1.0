@@ -63,14 +63,16 @@ const vehicles = [{
 function renderPanel({
   canEdit = true,
   displayMode = 'individual',
+  extra = [],
 }: {
+  extra?: Vehicle[];
   canEdit?: boolean;
   displayMode?: 'individual' | 'condensed';
 } = {}) {
   return render(
     <LoaderWorksheetsPanel
       jobId="job-1"
-      vehicles={vehicles}
+      vehicles={[...vehicles, ...extra]}
       jobVehicleId="vehicle-1"
       totalAcres={344.67}
       products={[]}
@@ -112,6 +114,13 @@ describe('LoaderWorksheetsPanel', () => {
     expect(mockFrom).toHaveBeenCalledWith('job_loader_worksheets');
     expect(builders[0].eq).toHaveBeenCalledWith('job_id', 'job-1');
     expect(builders[0].order).toHaveBeenCalledWith('created_at', { ascending: false });
+  });
+
+  it.each([['active', 'Old Rig (no tank size in gallons)'], ['retired', 'Old Rig (not active)']])('a %s rig without a tank size says why it is not a choice', async (status, label) => {
+    queryResults.push({ data: [{ ...worksheets[0], vehicle_id: 'vehicle-9' }], error: null });
+    renderPanel({ extra: [{ id: 'vehicle-9', vehicle_name: 'Old Rig', capacity_gallons: null, capacity_unit: null, status, category: null }] as unknown as Vehicle[] });
+    fireEvent.click((await screen.findAllByRole('button', { name: /Edit/ }))[0]);
+    expect(await screen.findByRole('option', { name: label })).toBeInTheDocument();
   });
 
   it('clears the other selection before setting the target selection', async () => {

@@ -153,6 +153,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const finishExpr = (job, correction, key = `finish-${nid()}`) => `public.finish_field_job_correction('${job}'::uuid,'${correction}'::uuid,${q(key)})`;
   const correctExpr = (load, inputs, key = `correct-${nid()}`) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'proof tank fix',
     ${q(JSON.stringify(inputs.map((x) => ({ product_id: x.product, amount: x.amount, unit: x.unit ?? 'gal', job_id: x.job, ...(x.line ? { job_chemical_id: x.line } : {}) }))))}::jsonb,${q(key)})`;
+  // Corrects a closed job's sprayed tank to no product. With 20270505070000 on top the fix itself is refused, so there the
+  // tank is corrected to 1 and that revision emptied as a fixture: Finish keeps its own check.
+  function emptyTank(load, input) {
+    const raw = rpc(ADMIN, correctExpr(load, [input]));
+    if (raw.includes('FIELD_LOAD_CORRECTION_EMPTY')) {
+      call(ADMIN, correctExpr(load, [{ ...input, amount: 1 }]), 'tank to 1');
+      psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE revision_id='${revision(load)}'; COMMIT;`);
+    } else assert.ok(raw.startsWith('ok|'), `empty tank: ${raw}`);
+  }
   const near = (a, b, eps = 1e-12) => a !== null && Math.abs(Number(a) - b) < eps;
   const inv = (product) => val(`SELECT quantity_available::text FROM public.inventory WHERE product_id='${product}' AND location='${MAIN}';`);
   const holds = (job) => val(`SELECT COALESCE(string_agg(product_id::text||':'||quantity::text, ',' ORDER BY product_id),'none')
@@ -918,6 +927,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
       UNION SELECT f.oid, f.proname, f.signed_in, f.prosrc ~ 'being_corrected' FROM r JOIN f ON NOT r.signed_in AND f.oid<>r.oid AND f.prosrc ~ ('\\m'||r.proname||'\\s*\\('))
     SELECT jsonb_build_object('unmarked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND NOT marked),'[]'),'marked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND marked),'[]')) FROM r;`);
   const readingNow = JSON.parse(reading);
+  // 20270505070000's, when it is applied on top: the tank fix joins them once, to ask whether a pass is filed. Any other read, or any other
+  // column of the record, is not covered.
+  const filedCheck = `regexp_count(prosrc,'application_records')=1 AND regexp_count(prosrc,'\\mar\\.')=3 AND prosrc ~ ${q(String.raw`JOIN public\.application_records ar ON ar\.source_type='job' AND ar\.source_id=c\.job_id\s+JOIN public\.job_applied_records r ON r\.id=ar\.job_applied_record_id `)}`;
+  if (val(`SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure AND ${filedCheck});`) === 't') EXEMPT.correct_field_load = 'asks only whether a pass is filed';
   const unlisted = readingNow.unmarked.filter((x) => !(x in EXEMPT)); const staleExempt = Object.keys(EXEMPT).filter((x) => !readingNow.unmarked.includes(x));
   caseResult(39, 'Every signed-in database function that reads filed spray records, directly or through a helper, returns the mark or is exempt with a reason',
     'unlisted none; stale exemptions none', `unlisted ${unlisted.join(',') || 'none'}; stale exemptions ${staleExempt.join(',') || 'none'}; marked ${readingNow.marked.join(',')}`,
@@ -953,7 +966,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J34.job, J34.fields[0], 20, [[L34a, 10], [L34b, 10]]);
   close(J34.job);
   const c34 = call(ADMIN, startExpr(J34.job, 'tank A was water only'), 'start 34');
-  call(ADMIN, correctExpr(L34a, [{ product: P34, amount: 0, job: J34.job, line: J34.lines[0] }]), 'tank A water only');
+  emptyTank(L34a, { product: P34, amount: 0, job: J34.job, line: J34.lines[0] });
   const fin34 = rpc(ADMIN, finishExpr(J34.job, c34.correction_id), { commit: false });
   caseResult(34, 'A pass on two tanks, one corrected to water only: Finish refuses rather than file the other tank\'s product over all its acres',
     'FIELD_JOB_CLOSE_PRODUCTS_EMPTY', fin34.split(':')[0].split('|').at(-1), refused(fin34, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));
@@ -1525,7 +1538,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J27.job, J27.fields[0], 10, [[L27, 10]]);
   close(J27.job);
   const c27 = call(ADMIN, startExpr(J27.job), 'start 27');
-  call(ADMIN, correctExpr(L27, [{ product: P27, amount: 0, job: J27.job, line: J27.lines[0] }]), 'empty tank');
+  emptyTank(L27, { product: P27, amount: 0, job: J27.job, line: J27.lines[0] });
   const empty27 = rpc(ADMIN, finishExpr(J27.job, c27.correction_id));
   caseResult(27, 'Finish refuses a sprayed pass whose tank now holds no product', 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY',
     empty27.split(':')[0].split('|').at(-1), refused(empty27, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));

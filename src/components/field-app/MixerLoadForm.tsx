@@ -6,6 +6,7 @@ import PinnedAction from '../ui/PinnedAction';
 import SectionCard from '../ui/SectionCard';
 import MixerAlreadyOnTank from './MixerAlreadyOnTank';
 import MixerField from './MixerField';
+import MixerCarryIn from './MixerCarryIn';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import MixerLineButtons from './MixerLineButtons';
@@ -20,8 +21,8 @@ import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, Recip
 interface MixerLoadFormProps {
   loadId: string;
   jobs: MixableJob[];
-  /** Every open job, to find the carry-over on whichever rig is picked. */
-  allJobs: MixableJob[];
+  /** Goes up each time the tablet starts to read its job list; the picked rig's carry-in is then read again too. */
+  jobsRead: number;
   initialRows: DraftInput[];
   /** The ticked jobs' planned lines, shown read-only above the tank rows. */
   recipe: RecipeLine[] | null;
@@ -32,15 +33,22 @@ interface MixerLoadFormProps {
   warehouses: Choice[];
   saving: boolean;
   onCancel: () => void;
-  onConfirm: (request: ConfirmLoadRequest) => void;
+  /** `rigOutOfUse` is called when the database refuses this try because the rig is not in use. */
+  onConfirm: (request: ConfirmLoadRequest, rigOutOfUse: () => void) => void;
 }
 
 /** Confirm what really went into the tank. Stock leaves once, from these amounts, when the load is confirmed. */
 export default function MixerLoadForm(props: MixerLoadFormProps) {
   const { jobs, rigs, mixerNames, saving } = props;
   const [rows, setRows] = useState<DraftInput[]>(props.initialRows);
-  // A job's rig that is no longer in use is left to pick, so the box never shows nothing while a rig is sent.
-  const [rigId, setRigId] = useState<string>(jobs.map((j) => j.rig_id).find((id) => rigs.some((rig) => rig.id === id)) ?? '');
+  // A rig that is not in use, at the start or since it was picked, is left to pick, so the box never shows nothing while a rig is sent.
+  const inUse = (id: string | null) => rigs.some((rig) => rig.id === id);
+  const [rigId, setRigId] = useState<string>(jobs.map((j) => j.rig_id).find(inUse) ?? '');
+  // The rig that was picked is out of use. It is not picked again until somebody picks it.
+  const [rigCleared, setRigCleared] = useState(false);
+  const clearRig = () => { setRigId(''); setRigCleared(true); };
+  if (rigId && !inUse(rigId)) clearRig();
+  const rigGone = rigCleared && !rigId;
   const [mixer, setMixer] = useState<string>(mixerNames.length === 1 ? mixerNames[0] : '');
   const [finished, setFinished] = useState('');
   const [water, setWater] = useState('');
@@ -78,9 +86,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   };
   // The row whose product was being changed when the question came. An empty one comes off if the mixer goes to another row.
   const changing = asking && rows.find((row) => row.key === asking.key);
-  const leaving = !changing ? null : changing.product_id
-    ? `the row you were changing stays ${changing.product_name}, ${amountOf(changing)}. Remove it if it was not added.`
-    : 'the row you were filling in comes off and is not saved.';
+  const leaving = changing ? leavingText(changing) : null;
   const addMore = () => {
     if (!asking) return;
     put(asking);
@@ -103,8 +109,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   const named = (list: DraftInput[]) => list.map((row) => withPlannedProduct(row, props.recipe ?? [], props.warehouses));
 
   const problems = [
-    ...(rigId ? [] : ['Pick the rig this tank is on.']),
-    ...(mixer ? [] : ['Pick who mixed it.']),
+    ...pickProblems(rigId, mixer),
     ...gallonProblems(finished, water),
     ...draftProblems(rows, props.warehouses),
     ...(leftover ? [leftoverProblem(leftover, leftoverText)].filter((p): p is string => p != null) : []),
@@ -123,7 +128,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
       leftoverGallons: leftover ? leftoverGallons(leftover, leftoverText) : null,
       jobIds: jobs.map((j) => j.job_id),
       inputs: toRequest(rows),
-    });
+    }, clearRig);
   }
 
   return (
@@ -144,7 +149,10 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
             <Dropdown label="Rig" value={rigId || null} onChange={setRigId} options={rigs.map((r) => ({ value: r.id, label: r.name }))} placeholder="Pick the rig" disabled={saving} />
             <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
           </div>
-          <RigNotes jobs={jobs} allJobs={props.allJobs} rigId={rigId} />
+          <DifferentRigs jobs={jobs} />
+          {/* Always here, so that its words are read out when they come. */}
+          <p role="status" className={rigGone ? 'rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800' : 'sr-only'}>{rigGone && 'The rig you picked is no longer in use. Pick the rig this tank is on.'}</p>
+          <MixerCarryIn rigId={rigId} turn={props.jobsRead} saving={saving} recipeRead={props.recipe != null} onRigOutOfUse={clearRig} />
         </div>
       </SectionCard>
 
@@ -185,6 +193,17 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   );
 }
 
+/** What happens to the row that was being changed, when the mixer goes to another row instead. */
+function leavingText(row: DraftInput): string {
+  return row.product_id
+    ? `the row you were changing stays ${row.product_name}, ${amountOf(row)}. Remove it if it was not added.`
+    : 'the row you were filling in comes off and is not saved.';
+}
+
+function pickProblems(rigId: string, mixer: string): string[] {
+  return [...(rigId ? [] : ['Pick the rig this tank is on.']), ...(mixer ? [] : ['Pick who mixed it.'])];
+}
+
 function gallonProblems(finished: string, water: string): string[] {
   const f = Number(finished);
   const w = Number(water);
@@ -195,30 +214,12 @@ function gallonProblems(finished: string, water: string): string[] {
   return problems;
 }
 
-/** Warnings about the picked rig: jobs on other rigs, and the leftover it carries in. */
-function RigNotes({ jobs, allJobs, rigId }: { jobs: MixableJob[]; allJobs: MixableJob[]; rigId: string }) {
+function DifferentRigs({ jobs }: { jobs: MixableJob[] }) {
   const assignedRigs = [...new Set(jobs.map((j) => j.rig_name).filter((name): name is string => !!name))];
-  // Carry-over belongs to the rig, so look across every open job on the picked rig (Sol r2 HIGH 4).
-  const rigJobs = allJobs.filter((j) => j.rig_id === rigId);
-  const carriedIn = rigJobs.find((j) => (j.carried_leftover_gallons ?? 0) > 0)?.carried_leftover_gallons ?? null;
-  const rigCarryUnknown = rigId !== '' && rigJobs.length === 0;
+  if (assignedRigs.length < 2) return null;
   return (
-    <>
-      {assignedRigs.length > 1 && (
-        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
-        </p>
-      )}
-      {carriedIn != null && (
-        <p role="status" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
-          This rig has {carriedIn} gal carried in from its last load. It already holds that load's products and is added when you confirm. Enter only what you put in now.
-        </p>
-      )}
-      {rigCarryUnknown && (
-        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          This rig has no open job, so its leftover is not shown here. Any leftover it carries is added to this load when you confirm; check the tank first.
-        </p>
-      )}
-    </>
+    <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+      These jobs are assigned to different rigs ({assignedRigs.join(', ')}). The load is recorded on the rig you pick.
+    </p>
   );
 }

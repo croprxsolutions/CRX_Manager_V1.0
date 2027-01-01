@@ -91,7 +91,7 @@ export function LoadSegmentsSection({
               options={loadOptions}
               onChange={(value) => onSegmentChange(index, { choiceKey: value })}
               disabled={loadsState !== 'ready' || loadOptions.length === 0}
-              placeholder={loadsState === 'ready' ? 'No loads available' : 'Load choices unavailable'}
+              placeholder={loadsState !== 'ready' ? 'Load choices unavailable' : loadOptions.length > 0 ? 'Pick the tank' : 'No loads available'}
               helper={helperFor(loadsState, 'Select the load revision used on this field.', 'Load choices are not connected yet.', 'Load choices could not be loaded.')}
             />
             <Input

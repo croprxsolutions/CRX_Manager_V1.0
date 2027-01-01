@@ -56,7 +56,7 @@ describe('MixerTablet tank log', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'All loads' }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('Weedout 12.345 gal')).toBeInTheDocument();
-    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout 1.235 gal')).toBeInTheDocument();
+    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout: 1.235 gal')).toBeInTheDocument();
   });
 
   const otherTank = 'bbbbbb12-0000-4000-8000-000000000000';
@@ -179,7 +179,7 @@ describe('MixerTablet tank log', () => {
     fireEvent.click(await screen.findByRole('button', { name: /all loads|loads/i }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('No product added')).toBeInTheDocument();
-    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout 1.5 gal')).toBeInTheDocument();
+    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout: 1.5 gal')).toBeInTheDocument();
   });
 
   it('offers the leftover again after a correction, and not once it is saved', async () => {

@@ -4779,6 +4779,21 @@ export interface FieldJobFieldAcres {
   acres: number;
 }
 
+/** What the bill is worked out from. The last entry of a correction's acres list; none on one from before 20270505070000. */
+export interface FieldJobBilledFrom {
+  billed_from: {
+    customer_id: string;
+    /** quantity: null while the office has not decided it. */
+    lines: { kind: 'product' | 'service'; product_id: string | null; customer_supplied: boolean; unit: string | null; quantity: number | null; billed_as: string | null }[];
+    /** paid_by: null when nobody is set to pay. all_acres: every job's acres on that tank. used: null when an amount is unknown. */
+    passes: {
+      acres: number;
+      paid_by: { field_id: string | null; spray_day: string; customer_id: string; product_share: number; application_share: number }[] | null;
+      tanks: { acres: number; all_acres: number; held: { product_id: string; customer_supplied: boolean; used: number | null }[] | null }[] | null;
+    }[];
+  };
+}
+
 export interface FieldJobPassState {
   tanks: { load_id: string; revision_id: string | null }[];
   pass: string | null;
@@ -4792,11 +4807,11 @@ export interface FieldJobCorrection {
   opened_by: string;
   opened_at: string;
   billable_before: FieldJobBillableLine[];
-  field_acres_before: FieldJobFieldAcres[];
+  field_acres_before: (FieldJobFieldAcres | FieldJobBilledFrom)[];
   closed_by: string | null;
   closed_at: string | null;
   billable_after: FieldJobBillableLine[] | null;
-  field_acres_after: FieldJobFieldAcres[] | null;
+  field_acres_after: (FieldJobFieldAcres | FieldJobBilledFrom)[] | null;
   ended_unsprayed: boolean;
   start_key: string;
   start_fingerprint: string;

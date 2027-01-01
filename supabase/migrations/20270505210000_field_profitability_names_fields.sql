@@ -3,7 +3,7 @@
 -- acres, and spread a Split Billing bill over all the job's fields, also those the farm has no share of.
 -- Now such a bill is on its own fields, with its own acres: a tank bill's from the fields saved with the bill, an ordinary job's from the
 -- acres sprayed and the payers saved on the job. When the report was written those could still change after billing. Since 20270226150000
--- a job's fields and payers are locked while it is invoiced, and since 20270505090000 a tank bill keeps its own.
+-- a job's fields and payers are locked while it is invoiced, and since 20270507023000 a tank bill keeps its own.
 -- The fields' acres must add up to the acres on the bill itself, so a bill made on other acres or another split is left as it was. A split
 -- changed before those locks without changing the farm's total would pass; production had no posted bill from a job on 2027-01-01.
 -- Where one farm pays the chemical and another the spraying of the same field, the field's acres are the ones sprayed, counted once.
@@ -15,7 +15,7 @@
 -- the cent, for the farm that was billed. No owner, grant, setting, argument or column changes. get_field_profitability, which asks for an
 -- admin first, is untouched.
 --
--- NEEDS FIRST: 20270420150100 (sprayed acres kept on the job's record) and 20270505090000 (field_job_billings).
+-- NEEDS FIRST: 20270420150100 (sprayed acres kept on the job's record) and 20270507023000 (field_job_billings).
 -- caller-analysis: _get_field_profitability_cost_impl_20261019 :: called only by get_field_profitability; EXECUTE stays with the owner
 -- ROLLBACK: scripts/smoke/field-profitability-names-fields-reverse.sql (one transaction).
 

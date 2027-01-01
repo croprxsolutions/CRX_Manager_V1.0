@@ -1258,7 +1258,8 @@ ok(
   // The PR is read before the command runs, so nothing beside the merge may move it to another branch.
   for (const step of ["gh pr edit 999999 --base staging", "gh pr edit 999999 -B staging", "gh -R o/r pr edit 999999 --base staging",
     "gh api -X PATCH repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -f base=staging", "gh api repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 --input b.json",
-    "curl -X PATCH https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -d @b.json"]) {
+    "curl -X PATCH https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -d @b.json",
+    "INVOKE-RESTMETHOD -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -Body $b"]) {
     for (const command of [`${step} && ${MERGE}`, `${step}; ${MERGE}`, `${MERGE} & ${step}`]) {
       ok(/Run the edit on its own first/.test(run({ files: [LANE] }, command)), `a merge chained with a PR change is refused: ${command.slice(0, 90)}`);
     }

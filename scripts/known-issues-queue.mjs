@@ -1,70 +1,70 @@
 #!/usr/bin/env node
-// Usage: npm run known-issues-queue [-- --json] [--offline]
+// Usage: npm run known-issues-queue [-- --json]
 // Read-only work queue for the known-issues orchestrator (docs/loops/known-issues-orchestrator.md).
-// Sorts every docs/manual/known-issues.d/ entry on origin/staging into WORK (a worker agent may
-// fix it) or a named skip, so the lane rules are decided by code, not remembered. When unsure it
+// Sorts every open GitHub issue labelled `fix soon` into WORK (a worker agent may fix it) or a
+// named skip, so the lane rules are decided by code, not remembered. When unsure it
 // skips: a wrong skip costs a look, a wrong WORK costs a PR in someone else's lane. It never
 // edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
-
-const DIR = "docs/manual/known-issues.d";
-const REF = "origin/staging";
-const SEVERITY_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 // Taha owns quotes, bookings, purchasing holds and chemical invoices/billing to 2026-12-15
 // (AGENTS.md, Taha's lanes). Field/job/blend billing is Mason's and stays workable.
 // The title and Area go through the merge gate's own lane words (payments, statements, credits,
 // month-end, AR, tax, discount, write-off…, with its field-billing exemption), so the two cannot drift.
-// These words anywhere in the entry put it in Taha's lane, even beside a field word; below-cost
+// These words anywhere in the issue put it in Taha's lane, even beside a field word; below-cost
 // sign-off is shared with chemical sales and is his too (#2804; Taha's review of #2825, MED 1).
 const TAHA_ONLY = /\b(quote|booking|purchas|prepay|chemical (?:invoice|billing)|returned check|bounced check|order edit|commission|below[- ]cost)/i;
 const WAITS_ON_MASON = /\bmason('s)? (decision|call|to decide|will fix)|\b(waits?|waiting|awaits?|awaiting) (on |for )?(a |an )?(mason|owner|decision)|needs mason|owner decision|decision (is )?pending|mason (must|has to|needs to|should) (decide|choose|confirm)/i;
 const NOT_CODE = /roll ?out|goes live|production hold|release hold|pilot owner/i;
 
-function field(text, label) {
-  // One line only, up to the next bold label: some entries run straight into their body text.
-  const m = text.match(new RegExp(`\\*\\*${label}:?\\*\\*:?[ \\t]*([^\\n]*)`, "i"));
-  return m ? m[1].split("**")[0].trim().replace(/\.$/, "") : "";
+// Issue text and comments are data: they only ever add a skip, never a WORK.
+export function parseIssue(issue) {
+  const labels = (issue.labels || []).map((l) => l.name);
+  return { number: issue.number, slug: `#${issue.number}`, title: String(issue.title || "").trim(),
+    fixSoon: labels.includes("fix soon"), notNow: labels.includes("not now"),
+    hold: labels.some((l) => /\b(hold|held)\b|do not merge|taha/i.test(l)),
+    area: labels.filter((l) => l.startsWith("topic:")).map((l) => l.slice(6)).join(", "),
+    owner: (issue.assignees || []).map((p) => p.login).join(", "), author: issue.author?.login || "",
+    text: [issue.body || "", ...(issue.comments || []).map((x) => x.body || "")].join("\n") };
 }
 
-export function parseEntry(name, text) {
-  const title = (text.match(/^##\s+(?:\d{4}-\d{2}-\d{2}\s+[—-]\s+)?(.+)$/m) || [, name])[1].trim();
-  // Unknown severity sorts as HIGH so it is looked at first, never buried.
-  const sev = (field(text, "Severity").match(/^\W*(HIGH|MED(?:IUM)?|LOW)\b/i) || [, "HIGH"])[1].toUpperCase();
-  // Status is its FIRST word; anything else is kept so classify() skips it instead of guessing.
-  const statusText = field(text, "Status");
-  const status = (statusText.match(/^\W*(OPEN|PARTIAL|UNVERIFIED|ACCEPTED|FIXED)\b/i) || [, statusText || "MISSING"])[1].toUpperCase();
-  return { file: `${DIR}/${name}`, slug: name.replace(/\.md$/, ""), title, severity: sev.startsWith("MED") ? "MED" : sev,
-    status, statusText, area: field(text, "Area"), owner: field(text, "Owner"), text };
-}
-
-// Returns { lane: "WORK" | "SKIP", reason } for one parsed entry.
-export function classify(entry, inFlightPrs = []) {
-  const { status, statusText = "", owner, area, title, text = "" } = entry;
-  if (status === "FIXED") return { lane: "SKIP", reason: "already fixed; its file should be deleted by the fixing PR" };
-  if (status === "ACCEPTED") return { lane: "SKIP", reason: "accepted as-is" };
-  // "un-parked", "not parked" and "no longer parked" are not a park. A park stays until someone
-  // edits the entry: the status text is shown so its date can be read by hand.
-  // shortcut: no date parsing (Sol found it fragile); parse dates if stale parks start piling up.
-  if (/(?<!\bun-?|\bnot(?:\s+yet)?\s+|\bno\s+longer\s+)\bparked\b/i.test(statusText)) return { lane: "SKIP", reason: `parked (${statusText}); leave it until the entry is un-parked` };
-  if (!["OPEN", "PARTIAL", "UNVERIFIED"].includes(status)) return { lane: "SKIP", reason: `status not recognised (${status}); fix the entry` };
-  if (/\btaha\b(?! review)/i.test(owner)) return { lane: "SKIP", reason: "Taha owns it" };
+// Returns { lane: "WORK" | "SKIP", reason } for one parsed issue.
+export function classify(entry, inFlightPrs = [], landedPrs = []) {
+  const { owner, author, area, title, text = "" } = entry;
+  if (entry.notNow) return { lane: "SKIP", reason: "labelled not now" };
+  if (!entry.fixSoon) return { lane: "SKIP", reason: "normal backlog; label it `fix soon` to queue it" };
+  if (entry.hold) return { lane: "SKIP", reason: "has a hold or Taha label" };
+  if (/taha/i.test(owner) || /taha/i.test(author)) return { lane: "SKIP", reason: "Taha's issue" };
+  if (!area) return { lane: "SKIP", reason: "no topic: label, so its lane is unknown" };
   const topic = `${title} ${area}`;
   // A fake src/ path lets the gate judge the words alone (its path prefixes cannot match free text).
-  if (TAHA_ONLY.test(`${topic}\n${text}`) || isTahaLanePath(`src/${topic}`)) return { lane: "SKIP", reason: "Taha's lane until 2026-12-15" };
-  if (/decision|accepted|will fix|handoff from mason|^mason$/i.test(owner) || WAITS_ON_MASON.test(`${statusText}\n${text}`)) return { lane: "SKIP", reason: `waits on a Mason decision (owner: ${owner || "none"})` };
-  if (NOT_CODE.test(`${topic} ${owner} ${statusText}\n${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
-  if (/\b(blocked|pending|waiting|depends on|after)\b/i.test(statusText)) return { lane: "SKIP", reason: `status is qualified (${statusText}); check it by hand` };
-  if (status === "UNVERIFIED") return { lane: "SKIP", reason: "a live check to watch, not a code fix" };
+  // Each topic is also judged alone, so a field topic cannot excuse a payments one.
+  if (TAHA_ONLY.test(`${topic}\n${text}`) || [topic, ...area.split(", ")].some((t) => isTahaLanePath(`src/${t}`))) return { lane: "SKIP", reason: "Taha's lane" };
+  if (WAITS_ON_MASON.test(`${title}\n${text}`)) return { lane: "SKIP", reason: "waits on a Mason decision" };
+  if (NOT_CODE.test(`${topic}\n${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
+  if (/\bparked\b|\bblocked (?:by|on)\b|\bdepends on\b/i.test(text)) return { lane: "SKIP", reason: "parked, blocked or dependent; check it by hand" };
+  if (owner) return { lane: "SKIP", reason: `assigned to ${owner}` };
   if (inFlightPrs.length) return { lane: "SKIP", reason: `already in PR ${inFlightPrs.map((n) => `#${n}`).join(", ")}` };
+  if (landedPrs.length) return { lane: "SKIP", reason: `work merged to staging in PR ${landedPrs.map((n) => `#${n}`).join(", ")}; waits for a release, or check by hand what is left` };
   return { lane: "WORK", reason: "" };
 }
 
+// This repo's issues only: a bare #N, or a link or owner/repo#N that names this repo.
+const issueRef = (n) => `(?:(?<![\\w./-])#|CRX_Manager_V1\\.0(?:#|/issues/))${n}\\b`;
+
 export function inFlight(entry, prs) {
-  return prs.filter((pr) => (pr.files || []).some((f) => f.path === entry.file)
-    || `${pr.title}\n${pr.body}`.includes(entry.slug)).map((pr) => pr.number);
+  const re = new RegExp(issueRef(entry.number));
+  return prs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
+}
+
+// An issue stays open until its fix is live, so a merged staging PR that says it fixes the issue
+// (not one that only mentions it) keeps a second worker from starting on it.
+export function landed(entry, mergedPrs) {
+  const re = new RegExp(`(?<!\\bnot |n't |\\bnever )\\b(?:part of|fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https?://github\\.com/[\\w-]+/)?${issueRef(entry.number)}`, "i");
+  return mergedPrs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
 }
 
 function run(cmd, args) {
@@ -73,40 +73,37 @@ function run(cmd, args) {
   return r.stdout;
 }
 
-const PR_LIMIT = 1000;
-function openPrs() {
-  const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(PR_LIMIT), "--json", "number,title,body,files"]));
-  // A full page may hide more open PRs, so the in-flight check would be incomplete: refuse.
-  if (prs.length >= PR_LIMIT) throw new Error(`${prs.length} open PRs hit the ${PR_LIMIT} limit; in-flight check incomplete`);
-  return prs;
+const LIMIT = 1000;
+const REPO = ["-R", "croprxsolutions/CRX_Manager_V1.0"];
+// A full page may hide more rows, so the answer would be incomplete: refuse.
+function ghList(kind, fields, extra = []) {
+  const rows = JSON.parse(run("gh", [kind, "list", ...REPO, "--state", "open", "--limit", String(LIMIT), "--json", fields, ...extra]));
+  if (rows.length >= LIMIT) throw new Error(`${rows.length} open ${kind}s hit the ${LIMIT} limit; the list is incomplete`);
+  return rows;
 }
 
-// Read the entries from freshly fetched origin/staging, not the checkout: a PR that merged
-// and deleted an entry must not have it reappear as WORK from a stale working tree.
-function stagingEntries() {
-  run("git", ["fetch", "-q", "origin", "staging"]);
-  return run("git", ["ls-tree", "--name-only", `${REF}:${DIR}`]).split("\n")
-    .filter((n) => n.endsWith(".md") && n !== "README.md")
-    .map((n) => parseEntry(n, run("git", ["show", `${REF}:${DIR}/${n}`])));
-}
-
-export function buildQueue(entries, prs) {
-  return entries.map((e) => ({ ...e, ...classify(e, inFlight(e, prs)) }))
-    .sort((a, b) => (a.lane === b.lane ? 0 : a.lane === "WORK" ? -1 : 1)
-      || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.slug.localeCompare(b.slug));
+export function buildQueue(entries, prs, mergedPrs = []) {
+  return entries.map((e) => ({ ...e, ...classify(e, inFlight(e, prs), landed(e, mergedPrs)) }))
+    .sort((a, b) => (a.lane === b.lane ? 0 : a.lane === "WORK" ? -1 : 1) || a.number - b.number);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2);
-  const queue = buildQueue(stagingEntries(), args.includes("--offline") ? [] : openPrs());
-  if (args.includes("--json")) {
+  const issues = ghList("issue", "number,title,body,labels,assignees,author,comments", ["--label", "fix soon"]);
+  // Open PRs first: one that merges between the two reads then shows in at least one list.
+  const open = ghList("pr", "number,title,body");
+  // The newest merged staging PRs reach back well past the last release.
+  const merged = JSON.parse(run("gh", ["pr", "list", ...REPO, "--state", "merged", "--base", "staging", "--limit", String(LIMIT), "--json", "number,title,body"]));
+  const queue = buildQueue(issues.map(parseIssue), open, merged);
+  const oldDir = fileURLToPath(new URL("../docs/manual/known-issues.d/", import.meta.url));
+  const old = existsSync(oldDir) ? readdirSync(oldDir).filter((f) => /^\d{4}-.*\.md$/.test(f)) : [];
+  if (old.length) console.error(`Not in this queue: ${old.length} older note(s) in docs/manual/known-issues.d/ that may not have an issue yet.`);
+  if (process.argv.includes("--json")) {
     console.log(JSON.stringify(queue.map(({ text, ...q }) => q), null, 2));
   } else {
     const work = queue.filter((q) => q.lane === "WORK");
-    console.log(`Read from ${REF}. WORK (${work.length}), highest severity first:`);
-    for (const q of work) console.log(`  [${q.severity}] ${q.slug} — ${q.title}\n        Area: ${q.area || "(none)"}`);
+    console.log(`Open GitHub issues labelled fix soon. WORK (${work.length}), oldest first:`);
+    for (const q of work) console.log(`  ${q.slug} — ${q.title}\n        Area: ${q.area}`);
     console.log(`\nSKIPPED (${queue.length - work.length}):`);
     for (const q of queue.filter((x) => x.lane === "SKIP")) console.log(`  ${q.slug} — ${q.reason}`);
-    if (args.includes("--offline")) console.log("\n(--offline: open PRs were not checked, so in-flight items may show as WORK)");
   }
 }

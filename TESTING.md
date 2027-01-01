@@ -208,7 +208,7 @@ E2E (end-to-end) tests open a real browser and test the full application — log
 
 **E2E tests cannot run today.** They create and delete test data, so they are locked to a separate
 **staging** Supabase project and refuse to touch production — there is no override. No staging
-project exists yet (it is an open owner action in `TODO.md`), and the CI E2E job is switched off
+project exists yet (it is an open owner action in `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md))), and the CI E2E job is switched off
 for the same reason.
 
 When a staging project exists, set these before any `playwright` command (the `VITE_*` values from

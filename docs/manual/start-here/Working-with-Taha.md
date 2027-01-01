@@ -44,7 +44,7 @@ AI agents (Claude and Codex) also build and review much of the code. They follow
 
 Field application is out of scope because it's already at Chem Man parity (see Chem Man vs CRX (in Mason's private notes, `crx-notes`)). Don't break it, though.
 
-**Where to start:** the verified bug list Mason shares with you privately (it isn't in this public repo). The items in the December scope come first. Then the [[manual/TO_DO_LIST|To-Do List]].
+**Where to start:** the verified bug list Mason shares with you privately (it isn't in this public repo). The items in the December scope come first. Then the [[manual/TO_DO_LIST|To-Do List]] and the GitHub issues labelled `fix soon`.
 
 ## Ask Mason first
 
@@ -59,12 +59,12 @@ Everything else is your call. Mason would rather hear "here's what I did and how
 
 ## How work flows
 
-1. **Pick work from the [[manual/TO_DO_LIST|To-Do List]].** It's in Mason's approved build order. Say which row you're taking, so you don't collide with an agent session working on the same thing.
+1. **Pick work from the [[manual/TO_DO_LIST|To-Do List]] or the GitHub issues labelled `fix soon`.** The To-Do List holds Mason's priorities. Say which issue you're taking, so you don't collide with an agent session working on the same thing.
 2. **Branch from current `main`.** Nobody can push straight to `main`; GitHub blocks it.
 3. **Open a pull request.** Write the description in plain English: what changes for the business, what could go wrong, and how you proved it works.
 4. **Required checks must be green.** Changes that touch money, invoices, payments, inventory or cost get extra review. The full landing procedure is in `.claude/commands/ship.md` and `AGENTS.md`.
 5. **Database changes go in a new migration file.** Never edit one that's already been applied. See [[workflows/DATABASE_CHANGE_CHECKLIST|Database Change Checklist]].
-6. **Record what shipped.** Add a dated file in `changelog.d/`, and update [[manual/CURRENT_STATE|Current State]] or [[manual/KNOWN_ISSUES|Known Issues]] if they changed (a new known issue is a new file in `manual/known-issues.d/`).
+6. **Record what shipped.** Add a dated file in `changelog.d/`, and update [[manual/CURRENT_STATE|Current State]] or [[manual/KNOWN_ISSUES|Known Issues]] if they changed (a new known issue is a new GitHub issue).
 
 ## Talking to Mason
 

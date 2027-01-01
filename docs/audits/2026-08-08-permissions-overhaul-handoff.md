@@ -93,7 +93,7 @@ regeneration already has a freshness-flag pipeline; this rides it.
 - **The `/backup-db` dump is stale, not missing, and it is not off-site.**
   `/backup-db` has run: `backups/LATEST-OK.json` recorded
   `completed_at: 2026-07-21` over 150 tables / 7,887 rows
-  (`docs/audits/gauntlet/2026-07-25-section-14-testing-prevention-refresh.md:42`).
+  (`docs/audits/gauntlet/2026-07-25-section-14-testing-prevention-refresh.md:42` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/gauntlet/2026-07-25-section-14-testing-prevention-refresh.md))).
   The "no backup exists yet" warning seen this session is the known
   linked-worktree false positive from LOW-14.3 — `session-staleness.mjs`
   resolves the marker under the current worktree. Note `/backup-db` writes a

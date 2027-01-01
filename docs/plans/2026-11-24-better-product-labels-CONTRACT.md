@@ -61,3 +61,8 @@ Preparation #2633 landed and the staging Database workflow passed on b5ed2bb65. 
 - Recheck staging's approved multi-brand liquid groups read-only. The November 26 check returned zero, including inactive groups. Investigate an unexpected count before handoff and preserve those records. Any future activation needs a new approved path, with a staged precheck, writer locks and both legacy bulk approval race proofs. The already-landed #2688 has no such locks or count.
 - Replay the original activation before preparation in disposable PostgreSQL. The staging wrapper and the rebuild must record the activation before preparation. The rebuild records its migration name without SQL text and the guard also requires the exact installed definitions. Ordinary release replay must preserve closed legacy behavior. Prove missing or mixed definition refusals, real and cosmetic renames, EPA and maker changes, pending draft history and immutable snapshots. Verify the two-admin approval, rejection and both PDFs for approved, missing and rechecked weights on staging.
 - A forward undo of preparation must restore the prior trigger and bulk approval definitions for the installed switch and preserve every history entry. The parked staging-close draft is for the earlier trigger. Re-pin and re-prove it against the installed schema before any authorized close. Any later reopening needs a separate reviewed path and cannot reuse the reserved activation slug.
+
+## Kept from the plan (removed 2026-12-23)
+
+- Do not load or link CDMS/Agrian or Greenbook data without a paid license. Use the manufacturer's files.
+- Later, only if typing weights by hand is too slow: read the weight from the SDS automatically, with a person still approving each one.

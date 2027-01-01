@@ -2568,7 +2568,7 @@ AS $function$
       CROSS JOIN LATERAL public._field_job_line_amounts(p_job_id, t.product_id, t.cs, t.unit, t.billed_as, t.qty, r.price) a
      WHERE t.kind = 'service' OR (t.cs AND t.qty IS NOT NULL AND NOT EXISTS (SELECT 1 FROM was b WHERE b.cs AND b.product_id = t.product_id AND b.unit <> lower(btrim(t.unit))))
   ), one_price AS MATERIALIZED (
-    -- Billed at one price for everybody: every product on a bill made before 20270507093000 (its lines have no one_price), and one the office picked.
+    -- Billed at one price for everybody: every product on a bill made before each farm paid its own price (its lines have no one_price), and one the office picked.
     SELECT to_jsonb(w.product_id) AS product_id FROM billed w WHERE w.price_cents IS NOT NULL AND (NOT p_billed->'lines' @? '$[*].one_price'
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_billed->'prices') r WHERE r->>'product_id' = w.product_id::text AND jsonb_typeof(r->'pick') = 'object'))
   ), own AS (
@@ -2709,7 +2709,7 @@ BEGIN
     RAISE EXCEPTION 'JOB_LINE_COST_MISSING: % has no cost recorded. Nothing was invoiced; an admin must set the product''s cost first.', v_name USING ERRCODE = 'P0001';
   END IF;
   v_cost_cents := round(v_cost * 100)::bigint;
-  -- 20270507093000: the price is the payer's own, per sold unit (_job_farm_prices); the job line's price is an estimate.
+  -- Own prices: the price is the payer's own, per sold unit (_job_farm_prices); the job line's price is an estimate.
   o_exact_cents := COALESCE(p_price_per_unit_cents, 0) * o_exact_qty;
   -- Sol round 4: the line books today's catalog cost per sold unit, as field-application invoices do and the wall
   -- checks; a job's saved cost may be per a different unit than its quantity ("fl. oz" against a per-Gal cost) or $0.
@@ -2806,7 +2806,7 @@ DECLARE
   v_member_cost bigint;
   v_member_profit_cents bigint := 0;
   v_member_field_names text[];
-  -- 20270507093000: each payer's own price per sold unit, by job line and payer.
+  -- Own prices: each payer's own price per sold unit, by job line and payer.
   v_unpriced text;
   v_farm_prices jsonb;
   v_farm_price bigint;
@@ -2920,7 +2920,7 @@ BEGIN
     RAISE EXCEPTION 'JOB_FIELD_NO_BILLING_SPLIT: % has no billing split. Nothing was invoiced; set who pays for it (100%% or a shared split) in Field Setup first.', v_unsplit_fields USING ERRCODE = 'P0001';
   END IF;
 
-  -- 20270507093000 (Mason, 2026-12-30: "auto pull in thier tier price or if we had a quote/plan for them locking inprice"): every payer pays
+  -- Own prices (Mason, 2026-12-30: "auto pull in thier tier price or if we had a quote/plan for them locking inprice"): every payer pays
   -- their own sent quote's price, else their own level's; the job's price is an estimate. Quotes that do not give one price are never guessed.
   -- Their quotes are held first, in id order, as a field invoice made by hand holds them: save_quote and a send take the quote FOR UPDATE, so the
   -- price and the check that it was sent are read from one version of it.
@@ -3042,7 +3042,7 @@ BEGIN
       FOR SHARE OF p
     LOOP
       v_item_order := v_item_order + 1;
-      -- 20270507093000: the whole line is priced, checked and shared once at each price an owner pays, and each owner is billed from the
+      -- Own prices: the whole line is priced, checked and shared once at each price an owner pays, and each owner is billed from the
       -- sharing at theirs. So a line at one price is shared as before.
       v_owner_prices := ARRAY(SELECT (v_farm_prices->>(v_chem.id || ':' || u.id))::bigint FROM unnest(v_owner_ids) WITH ORDINALITY AS u(id, ord) ORDER BY u.ord);
       FOR v_farm_price IN SELECT DISTINCT u.price FROM unnest(v_owner_prices) AS u(price) ORDER BY u.price NULLS FIRST LOOP
@@ -3635,9 +3635,9 @@ BEGIN
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'dea7a81e01db6697ef14b040f8a9a4b3', true, 'i', '{postgres=X/postgres}'),
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
-      ('public._field_job_as_billed(uuid,jsonb)', '1ae831b985a9f58a5947f641461f6759', true, 's', '{postgres=X/postgres}'),
-      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'e9620183fae2f8f2464f2331ba0d5516', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '5ff57eff31664c91ca87f2420e31fe63', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
+      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'd1020435537098aa97c4d4e150e9a6f7', false, 'v', '{postgres=X/postgres}'),
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '05a521842b0656940f0dd69e683937f2', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

@@ -42,9 +42,9 @@ BEGIN
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'dea7a81e01db6697ef14b040f8a9a4b3'),
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd'),
-      ('public._field_job_as_billed(uuid,jsonb)', '1ae831b985a9f58a5947f641461f6759'),
-      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'e9620183fae2f8f2464f2331ba0d5516'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '5ff57eff31664c91ca87f2420e31fe63')) AS pin(sig, body_md5)
+      ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d'),
+      ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'd1020435537098aa97c4d4e150e9a6f7'),
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '05a521842b0656940f0dd69e683937f2')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as 20270507093000 left it: %. Find out what changed it first.', v_wrong; END IF;

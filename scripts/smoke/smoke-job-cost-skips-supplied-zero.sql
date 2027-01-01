@@ -14,8 +14,9 @@ BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO public.customers (id, farm_name, account_number, assigned_tier, is_active) VALUES (v_farm, '[SMOKE] Supplied Farm ' || v_tag, '[SMOKE]-' || v_tag, 1, true);
   INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES (v_field, v_farm, '[SMOKE] Supplied Field', 10, true);
-  INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-    VALUES (v_product, '[SMOKE] Supplied Product ' || v_tag, 'liquid', 'Gal', 'Gal', 'Gal', 9, 12, 12, 12, 1, true);
+  INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, pricing_version, is_active)
+    VALUES (v_product, '[SMOKE] Supplied Product ' || v_tag, 'liquid', 'Gal', 'Gal', 'Gal', 1, true);
+  UPDATE public.products SET current_cost = 9, tier1_price = 12, tier2_price = 12, tier3_price = 12 WHERE id = v_product;
   SET LOCAL session_replication_role = origin;
 
   FOREACH v_kept IN ARRAY ARRAY[0, 700]::bigint[] LOOP

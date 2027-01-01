@@ -314,7 +314,8 @@ export interface PickDraft { choice: string | null; typed: string; reason: strin
 export function pickFacts(preview: BillPreview, productId: string | null): PickFacts | null {
   const { state, service } = preview;
   if (productId === null) {
-    const line = preview.lines.find((l) => l.kind === 'service' && l.amount_cents !== null);
+    // Rates that differ still differ while one farm's is missing and nothing is settled yet.
+    const line = preview.lines.find((l) => l.kind === 'service' && (l.amount_cents !== null || l.one_price === false));
     // One payer may pay all the spraying, at a rate that is not the job's.
     const cents = line?.unit_price_cents ?? service?.rate_cents ?? null;
     return service && { state, id: service.service_id, name: service.name ?? 'the application', amount: quantity(service.acres, 'ac'), price: line?.one_price === false ? EACH_OWN : priceText(cents, 'acre') };

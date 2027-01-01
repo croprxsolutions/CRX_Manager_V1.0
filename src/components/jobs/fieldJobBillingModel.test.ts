@@ -83,6 +83,7 @@ describe('field billing refusals', () => {
     expect(pickChanges(seen, { ...seen, state: 's2', amount: '4 gal', price: '$2.00 per gal' }))
       .toBe('The job changed while this was open: the amount went from 2 gal to 4 gal, and the price went from $1.00 per gal to $2.00 per gal.');
     expect(pickChanges(seen, { ...seen, state: 's2' })).toMatch(/^Something else on the job changed/);
+    expect(pickChanges({ ...seen, price: "Each payer's own" }, { ...seen, state: 's2', price: "Each payer's own" })).toMatch(/one of those may be what changed/);
   });
 
   it('prints every total exactly up to $70 trillion, far past what one line can hold ($10 trillion)', () => {

@@ -205,7 +205,8 @@ try {
     const L = job(S, [{ acres: 60, pays: { [OAK]: 100 }, jobSplit: { [OAK]: 50, [ELM]: 50 } }, { acres: 40, pays: { [ELM]: 100 } }]);
     same('S5: the totals beside the split not in use', preview(L).splits[0].payer_totals_other.map((x) => `${nameOf[x.customer_id]} ${x.total_cents}`).join(', '), 'Oak 33000, Elm 87500');
   }
-  same('S5: everyone at one rate: every invoice row as before', unchanged().slice(0, 2).every((b, i) => b === wasBills[i]), true);
+  setOffice(typedBefore, '825');
+  same('S5: everyone at one rate, the customer\'s or the office\'s: every invoice row as before', unchanged().every((b, i) => b === wasBills[i]), true);
 
   // S6. "Usage changed" keeps each farm at the rate it was billed.
   same('S6: an older bill reads the same, and nothing changed', `${JSON.stringify(billed(old)) === wasOld} ${usage(old)}`, 'true false');

@@ -258,7 +258,7 @@ export function reasonText(reason: BillReason): string {
     case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
     case 'SERVICE_RATE_NEEDED': return reason.payers?.length
-      ? `${reason.service_name ?? 'The application'}: no rate per acre for ${reason.payers.join(' and ')}. Set one rate for everyone on the job, or have an admin add theirs on the application service, then refresh.`
+      ? `${reason.service_name ?? 'The application'}: no rate per acre for ${reason.payers.join(' and ')}. Set one rate for everyone on the job, or have an admin set theirs on the application service, then refresh.`
       : `${reason.service_name ?? 'The application'}: set the rate per acre. It is for everyone on the job.`;
     case 'FIELD_PAYER_MISSING': return `${reason.field_name ?? 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
     case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check its rate and its tanks.`;
@@ -301,6 +301,7 @@ export function sourceText(source: PriceSource | null, quoteNumber: string | nul
   }
 }
 
+const EACH_OWN = "Each payer's own";
 /** What an office price or rate applies to, on one reading of the job. A $0 price is given for this amount. */
 export interface PickFacts { state: string; id: string; name: string; amount: string; price: string }
 /** The dialog that is open: a product's price, the application's rate, or a product's amount. */
@@ -316,12 +317,12 @@ export function pickFacts(preview: BillPreview, productId: string | null): PickF
     const line = preview.lines.find((l) => l.kind === 'service' && l.amount_cents !== null);
     // One payer may pay all the spraying, at a rate that is not the job's.
     const cents = line?.unit_price_cents ?? service?.rate_cents ?? null;
-    return service && { state, id: service.service_id, name: service.name ?? 'the application', amount: quantity(service.acres, 'ac'), price: line?.one_price === false ? "Each payer's own" : priceText(cents, 'acre') };
+    return service && { state, id: service.service_id, name: service.name ?? 'the application', amount: quantity(service.acres, 'ac'), price: line?.one_price === false ? EACH_OWN : priceText(cents, 'acre') };
   }
   const price = preview.prices.find((p) => p.product_id === productId);
   if (!price) return null;
   const line = preview.lines.find((l) => l.product_id === productId && !l.customer_supplied);
-  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: price.status === 'ok' && price.price_cents === null ? "Each payer's own" : priceText(price.price_cents, price.unit) };
+  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: price.status === 'ok' && price.price_cents === null ? EACH_OWN : priceText(price.price_cents, price.unit) };
 }
 /** What changed between two readings, in words. */
 export function pickChanges(seen: PickFacts, now: PickFacts): string {
@@ -330,7 +331,9 @@ export function pickChanges(seen: PickFacts, now: PickFacts): string {
     seen.amount === now.amount ? '' : `the amount went from ${seen.amount} to ${now.amount}`,
     seen.price === now.price ? '' : `the price went from ${seen.price} to ${now.price}`,
   ].filter(Boolean).join(', and ');
-  return changed ? `The job changed while this was open: ${changed}.` : 'Something else on the job changed while this was open. The amount and the price are the same.';
+  if (changed) return `The job changed while this was open: ${changed}.`;
+  return `Something else on the job changed while this was open. ${now.price === EACH_OWN
+    ? 'The amount is the same. Each payer still has their own price, and one of those may be what changed.' : 'The amount and the price are the same.'}`;
 }
 
 /** A product marked as given at $0 has no price source and no choice of the office. Only a price above $0 is refused, so there is nothing to change. */
@@ -488,7 +491,7 @@ export const sendBackBlockedText = (code: string) => (SEND_BACK_BLOCKED as Recor
 
 const CANNOT_COMPARE: Record<FieldJobUsageChange['unknown'][number]['why'], string> = {
   amount: 'its amount is not known now',
-  price: 'it is new on this job and has no price yet',
+  price: 'it has no price yet for somebody who pays now',
   too_large: 'its amount is too large for an invoice line',
   unit: 'its stock unit changed since it was billed',
   shared_differently: 'its typed amount is not shared between the payers the way it was billed',

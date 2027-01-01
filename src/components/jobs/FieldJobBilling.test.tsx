@@ -125,7 +125,8 @@ describe('what a job would bill', () => {
   });
 
   it('names where the rate came from when one payer pays all the spraying at their own rate', async () => {
-    preview = billPreview({ service: ground, lines: [spraying({ unit_price_cents: 950, amount_cents: 38000, price_source: null, one_price: true })] });
+    const [hill, lake] = billPreview().payers; const alone = spraying({ unit_price_cents: 950, amount_cents: 38000, price_source: null, one_price: true });
+    preview = billPreview({ service: ground, lines: [alone], payers: [{ ...hill, lines: [] }, { ...lake, lines: [alone] }] });
     show();
     expect((await screen.findAllByText("The payer's own rate")).length).toBeGreaterThan(0);
     expect(screen.queryByText('Rate on the first spray day')).not.toBeInTheDocument();

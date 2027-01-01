@@ -6,7 +6,7 @@ Every other section keeps its own date; nothing below was re-certified by that r
 **Update triggers:** re-read the ledger after any live apply; refresh the rest when a major feature
 ships or quarterly, whichever comes first.
 
-**Payment dates (#1179, applied 2026-10-31):** `20261029160200_chicago_payment_business_date.sql` sets omitted payment dates from the Chicago business date and preserves retry intent; existing payment/prepay season assignment for explicitly backdated payments remains unchanged. See [the payment audit](../audits/2026-10-28-chicago-payment-date.md) for evidence and release limits.
+**Payment dates (#1179, applied 2026-10-31):** `20261029160200_chicago_payment_business_date.sql` sets omitted payment dates from the Chicago business date and preserves retry intent; existing payment/prepay season assignment for explicitly backdated payments remains unchanged. See [the payment audit](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/2026-10-28-chicago-payment-date.md) (removed 2026-12-23) for evidence and release limits.
 
 ## Current state at a glance (2026-10-19; the migration ledger line points to the header stamp)
 

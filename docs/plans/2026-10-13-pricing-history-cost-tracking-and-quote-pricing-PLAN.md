@@ -155,7 +155,7 @@ Small slices, each its own change. Building starts only when Mason says so; slic
    tier after fallback; required source and reason columns for changed rows, stored with history; and the
    uploaded file plus an approval receipt kept with the change set. Proof: a rolled-back database smoke test
    and a local run with fixture products, including one deliberate tenfold typo that must be flagged and
-   refused until acknowledged. There is no staging database (`TODO.md`), so any apply on live products is a
+   refused until acknowledged. There is no staging database (`TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md))), so any apply on live products is a
    production change and needs Mason's explicit approval in the current conversation first.
 1. **Quote line identity and quote-time cost on screen.** Rebuild by hand from #397's commits (main's
    QuoteBuilder has moved on). Do the money math in `src/lib/money.ts`. Re-picking the same product keeps the
@@ -407,7 +407,7 @@ Mason's July decision. The screens look empty because almost nothing feeds them:
    587).
 3. **A tier change erases negotiated prices.** `recalcAllForTier` sets every line's `price_override` to null
    (`src/pages/QuoteBuilder.tsx`, about lines 1412-1417; from source). Related: `save_quote` never checks the
-   quote's tier against `customers.assigned_tier` (`TODO.md`).
+   quote's tier against `customers.assigned_tier` (`TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md))).
 4. **History has no starting point for most products.** 578 of 604 products have no `cost_history` row, so
    history begins only at a product's first change.
 5. **Per-acre price changes are not logged.** The live `write_product_pricing_history` trigger tests cost,

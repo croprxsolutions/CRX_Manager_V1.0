@@ -193,13 +193,13 @@ describe('applicatorPhoneApi', () => {
       expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: [{ notSentToMe: true }, { notSentToMe: false }] });
     });
 
-    it('an extra field somebody recorded, or fields that could not be read, never say that they were sent to part of the job', async () => {
+    it('an extra field somebody recorded stays open to them, and neither it nor fields that could not be read say that they were sent to part of the job', async () => {
       dispatches = [sent('shared', 'field-1'), sent('shared', 'field-2')];
       const lookup = mocks.untypedRpc.getMockImplementation()!;
       const extra = { ...fieldWork.fields[0], field_id: 'field-3', field_name: 'Extra', planned_acres: 0 };
       mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
         ? Promise.resolve({ data: { ...twoFields, fields: [...twoFields.fields, extra] }, error: null }) : lookup(name)));
-      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false });
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: [{ notSentToMe: false }, { notSentToMe: false }, { fieldId: 'field-3', notSentToMe: false }] });
       mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work' ? Promise.resolve({ data: null, error: new Error('dropped') }) : lookup(name)));
       expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: null });
     });

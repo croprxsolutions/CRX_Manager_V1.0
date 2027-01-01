@@ -463,7 +463,8 @@ export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRo
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: !sent.open.has(field.fieldId) })) : fields,
+      // Only a planned field needs its own assignment: the database takes a pass on an extra field under any open one.
+      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: !!field.plannedAcres && !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
       // As the database decides it: every planned field. An extra field somebody recorded does not count.
       othersMarkDone: sent !== undefined && fields !== null && !fields.every((field) => !field.plannedAcres || sent.all.has(field.fieldId)),

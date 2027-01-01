@@ -227,8 +227,8 @@
 > `--carry-forward` does not run it. **Docs check before Sol (2026-11-08 retro):** after the pre-flight and code health it
 > runs `scripts/check-doc-drift.mjs` (about a second) against the reviewed base and refuses on any `FAIL`, so a stale
 > "Last verified" stamp is fixed before Sol instead of voiding its proof (PR #1650, the sixth time).
-> **Sol round hard stop (Mason, 2026-11-09).** Every full run prints "Sol round N" (ledger `sol-rounds.jsonl`, counted
-> per branch commit); rounds 3–5 add the AGENTS.md stop-rule reminder. From round 6 (round 5 until 2026-12-09) the run refuses with no Codex call
+> **Sol round hard stop (Mason, 2026-11-09).** Every full run prints "Sol round N" and its counted round (ledger `sol-rounds.jsonl`, counted
+> per branch commit; a round that ended clean does not count since 2027-01-01); from the third run it adds the AGENTS.md stop-rule reminder. From counted round 6 (round 5 until 2026-12-09) the run refuses with no Codex call
 > and nothing recorded (`solRoundGate()`), unless the decision log at the reviewed head (`docs/manual/DECISION_LOG.md` or any `docs/manual/decision-log.d/*.md`, each file read on its own; `decisionLogAt()`) has an entry whose
 > heading carries a real date of today (Central) or later, with a `**Decision` line naming Mason, that names the PR as `#<n>`. So: ask Mason the business
 > trade-off, record his answer naming the PR as a new `decision-log.d/` file, commit, re-run. **Before a PR exists (Mason, 2026-12-11, #3330)**

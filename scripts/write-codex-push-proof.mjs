@@ -2306,28 +2306,33 @@ export function solRoundsLedgerPath(root) {
   return path.join(dir || path.join(root, ".claude", "session-state"), SOL_ROUNDS_FILE);
 }
 
-// How many distinct branch commits the ledger names: reruns of one head count once (Mason, 2026-11-17,
-// #1929; on #1916 four runs of one head had counted as four rounds). Unreadable lines are skipped.
+// { round, counted }. round: how many distinct branch commits the ledger names; reruns of one head count once
+// (Mason, 2026-11-17, #1929; on #1916 four runs of one head had counted as four rounds). counted: the ones the
+// stop below counts, every round that did not end clean (Mason, 2027-01-01). A run writes one line when it starts
+// and a second with its verdict when it ends with one; a head's newest line decides, so a run that is blocked,
+// times out, cannot be read or is still going counts, and so does an old line with no verdict. Unreadable lines are skipped.
 export function countSolRounds(ledgerText, branchCommits) {
   const commits = new Set([...(branchCommits || [])].map((sha) => String(sha).toLowerCase()));
-  const reviewed = new Set();
+  const endedClean = new Map();
   for (const line of String(ledgerText || "").split(/\r?\n/)) {
     try {
-      const sha = String(JSON.parse(line)?.head_sha || "").toLowerCase();
-      if (commits.has(sha)) reviewed.add(sha);
+      const entry = JSON.parse(line);
+      const sha = String(entry?.head_sha || "").toLowerCase();
+      if (commits.has(sha)) endedClean.set(sha, entry.verdict === "clean");
     } catch { /* not a ledger line */ }
   }
-  return reviewed.size;
+  return { round: endedClean.size, counted: [...endedClean.values()].filter((clean) => !clean).length };
 }
 
-// The round this run would be: a head already in the ledger keeps its round number.
+// The round this run would be, counted as not clean until it ends: a head already in the ledger keeps its round number.
 export function nextSolRound(ledgerText, branchCommits, headSha) {
   return countSolRounds(`${ledgerText || ""}\n${JSON.stringify({ head_sha: headSha })}`, [...(branchCommits || []), headSha]);
 }
 
-export function solRoundLine(round, prNumber) {
+// round is the real number of the run; counted is where it stands against the stop below.
+export function solRoundLine({ round, counted, prNumber }) {
   const where = Number.isInteger(prNumber) ? `PR #${prNumber}` : "this branch (no PR yet)";
-  const line = `Sol round ${round} on ${where}.`;
+  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
   return round >= 3
     ? `${line} If the same mechanism (lock, timer, guard, rounding rule) keeps coming back, stop and ask Mason the business trade-off that would delete it (AGENTS.md, Operating Contract).`
     : line;
@@ -2335,7 +2340,8 @@ export function solRoundLine(round, prNumber) {
 
 // ── Sol round hard stop (Mason, 2026-11-09) ─────────────────────────────────
 // PR 1653 reached Sol round 8 while the round-3 line above only warned. From
-// round 6 (round 5 until Mason's 2026-12-09 "max 5 Sol rounds") a full Sol run refuses, spending nothing, until the decision log on the
+// counted round 6 (round 5 until Mason's 2026-12-09 "max 5 Sol rounds"; rounds that ended clean stopped counting
+// 2027-01-01) a full Sol run refuses, spending nothing, until the decision log on the
 // reviewed head (DECISION_LOG.md or a decision-log.d/ file) has an entry dated today
 // (Central) or later that names the PR.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
@@ -2398,7 +2404,7 @@ export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   return [...new Set(numbers)];
 }
 
-// The open issue that unlocks round 6+ on a branch with no PR, or null. `gh` takes an argument list and
+// The open issue that unlocks counted round 6+ on a branch with no PR, or null. `gh` takes an argument list and
 // returns stdout (throws on failure); any failure or unexpected answer returns null. The PR list is read
 // last, after the issue, so a PR that opens during the issue lookup is still seen (Sol MED).
 export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name, headSha }) {
@@ -2465,15 +2471,16 @@ export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef,
 }
 
 // { refuse, message }: refuse is never true for a dry run; message is null when the round may run.
+// counted decides; round only names the run (left out, every round counts).
 // preprIssue (from verifiedPreprIssue) counts only while there is no PR, and only for the entry naming it with `branch`.
-export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "" }) {
+export function solRoundGate({ round, counted = round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "" }) {
   const unlocked = Number.isInteger(prNumber)
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  if (round < SOL_ROUND_HARD_STOP || unlocked) return { refuse: false, message: null };
+  if (counted < SOL_ROUND_HARD_STOP || unlocked) return { refuse: false, message: null };
   const pr = Number.isInteger(prNumber) ? `#${prNumber}` : null;
   const message =
-    `SOL ROUND STOP: this would be Sol round ${round} on ${pr ? `PR ${pr}` : "this branch"}, so no Sol tokens were spent. ` +
+    `SOL ROUND STOP: this would be Sol round ${round} on ${pr ? `PR ${pr}` : "this branch"} and counted round ${counted} (a round that ended clean does not count), so no Sol tokens were spent. ` +
     "Stop patching: ask Mason the business trade-off that would delete the mechanism that keeps coming back " +
     "(AGENTS.md, Operating Contract), " +
     (pr
@@ -2496,14 +2503,14 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
 // Printed on every run (Mason, 2026-11-17), from the same round the stop above uses. On #1916 an
 // approval was asked against "round 5 on this branch" (printed before the PR opened); the stop
 // later read "round 10 on PR #1916", because every run on the branch's commits counts.
-export function solRoundStatusLine({ round, prNumber, decisionLog, today, preprIssue = null, branch = "" }) {
+export function solRoundStatusLine({ round, counted = round, prNumber, decisionLog, today, preprIssue = null, branch = "" }) {
   const hasPr = Number.isInteger(prNumber);
   const where = hasPr ? `PR #${prNumber}` : "this branch (no PR yet)";
   const found = hasPr
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  return `Sol round: this would be round ${round} on ${where} (rounds 1-${SOL_ROUND_HARD_STOP - 1} run freely; ` +
-    `from round ${SOL_ROUND_HARD_STOP} a decision-log entry dated ${today} or later must name ` +
+  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROUND_HARD_STOP - 1} run freely; ` +
+    `from counted round ${SOL_ROUND_HARD_STOP} a decision-log entry dated ${today} or later must name ` +
     `${hasPr ? "this PR" : "this PR, or before it opens an open issue and this branch"}: ${found ? "found" : "none yet"}).`;
 }
 
@@ -2535,7 +2542,7 @@ export { DECISION_LOG_DIR };
 const DECISION_FRAGMENT_RE = /^docs\/manual\/decision-log\.d\/\d{4}-\d{2}-\d{2}-[^/]+\.md$/;
 
 // DECISION_LOG.md plus every dated decision-log.d/<date>-<slug>.md at `ref`, one text per file.
-// A file that cannot be read is left out, which can only make the round-5 stop refuse.
+// A file that cannot be read is left out, which can only make the round stop refuse.
 export function decisionLogAt(root, ref) {
   // -z: raw names (no core.quotePath escaping of non-ASCII); a name with a newline cannot go to --batch.
   const fragments = runGit(["ls-tree", "-r", "-z", "--name-only", ref, "--", `${DECISION_LOG_DIR}/`], { cwd: root })
@@ -2564,7 +2571,7 @@ function solRound(root, headSha, baseSha) {
   let text = "";
   try { text = readFileSync(ledger, "utf8"); } catch { /* no runs recorded yet */ }
   const commits = runGit(["rev-list", `${baseSha}..${headSha}`], { cwd: root }).split(/\s+/).filter(Boolean);
-  return { ledger, round: nextSolRound(text, commits, headSha) };
+  return { ledger, ...nextSolRound(text, commits, headSha) };
 }
 
 // Warn only (Mason, 2026-12-07): a staging catch-up can leave the branch's migration behind a landed one (#3150).
@@ -2610,19 +2617,21 @@ function solRoundPr(root, preflight, headSha, target) {
   }) ?? undefined;
 }
 
-// The pre-PR unlock's facts; GitHub is asked only at round 6+ with no PR at the head.
-function preprUnlockFacts(root, { round, prNumber, decisionLog, today, headSha }) {
-  if (round < SOL_ROUND_HARD_STOP || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
+// The pre-PR unlock's facts; GitHub is asked only at counted round 6+ with no PR at the head.
+function preprUnlockFacts(root, { counted, prNumber, decisionLog, today, headSha }) {
+  if (counted < SOL_ROUND_HARD_STOP || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
   const branch = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: root });
   const slug = parseGithubSlug(runGit(["remote", "get-url", "origin"], { cwd: root }));
   const preprIssue = slug ? verifiedPreprIssue({ decisionLog, branch, today, headSha, gh: (args) => preflightGh(root, args), ...slug }) : null;
   return { branch, preprIssue };
 }
 
-function recordSolRound(ledger, headSha, prNumber) {
+// Once with no verdict before Sol runs, then once with "clean" (this run wrote the proof) or "blockers". Only those fixed
+// words are stored, never text from the review, so nothing in a reviewed diff can mark its own round clean.
+export function recordSolRound(ledger, headSha, prNumber, verdict) {
   try {
     mkdirSync(path.dirname(ledger), { recursive: true });
-    appendFileSync(ledger, `${JSON.stringify({ head_sha: headSha, pr: prNumber ?? null, at: new Date().toISOString() })}\n`, "utf8");
+    appendFileSync(ledger, `${JSON.stringify({ head_sha: headSha, pr: prNumber ?? null, at: new Date().toISOString(), verdict })}\n`, "utf8");
   } catch (error) {
     // A count that cannot be written never blocks the review itself.
     process.stderr.write(`Could not record this Sol round in ${ledger}: ${error.message}\n`);
@@ -4048,17 +4057,17 @@ export function run(argv = process.argv.slice(2)) {
       `[dry-run] Sol pre-flight for ${head.slice(0, 12)}: ${preflight.ok ? "would run" : "would REFUSE"}\n` +
       `${preflightReport(preflight)}\n`,
     );
-    const { round } = solRound(root, head, reviewBase);
+    const { round, counted } = solRound(root, head, reviewBase);
     const decisionLog = decisionLogAt(root, head);
     const today = centralDate();
     const prNumber = solRoundPr(root, preflight, head, target);
     warnStaleStamp(root, prNumber);
-    const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber, decisionLog, today, headSha: head }) : { branch: "", preprIssue: null };
-    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today, ...prepr })}\n`);
-    process.stdout.write(`[dry-run] Would be: ${solRoundLine(round, prNumber)}\n`);
+    const prepr = preflight.ok ? preprUnlockFacts(root, { counted, prNumber, decisionLog, today, headSha: head }) : { branch: "", preprIssue: null };
+    process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, counted, prNumber, decisionLog, today, ...prepr })}\n`);
+    process.stdout.write(`[dry-run] Would be: ${solRoundLine({ round, counted, prNumber })}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
     if (lateDates) process.stdout.write(`[dry-run] Would REFUSE: ${lateDates}\n`);
-    const gate = solRoundGate({ round, prNumber, decisionLog, today, dryRun: true, ...prepr });
+    const gate = solRoundGate({ round, counted, prNumber, decisionLog, today, dryRun: true, ...prepr });
     if (gate.message) process.stdout.write(`[dry-run] Would REFUSE: ${gate.message}\n`);
     return 0;
   }
@@ -4074,7 +4083,8 @@ export function run(argv = process.argv.slice(2)) {
   if (!cleanBefore) {
     process.stderr.write("The push-proof reviewer requires a clean worktree before building its sanitized snapshot.\n");
     // #1930: the round count is local; the PR lookup (for the PR number) only runs on a clean worktree.
-    process.stdout.write(`Sol round: this would be round ${solRound(root, headBefore, baseBefore).round} on this branch (PR not looked up: the worktree is not clean).\n`);
+    const { round, counted } = solRound(root, headBefore, baseBefore);
+    process.stdout.write(`Sol round: this would be round ${round} on this branch and counted round ${counted} unless it ends clean (PR not looked up: the worktree is not clean).\n`);
     clearCodexPushProof({ root, headSha: headBefore });
     return 1;
   }
@@ -4084,13 +4094,13 @@ export function run(argv = process.argv.slice(2)) {
   // proof is left alone: this refusal says "not yet", not "the review failed".
   const preflight = solPreflight(root, headBefore, baseBefore, target);
   warnStaleStamp(root, preflight.facts?.pr?.number);
-  const { ledger, round } = solRound(root, headBefore, baseBefore);
+  const { ledger, round, counted } = solRound(root, headBefore, baseBefore);
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();
   const roundPr = solRoundPr(root, preflight, headBefore, target);
   // A failed pre-flight refuses anyway, so it asks GitHub nothing more (Sol LOW).
-  const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber: roundPr, decisionLog, today, headSha: headBefore }) : { branch: "", preprIssue: null };
-  process.stdout.write(`${solRoundStatusLine({ round, prNumber: roundPr, decisionLog, today, ...prepr })}\n`);
+  const prepr = preflight.ok ? preprUnlockFacts(root, { counted, prNumber: roundPr, decisionLog, today, headSha: headBefore }) : { branch: "", preprIssue: null };
+  process.stdout.write(`${solRoundStatusLine({ round, counted, prNumber: roundPr, decisionLog, today, ...prepr })}\n`);
   if (!preflight.ok) {
     process.stderr.write(
       `SOL PRE-FLIGHT: not running the Sol review of ${headBefore.slice(0, 12)} yet, so no Sol tokens were spent.\n` +
@@ -4142,8 +4152,8 @@ export function run(argv = process.argv.slice(2)) {
   // The pre-PR unlock and a branch PR are read again here, after the local checks, so a PR opened or
   // closed meanwhile is seen (Sol MED).
   const gatePr = Number.isInteger(preflight.facts?.pr?.number) ? roundPr : solRoundPr(root, preflight, headBefore, target);
-  const gatePrepr = prepr.preprIssue === null && gatePr === roundPr ? prepr : preprUnlockFacts(root, { round, prNumber: gatePr, decisionLog, today, headSha: headBefore });
-  const roundGate = solRoundGate({ round, prNumber: gatePr, decisionLog, today, ...gatePrepr });
+  const gatePrepr = prepr.preprIssue === null && gatePr === roundPr ? prepr : preprUnlockFacts(root, { counted, prNumber: gatePr, decisionLog, today, headSha: headBefore });
+  const roundGate = solRoundGate({ round, counted, prNumber: gatePr, decisionLog, today, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);
     return 1;
@@ -4161,7 +4171,7 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(`Could not mark this Sol run as the newest on this head (${err?.code || err}); run again.\n`);
     return 1;
   }
-  process.stdout.write(`${solRoundLine(round, gatePr)}\n`);
+  process.stdout.write(`${solRoundLine({ round, counted, prNumber: gatePr })}\n`);
   recordSolRound(ledger, headBefore, gatePr);
   let reviewWorkspace;
   let result;
@@ -4242,6 +4252,7 @@ export function run(argv = process.argv.slice(2)) {
 
   if (verdict && proofBase) {
     const proofPath = writeCodexPushProof({ root, headSha: headAfter, baseSha: proofBase, verdict, appliedHistory, reviewRef: target, releaseRules });
+    recordSolRound(ledger, headBefore, gatePr, verdict);
     process.stdout.write(
       `Codex push proof written to ${proofPath} (verdict: ${verdict}, head ${headAfter}, base ${proofBase}, ` +
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
@@ -4265,7 +4276,9 @@ export function run(argv = process.argv.slice(2)) {
     return 1;
   }
   clearCodexPushProof({ root, headSha: headBefore });
-  if (!verdict && proofBase && codexReviewIsBlockers({ status: result.status, stdout: result.stdout })) {
+  const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });
+  if (blocked) recordSolRound(ledger, headBefore, gatePr, "blockers");
+  if (blocked && proofBase) {
     saveBlockersRecord(root, headAfter, proofBase, result.stdout, { reviewRef: target, releaseRules, carryCandidates });
   }
   if (!verdict) {

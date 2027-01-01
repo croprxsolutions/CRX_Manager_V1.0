@@ -229,7 +229,8 @@ CREATE POLICY "activity_insert" ON public.activity_feed
   FOR INSERT TO authenticated
   WITH CHECK (performed_by = (select auth.uid()));
 ```
-Used on: `activity_feed`. Same correction: predicate right, name wrong — this block said
+Used on: `activity_feed`. The live rule also refuses the event types that only database functions write, such as `job_invoiced`: start any change
+from the newest migration that alters it (`20270507090000`), never from this block. Same correction: predicate right, name wrong — this block said
 `activity_feed_insert`, live is **`activity_insert`**. Patterns 5 and 6 are the two an earlier
 sweep of this section checked and passed, and they were the two still wrong, because that sweep
 compared predicates and never compared names.
@@ -368,7 +369,7 @@ to show was stale: live also pins the actor.
 | payments | Admin / Sales Rep | - (RPC only, since `20260714223000`) | - (RPC only) | - (RPC only) |
 | team_notes | All authenticated | Own created_by (active profile) | Own created_by / Admin | Admin |
 | team_note_comments | All authenticated | Own created_by | Own created_by / Admin | Own created_by / Admin |
-| activity_feed | All authenticated | Own performed_by | - | - |
+| activity_feed | All authenticated | Own performed_by, and no reserved event type | - | - |
 | notifications | Own user_id | Admin / Sales Rep / own user_id. Receiving damage notices use the receipt workflow. | Own user_id, `is_read` only | Admin |
 | invoices | Admin / Office / the Sales Rep who created it or is its salesman (`20270505040000`, pending live) | Admin / Sales Rep | Admin | Admin |
 | invoice_items | Any visible invoice (inherits `invoices` RLS) | Admin / Sales Rep | Admin | Admin |

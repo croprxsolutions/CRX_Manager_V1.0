@@ -390,7 +390,7 @@ const lineFacts = (l: BillLine) => [l.kind, l.product_id, l.name, l.customer_sup
 /** Everything on screen that decides the bill. After saves of its own (`saved`: product to choice), what the first read must have become. */
 function billFacts(view: FieldJobInvoicesView, preview: BillPreview, saved: ReadonlyMap<string, string>) {
   return JSON.stringify([
-    view.set?.invoice_group_id ?? null, view.earlier_sets.length, view.blocked_by, view.start_date, preview.status, preview.complete, preview.total_cents, preview.first_spray_day, preview.invoices_under_name,
+    view.set?.billed_at ?? null, view.earlier_sets.length, view.blocked_by, view.start_date, preview.status, preview.complete, preview.total_cents, preview.first_spray_day, preview.invoices_under_name,
     preview.reasons, preview.lines.map((l) => [...lineFacts(l), l.price_source]),
     preview.prices.map((p) => [p.product_id, p.status, p.pick_why, p.source_quote_number, saved.get(p.product_id) ?? p.pick?.id ?? null]),
     preview.service && [preview.service.service_id, preview.service.rate_cents, preview.service.pick?.id],

@@ -4,11 +4,13 @@
 -- Now such a bill is on its own fields, with its own acres: a tank bill's from the fields saved with the bill, an ordinary job's from the
 -- acres sprayed and the payers saved on the job. When the report was written those could still change after billing. Since 20270226150000
 -- a job's fields and payers are locked while it is invoiced, and since 20270507023000 a tank bill keeps its own.
--- The fields' acres must add up to the acres on the bill itself, so a bill made on other acres or another split is left as it was. A split
--- changed before those locks without changing the farm's total would pass; production had no posted bill from a job on 2027-01-01.
--- Where one farm pays the chemical and another the spraying of the same field, the field's acres are the ones sprayed, counted once.
+-- The fields' acres must add up to the acres on the bill itself, to 0.01 and what Split Billing's own rounding can make, so a bill made on
+-- other acres or another split is left as it was. The acres shown then add up to the bill exactly. A split changed before those locks without
+-- changing the farm's total would pass; production had no posted bill from a job on 2027-01-01.
+-- Where one farm pays the chemical and another the spraying of the same field, the field's acres are the ones sprayed, counted once, and the
+-- margin per acre of a row leaves out the money of a bill that shows no acres on that field.
 -- What is not certain stays as it was: that, a job with a field without saved payers, a split bill without a job, a bill on a field that is
--- not in the list, an invoice with several payers' shares, an invoice the job does not point at.
+-- not in the list, an invoice whose payer row names another farm, an invoice the job does not point at.
 -- Contract: docs/plans/2026-12-30-field-profitability-names-fields-CONTRACT.md.
 --
 -- One function body, _get_field_profitability_cost_impl_20261019. A read: no stored row changes. Each invoice's money is still counted once, to
@@ -49,7 +51,7 @@ BEGIN
 END
 $preflight$;
 
--- The report's body; new are tank_bill_fields to bill_fields, their use for money and acres, and that a bill with known fields is not spread or unassigned.
+-- The report's body; new are tank_bill_fields to bill_fields, their use for money, acres and margin per acre, and that a bill with known fields is not spread or unassigned.
 CREATE OR REPLACE FUNCTION public._get_field_profitability_cost_impl_20261019(p_season text DEFAULT NULL::text)
  RETURNS TABLE(field_id uuid, field_name text, customer_id uuid, customer_name text, season text, total_acres_applied numeric, revenue_cents bigint, cost_cents bigint, margin_cents bigint, margin_per_acre_cents bigint)
  LANGUAGE plpgsql
@@ -110,22 +112,15 @@ BEGIN
   ),
   tank_bill_fields AS (
     -- A tank job's bill keeps each payer's fields and acres with it (field_job_billings.basis, never rewritten).
-    -- `acres` shares the money. `shown_acres` is what was sprayed for that payer: who pays only the chemical there has none while
-    -- another's posted bill has the spraying, so the field is not counted twice.
-    SELECT payer.invoice_id, payer.field_id, payer.acres,
-           CASE WHEN bool_or(payer.application_acres > 0) OVER (PARTITION BY payer.billing_id, payer.field_id)
-                THEN payer.application_acres ELSE payer.acres END AS shown_acres
-    FROM (
-      SELECT ei.invoice_id, b.id AS billing_id, (f.value ->> 'field_id')::uuid AS field_id, (f.value ->> 'acres')::numeric AS acres,
-             COALESCE((f.value ->> 'application_acres')::numeric, 0) AS application_acres
-      FROM eligible_invoices ei
-      JOIN public.field_job_billings b
-        -- By the bill's own list: a tank bill with one payer has no group on its invoice.
-        ON b.job_id = ei.job_id AND ei.invoice_id = ANY (b.invoice_ids) AND b.returned_at IS NULL
-      CROSS JOIN LATERAL jsonb_array_elements(b.basis -> 'payers') p
-      CROSS JOIN LATERAL jsonb_array_elements(p.value -> 'fields') f
-      WHERE (p.value ->> 'customer_id')::uuid = ei.customer_id
-    ) payer
+    SELECT ei.invoice_id, b.id AS billing_id, (f.value ->> 'field_id')::uuid AS field_id, (f.value ->> 'acres')::numeric AS acres,
+           COALESCE((f.value ->> 'application_acres')::numeric, 0) AS application_acres
+    FROM eligible_invoices ei
+    JOIN public.field_job_billings b
+      -- By the bill's own list: a tank bill with one payer has no group on its invoice.
+      ON b.job_id = ei.job_id AND ei.invoice_id = ANY (b.invoice_ids) AND b.returned_at IS NULL
+    CROSS JOIN LATERAL jsonb_array_elements(b.basis -> 'payers') p
+    CROSS JOIN LATERAL jsonb_array_elements(p.value -> 'fields') f
+    WHERE (p.value ->> 'customer_id')::uuid = ei.customer_id
   ),
   job_bills AS (
     -- The bill an ordinary job points at (or its group). While the job is invoiced its fields and saved payers are locked.
@@ -138,12 +133,12 @@ BEGIN
   ),
   job_bill_acres AS (
     -- Split Billing keeps the acres it billed on the group's locations.
-    SELECT jb.invoice_id, jb.invoice_group_id, jb.customer_id, jb.job_id, fal.field_id, COALESCE(fal.applied_acres, 0) AS acres
+    SELECT jb.invoice_id, jb.invoice_group_id, jb.customer_id, jb.job_id, fal.field_id, COALESCE(fal.applied_acres, 0) AS acres, true AS split_billing
     FROM job_bills jb
     JOIN public.field_app_locations fal ON fal.invoice_group_id = jb.invoice_group_id
     UNION ALL
     -- Transfer to Invoice billed the acres on the job's spray record, or the job's own when that record kept none.
-    SELECT jb.invoice_id, jb.invoice_group_id, jb.customer_id, jb.job_id, sprayed.field_id, sprayed.acres
+    SELECT jb.invoice_id, jb.invoice_group_id, jb.customer_id, jb.job_id, sprayed.field_id, sprayed.acres, false
     FROM job_bills jb
     CROSS JOIN LATERAL (SELECT public._job_sprayed_record_20270418(jb.job_id) AS id) rec
     CROSS JOIN LATERAL (
@@ -159,7 +154,10 @@ BEGIN
   ),
   job_bill_fields AS (
     -- One of several payers: that payer's saved share of each field, when every billed field has saved payers.
-    SELECT jba.invoice_id, jba.field_id, jba.acres * s.split_pct / 100.0 AS acres
+    -- rounding: how far Split Billing's own rounding can put this row off the bill. It keeps a field's acres to two decimals but bills the
+    -- acres typed, and stretches a split of 99.99 or 100.01 to 100. The transfer does neither.
+    SELECT jba.invoice_id, jba.field_id, jba.acres * s.split_pct / 100.0 AS acres,
+           CASE WHEN jba.split_billing THEN 0.005 + 0.0001 * jba.acres * s.split_pct / 100.0 ELSE 0 END AS rounding
     FROM job_bill_acres jba
     JOIN public.job_field_shares s
       ON s.job_id = jba.job_id AND s.field_id = jba.field_id AND s.customer_id = jba.customer_id
@@ -173,31 +171,32 @@ BEGIN
       )
     UNION ALL
     -- The only payer: every field of the job.
-    SELECT jba.invoice_id, jba.field_id, jba.acres
+    SELECT jba.invoice_id, jba.field_id, jba.acres, 0
     FROM job_bill_acres jba
     WHERE jba.invoice_group_id IS NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM public.invoice_shares ish
-        WHERE ish.invoice_id = jba.invoice_id AND ish.customer_id IS DISTINCT FROM jba.customer_id
-      )
   ),
   bill_fields_found AS (
-    SELECT * FROM tank_bill_fields
+    -- On an ordinary job's bill, which has no billing_id, each payer pays the spraying of their own acres.
+    SELECT tbf.invoice_id, tbf.billing_id, tbf.field_id, tbf.acres, tbf.application_acres, 0 AS rounding FROM tank_bill_fields tbf WHERE tbf.acres > 0
     UNION ALL
-    SELECT jbf.invoice_id, jbf.field_id, jbf.acres, jbf.acres FROM job_bill_fields jbf
+    SELECT jbf.invoice_id, NULL, jbf.field_id, jbf.acres, jbf.acres, jbf.rounding FROM job_bill_fields jbf WHERE jbf.acres > 0
   ),
-  bill_fields AS (
-    -- What is known for certain: the fields' acres add up to the acres on the bill (its own row, two decimals; Split Billing stretches
-    -- a split of 99.99 or 100.01 to 100), every field is in the list of fields, and the bill has no field rows of its own (or shares on
-    -- its group's), which are read below.
-    SELECT found.invoice_id, found.field_id, SUM(found.acres) AS acres, SUM(found.shown_acres) AS shown_acres
-    FROM bill_fields_found found
-    JOIN (SELECT one.invoice_id, SUM(one.acres) AS acres FROM bill_fields_found one GROUP BY one.invoice_id) added
-      ON added.invoice_id = found.invoice_id
-    JOIN eligible_invoices ei ON ei.invoice_id = found.invoice_id
-    WHERE found.acres > 0
-      AND abs(added.acres - (SELECT SUM(ish.acres) FROM public.invoice_shares ish WHERE ish.invoice_id = found.invoice_id)) <= 0.01 + 0.0002 * added.acres
-      AND NOT EXISTS (SELECT 1 FROM public.field_app_locations fal WHERE fal.invoice_id = found.invoice_id)
+  accepted_bills AS (
+    -- What is known for certain: the fields' acres add up to the acres on the bill (its own row, two decimals, and Split Billing's own
+    -- rounding), that row names the farm on the invoice, every field is in the list of fields, and the bill has no field rows of its own
+    -- (or shares on its group's), which are read below. One row for each bill, never without an invoice_id, so NOT IN is safe below; it is
+    -- looked up once for each invoice, where NOT EXISTS read the whole list for each.
+    SELECT added.invoice_id, added.acres AS added_acres, billed.acres AS billed_acres
+    FROM (SELECT one.invoice_id, SUM(one.acres) AS acres, SUM(one.rounding) AS rounding FROM bill_fields_found one GROUP BY one.invoice_id) added
+    JOIN eligible_invoices ei ON ei.invoice_id = added.invoice_id
+    CROSS JOIN LATERAL (
+      SELECT SUM(ish.acres) AS acres, bool_and(ish.customer_id = ei.customer_id) AS one_farm
+      FROM public.invoice_shares ish
+      WHERE ish.invoice_id = added.invoice_id
+    ) billed
+    WHERE billed.one_farm
+      AND abs(added.acres - billed.acres) <= 0.01 + added.rounding
+      AND NOT EXISTS (SELECT 1 FROM public.field_app_locations fal WHERE fal.invoice_id = added.invoice_id)
       AND NOT EXISTS (
         SELECT 1
         FROM public.field_app_locations fal
@@ -208,9 +207,22 @@ BEGIN
         SELECT 1
         FROM bill_fields_found gone
         LEFT JOIN public.fields f ON f.id = gone.field_id
-        WHERE gone.invoice_id = found.invoice_id AND gone.acres > 0 AND f.id IS NULL
+        WHERE gone.invoice_id = added.invoice_id AND f.id IS NULL
       )
-    GROUP BY found.invoice_id, found.field_id
+  ),
+  bill_fields AS (
+    -- `acres` shares the money. `shown_acres` is what was sprayed for that payer: who pays only the chemical there has none while another
+    -- accepted bill of the same tank billing has the spraying, so the field is not counted twice. Made to add up to the acres on the bill.
+    SELECT own.invoice_id, own.field_id, own.acres,
+           CASE WHEN bool_or(own.application_acres > 0) OVER (PARTITION BY own.billing_id, own.field_id)
+                THEN own.application_acres ELSE own.acres END * own.billed_acres / own.added_acres AS shown_acres
+    FROM (
+      SELECT found.invoice_id, found.billing_id, found.field_id, ab.billed_acres, ab.added_acres,
+             SUM(found.acres) AS acres, SUM(found.application_acres) AS application_acres
+      FROM bill_fields_found found
+      JOIN accepted_bills ab ON ab.invoice_id = found.invoice_id
+      GROUP BY found.invoice_id, found.billing_id, found.field_id, ab.billed_acres, ab.added_acres
+    ) own
   ),
   invoice_location_basis AS (
     -- The fields a job's bill is known to be for.
@@ -283,7 +295,7 @@ BEGIN
       ON fal.invoice_group_id = ei.invoice_group_id
     WHERE ei.invoice_group_id IS NOT NULL
       AND COALESCE(fal.applied_acres, 0) >= 0
-      AND NOT EXISTS (SELECT 1 FROM bill_fields bf WHERE bf.invoice_id = ei.invoice_id)
+      AND ei.invoice_id NOT IN (SELECT ab.invoice_id FROM accepted_bills ab)
       AND NOT EXISTS (
         SELECT 1
         FROM public.field_app_locations share_fal
@@ -403,8 +415,13 @@ BEGIN
               <= ar.invoice_cost_cents - ar.cost_floor_total_cents
             THEN 1
             ELSE 0
-          END AS cost_cents
+          END AS cost_cents,
+      -- Money beside 0 shown acres (only the chemical): in the row's money, not in its margin per acre.
+      bf.shown_acres IS DISTINCT FROM 0 AS has_acres
     FROM allocation_ranked ar
+    LEFT JOIN bill_fields bf
+      ON bf.invoice_id = ar.invoice_id
+     AND bf.field_id = ar.field_id
   ),
   money_by_field AS (
     SELECT
@@ -412,7 +429,8 @@ BEGIN
       am.customer_id,
       am.invoice_season,
       SUM(am.revenue_cents)::bigint AS revenue_cents,
-      SUM(am.cost_cents)::bigint AS cost_cents
+      SUM(am.cost_cents)::bigint AS cost_cents,
+      SUM(am.revenue_cents - am.cost_cents) FILTER (WHERE am.has_acres) AS margin_with_acres_cents
     FROM allocated_money am
     GROUP BY am.field_id, am.customer_id, am.invoice_season
   ),
@@ -477,7 +495,7 @@ BEGIN
       ei.invoice_season
     FROM eligible_invoices ei
     WHERE ei.invoice_group_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM bill_fields bf WHERE bf.invoice_id = ei.invoice_id)
+      AND ei.invoice_id NOT IN (SELECT ab.invoice_id FROM accepted_bills ab)
       AND NOT EXISTS (
         SELECT 1
         FROM public.field_app_locations share_fal
@@ -579,7 +597,7 @@ BEGIN
       ei.invoice_revenue_cents,
       ei.invoice_cost_cents
     FROM eligible_invoices ei
-    WHERE NOT EXISTS (SELECT 1 FROM bill_fields bf WHERE bf.invoice_id = ei.invoice_id)
+    WHERE ei.invoice_id NOT IN (SELECT ab.invoice_id FROM accepted_bills ab)
     AND NOT EXISTS (
       SELECT 1
       FROM public.field_app_locations fal
@@ -702,7 +720,7 @@ BEGIN
     CASE
       WHEN COALESCE(abf.total_acres_applied, 0) = 0 THEN 0::bigint
       ELSE TRUNC(
-        (mbf.revenue_cents - mbf.cost_cents)::numeric
+        mbf.margin_with_acres_cents
         / abf.total_acres_applied
       )::bigint
     END AS margin_per_acre_cents
@@ -742,7 +760,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._get_field_profitability_cost_impl_20261019(text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'b343aed759354504daf1d0514b7f50d1'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '30d8124465183e1b7a2eae19bf832c90'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

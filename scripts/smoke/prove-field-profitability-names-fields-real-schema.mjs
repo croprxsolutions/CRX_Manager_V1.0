@@ -67,8 +67,14 @@ function split(job, acres) {
   call(USERS.admin, `public.save_field_app_split_invoice(NULL, ${job ? `'${job}'` : 'NULL'}, jsonb_build_object('invoice_date', ${TODAY}), '${fields}'::jsonb, '${lines}'::jsonb, '${USERS.admin}', NULL, 'fpn-s-${randomUUID()}')`);
   return job;
 }
-/** Posted, as the report counts only posted bills. */
-const posted = (job, status = 'posted') => { seedSql(`UPDATE public.invoices SET status = '${status}', posted_at = now(), posted_by = '${USERS.admin}' WHERE job_id = '${job}';`); return job; };
+/** Posted by the app's own function, with the version of each invoice on the screen. */
+function postedByTheApp(job) {
+  const [group, versions] = JSON.parse(scalar(`SELECT jsonb_build_array(min(invoice_group_id::text), jsonb_object_agg(id, public._invoice_post_version(id))) FROM public.invoices WHERE job_id = '${job}' AND deleted_at IS NULL;`));
+  call(USERS.admin, `public.post_invoice_group('${group}', '${USERS.admin}', '${JSON.stringify(versions)}'::jsonb, 'fpn-p-${job}')`);
+  return job;
+}
+/** Posted by writing the status, as the report counts only posted bills. */
+const posted =(job, status = 'posted') => { seedSql(`UPDATE public.invoices SET status = '${status}', posted_at = now(), posted_by = '${USERS.admin}' WHERE job_id = '${job}';`); return job; };
 const report = (season) => JSON.parse(ok(attempt(USERS.admin, `${asUser(`SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.customer_name, x.field_name), '[]'::jsonb) INTO r FROM public.get_field_profitability('${season}') x;`)} v := r::text;`)));
 /** Without this run's tag, and the tank jobs' names without their mark and number. */
 const plain = (name) => name.replace(` ${TAG}`, '').replace(/^\[FB\] (Field \w|P\d).*$/, '$1');
@@ -105,9 +111,10 @@ try {
   const NAMES = { [SOUTH]: 'South Forty', [NORTH]: 'North Eighty', [EAST]: 'Olson East' };
   const ALL = { [SOUTH]: 41.2, [NORTH]: 75.1, [EAST]: 63.8 }, TWO = { [SOUTH]: 38.5, [NORTH]: 20.5 };
 
-  /** Each case has a season of its own: what the report says before, and after. */
+  /** Each case has a season of its own: what the report says before, and after. `perAcre`: a farm's margin per acre where it is not its margin
+   *  over its acres, because one of its bills shows no acres there. */
   const cases = {};
-  const add = (name, season, before, after) => { cases[name] = { season, before, after }; };
+  const add = (name, season, before, after, perAcre = {}) => { cases[name] = { season, before, after, perAcre }; };
   const none = (...farms) => farms.map((f) => `${f} (unassigned field) 0`).join(', ');
 
   posted(transfer(sprayedJob(MILLER, ALL, 2101)));
@@ -116,6 +123,11 @@ try {
   add('Transfer to Invoice, the only payer is not the job customer', 2102, none('Miller'), 'Miller South Forty 12.55');
   posted(split(sprayedJob(MILLER, TWO, 2103), TWO), 'paid');
   add('Split Billing of a job', 2103, 'Miller North Eighty 17.6508, Miller South Forty 33.1492, Olson North Eighty 2.8492, Olson South Forty 5.3508', 'Miller North Eighty 12.3, Miller South Forty 38.5, Olson North Eighty 8.2');
+  // The same two jobs, posted by the app's own function.
+  for (const [season, like, job] of [[2141, 'Transfer to Invoice, two payers', () => transfer(sprayedJob(MILLER, ALL, 2141))], [2142, 'Split Billing of a job', () => split(sprayedJob(MILLER, TWO, 2142), TWO)]]) {
+    postedByTheApp(job());
+    add(`${like}, posted by the app`, season, cases[like].before, cases[like].after);
+  }
   // The split saved on the fields changes after billing: the bill's own does not.
   const later = posted(transfer(sprayedJob(MILLER, { [NORTH]: 10 }, 2104)));
   add('payers changed on the field after billing', 2104, none('Miller', 'Olson'), 'Miller North Eighty 6, Olson North Eighty 4');
@@ -186,14 +198,42 @@ try {
   const onlyChemical = mkJob({ fields: [{ acres: 50, split: SOLE }], recipe: [XLINE] });
   spray(onlyChemical, [50]); post(bill(onlyChemical, 2133));
   add('the app\'s tank bill with only chemical', 2133, none('P1'), 'P1 Field A 50');
-  const REAL = `b.job_id IN ('${[onePayer, twoPayers, oneVoided, onlyChemical].map((J) => J.job).join("','")}')`;
+  // P2 pays only the chemical of 100 acres on one job, 600 dollars of margin and 0 acres, and all of another job on that field: 400 dollars on 100 acres.
+  const chemicalFirst = mkJob({ fields: [{ acres: 100, split: share({ [P1]: [0, 100], [P2]: [100, 0] }) }], recipe: [XLINE], service: SVC });
+  spray(chemicalFirst, [100]); post(bill(chemicalFirst, 2135));
+  seedSql(`INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES ('${chemicalFirst.fields[0]}', '${P2}', 100, true);`);
+  const allOfIt = posted(transfer(sprayedJob(P2, { [chemicalFirst.fields[0]]: 100 }, 2135)));
+  seedSql(`UPDATE public.invoices SET total_amount_cents = 60000, total_cost_cents = 0 WHERE job_id = '${chemicalFirst.job}' AND customer_id = '${P2}';
+    UPDATE public.invoices SET total_amount_cents = 50000, total_cost_cents = 10000 WHERE job_id = '${allOfIt}';`);
+  add('only the chemical on one job and everything on a later one', 2135, none('P1', 'P2'), 'P1 Field A 100, P2 Field A 100', { P2: 400 });
+  // The bill with the spraying has other acres than its fields, so it stays as it was: the field's acres are on the chemical's bill.
+  const notCertain = post(bill(shareJob(), 2136));
+  const wrongShare = (job, customer, change) => seedSql(`UPDATE public.invoice_shares SET ${change} WHERE invoice_id IN (SELECT id FROM public.invoices WHERE job_id = '${job}' AND customer_id = '${customer}');`);
+  wrongShare(notCertain.job, P1, 'acres = acres + 5');
+  add('the app\'s tank bills, the one with the spraying not certain', 2136, none('P1', 'P2'), 'P1 (unassigned field) 0, P2 Field A 60, P2 Field C 16');
+  // The payer row of an invoice names another farm than the invoice does.
+  const otherName = mkJob({ fields: [{ acres: 50, split: SOLE }], recipe: [XLINE], service: SVC });
+  spray(otherName, [50]); post(bill(otherName, 2140)); wrongShare(otherName.job, P1, `customer_id = '${P2}'`);
+  add('a tank bill whose payer row names another farm', 2140, none('P2'), none('P2'));
+  const REAL = `b.job_id IN ('${[onePayer, twoPayers, oneVoided, onlyChemical, chemicalFirst, notCertain, otherName].map((J) => J.job).join("','")}')`;
 
   // Three payers of 33.33 each: Split Billing stretches them to a third.
   const [A, B, C] = ['Thirds A', 'Thirds B', 'Thirds C'].map(farm);
   const SECTION = field(A, 'Section', [[A, 33.33], [B, 33.33], [C, 33.33]]);
   posted(split(sprayedJob(A, { [SECTION]: 600, [EAST]: 40 }, 2121), { [SECTION]: 600, [EAST]: 40 }));
   add('Split Billing with three payers of 33.33', 2121, `Olson Olson East 2.5, Olson Section 37.5, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Olson East 12.5, Thirds ${n} Section 187.5`).join(', ')}`,
-    `Olson Olson East 40, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Section 199.98`).join(', ')}`);
+    `Olson Olson East 40, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Section 200`).join(', ')}`);
+  // Six fields of 10.0049 acres and one of 40: Miller's bill says 60.03, and Split Billing keeps 10.00 for each field.
+  const SIX = [1, 2, 3, 4, 5, 6].map((n) => field(MILLER, `Six ${n}`)), small = { ...Object.fromEntries(SIX.map((f) => [f, 10.0049])), [EAST]: 40 };
+  const sixes = (farmName, acres) => SIX.map((_, i) => `${farmName} Six ${i + 1} ${acres}`).join(', ');
+  const rounded = posted(split(sprayedJob(MILLER, small, 2137), small));
+  assert.equal(scalar(`SELECT (SELECT string_agg(s.acres::text, ' ' ORDER BY i.customer_id = '${OLSON}') FROM public.invoices i JOIN public.invoice_shares s ON s.invoice_id = i.id WHERE i.job_id = '${rounded}') || ', rows ' || sum(l.applied_acres) FILTER (WHERE l.field_id <> '${EAST}') FROM public.field_app_locations l WHERE l.job_id = '${rounded}';`), '60.03 40.00, rows 60.00');
+  add('Split Billing of six fields of 10.0049 acres', 2137, `Miller Olson East 24.012, ${sixes('Miller', 6.003)}, Olson Olson East 16, ${sixes('Olson', 4)}`, `${sixes('Miller', 10.005)}, Olson Olson East 40`);
+  // The payer row of one of two invoices names another farm than the invoice does: that one stays as it was.
+  wrongShare(posted(split(sprayedJob(MILLER, TWO, 2138), TWO)), MILLER, `customer_id = '${A}'`);
+  add('Split Billing, one payer row names another farm', 2138, cases['Split Billing of a job'].before, 'Miller North Eighty 17.6508, Miller South Forty 33.1492, Olson North Eighty 8.2');
+  wrongShare(posted(transfer(sprayedJob(MILLER, ALL, 2139))), MILLER, `customer_id = '${A}'`);
+  add('Transfer to Invoice, one payer row names another farm', 2139, none('Olson', 'Thirds A'), 'Olson North Eighty 30.04, Olson Olson East 63.8, Thirds A (unassigned field) 0');
   // Of two farms' bills one is not posted, and of another two one is voided: the other keeps its own fields.
   const half = posted(transfer(sprayedJob(MILLER, ALL, 2122)));
   seedSql(`UPDATE public.invoices SET status = 'unposted', posted_at = NULL, posted_by = NULL WHERE job_id = '${half}' AND customer_id = '${OLSON}';`);
@@ -244,9 +284,9 @@ try {
 
   // The bills written by hand have what the app saves for each payer and field, and one payer's invoice has no group there either.
   const [realFields, handFields] = [asTheAppSaves(REAL), asTheAppSaves(`NOT ${REAL}`)];
-  assert.deepEqual([realFields, handFields], [13, 4]);
+  assert.deepEqual([realFields, handFields], [21, 4]);
   assert.equal(scalar(`SELECT string_agg(CASE WHEN i.invoice_group_id IS NULL THEN 'none' WHEN i.invoice_group_id = b.invoice_group_id THEN 'the set' ELSE 'other' END, ', ' ORDER BY b.billed_at) FROM public.field_job_billings b JOIN public.invoices i ON i.id = ANY (b.invoice_ids) WHERE ${REAL};`),
-    'none, the set, the set, the set, the set, none');
+    'none, the set, the set, the set, the set, none, the set, the set, the set, the set, none');
   say(`[shape] every payer's field saved by the app (${realFields}) and by hand (${handFields}) has the same keys: ${FIELD_KEYS.join(', ')}`);
 
   const wrongMoney = {};
@@ -262,7 +302,7 @@ try {
       assert.equal(money(c.season), wrongMoney[name], `money: ${name}`); // the season's money is what was billed, to the cent
       for (const r of report(c.season)) {
         assert.equal(r.margin_cents, r.revenue_cents - r.cost_cents);
-        assert.equal(r.margin_per_acre_cents, r.total_acres_applied === 0 ? 0 : Math.trunc(r.margin_cents / r.total_acres_applied));
+        assert.equal(r.margin_per_acre_cents, c.perAcre[plain(r.customer_name)] ?? (r.total_acres_applied === 0 ? 0 : Math.trunc(r.margin_cents / r.total_acres_applied)), `margin per acre: ${name}`);
       }
     }
   };
@@ -275,8 +315,13 @@ try {
     assert.deepEqual(byFarm, JSON.parse(scalar(`SELECT COALESCE(jsonb_object_agg(customer_id, jsonb_build_array(cents, cost)), '{}') FROM (SELECT customer_id, sum(total_amount_cents) AS cents, sum(COALESCE(total_cost_cents, 0)) AS cost FROM public.invoices WHERE season = ${season} AND status IN ('posted', 'paid') AND deleted_at IS NULL GROUP BY 1) x;`)));
     return Object.values(byFarm).map(([cents, cost]) => `${cents} (cost ${cost})`).join(' + ');
   };
-  for (const { season } of Object.values(cases).filter((c) => c.season !== 2112)) farmMoney(season);
+  // Not where a payer row names another farm than its invoice: unassigned money follows that row, as before.
+  for (const { season } of Object.values(cases).filter((c) => ![2112, 2139, 2140].includes(c.season))) farmMoney(season);
   for (const [name, c] of Object.entries(cases)) say(`[after] ${name}: ${c.before === c.after ? 'unchanged, ' : ''}${c.after}`);
+  const P2row = report(2135).find((r) => plain(r.customer_name) === 'P2');
+  say(`[margin] P2's row of season 2135: ${P2row.revenue_cents} less ${P2row.cost_cents} is ${P2row.margin_cents} cents, and ${P2row.margin_per_acre_cents} cents per acre on ${P2row.total_acres_applied} acres`);
+  assert.deepEqual([money(2141), money(2142)], [money(2101), money(2103)]);
+  say(`[posted by the app] the same report as with the status written: ${says(2141)} | ${says(2142)}`);
   for (const season of [2130, 2131, 2132, 2133]) say(`[after] money of season ${season}, farm by farm as on its invoices: ${farmMoney(season)}`);
 
   // A set in the report, then unposted and sent back: gone. Billed again: there once, though the job now has two saved bills.

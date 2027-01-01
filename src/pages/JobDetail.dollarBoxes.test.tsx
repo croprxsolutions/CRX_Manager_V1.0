@@ -257,6 +257,24 @@ describe('a customer-supplied chemical with no catalog cost', () => {
     expect(savedJob()[0].p_job_payload).toMatchObject({ total_cost_cents: 0, total_price_cents: 0 });
   });
 
+  // An ordinary job's second line never borrows the billed line's cost, so its blank cost saves too.
+  it('MONEY: saves as a second line beside one CRX supplies', async () => {
+    await openJob(line({ cost_per_unit_cents: 1850 }));
+    fireEvent.click(screen.getByRole('button', { name: /Add Chemical/ }));
+    const pickers = screen.getAllByPlaceholderText('Select product...');
+    fireEvent.focus(pickers[1]);
+    fireEvent.change(pickers[1], { target: { value: 'Farmer' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Farmer Surfactant/ }));
+    await waitFor(() => expect(document.getElementById('cust-supp-1')).toBeEnabled());
+    fireEvent.click(document.getElementById('cust-supp-1')!);
+    await save();
+    await waitFor(() => expect(savedJob()).toHaveLength(1));
+    const [billed, supplied] = savedJob()[0].p_chemicals;
+    expect(billed).toMatchObject({ customer_supplied: false, cost_per_unit_cents: 1850 });
+    expect(supplied).toMatchObject({ product_id: 'prod-3', customer_supplied: true, cost_per_unit_cents: 0 });
+    expect(supplied).not.toHaveProperty('cost_from_catalog');
+  });
+
   // save_job reuses the line's saved $0 over a catalog cost added since, so the screen never shows that cost as filled in.
   it.each(['prod-3', 'prod-1'])('MONEY: %s saved at $0 asks for the cost once CRX supplies it', async (productId) => {
     await openJob(line({ product_id: productId, customer_supplied: true, cost_per_unit_cents: 0 }));

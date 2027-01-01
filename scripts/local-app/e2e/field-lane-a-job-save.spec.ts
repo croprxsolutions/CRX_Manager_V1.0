@@ -321,6 +321,21 @@ test('a customer-supplied chemical with no catalog cost saves with its cost blan
     const billed = await save(page, /Save Changes/);
     expect(billed.res.ok(), await billed.res.text()).toBe(true);
     expect(stored(job)).toBe('f|700|7000|12000');
+
+    // The customer brings more of it: a second line, beside the one CRX bills, with no catalog cost again.
+    catalogCost('NULL');
+    await page.reload();
+    await expect(money(page, 0, 'Cost')).toHaveValue('7.00');
+    await page.getByRole('button', { name: 'Add Chemical' }).click();
+    await chemRow(page, 1).getByPlaceholder('Select product...').fill(galProductName);
+    await page.getByRole('option', { name: galProductName }).first().click();
+    await field(page, 1, 'Rate/ac').fill('1');
+    await chemRow(page, 1).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+    await chemRow(page, 1).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+    await chemRow(page, 1).getByRole('checkbox', { name: /^Customer supplied/ }).check();
+    const second = await save(page, /Save Changes/);
+    expect(second.res.ok(), await second.res.text()).toBe(true);
+    expect(stored(job).split('\n').map((row) => row.trim()).sort()).toEqual(['f|700|7000|12000', 't|0|7000|12000']);
   } finally {
     catalogCost('6');
   }

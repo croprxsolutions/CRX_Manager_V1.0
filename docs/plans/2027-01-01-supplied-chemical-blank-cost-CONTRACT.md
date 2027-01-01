@@ -49,6 +49,10 @@ All four run in the local practice app with invented data.
 - Findings 11, 26 to 30, 43, 44: the proof cases run the real save in the practice app, whose database is built from every migration in the branch.
 - Findings 45 to 47: the narrower design was taken, plus rule 2's blank box, so the new $0 lines never bill at $0 unnoticed by an admin.
 
+## Settled for Luna
+
+- "A second, customer-supplied line beside a saved CRX line of the same product is marked for catalog costing and refused": refuted. `pickedChemicalCost` gets the saved lines only on a batch job (`vendorSourcingOn ? savedChemRowsRef.current : []`), so an ordinary line with no catalog cost stays blank. A unit test and the browser test save exactly this case.
+
 ## Open business decisions
 
 None. Customer-supplied lines already count for $0 (Mason, 2026-11-30), and a sales rep already saves this line.

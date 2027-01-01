@@ -1,4 +1,4 @@
--- Reverse of 20270506040000_service_save_checks_version.sql. Run as one transaction. Restores the 11-argument function of
+-- Reverse of 20270506170000_service_save_checks_version.sql. Run as one transaction. Restores the 11-argument function of
 -- 20270419180000. First put back an app version that does not send p_expected_updated_at, or every edit of a service fails.
 -- It also removes the ledger row, so that the migration can be applied again.
 
@@ -15,7 +15,7 @@ BEGIN
        AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
        AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION 'APPLICATION_SERVICE_VERSION_REVERSE: admin_save_application_service is not the 20270506040000 function';
+    RAISE EXCEPTION 'APPLICATION_SERVICE_VERSION_REVERSE: admin_save_application_service is not the 20270506170000 function';
   END IF;
 END
 $preflight$;
@@ -244,4 +244,4 @@ BEGIN
 END
 $postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270506040000_service_save_checks_version';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270506170000_service_save_checks_version';

@@ -373,7 +373,7 @@ describe('ApplicationServiceDetail billing fields', () => {
       // The database refuses a changed edit under a spent key instead of replaying the old success:
       // the edit's operation holds its payload (20270419180000), and check_idempotency compares it (20260714230000).
       const answer = mocks.rpc.getMockImplementation()!;
-      // The retry under a new key then meets the version check (20270506040000).
+      // The retry under a new key then meets the version check (20270506170000).
       const refusals = ['IDEMPOTENCY_CROSS_OP_KEY_REUSE: idempotency_key is already in use', 'APPLICATION_SERVICE_CHANGED: Nothing was saved.'];
       mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service' && refusals.length > 0
         ? Promise.resolve({ data: null, error: { message: refusals.shift(), code: 'P0001' } })

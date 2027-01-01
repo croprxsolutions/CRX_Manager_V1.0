@@ -56,7 +56,7 @@ export interface ApplicationServiceSaveResult {
   success: boolean;
   service_id: string;
   created: boolean;
-  /** Missing only on a repeated answer saved before 20270506040000. */
+  /** Missing only on a repeated answer saved before 20270506170000. */
   updated_at?: string;
 }
 

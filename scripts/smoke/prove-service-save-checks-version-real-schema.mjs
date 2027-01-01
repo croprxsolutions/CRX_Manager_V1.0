@@ -13,7 +13,7 @@ import {
   NAME, ROOT, USERS, asUser, attempt, buildContainer, id, psql, refuse, removeContainer, scalar, seedUsers,
 } from './undo-paths/harness.mjs';
 
-const MIGRATION = '20270506040000_service_save_checks_version.sql';
+const MIGRATION = '20270506170000_service_save_checks_version.sql';
 const REVERSE = 'application-service-save-version-reverse.sql';
 const SERVICE = id('2914');
 const VENDOR = id('2914b');

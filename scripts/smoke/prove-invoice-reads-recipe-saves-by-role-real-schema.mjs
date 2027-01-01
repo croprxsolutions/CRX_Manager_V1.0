@@ -156,11 +156,12 @@ const WRITTEN = (k) => `(SELECT jsonb_build_object(
 const probe = (body) => okJson(attempt(DRIVER, body));
 const RETRY = (call, changed) => `${asUser(`r2 := ${call};`)}
   BEGIN ${asUser(`PERFORM ${changed};`)} t := 'NOT REFUSED'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS t = MESSAGE_TEXT, t2 = PG_EXCEPTION_DETAIL; END;`;
+const drafted = (k) => `(SELECT jsonb_agg(invoice_number ORDER BY invoice_number) FROM public.invoices WHERE delivery_id = '${del(k)}')`;
 const mine = (k) => `(SELECT count(*) FROM public.invoices WHERE delivery_id = '${del(k)}')`;
 const completions = () => ({
   ...Object.fromEntries(['nowPlain', 'nowSplit'].map((k) => [k, probe(`${upload(k, `irr-${k}`)} ${asUser(`r := ${complete(k, `irr-${k}`)}; SELECT ${mine(k)} INTO n;`)}
     ${RETRY(complete(k, `irr-${k}`), complete(k, `irr-${k}`, '[IRR] Someone else'))}
-    v := jsonb_build_object('reply', r, 'retry', r2, 'changed', t, 'detail', t2, 'driverReads', n, 'written', ${WRITTEN(k)})::text;`)])),
+    v := jsonb_build_object('reply', r, 'retry', r2, 'changed', t, 'detail', t2, 'driverReads', n, 'drafted', ${drafted(k)}, 'written', ${WRITTEN(k)})::text;`)])),
   // An offline completion carries no evidence, so it goes to office review and saves no reply.
   nowOffline: probe(`SELECT updated_at::text INTO t FROM public.deliveries WHERE id = '${del('nowOffline')}';
     ${asUser(`PERFORM public.stage_offline_action(p_client_action_id => '${id('e2')}', p_operation => 'complete_delivery', p_entity_id => '${del('nowOffline')}', p_schema_version => 1,
@@ -168,7 +169,7 @@ const completions = () => ({
       r := public.process_offline_action('${id('e2')}', 'irr-offline'); r2 := public.get_offline_action_status('${RECEIPT}');`)}
     v := jsonb_build_object('processed', r, 'savedStatus', r2)::text;`),
   nowStart: probe(`${upload('nowStart', 'irr-nowStart')} ${asUser(`r := ${startAndComplete('nowStart', 'irr-nowStart')}; r2 := ${startAndComplete('nowStart', 'irr-nowStart')}; SELECT ${mine('nowStart')} INTO n;`)}
-    v := jsonb_build_object('reply', r, 'retry', r2, 'driverReads', n, 'written', ${WRITTEN('nowStart')})::text;`),
+    v := jsonb_build_object('reply', r, 'retry', r2, 'driverReads', n, 'drafted', ${drafted('nowStart')}, 'written', ${WRITTEN('nowStart')})::text;`),
 });
 // Every field name at every level, without the values.
 const shape = (v) => (Array.isArray(v) ? v.map(shape) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, shape(v[k])])) : null);
@@ -247,10 +248,15 @@ try {
   refused(readsSql, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;', /PREFLIGHT_FAIL: run this file at the read committed/);
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
   refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
-  // A completion still running: the file gives up within a second and changes nothing.
+  // A completion still running: the file gives up after 2 seconds and changes nothing.
+  // An invoice save that holds its invoice first and then wants the delivery is never the one to lose.
+  const saving = background(`BEGIN; SELECT 1 FROM public.invoices WHERE id = ${fixture('inv', 'rep-created')} FOR UPDATE; SET application_name = 'irr-saving'; SELECT pg_sleep(4); SELECT 'saved' FROM public.deliveries WHERE id = '${del('nowPlain')}' FOR UPDATE; ROLLBACK;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-saving' AND query LIKE '%pg_sleep%');`, 'the save is open');
+  assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: deliveries or invoices stayed in use/);
+  const save = await saving; assert.equal(save.status, 0, save.err); assert.match(save.out, /saved/);
   const running = background(`BEGIN; ${claims(DRIVER)} ${upload('nowPlain', 'irr-running')} SELECT 'done' FROM (SELECT ${complete('nowPlain', 'irr-running')}) x; SET application_name = 'irr-running'; SELECT pg_sleep(4); ROLLBACK;`);
   await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-running' AND query LIKE '%pg_sleep%');`, 'the completion is open');
-  assert.match(run(readsSql).stderr, /lock timeout/);
+  assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: deliveries or invoices stayed in use/);
   const ran = await running; assert.equal(ran.status, 0, ran.err); assert.match(ran.out, /done/);
   assert.equal(state(), state0, 'a refused file changes nothing');
   migrated(READS);
@@ -274,7 +280,7 @@ try {
     assert.deepEqual(now.written, done0[k].written, `${k}: same invoices, lines, stock, moves, order lines, delivery, audit rows, notice and feed`);
     assert.ok(now.written.invoices.length === (k === 'nowSplit' ? 2 : 1) && now.written.invoices.every((i) => i[5] > 0), `${k}: the drafts are priced`);
     assert.equal(now.driverReads, 0, `${k}: the driver reads no invoice`);
-    assert.equal(numbers(now.reply).length, now.written.invoices.length, `${k}: the reply names every draft`);
+    assert.deepEqual(numbers(now.reply).sort(), now.drafted.sort(), `${k}: the reply names exactly the drafts`);
     assert.equal(amounts([now.reply, now.retry, now.detail ?? '']), 0, `${k}: no amount in the reply, a retry or a changed retry's error`);
     assert.deepEqual(now.retry, now.reply, `${k}: a retry reads the same`);
     assert.deepEqual(shape(now.reply), shape(strip(done0[k].reply)), `${k}: the reply has every other field and no new one`);
@@ -355,7 +361,7 @@ try {
   assert.equal(numbers(keptReply).length, 1); assert.equal(amounts([keptReply, saved()['key complete_delivery irr-kept'].result]), 0);
   assert.equal(scalar(`SELECT count(*) || ':' || (SELECT status FROM public.deliveries WHERE id = '${del('nowPlain')}') FROM public.invoices WHERE delivery_id = '${del('nowPlain')}' AND total_amount_cents = 4000;`), '1:completed');
   assert.equal(rowCount(readsOf(DRIVER).invoices), 0);
-  console.log('AT THE SAME TIME: with a completion open the file stops and changes nothing; a completion that starts during the file waits, then saves its delivery and priced draft invoice and replies without amounts');
+  console.log('AT THE SAME TIME: with a completion or an invoice save open the file stops and changes nothing, and the save goes through; a completion that starts during the file waits, then saves its delivery and priced draft invoice and replies without amounts');
   console.log('INVOICE_READS_RECIPE_SAVES_PROOF_PASS');
 } catch (e) { console.error(e.stack); code = 1; } finally { if (!REUSE) removeContainer(); }
 process.exit(code);

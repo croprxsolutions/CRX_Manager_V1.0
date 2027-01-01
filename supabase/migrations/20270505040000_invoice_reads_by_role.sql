@@ -20,8 +20,7 @@
 -- actor-binding-check: exempt -- the completion body is internal and keeps its own p_performed_by = auth.uid() check.
 -- idempotency-body-check: exempt -- no new mutating entry point; the completion body keeps its key handling unchanged.
 
--- Under the 1 second after which Postgres settles a deadlock, so this file gives up and never the person's save.
-SET LOCAL lock_timeout = '900ms';
+SET LOCAL lock_timeout = '1s';
 -- The checks compare rule text, which names functions as this path sees them.
 SET LOCAL search_path = public, pg_temp;
 
@@ -29,7 +28,9 @@ CREATE TEMP TABLE invoice_reads_by_role_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
-DECLARE v record;
+DECLARE
+  v record;
+  v_locked boolean := false;
 BEGIN
   IF to_regclass('pg_temp.invoice_reads_by_role_tx') IS NULL THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
@@ -42,9 +43,21 @@ BEGIN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file at the read committed isolation level';
   END IF;
   -- First, so the rule cannot change after the checks below. Deliveries too: a completion reads its delivery before it
-  -- reaches the body replaced here, so a running one finishes before this file starts (or the file stops within a second and
-  -- is run again), and a new one waits and then runs the new body. No older reply can be saved after the clearing below.
-  LOCK TABLE public.deliveries, public.invoices IN ACCESS EXCLUSIVE MODE;
+  -- reaches the body replaced here, so a running one finishes before this file starts, and a new one waits and then runs the
+  -- new body. No older reply can be saved after the clearing below. Both locks are taken at once or not at all: a try that
+  -- finds either table in use lets go of both, so this file never waits while holding one and nobody's save can deadlock on it.
+  FOR i IN 1..20 LOOP
+    BEGIN
+      LOCK TABLE public.deliveries, public.invoices IN ACCESS EXCLUSIVE MODE NOWAIT;
+      v_locked := true;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      PERFORM pg_sleep(0.1);
+    END;
+  END LOOP;
+  IF NOT v_locked THEN
+    RAISE EXCEPTION 'PREFLIGHT_FAIL: deliveries or invoices stayed in use for 2 seconds; nothing changed, run this file again';
+  END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'invoices' AND cmd IN ('SELECT', 'ALL')) <> 1
      OR (SELECT regexp_replace(qual, '\s+', ' ', 'g') FROM pg_catalog.pg_policies
           WHERE schemaname = 'public' AND tablename = 'invoices' AND policyname = 'invoices_select' AND cmd = 'SELECT'

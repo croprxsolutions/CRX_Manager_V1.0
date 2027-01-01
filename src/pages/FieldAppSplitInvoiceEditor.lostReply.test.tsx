@@ -42,6 +42,11 @@ const pick = async (box: string, text: string, option: RegExp) => {
   fireEvent.change(input, { target: { value: text } });
   fireEvent.click(await screen.findByRole('option', { name: option }));
 };
+/** A changed source job puts the default split out of date, so it is resolved again before the next save. */
+const resolveAgain = async () => {
+  fireEvent.click(screen.getByRole('button', { name: /Resolve default split/ }));
+  await screen.findByText('Billing Members (default split)');
+};
 const leaveNotes = () => H.toast.mock.calls.filter(([, text]) => /^You left/.test(text as string)).map(([, text, options]) => [text, options]);
 
 async function open(job?: string) {
@@ -113,12 +118,16 @@ it('goes back to the first job with focus on the heading, and still names the fo
   await pressSave();
   fireEvent.click(screen.getByRole('button', { name: 'Clear source job' }));
   await pick('Source job', 'JOB', /JOB-2/);
+  await resolveAgain();
   await pressSave();
   const back = screen.getByRole('button', { name: /^Go back to JOB-1/ });
   back.focus();
   fireEvent.click(back);
   expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('JOB-1 (2026-06-01) - Seed Farm');
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Split Billing — New' })).toHaveFocus());
+  await pressSave();
+  expect(H.toast).toHaveBeenLastCalledWith('error', 'Resolve the default split before saving.');
+  await resolveAgain();
   await pressSave();
   expect(screen.getByRole('alert')).toHaveTextContent(/INV-1.*Fix the problem/);
 });

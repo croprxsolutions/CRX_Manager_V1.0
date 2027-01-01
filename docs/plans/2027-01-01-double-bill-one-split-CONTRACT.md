@@ -14,6 +14,7 @@ A job correctly billed to two farms is no longer flagged as billed twice.
 ## Facts, checked in the code of `Dev` and of the three migrations this one follows
 
 - Every function that makes a group draws a new id for each bill: Split Billing, the job transfer, the regular field invoice, a blend ticket, a delivery split, an order split, a tank-stock billing. Only saving the same draft again keeps its id. So two bills never share one.
+- Two live invoices to the same farm inside one group would now count as one bill too. The review of this change found no code that makes that.
 - `20270505140000` already counts one tank-stock billing once. Nothing counted the other splits.
 - The check's body is private since `20270505150000`; only `refresh_watchdog_flags` calls it. Its name, arguments, answer, owner and grants stay, and so does the public function.
 

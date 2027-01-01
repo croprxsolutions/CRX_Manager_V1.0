@@ -87,7 +87,7 @@ try {
   const laterTank = mix(laterRig, [later], [later.row]);
   // A mixed tank takes no more product; one that was forgotten goes in by a correction.
   const first = JSON.parse(ok(ask(ADMIN, `public.get_field_load('${laterTank}'::uuid)`))).revisions.at(-1).inputs[0].input_id;
-  call(ADMIN, `public.correct_field_load('${laterTank}'::uuid, '${revision(laterTank)}'::uuid, 'forgotten', ${json([{ ...later.row, saved_input_id: first }, added(2)])}, 'tlp-add-${laterTank}')`);
+  call(ADMIN, `public.correct_field_load('${laterTank}'::uuid, '${revision(laterTank)}'::uuid, 'forgotten', ${json([{ ...later.row, saved_input_id: first }, { ...added(2), saved_input_id: null }])}, 'tlp-add-${laterTank}')`);
   mix(plainRig, [plain], [plain.row]);
   mix(sameRig, [same1, same2], [same1.row, same2.row, added(1)]);
   const alsoTank = mix(alsoRig, [also1, also2], [also1.row, also2.row, added(3, BETA)]);

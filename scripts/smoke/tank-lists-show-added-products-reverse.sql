@@ -24,10 +24,10 @@ BEGIN
     RAISE EXCEPTION 'ADDED_PRODUCTS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF (SELECT count(*) FROM (VALUES
-        ('public.get_job_field_loads(uuid)', 'f21d10b8960a52b2b6dac2f3e2faa905'),
-        ('public.get_mixable_jobs()', '26762752f0657d1d58b07fd4b2daae2c')) AS pin(sig, body_md5)
+        ('public.get_job_field_loads(uuid)', '1266f68d9ac571f4a447d9e69f096641'),
+        ('public.get_mixable_jobs()', '324d7e47cd2afc759246d979a7746b7a')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres') <> 2 THEN
     RAISE EXCEPTION 'ADDED_PRODUCTS_REVERSE: a function is not as 20270505240000 left it. Find out what changed it first.';
@@ -150,7 +150,7 @@ BEGIN
         ('public.get_job_field_loads(uuid)', 'cedeabedcd5de06db3ffb3f06c134bd2'),
         ('public.get_mixable_jobs()', 'f4d28ed0fa1cb9c5cf9df9741d42131c')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres') <> 2 THEN
     RAISE EXCEPTION 'ADDED_PRODUCTS_REVERSE: a function is not as it was before 20270505240000';

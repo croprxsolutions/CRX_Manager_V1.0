@@ -28,7 +28,7 @@ BEGIN
         ('public.get_job_field_loads(uuid)', 'cedeabedcd5de06db3ffb3f06c134bd2'),
         ('public.get_mixable_jobs()', 'f4d28ed0fa1cb9c5cf9df9741d42131c')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres') <> 2 THEN
     RAISE EXCEPTION 'ADDED_PRODUCTS_PREFLIGHT: a function is not the body, mode, owner, setting or grants it is known to have. Apply 20270505070000 first, or find out what changed it.';
@@ -72,7 +72,7 @@ BEGIN
             FROM public.field_load_inputs i WHERE i.revision_id = r.id
               -- A row tied to no job was added at the tank: it is in the whole tank, so every job on it lists it, unless a
               -- correction took it out again (0).
-              AND (i.originating_job_id = p_job_id OR (i.originating_job_id IS NULL AND NOT i.is_carried_in AND i.input_amount > 0))), '[]'::jsonb)) ORDER BY r.revision_number)
+              AND NOT i.is_carried_in AND (i.originating_job_id = p_job_id OR (i.originating_job_id IS NULL AND i.input_amount > 0))), '[]'::jsonb)) ORDER BY r.revision_number)
         FROM public.field_load_revisions r WHERE r.load_id = l.id), '[]'::jsonb)
     ) ORDER BY l.confirmed_at, l.id), '[]'::jsonb)
     INTO v_result
@@ -121,7 +121,7 @@ BEGIN
         WHERE lj.job_id=j.id ORDER BY fl.confirmed_at DESC,fl.id DESC LIMIT 1) latest
         JOIN public.field_load_inputs i ON i.revision_id=latest.current_revision_id
           -- With what was added at the tank, as in get_job_field_loads.
-          AND (i.originating_job_id=j.id OR (i.originating_job_id IS NULL AND NOT i.is_carried_in AND i.input_amount>0))),'[]'::jsonb),
+          AND NOT i.is_carried_in AND (i.originating_job_id=j.id OR (i.originating_job_id IS NULL AND i.input_amount>0))),'[]'::jsonb),
     (SELECT public._field_load_public_json(ll.id) FROM public.field_loads ll JOIN public.field_load_jobs lj ON lj.load_id=ll.id
       WHERE lj.job_id=j.id AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs ended_lj JOIN public.jobs ended_j ON ended_j.id=ended_lj.job_id
            WHERE ended_lj.load_id=ll.id AND (ended_j.invoice_id IS NOT NULL OR ended_j.status='invoiced'))
@@ -152,10 +152,10 @@ $function$;
 DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM (VALUES
-        ('public.get_job_field_loads(uuid)', 'f21d10b8960a52b2b6dac2f3e2faa905'),
-        ('public.get_mixable_jobs()', '26762752f0657d1d58b07fd4b2daae2c')) AS pin(sig, body_md5)
+        ('public.get_job_field_loads(uuid)', '1266f68d9ac571f4a447d9e69f096641'),
+        ('public.get_mixable_jobs()', '324d7e47cd2afc759246d979a7746b7a')) AS pin(sig, body_md5)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres') <> 2 THEN
     RAISE EXCEPTION 'ADDED_PRODUCTS_POSTFLIGHT: a function has another body, mode, owner, setting or grant';

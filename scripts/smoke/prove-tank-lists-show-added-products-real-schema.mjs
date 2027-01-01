@@ -154,7 +154,7 @@ try {
       assert.match(run(), words, `${fn}: ${name}`); assert.equal(functions(), changed, `${fn}: ${name}`);
       psql(back, super_); assert.equal(functions(), was, `${fn}: ${name}`);
     } };
-  refusesEach(apply, /a function is not the body, mode, setting or grants/);
+  refusesEach(apply, /a function is not the body, mode, owner, setting or grants/);
 
   assert.equal(apply(), 'applied');
   const nowFunctions = functions();

@@ -31,7 +31,7 @@ BEGIN
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres') <> 2 THEN
-    RAISE EXCEPTION 'ADDED_PRODUCTS_PREFLIGHT: a function is not the body, mode, setting or grants it is known to have. Apply 20270505070000 first, or find out what changed it.';
+    RAISE EXCEPTION 'ADDED_PRODUCTS_PREFLIGHT: a function is not the body, mode, owner, setting or grants it is known to have. Apply 20270505070000 first, or find out what changed it.';
   END IF;
 END
 $preflight$;

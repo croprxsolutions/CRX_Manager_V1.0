@@ -566,28 +566,30 @@ function requireFinishedBuild() {
 }
 
 // Starts the shared Vite if it is down, then proves whatever answers is this test app.
-async function ensureFrontend(state) {
+async function ensureFrontend(state, onStart = () => {}) {
   if (!(await portIsOpen(APP_PORT))) {
-    spawn(process.execPath, vite(APP_PORT), { cwd: ROOT, env: frontendEnv(state), detached: true, stdio: 'ignore' }).unref();
+    const server = spawn(process.execPath, vite(APP_PORT), { cwd: ROOT, env: frontendEnv(state), detached: true, stdio: 'ignore' });
+    server.unref();
+    onStart(server);
     await waitFor('test app', () => portIsOpen(APP_PORT));
   }
   await assertFrontendIsOurs(state.LOCAL_ANON_KEY, { expectedMapboxToken: mapSwapFakeMapboxToken() });
 }
 
-async function closeWalkthroughFrontend() {
-  stopFrontend();
+async function closeTestFrontend(server) {
+  if (server.exitCode === null) run('taskkill', ['/pid', String(server.pid), '/t', '/f'], { allowFailure: true });
   await waitForWalkthroughFrontendStop();
 }
 
-// Runs a browser test against the app server, then closes that server only if it was down before. Left up, it makes the next rebuild refuse.
-export async function withTestFrontend(open, work, { isPortOpen = portIsOpen, close = closeWalkthroughFrontend } = {}) {
-  const alreadyUp = await isPortOpen(APP_PORT);
+// Runs a browser test against the app server, then closes the server process only if this run started it. Left up, it makes the next rebuild refuse.
+export async function withTestFrontend(open, work, { close = closeTestFrontend } = {}) {
+  let server = null;
   try {
-    await open();
+    await open((started) => { server = started; });
     return await work();
   } finally {
     // A server that will not close must not hide the test's own result.
-    if (!alreadyUp) await close().catch((error) => console.error(`The test's app server was not closed: ${error.message}`));
+    if (server) await close(server).catch((error) => console.error(`The test's app server was not closed: ${error.message}`));
   }
 }
 
@@ -663,7 +665,7 @@ async function runBrowserTest(spec) {
     return;
   }
   // Playwright then finds Vite already running and never launches its own.
-  await withTestFrontend(() => ensureFrontend(state), () => runWalkthroughBrowser(args, childEnv({
+  await withTestFrontend((onStart) => ensureFrontend(state, onStart), () => runWalkthroughBrowser(args, childEnv({
     CRX_LOCAL_APP_TEST_RUN: runId,
     ...(mapSwapFakeMapboxToken() ? { CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN: mapSwapFakeMapboxToken() } : {}),
   })));

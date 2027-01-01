@@ -754,29 +754,28 @@ it('frontend shutdown reports an error when the app port stays open past the dea
 
 it('a browser test closes the app server it started, whether it passes or fails', async (t) => {
   const close = t.mock.fn(async () => {});
-  const order = [];
-  const open = async () => { order.push('open'); };
-  const down = { isPortOpen: async () => false, close };
-  assert.equal(await withTestFrontend(open, async () => { order.push('test'); return 'passed'; }, down), 'passed');
-  assert.deepEqual(order, ['open', 'test']);
-  assert.equal(close.mock.callCount(), 1);
-  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, down), /browser test failed/);
-  assert.equal(close.mock.callCount(), 2);
-  await assert.rejects(withTestFrontend(async () => { throw new Error('app never answered'); }, async () => {}, down), /app never answered/);
-  assert.equal(close.mock.callCount(), 3);
+  const server = { pid: 4321 };
+  const open = async (onStart) => { onStart(server); };
+  assert.equal(await withTestFrontend(open, async () => 'passed', { close }), 'passed');
+  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, { close }), /browser test failed/);
+  const neverAnswers = async (onStart) => { onStart(server); throw new Error('app never answered'); };
+  await assert.rejects(withTestFrontend(neverAnswers, async () => {}, { close }), /app never answered/);
+  assert.deepEqual(close.mock.calls.map(({ arguments: args }) => args), [[server], [server], [server]]);
 });
 
-it('a browser test leaves an app server that was already running', async (t) => {
+it('a browser test leaves an app server it did not start', async (t) => {
   const close = t.mock.fn(async () => {});
-  await withTestFrontend(async () => {}, async () => {}, { isPortOpen: async () => true, close });
+  await withTestFrontend(async () => {}, async () => {}, { close });
+  await assert.rejects(withTestFrontend(async () => { throw new Error('not this test app'); }, async () => {}, { close }), /not this test app/);
   assert.equal(close.mock.callCount(), 0);
 });
 
 it('an app server that will not close never hides the browser test result', async (t) => {
   const notice = t.mock.method(console, 'error', () => {});
-  const stuck = { isPortOpen: async () => false, close: async () => { throw new Error('port still in use'); } };
-  assert.equal(await withTestFrontend(async () => {}, async () => 'passed', stuck), 'passed');
-  await assert.rejects(withTestFrontend(async () => {}, async () => { throw new Error('browser test failed'); }, stuck), /browser test failed/);
+  const open = async (onStart) => { onStart({ pid: 4321 }); };
+  const close = async () => { throw new Error('port still in use'); };
+  assert.equal(await withTestFrontend(open, async () => 'passed', { close }), 'passed');
+  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, { close }), /browser test failed/);
   assert.match(notice.mock.calls[0].arguments[0], /not closed: port still in use/);
 });
 

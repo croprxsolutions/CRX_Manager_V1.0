@@ -18,6 +18,10 @@ A job correctly billed to two farms is no longer flagged as billed twice.
 - `20270505140000` already counts one tank-stock billing once. Nothing counted the other splits.
 - The check's body is private since `20270505150000`; only `refresh_watchdog_flags` calls it. Its name, arguments, answer, owner and grants stay, and so does the public function.
 
+## Known gaps
+
+- A split job whose blend ticket is also billed used to show a flag by accident, because of the split. It no longer does. The database refuses to create that both ways: a billed ticket stops the job's invoice (`BLEND_TICKET_ALREADY_BILLED`), and an invoiced job stops the ticket's (`JOB_ALREADY_INVOICED`).
+
 ## Delivery
 
 After `20270505150000`. The migration refuses unless the check is exactly the body, owner, settings and grants that file left. The undo refuses unless they are exactly what this file wrote, and while any later migration is in the ledger.

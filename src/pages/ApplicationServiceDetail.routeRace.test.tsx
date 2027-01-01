@@ -296,6 +296,42 @@ describe('ApplicationServiceDetail route changes', () => {
     expect(await screen.findByLabelText(/Service Name/)).toHaveValue('Service B');
   });
 
+  it('still warns about an unanswered create after visiting another service, because the retry key is still that create', async () => {
+    const serviceReads = new Map(['service-a', 'created-service'].map((id) => [id, deferred<{ data: ServiceRow; error: null }>()]));
+    const overrideReads = new Map(['service-a', 'created-service'].map((id) => [id, deferred<{ data: Array<{ id: string; customer: { farm_name: string }; rate_per_acre_cents: number; season: number }>; error: null }>()]));
+    mocks.from.mockImplementation((table: string) => routeOverrides(table, serviceReads, overrideReads));
+    mocks.loadBilling.mockResolvedValue({ available: true, billsCustomer: true, outsideVendorId: '', existingVendor: null, activeVendors: [] });
+    mocks.rpc.mockResolvedValue({ data: [{ service_id: 'any', cost_per_acre_cents: '600' }], error: null });
+    mocks.save
+      .mockRejectedValueOnce({ message: 'TypeError: Failed to fetch', code: '' })
+      .mockResolvedValueOnce({ success: true, service_id: 'created-service', created: true });
+    const confirmLeave = async () => {
+      const leave = screen.queryByRole('button', { name: /discard/i });
+      if (leave) await act(async () => { fireEvent.click(leave); });
+    };
+
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    const { router } = renderDetail(<ApplicationServiceDetail />, '/application-services/new');
+    const create = async (name: string) => {
+      fireEvent.change(await screen.findByLabelText(/Service Name/), { target: { value: name } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Service' }));
+    };
+    await create('First service');
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.anything()));
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Switch to service A' })); });
+    await confirmLeave();
+    await waitFor(() => expect(router.state.location.pathname).toBe('/application-services/service-a'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Switch to new service' })); });
+    await confirmLeave();
+    await create('Second service');
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/application-services/created-service'));
+    expect(mocks.save.mock.calls.map((call) => call[2])).toEqual(['retry-key-new', 'retry-key-new']);
+    expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/^An earlier save may already have created this service/));
+    expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.anything());
+  });
+
   it('finishes a new-service save with its success message and created-service navigation', async () => {
     const serviceReads = new Map([['created-service', deferred<{ data: ServiceRow; error: null }>()]]);
     const overrideReads = new Map([['created-service', deferred<{ data: Array<{ id: string; customer: { farm_name: string }; rate_per_acre_cents: number; season: number }>; error: null }>()]]);

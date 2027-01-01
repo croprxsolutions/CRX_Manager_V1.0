@@ -1,3 +1,4 @@
+import { JOB_SERVICE_OWNER_ONLY_MESSAGE } from './jobServiceRules';
 import { fetchAllRows, pageWithList } from './pagedRead';
 
 // On since lane A (2026-12-07): needs 20270413210000 live, or every office job save is blocked.
@@ -32,6 +33,7 @@ function hasErrorCodePrefix(error: unknown, prefix: string): boolean {
 
 export function jobSaveErrorMessage(error: unknown): string | null {
   if (hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)) return FIELD_PLAN_FIELD_HAS_WORK_MESSAGE;
+  if (hasErrorCodePrefix(error, 'APPLICATION_SERVICE_OWNER_ONLY')) return `Nothing was saved. ${JOB_SERVICE_OWNER_ONLY_MESSAGE}`;
   const line = error && typeof error === 'object' && 'details' in error && typeof error.details === 'string' && error.details
     ? ` Check ${error.details}.`
     : '';
@@ -316,32 +318,14 @@ export async function loadFieldVendorNames(
 export async function loadJobVendorDisplayData(args: {
   sourceVendorIds: readonly (string | null | undefined)[];
   includeSourceVendors: boolean;
-  outsideVendorId: unknown;
-  includeOutsideVendor: boolean;
 }): Promise<{
   available: boolean;
   sourceVendorIds: string[];
   sourceVendors: JobSourceVendor[];
-  outsideVendorId: string | null;
-  outsideCompanyName: string | null;
 }> {
   const sourceVendorIds = args.includeSourceVendors
     ? [...new Set(args.sourceVendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
     : [];
-  const outsideVendorId = args.includeOutsideVendor
-    && typeof args.outsideVendorId === 'string'
-    && args.outsideVendorId.length > 0
-    ? args.outsideVendorId
-    : null;
-  const vendorIds = [...new Set([...sourceVendorIds, ...(outsideVendorId ? [outsideVendorId] : [])])];
-  const read = await loadFieldVendorNames(vendorIds);
-  return {
-    available: read.available,
-    sourceVendorIds,
-    sourceVendors: read.available ? read.vendors.filter((vendor) => sourceVendorIds.includes(vendor.id)) : [],
-    outsideVendorId,
-    outsideCompanyName: read.available
-      ? jobSourceVendorLabel(read.vendors.find((vendor) => vendor.id === outsideVendorId))
-      : null,
-  };
+  const read = await loadFieldVendorNames(sourceVendorIds);
+  return { available: read.available, sourceVendorIds, sourceVendors: read.vendors };
 }

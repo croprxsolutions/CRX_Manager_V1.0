@@ -21,8 +21,8 @@ function resultChain(result: unknown) {
 }
 
 describe('application service billing details', () => {
-  it('keeps the feature hidden until the database lane is ready', () => {
-    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(false);
+  it('is on: the columns and every control behind it have shipped', () => {
+    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(true);
   });
 
   it('uses the office billing settings flag, not a copy of it', () => {
@@ -52,7 +52,7 @@ describe('application service billing details', () => {
     }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({
       available: true,
-      billing: { billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: null },
+      billing: { billsCustomer: true, outsideVendorId: 'vendor-1' },
     });
     expect(mockFrom).toHaveBeenCalledWith('application_services');
   });

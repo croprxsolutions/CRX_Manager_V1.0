@@ -127,7 +127,8 @@ export default function ApplicationServices() {
         cost_per_acre_cents: costById.get(s.id) ?? null,
         billingAvailable: billingRead?.available === true && billing !== undefined,
         billsCustomer: billing?.billsCustomer ?? null,
-        outsideVendorName: billing?.outsideVendorName ?? null,
+        // A company whose name we may not read is still a company, never a dash.
+        outsideVendorName: billing?.outsideVendorName ?? (billing?.outsideVendorId ? 'Name could not load' : null),
       };
     }));
     setLoading(false);
@@ -260,7 +261,7 @@ export default function ApplicationServices() {
       sortable: true,
       render: (r) => r.billingAvailable
         ? r.billsCustomer ? 'Yes' : 'No'
-        : <span className="text-secondary">Not available yet</span>,
+        : <span className="text-secondary">Could not load</span>,
     },
     {
       key: 'outsideVendorName',
@@ -268,7 +269,7 @@ export default function ApplicationServices() {
       sortable: true,
       render: (r) => r.billingAvailable
         ? r.outsideVendorName || <span className="text-secondary">-</span>
-        : <span className="text-secondary">Not available yet</span>,
+        : <span className="text-secondary">Could not load</span>,
     },
     {
       key: 'is_active',
@@ -288,7 +289,6 @@ export default function ApplicationServices() {
   const billingColumnKeys = ['billsCustomer', 'outsideVendorName'];
   const visibleColumns = dataColumns.filter((c) =>
     (isAdmin || c.key !== 'cost_per_acre_cents')
-    // Until the database lane lands these settings, the columns would read "Not available yet" on every row.
     && (APPLICATION_SERVICE_BILLING_DB_READY || !billingColumnKeys.includes(String(c.key))));
   const columns = canBulkAction ? [checkboxCol, ...visibleColumns] : visibleColumns;
 

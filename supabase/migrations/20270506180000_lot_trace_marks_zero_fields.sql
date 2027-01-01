@@ -1,4 +1,4 @@
--- 20270505230000_lot_trace_marks_zero_fields
+-- 20270506180000_lot_trace_marks_zero_fields
 -- Lot Trace, the Field(s) column only.
 --   A field filed at 0 acres beside other fields read like a sprayed one. It stays named, now with " (0 ac)" after it: the stored 0 can
 --   mean "not sprayed" or "left blank", nothing on the record tells which, and a recall must not miss a field. The Application Logbooks

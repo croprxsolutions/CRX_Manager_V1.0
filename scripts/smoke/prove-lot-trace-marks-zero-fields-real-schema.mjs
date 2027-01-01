@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270505230000_lot_trace_marks_zero_fields.
+ * Disposable real-schema proof for 20270506180000_lot_trace_marks_zero_fields.
  * Contract: docs/plans/2027-01-01-lot-trace-fields-CONTRACT.md.
  *
  *   node scripts/smoke/prove-lot-trace-marks-zero-fields-real-schema.mjs
@@ -17,7 +17,7 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-lot-trace-${process.pid}-${Date.now().toString(36)}`;
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
-const STEM = '20270505230000_lot_trace_marks_zero_fields';
+const STEM = '20270506180000_lot_trace_marks_zero_fields';
 const TRACE = 'public.get_lot_application_trace(text)';
 const { admin: ADMIN, applicator: APP, rep: REP, driver: DRIVER } = USERS;
 const TAG = randomUUID().slice(0, 8);

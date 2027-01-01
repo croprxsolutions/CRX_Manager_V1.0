@@ -3241,7 +3241,7 @@
       "chain": "smoke-lot-trace-marks-zero-fields.sql",
       "container_only": true,
       "container_prover": "prove-lot-trace-marks-zero-fields-real-schema.mjs",
-      "description": "REQUIRES 20270505230000. An invented record with one lot on two farms' fields of one name and a field filed at 0 acres names all three: the two with their farm, the third marked (0 ac). Self-seeding, terminal rollback. The prover adds real finished jobs, one farm's twin fields, older records, a tank job, a cleared lot, who may read it, every other column, the time a search takes, and the undo.",
+      "description": "REQUIRES 20270506180000. An invented record with one lot on two farms' fields of one name and a field filed at 0 acres names all three: the two with their farm, the third marked (0 ac). Self-seeding, terminal rollback. The prover adds real finished jobs, one farm's twin fields, older records, a tank job, a cleared lot, who may read it, every other column, the time a search takes, and the undo.",
       "covers": [
         "get_lot_application_trace"
       ],

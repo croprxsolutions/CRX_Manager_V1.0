@@ -1,4 +1,4 @@
--- 20270505230000 (Lot Trace marks fields filed at 0 acres). An invented ordinary job's record with one lot on three fields: "Shared" of two
+-- 20270506180000 (Lot Trace marks fields filed at 0 acres). An invented ordinary job's record with one lot on three fields: "Shared" of two
 -- farms, and "Skipped" filed at 0 acres. The trace names all three, the two with their farm and the third with "(0 ac)". Before the
 -- migration it says "Shared, Shared, Skipped". Terminal rollback.
 DO $smoke$

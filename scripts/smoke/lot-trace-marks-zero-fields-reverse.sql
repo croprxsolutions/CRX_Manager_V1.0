@@ -1,4 +1,4 @@
--- Undo of 20270505230000_lot_trace_marks_zero_fields.sql. One transaction. Newest first: it refuses while any later migration is in
+-- Undo of 20270506180000_lot_trace_marks_zero_fields.sql. One transaction. Newest first: it refuses while any later migration is in
 -- the ledger.
 --
 -- Puts back 20270505070000's body of Lot Trace. Changes no row but its own in the migration ledger.
@@ -12,13 +12,13 @@ DECLARE v_names text;
 BEGIN
   -- No apply can come in between this check and the end.
   LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505230000_lot_trace_marks_zero_fields') THEN
-    RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: 20270505230000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270506180000_lot_trace_marks_zero_fields') THEN
+    RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: 20270506180000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270505230000_lot_trace_marks_zero_fields' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270506180000_lot_trace_marks_zero_fields' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -26,7 +26,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = '7d5bdae5b28d14126983e4cb1b017e38' AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
-    RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: Lot Trace is not the body, mode, owner, setting or grants 20270505230000 left. Find out what changed it first.';
+    RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: Lot Trace is not the body, mode, owner, setting or grants 20270506180000 left. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -155,5 +155,5 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270505230000_lot_trace_marks_zero_fields';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270506180000_lot_trace_marks_zero_fields';
 COMMIT;

@@ -1,6 +1,6 @@
 # Lot Trace: a field filed at 0 acres is marked, and same-named fields read apart
 
-One migration, `20270505230000_lot_trace_marks_zero_fields`, with its own undo. It re-creates one read, `get_lot_application_trace`, and only its Field(s) column changes. No stored row, price, stock or permission changes.
+One migration, `20270506180000_lot_trace_marks_zero_fields`, with its own undo. It re-creates one read, `get_lot_application_trace`, and only its Field(s) column changes. No stored row, price, stock or permission changes.
 
 ## Rules
 

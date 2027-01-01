@@ -243,10 +243,12 @@ describe('LotTrace: the farms to call', () => {
 
   it('marks the farm of a field filed at 0 acres, unless no field of the record has more', async () => {
     const filed = (...acres: number[]) => ({ ...record('r1', own, field('c2', 'Farm Beta')), application_record_fields: acres.map((one, at) => ({ id: String(at), sort_order: at, acres: one, field: at === 0 ? own : field('c2', 'Farm Beta') })) });
-    mockFrom.mockImplementation(() => buildInMemoryQuery([filed(40, 0), { ...filed(0, 0), id: 'r2' }]));
-    await trace([ROW, { ...ROW, application_record_id: 'r2' }]);
+    mockFrom.mockImplementation(() => buildInMemoryQuery([filed(40, 0), { ...filed(0, 0), id: 'r2' }, { ...filed(0, 40), id: 'r3' }]));
+    await trace([ROW, ...['r2', 'r3'].map((id) => ({ ...ROW, application_record_id: id }))]);
     expect(screen.getByText('Farm Alpha, Farm Beta (0 ac)')).toBeInTheDocument();
     expect(screen.getByText('Farm Alpha, Farm Beta')).toBeInTheDocument();
+    // The record's own customer too.
+    expect(screen.getByText('Farm Alpha (0 ac), Farm Beta')).toBeInTheDocument();
   });
 
   it.each<[string, () => unknown]>([

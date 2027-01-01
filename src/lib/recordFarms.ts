@@ -40,11 +40,13 @@ export function recordFieldNames(fields: RecordField[]): string {
 export function recordFarms(customer: { id: string | null | undefined; name: string }, fields: RecordField[], markZero = false): { ids: string[]; names: string } {
   const mark = markZero && fields.some((field) => Number(field.acres) > 0);
   const ids = [...new Set([customer.id, ...fields.map((field) => field.customer_id)].filter((id) => id != null))];
-  const names = ids.filter((id) => id !== customer.id).map((id) => {
-    const own = fields.filter((field) => field.customer_id === id);
-    return `${own[0].customer?.farm_name || 'another farm'}${mark && own.every(isZero) ? ' (0 ac)' : ''}`;
-  });
-  return { ids, names: [customer.name, ...names].join(', ') };
+  const named = (name: string, id: string | null | undefined) => {
+    const own = fields.filter((field) => id != null && field.customer_id === id);
+    return `${name}${mark && own.length > 0 && own.every(isZero) ? ' (0 ac)' : ''}`;
+  };
+  const others = ids.filter((id) => id !== customer.id)
+    .map((id) => named(fields.find((field) => field.customer_id === id)?.customer?.farm_name || 'another farm', id));
+  return { ids, names: [named(customer.name, customer.id), ...others].join(', ') };
 }
 
 /** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */

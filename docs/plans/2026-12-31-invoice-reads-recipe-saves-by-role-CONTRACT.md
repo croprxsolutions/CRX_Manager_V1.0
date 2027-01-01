@@ -55,7 +55,8 @@ No screen, table, column, function name, grant or index changes. The only rows t
    changes nothing.
 8. When a driver opens a completed delivery in the local app, then the page loads with no error and no amount.
 
-Proof: `node scripts/smoke/prove-invoice-reads-recipe-saves-by-role-real-schema.mjs` (cases 1 to 7).
+Proof: `node scripts/smoke/prove-invoice-reads-recipe-saves-by-role-real-schema.mjs` (cases 1 to 7) and
+`scripts/local-app/e2e/invoice-reads-recipe-saves-by-role.spec.ts` (case 8, and the rep's recipe delete).
 
 ## Challenge
 

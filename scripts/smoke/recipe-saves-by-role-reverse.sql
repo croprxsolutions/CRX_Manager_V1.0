@@ -9,6 +9,9 @@ SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $reverse$
 BEGIN
+  IF current_setting('crx.proof_database', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'REVERSE_FAIL: for the proof database only';
+  END IF;
   IF to_regclass('pg_temp.recipe_saves_by_role_reverse_tx') IS NULL THEN
     RAISE EXCEPTION 'REVERSE_FAIL: run this file as one transaction';
   END IF;

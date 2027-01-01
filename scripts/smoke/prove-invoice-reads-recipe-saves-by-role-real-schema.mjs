@@ -30,7 +30,9 @@ const smoke = (name) => read(path.join(ROOT, 'scripts', 'smoke', name));
 const run = (sql, flags = ['-1']) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', ...flags],
   { input: sql, allowFailure: true });
 const migrated = (name) => { const r = applyAsOneMessage(file(name), { allowFailure: true }); assert.equal(r.status, 0, `${name} failed:\n${r.stderr}`); assert.match(r.stderr, /POSTFLIGHT_OK/); };
-const undone = (script, name) => { const r = run(smoke(script)); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /REVERSE_OK/); psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${name}';`); };
+const undone = (script, name) => {
+  assert.match(run(smoke(script)).stderr, /REVERSE_FAIL: for the proof database only/);
+  const r = run(`SET LOCAL crx.proof_database = 'on';\n${smoke(script)}`); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /REVERSE_OK/); psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${name}';`); };
 const refused = (sql, before, message) => assert.match(run(`BEGIN;\n${before}\n${sql}\nROLLBACK;`, []).stderr, message);
 
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;
@@ -112,9 +114,12 @@ const EARLY = `(SELECT jsonb_array_length(e) || ':' || md5(e::text) FROM public.
   FROM unnest(ARRAY['${Object.keys(OWNERS).join("','")}']) w, unnest(ARRAY['-created','-sold']) s) x)) e)`;
 const okJson = (out) => { assert.match(out, /^ok\|/, out); return JSON.parse(out.slice(3)); };
 const readsOf = (uid) => okJson(attempt(uid, asUser(`v := jsonb_build_object(${[...TABLES.map((t) => `'${t}', ${rowsSql(t)}`), `'remainders', ${rowsSql('delivery_billing_remainders')}`, `'early', ${EARLY}`].join(', ')})::text;`)));
+// The emailed invoice PDF reads as the service role.
+const serviceEarly = () => scalar(`BEGIN; SELECT set_config('request.jwt.claims', '{"role":"service_role"}', true), set_config('request.jwt.claim.role', 'service_role', true); SET LOCAL ROLE service_role; SELECT ${EARLY}; ROLLBACK;`);
 const reads = () => Object.fromEntries(Object.entries(ACTORS).map(([who, uid]) => [who, readsOf(uid)]));
 const rowCount = (cell) => Number(cell.split(':')[0]);
 
+const RECEIPT = id('e1');
 // ── Completions: each one rolled back unless it is a saved one.
 // Start-and-complete completes under `<key>:complete`, and the image is named for that key.
 const SIGNATURE = (k, key) => `signatures/${del(k)}/${createHash('sha256').update(k.endsWith('Start') ? `${key}:complete` : key).digest('hex').slice(0, 32)}.png`;
@@ -140,15 +145,21 @@ const completions = () => ({
   ...Object.fromEntries(['nowPlain', 'nowSplit'].map((k) => [k, probe(`${upload(k, `irr-${k}`)} ${asUser(`r := ${complete(k, `irr-${k}`)}; SELECT ${mine(k)} INTO n;`)}
     ${RETRY(complete(k, `irr-${k}`), complete(k, `irr-${k}`, '[IRR] Someone else'))}
     v := jsonb_build_object('reply', r, 'retry', r2, 'changed', t, 'detail', t2, 'driverReads', n, 'written', ${WRITTEN(k)})::text;`)])),
+  // An offline completion carries no evidence, so it goes to office review and saves no reply.
+  nowOffline: probe(`SELECT updated_at::text INTO t FROM public.deliveries WHERE id = '${del('nowOffline')}';
+    ${asUser(`PERFORM public.stage_offline_action(p_client_action_id => '${id('e2')}', p_operation => 'complete_delivery', p_entity_id => '${del('nowOffline')}', p_schema_version => 1,
+      p_client_created_at => now(), p_payload => '{"signed_by":"[IRR] Signer"}'::jsonb, p_idempotency_key => 'irr-offline', p_entity_snapshot_at => t::timestamptz);
+      r := public.process_offline_action('${id('e2')}', 'irr-offline'); r2 := public.get_offline_action_status('${RECEIPT}');`)}
+    v := jsonb_build_object('processed', r, 'savedStatus', r2)::text;`),
   nowStart: probe(`${upload('nowStart', 'irr-nowStart')} ${asUser(`r := ${startAndComplete('nowStart', 'irr-nowStart')}; r2 := ${startAndComplete('nowStart', 'irr-nowStart')}; SELECT ${mine('nowStart')} INTO n;`)}
     v := jsonb_build_object('reply', r, 'retry', r2, 'driverReads', n, 'written', ${WRITTEN('nowStart')})::text;`),
 });
+const fixedReply = (r) => ({ ...r, updated_at: null });
 const amounts = (value) => (JSON.stringify(value).match(/total_cents|amount|price/gi) ?? []).length;
 const numbers = (reply) => [reply.auto_invoice, ...(reply.bill_split_invoices ?? [])].filter(Boolean).map((i) => i.invoice_number);
 const strip = (reply) => JSON.parse(JSON.stringify(reply, (key, value) => (key === 'total_cents' ? undefined : value)));
 
 // Replies saved before the change: three real ones, the same reply on an offline receipt, and rows the file must leave alone.
-const RECEIPT = id('e1');
 const saved = () => JSON.parse(scalar(`SELECT jsonb_object_agg(key, row_) FROM (
   SELECT 'key ' || operation || ' ' || idempotency_key AS key, to_jsonb(k) AS row_ FROM public.idempotency_keys k WHERE idempotency_key LIKE 'irr-%'
   UNION ALL SELECT 'receipt ' || client_action_id, to_jsonb(o) - 'updated_at' FROM public.offline_action_receipts o) x;`));
@@ -176,6 +187,8 @@ const recipeWrites = () => Object.fromEntries(Object.entries(OWNERS).map(([who, 
   changeLine: write(uid, `UPDATE public.blend_recipe_items SET quantity = 6 WHERE id = ${fixture('rline', who)};`),
   removeLine: write(uid, `DELETE FROM public.blend_recipe_items WHERE id = ${fixture('rline', who)};`),
   otherRecipe: write(uid, `UPDATE public.blend_recipes SET name = 'x' WHERE id = ${fixture('recipe', who === 'rep' ? 'rep2' : 'rep')};`),
+  giveAway: write(uid, `UPDATE public.blend_recipes SET created_by = '${ADMIN}' WHERE id = ${fixture('recipe', who)};`),
+  moveLine: write(uid, `UPDATE public.blend_recipe_items SET recipe_id = ${fixture('recipe', who === 'rep' ? 'rep2' : 'rep')} WHERE id = ${fixture('rline', who)};`),
   save: attempt(uid, asUser(`PERFORM public.save_blend_recipe(NULL, '[IRR] saved', 'generic', jsonb_build_array(jsonb_build_object('product_id', '${PROD}', 'product_name', 'x', 'quantity', 2, 'price_per_unit_cents', 100)), p_idempotency_key => 'irr-save-${who}'); v := 'saved';`)),
   resave: attempt(uid, asUser(`PERFORM public.save_blend_recipe(${fixture('recipe', who)}, '[IRR] resaved', 'generic', jsonb_build_array(jsonb_build_object('product_id', '${PROD}', 'product_name', 'x', 'quantity', 2, 'price_per_unit_cents', 100)), p_idempotency_key => 'irr-resave-${who}'); v := 'saved';`)),
   reads: attempt(uid, asUser(`v := (SELECT count(*) FROM public.blend_recipes)::text;`)),
@@ -198,7 +211,7 @@ try {
   } else buildContainer({ stopBefore: `${READS}.sql` });
   seedFixtures();
   saveReplies();
-  const state0 = state(), reads0 = reads(), done0 = completions(), saved0 = saved(), recipes0 = recipeWrites(), admin0 = adminWrites();
+  const state0 = state(), reads0 = reads(), done0 = completions(), saved0 = saved(), recipes0 = recipeWrites(), service0 = serviceEarly(), admin0 = adminWrites();
   assert.equal(rowCount(reads0.admin.invoices), 14 + 4, 'fixture: 14 invoices and the four the saved completions drafted');
   for (const t of [...TABLES, 'early']) assert.ok(rowCount(reads0.admin[t]) >= 14, `fixture: admin reads ${t}`);
   console.log(`FIXTURE: 18 invoices, every dependent table filled, 3 completed deliveries with saved replies, ${Object.keys(ACTORS).length} users`);
@@ -210,6 +223,7 @@ try {
   refused(readsSql, 'ALTER TABLE public.invoices DISABLE ROW LEVEL SECURITY;', /PREFLIGHT_FAIL: invoices must have row level security on/);
   refused(readsSql, `CREATE OR REPLACE FUNCTION public.get_invoice_early_pay(p_invoice_ids uuid[]) RETURNS jsonb LANGUAGE sql AS $x$ SELECT '[]'::jsonb $x$;`, /PREFLIGHT_FAIL: get_invoice_early_pay or the completion body/);
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
+  refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
   assert.equal(state(), state0, 'a refused file changes nothing');
   migrated(READS);
   assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: invoices_select is not the rule/);
@@ -220,11 +234,15 @@ try {
   assert.equal(rowCount(reads1.rep.invoices), 2 + 4, 'rep: the two of theirs and the four drafted on their orders');
   assert.equal(rowCount(reads1.rep2.invoices), 2, 'another rep: only the two of theirs');
   for (const who of CREW) for (const [t, cell] of Object.entries(reads1[who])) assert.equal(rowCount(cell), 0, `${who}: no ${t} rows`);
+  assert.ok(rowCount(service0) >= 14); assert.equal(serviceEarly(), service0, 'the emailed PDF reads the same early-pay values');
   console.log('READS: admin, Office and both reps read exactly what they read before; driver, applicator, commission recipient and a switched-off rep read 0 rows from every invoice table, both views and the early-pay reader');
 
   // Cases 1, 2: a completion writes the same and replies without amounts.
   const done1 = completions();
-  for (const [k, now] of Object.entries(done1)) {
+  assert.equal(done1.nowOffline.processed.status, 'needs_review'); assert.equal(done0.nowOffline.processed.status, 'needs_review');
+  assert.ok(amounts(done0.nowOffline.savedStatus) > 0 && numbers(done1.nowOffline.savedStatus.result).length === 1, 'fixture: the saved offline action has a reply');
+  assert.deepEqual(fixedReply(done1.nowOffline.savedStatus), fixedReply(strip(done0.nowOffline.savedStatus)), 'a saved offline action reads the same without amounts');
+  for (const [k, now] of Object.entries(done1).filter(([k]) => k !== 'nowOffline')) {
     assert.deepEqual(now.written, done0[k].written, `${k}: same invoices, lines, stock, moves, order lines, delivery and feed`);
     assert.ok(now.written.invoices.length === (k === 'nowSplit' ? 2 : 1) && now.written.invoices.every((i) => i[5] > 0), `${k}: the drafts are priced`);
     assert.equal(now.driverReads, 0, `${k}: the driver reads no invoice`);
@@ -255,6 +273,7 @@ try {
   refused(savesSql, 'CREATE POLICY probe_extra ON public.blend_recipe_items FOR ALL TO authenticated USING (false);', /PREFLIGHT_FAIL: the insert rule on blend_recipe_items/);
   refused(savesSql, 'ALTER POLICY blend_recipe_items_delete ON public.blend_recipe_items USING (public.is_admin());', /PREFLIGHT_FAIL: the delete rule on blend_recipe_items/);
   refused(savesSql, 'ALTER TABLE public.blend_recipes DISABLE ROW LEVEL SECURITY;', /PREFLIGHT_FAIL: both recipe tables/);
+  refused(savesSql.replace('DO $postflight$', 'ALTER POLICY blend_recipe_items_update ON public.blend_recipe_items USING (public.is_sales_rep());\nDO $postflight$'), '', /POSTFLIGHT_FAIL: expected one admin-or-creating-rep update rule on blend_recipe_items/);
   assert.equal(state(), state1, 'a refused file changes nothing');
   migrated(SAVES);
   assert.match(run(savesSql).stderr, /PREFLIGHT_FAIL: the insert rule on blend_recipes/);
@@ -263,15 +282,16 @@ try {
   const recipes1 = recipeWrites();
   for (const who of ['rep', 'rep2']) {
     assert.deepEqual(recipes1[who], recipes0[who], `${who}: as before`);
-    const { otherRecipe, reads: names, save, resave, ...own } = recipes1[who];
+    const { otherRecipe, giveAway, moveLine, reads: names, save, resave, ...own } = recipes1[who];
     for (const [op, got] of Object.entries(own)) assert.equal(got, '1 row', `${who}: ${op}`);
+    assert.deepEqual([giveAway, moveLine], ['refused', 'refused'], `${who}: cannot hand a recipe or a line to someone else`);
     assert.equal(otherRecipe, '0 row', `${who}: another rep's recipe`);
     assert.deepEqual([save, resave], ['ok|saved', 'ok|saved'], `${who}: the save function`);
     assert.equal(names, recipes0[who].reads);
   }
   for (const who of ['office', ...CREW]) {
     for (const op of ['add', 'addLine']) assert.equal(recipes1[who][op], 'refused', `${who}: ${op}`);
-    for (const op of ['change', 'remove', 'changeLine', 'removeLine', 'otherRecipe']) assert.equal(recipes1[who][op], '0 row', `${who}: ${op}`);
+    for (const op of ['change', 'remove', 'changeLine', 'removeLine', 'otherRecipe', 'giveAway', 'moveLine']) assert.equal(recipes1[who][op], '0 row', `${who}: ${op}`);
     for (const op of ['save', 'resave']) assert.match(recipes1[who][op], /INSUFFICIENT_ROLE/, `${who}: ${op}`);
     assert.equal(recipes1[who].reads, recipes0[who].reads, `${who}: the same recipe names`);
     assert.notDeepEqual(recipes1[who], recipes0[who], `${who}: the check notices the change`);
@@ -289,6 +309,13 @@ try {
   assert.deepEqual(reads(), reads0);
   assert.deepEqual(saved(), saved1, 'the removed amounts stay removed');
   console.log('UNDONE: rules, function text, owners, grants and reads are exactly as before; saved replies stay without amounts');
+  // Last, for keeps: a completion under the new rule also passes the checks that run only at commit.
+  migrated(READS);
+  const kept = attempt(DRIVER, `${upload('nowPlain', 'irr-kept')} ${asUser(`r := ${complete('nowPlain', 'irr-kept')};`)} v := r::text;`, { commit: true });
+  assert.equal(amounts(okJson(kept)), 0);
+  assert.equal(scalar(`SELECT count(*) || ':' || (SELECT status FROM public.deliveries WHERE id = '${del('nowPlain')}') FROM public.invoices WHERE delivery_id = '${del('nowPlain')}' AND total_amount_cents = 4000;`), '1:completed');
+  assert.equal(rowCount(readsOf(DRIVER).invoices), 0);
+  console.log('KEPT: applied again after the undo, a committed driver completion saves its delivery and priced draft invoice');
   console.log('INVOICE_READS_RECIPE_SAVES_PROOF_PASS');
 } catch (e) { console.error(e.stack); code = 1; } finally { if (!REUSE) removeContainer(); }
 process.exit(code);

@@ -231,7 +231,9 @@ try {
   // The undo puts back every function, and the jobs bill as before; then the file goes on again.
   same('undo', runFile('farm-own-spray-rate-reverse.sql'), 'done');
   same('undo: every function as before', functions(), wasFunctions);
-  same('undo: bills as before', bill(typedBefore), SAME);
+  same('undo: bills at the typed rate, as before', bill(typedBefore), 'Oak 60 x 825 = 49500, Elm 40 x 825 = 33000');
+  setOffice(typedBefore, 'auto'); same('undo: and without it at one rate for all, as before', bill(typedBefore), SAME);
+  setOffice(typedBefore, '825');
   assert.match(runFile('farm-own-spray-rate-reverse.sql'), /not in the ledger/); checks += 1;
   same('applied again', apply(), 'applied');
   same('every function as after the first apply', functions(), newFunctions);

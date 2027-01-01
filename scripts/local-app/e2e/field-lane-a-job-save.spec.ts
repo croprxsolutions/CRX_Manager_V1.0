@@ -282,6 +282,50 @@ test('a failed stock-path or line-source lookup blocks the save, with no save_jo
   expect(ok.res.ok(), await ok.res.text()).toBe(true);
 });
 
+test('a customer-supplied chemical with no catalog cost saves with its cost blank, and needs one once CRX supplies it', async ({ page }) => {
+  setRole('admin');
+  setSwitch(false);
+  const catalogCost = (value: string) => sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = ${value} WHERE id = '${galProduct}'; COMMIT;`);
+  const stored = (job: string) => sql(`SELECT concat_ws('|', c.customer_supplied, c.cost_per_unit_cents, j.total_cost_cents, j.total_price_cents)
+    FROM public.job_chemicals c JOIN public.jobs j ON j.id = c.job_id WHERE c.job_id = '${job}';`);
+  catalogCost('NULL');
+  try {
+    await signIn(page);
+    await newJob(page);
+    await page.getByRole('button', { name: 'Add Chemical' }).click();
+    await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
+    await page.getByRole('option', { name: galProductName }).first().click();
+    await field(page, 0, 'Rate/ac').fill('1');
+    await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('Gal');
+    await chemRow(page, 0).locator('div:has(> label:text-is("Rate Unit")) select').selectOption('Gal');
+    await chemRow(page, 0).getByRole('checkbox', { name: /^Customer supplied/ }).check();
+    await expect(money(page, 0, 'Cost')).toHaveValue('');
+    const created = await save(page, /Save Job/);
+    expect(created.res.ok(), await created.res.text()).toBe(true);
+    await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
+    const job = page.url().split('/').at(-1)!;
+    expect(stored(job)).toBe('t|0|0|0');
+
+    // A catalog cost added since: save_job would reuse the line's saved $0 over it, so the admin types the cost.
+    catalogCost('9');
+    await page.reload();
+    await chemRow(page, 0).getByRole('checkbox', { name: /^Customer supplied/ }).uncheck();
+    await money(page, 0, 'Price').fill('12.00');
+    await expect(money(page, 0, 'Cost')).toHaveValue('');
+    const requests = saveJobRequests(page);
+    await page.getByRole('button', { name: /Save Changes/ }).click();
+    await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
+    expect(requests).toHaveLength(0);
+    await money(page, 0, 'Cost').fill('7.00');
+    const billed = await save(page, /Save Changes/);
+    expect(billed.res.ok(), await billed.res.text()).toBe(true);
+    expect(stored(job)).toBe('f|700|7000|12000');
+  } finally {
+    catalogCost('6');
+  }
+});
+
 test('switch off: an ordinary job creates without the marker, and an existing batch job still saves', async ({ page }) => {
   setRole('admin');
   setSwitch(false);

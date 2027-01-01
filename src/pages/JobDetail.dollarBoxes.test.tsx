@@ -73,6 +73,7 @@ const PRODUCT = {
   rate_unit: 'fl oz/ac', rate_per_acre: 32, current_cost: 20, tier1_price: 27, tier2_price: 27, tier3_price: 24, no_cost_item: false,
 };
 const OTHER = { ...PRODUCT, id: 'prod-2', product_name: 'Plain Adjuvant', tier1_price: 12, current_cost: 5 };
+const NO_COST = { ...PRODUCT, id: 'prod-3', product_name: 'Farmer Surfactant', current_cost: null };
 const LINE = {
   id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide', product_form: 'liquid' }, quantity: 20, unit: 'Gal',
   rate_per_acre: 32, rate_unit: 'fl oz/ac', cost_per_unit_cents: 2000, price_per_unit_cents: 2700, customer_supplied: false,
@@ -109,7 +110,7 @@ async function openJob(job: object = JOB) {
       chain.maybeSingle = () => customerById();
       return chain;
     }
-    if (table === 'products') return list([PRODUCT, OTHER]);
+    if (table === 'products') return list([PRODUCT, OTHER, NO_COST]);
     // Each line's supplier, read on its own when the page knows about sourcing: none picked.
     if (table === 'job_chemicals') return list((job as typeof JOB).job_chemicals.map((line) => ({ id: (line as typeof LINE).id, source_vendor_id: null })));
     if (table === 'unit_conversions') {
@@ -229,6 +230,59 @@ describe('a job line priced in dollars', () => {
     for (const name of [/^Start Job$/, /^Complete Job$/]) fireEvent.click(screen.getByRole('button', { name }));
     expect(mockRpc).not.toHaveBeenCalledWith('start_job', expect.anything());
     expect(screen.queryByRole('dialog', { name: /Complete Job/ })).toBeNull();
+  });
+});
+
+describe('a customer-supplied chemical with no catalog cost', () => {
+  const tick = () => fireEvent.click(document.getElementById('cust-supp-0')!);
+  const line = (fields: object) => ({ ...JOB, job_chemicals: [{ ...LINE, product_id: 'prod-3', product: { product_name: 'Farmer Surfactant', product_form: 'liquid' }, ...fields }] });
+  const blankCostRefused = async () => {
+    expect(costBox()).toHaveValue('');
+    await save();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/its cost is blank/));
+    expect(savedJob()).toHaveLength(0);
+  };
+  beforeEach(() => { authRole.current = 'admin'; });
+
+  it('MONEY: saves with the cost left blank, as $0', async () => {
+    await openJob({ ...JOB, job_chemicals: [] });
+    fireEvent.click(screen.getByRole('button', { name: /Add Chemical/ }));
+    await pickProduct(/Farmer Surfactant/);
+    await waitFor(() => expect(costBox()).toBeEnabled());
+    expect(costBox()).toHaveValue('');
+    tick();
+    await save();
+    await waitFor(() => expect(savedJob()).toHaveLength(1));
+    expect(savedJob()[0].p_chemicals[0]).toMatchObject({ product_id: 'prod-3', customer_supplied: true, cost_per_unit_cents: 0 });
+    expect(savedJob()[0].p_job_payload).toMatchObject({ total_cost_cents: 0, total_price_cents: 0 });
+  });
+
+  // save_job reuses the line's saved $0 over a catalog cost added since, so the screen never shows that cost as filled in.
+  it.each(['prod-3', 'prod-1'])('MONEY: %s saved at $0 asks for the cost once CRX supplies it', async (productId) => {
+    await openJob(line({ product_id: productId, customer_supplied: true, cost_per_unit_cents: 0 }));
+    tick();
+    await blankCostRefused();
+    type(costBox(), '20');
+    await save();
+    await waitFor(() => expect(savedJob()).toHaveLength(1));
+    expect(savedJob()[0].p_chemicals[0]).toMatchObject({ customer_supplied: false, cost_per_unit_cents: 2000, cost_manually_entered: true });
+    expect(savedJob()[0].p_chemicals[0]).not.toHaveProperty('cost_from_catalog');
+  });
+
+  it('MONEY: keeps a real cost when CRX supplies it again', async () => {
+    await openJob(line({ customer_supplied: true, cost_per_unit_cents: 1850 }));
+    tick();
+    expect(costBox()).toHaveValue('18.50');
+  });
+
+  it('MONEY: a product with a catalog cost, or a line CRX supplies, still needs a cost', async () => {
+    const view = await openJob({ ...JOB, job_chemicals: [{ ...LINE, customer_supplied: true }] });
+    type(costBox(), '');
+    await blankCostRefused();
+    view.unmount();
+    await openJob(line({ cost_per_unit_cents: 1850 }));
+    type(costBox(), '');
+    await blankCostRefused();
   });
 });
 

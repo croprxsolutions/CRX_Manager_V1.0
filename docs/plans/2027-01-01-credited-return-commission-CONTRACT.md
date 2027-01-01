@@ -1,6 +1,6 @@
 # Credited returns take back commission — behavior contract
 
-Date: 2027-01-01. Base: `origin/Dev` at `f3e7441de2` (started on `a190f3f39e`). Covers KI-13 (return part) and KI-184 (issue #4531).
+Date: 2027-01-01. Base: `origin/Dev` at `edaa6a4569` (started on `a190f3f39e`). Covers KI-13 (return part) and KI-184 (issue #4531).
 
 ## Origin
 

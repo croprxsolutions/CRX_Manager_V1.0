@@ -2060,9 +2060,9 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
-  // Credited returns take back commission (local candidate 20270507120000): the settle and its two helpers, never RPCs.
+  // Credited returns take back commission (local candidate 20270507200000): the settle and its two helpers, never RPCs.
   _settle_order_commission_20270306:
-    'private settle the keyed posting, credit, void and cancel RPCs end in; writes only commission rows that differ from the answer, so a replay writes nothing; every API-role EXECUTE is revoked (20270308140000, kept by 20270507120000)',
+    'private settle the keyed posting, credit, void and cancel RPCs end in; writes only commission rows that differ from the answer, so a replay writes nothing; every API-role EXECUTE is revoked (20270308140000, kept by 20270507200000)',
   _commission_return_ledger_20270420:
     'helper of _settle_order_commission_20270306: appends a take-back row only for a difference from what is already recorded, so a replay writes nothing; every API-role EXECUTE is revoked',
   _commission_returned_cents_follows_writer_20270420:

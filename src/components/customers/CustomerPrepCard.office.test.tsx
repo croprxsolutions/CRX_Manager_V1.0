@@ -27,8 +27,8 @@ describe('CustomerPrepCard for an Office user', () => {
     mocks.rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_customer_prep_card' ? card : { top_products: [] } }));
     render(<CustomerPrepCard customerId="cust-1" />);
     expect(await screen.findByText('Invented Contact · Owner')).toBeInTheDocument();
-    expect(screen.getByText('AR $0.00')).toBeInTheDocument();
-    expect(screen.getByText('Credit $5,000.00')).toBeInTheDocument();
+    expect(screen.getByText('AR after credit memos $0.00')).toBeInTheDocument();
+    expect(screen.getByText('Credit limit $5,000.00')).toBeInTheDocument();
     expect(screen.getByText('2 open orders')).toBeInTheDocument();
     // Office gets a fact's text with value_json null (the database withholds the structured value).
     expect(screen.getByText('Prefers texts')).toBeInTheDocument();

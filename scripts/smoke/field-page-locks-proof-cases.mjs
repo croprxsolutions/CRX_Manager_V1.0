@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 function checkout(dir) {
@@ -487,16 +487,15 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const smoked = runSmoke();
   same('SMOKE: smoke-field-page-locks.sql', 'SMOKE_PASS_ROLLBACK', /SMOKE_PASS_ROLLBACK/.test(smoked) ? 'SMOKE_PASS_ROLLBACK' : smoked.slice(0, 400));
 
-  // Newest first, down to the migration this one starts from: every migration this checkout has, so one that is not listed here fails.
-  const REVERSES = {
-    '20270506160000': 'field-page-locks', '20270506100000': 'logbooks-name-every-farm',
-    '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
-    '20270505080000': 'field-rig-carry-in', '20270505070000': 'field-before-stock-switch',
-  };
+  // Newest first, down to the migration this one starts from: every migration this checkout has. Each one's undo file names it in its
+  // first line, so a migration without exactly one such file fails here.
+  const undoFiles = readdirSync(path.join(ROOT, 'scripts', 'smoke')).filter((f) => f.endsWith('-reverse.sql'))
+    .map((name) => ({ name, first: lf(smoke(name)).split('\n', 1)[0] }));
   const chain = val("SELECT string_agg(left(name,14),',' ORDER BY left(name,14) DESC) FROM supabase_migrations.schema_migrations WHERE left(name,14) BETWEEN '20270505070000' AND '20270506160000';").split(',');
   const steps = chain.map((stamp) => {
-    if (!REVERSES[stamp]) return `${stamp}: no undo file is listed here`;
-    const text = lf(smoke(`${REVERSES[stamp]}-reverse.sql`));
+    const files = undoFiles.filter((f) => f.first.includes(stamp));
+    if (files.length !== 1) return `${stamp}: ${files.length} undo files name it in their first line`;
+    const text = lf(smoke(files[0].name));
     const r = container(/^BEGIN;$/m.test(text) ? text : `BEGIN;\n${text}\nCOMMIT;`);
     if (r.status !== 0) return `${stamp}: ${r.stderr.slice(0, 300)}`;
     // Some undo files leave their own row in the list of applied migrations as a second step, and the next undo is refused until it is gone.

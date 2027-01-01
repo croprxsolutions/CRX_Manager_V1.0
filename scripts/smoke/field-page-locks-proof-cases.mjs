@@ -375,8 +375,9 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const wrongBody = applyAsOneMessage(file, { allowFailure: true });
   same('APPLY: refused over another lot-save body, nothing added', 'refused, no functions', `${/PAGE_LOCKS_PREFLIGHT: a function is not the reviewed body: public.set_application_record_lots/.test(wrongBody.stderr) ? 'refused' : 'NOT REFUSED'}, ${val("SELECT CASE WHEN to_regprocedure('public.my_page_is_on(text[])') IS NULL THEN 'no functions' ELSE 'functions' END;")}`);
   psql(`${original};`);
-  // A login that new functions are given to by default, as a reporting login is.
-  psql('CREATE ROLE proof_reporting NOLOGIN; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO proof_reporting;');
+  // A login that new functions are given to by default, as a reporting login is. A kept container has it from the run before.
+  if (val("SELECT count(*) FROM pg_roles WHERE rolname='proof_reporting';") === '0') psql('CREATE ROLE proof_reporting NOLOGIN;');
+  psql('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO proof_reporting;');
   const apply = () => { const r = applyAsOneMessage(file, { allowFailure: true }); assert.equal(r.status, 0, `apply failed: ${r.stderr.slice(0, 900)}`); };
   apply();
   same('APPLY: a second apply is refused', true, /PAGE_LOCKS_PREFLIGHT: this migration was already applied/.test(applyAsOneMessage(file, { allowFailure: true }).stderr));

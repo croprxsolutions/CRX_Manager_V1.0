@@ -1339,6 +1339,11 @@ export function detachedSolWarning(branch, stagingResolves, release) {
   return "WARNING: this checkout is not on a named branch, so Sol will review against origin/main. A PR into Dev or staging will not accept this proof. Stop and run: git checkout -B <pr-branch> --track origin/<pr-branch>";
 }
 
+// The commit `target` ("origin/<branch>") names on GitHub as last fetched, never a local branch of the same name.
+export function solTargetCommit(root, target) {
+  return runGit(["rev-parse", `refs/remotes/${target}`], { cwd: root });
+}
+
 export function currentSolTarget(root) {
   const branch = runGit(["branch", "--show-current"], { cwd: root });
   const staging = runGit(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`], { cwd: root });
@@ -4036,7 +4041,7 @@ export function run(argv = process.argv.slice(2)) {
     process.stdout.write(`[dry-run] Review base (pinned to the target branch): ${target}\n`);
     process.stdout.write(`[dry-run] Would mint proof at: ${codexPushProofPath(root, "<HEAD>")}\n`);
     const head = runGit(["rev-parse", "HEAD"], { cwd: root });
-    const reviewBase = solReviewBase(root, head, runGit(["rev-parse", target], { cwd: root }));
+    const reviewBase = solReviewBase(root, head, solTargetCommit(root, target));
     process.stdout.write(`[dry-run] Review base commit: ${reviewBase}\n`);
     const preflight = solPreflight(root, head, reviewBase, target);
     process.stdout.write(
@@ -4063,7 +4068,7 @@ export function run(argv = process.argv.slice(2)) {
   // session committed / checked out, or edits appeared), the review no longer
   // describes HEAD — revoke, never mint.
   const headBefore = runGit(["rev-parse", "HEAD"], { cwd: root });
-  const baseBefore = solReviewBase(root, headBefore, runGit(["rev-parse", target], { cwd: root }));
+  const baseBefore = solReviewBase(root, headBefore, solTargetCommit(root, target));
   process.stdout.write(`Sol review base: ${target} (commit ${String(baseBefore).slice(0, 12) || "unresolved"}).\n`);
   const cleanBefore = worktreeIsClean(root);
   if (!cleanBefore) {
@@ -4220,7 +4225,7 @@ export function run(argv = process.argv.slice(2)) {
   }
 
   const headAfter = runGit(["rev-parse", "HEAD"], { cwd: root });
-  const baseAfter = runGit(["rev-parse", target], { cwd: root });
+  const baseAfter = solTargetCommit(root, target);
   const cleanAfter = worktreeIsClean(root);
   const followUpTags = reviewFollowUpTags(releaseRules);
   const verdict = codexReviewProofVerdict({ status: result.status, stdout: result.stdout, followUpTags });

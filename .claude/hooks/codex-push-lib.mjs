@@ -1949,6 +1949,10 @@ const reviewRefFor = (baseRef) => {
 };
 export function proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor, mergeBase, prCommits = null, baseRef = null }) {
   const SHA = /^[0-9a-f]{40}$/i;
+  // An agent may land a Sol-list PR into Dev (Mason, 2026-12-31), so Dev is stricter in two ways: a skipped finding never
+  // counts there, and a branch that merged newer Dev after its review needs a fresh one (below; Sol on that change).
+  const intoDev = baseRef !== null && reviewRefFor(baseRef) === "origin/Dev";
+  if (intoDev && data && ("owner_accepted" in data || data.carry?.root_review?.owner_accepted === true)) return false;
   if (baseRef !== null && data && "review_ref" in data) {
     const ref = reviewRefFor(baseRef);
     if (data.review_ref !== ref || (data.release_rules === true && ref !== "origin/main")) return false;
@@ -1969,6 +1973,8 @@ export function proofValidForMerge({ data, headSha, nowMs, baseSha, isAncestor, 
     // The reviewed head contains its base (checked above), so a base equal to GitHub's is the merge-base: no call.
     if (proofBase.toLowerCase() === String(baseSha).toLowerCase()) return true;
     if (typeof mergeBase !== "function") return false;
+    if (intoDev && proofHead !== String(headSha).toLowerCase()
+      && String(mergeBase(headSha, baseSha) || "").toLowerCase() !== proofBase.toLowerCase()) return false;
     return String(mergeBase(proofHead, baseSha) || "").toLowerCase() === proofBase.toLowerCase();
   } catch {
     return false;

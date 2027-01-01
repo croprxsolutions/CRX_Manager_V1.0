@@ -9,6 +9,8 @@ Closes #4756. Rule: `docs/manual/decision-log.d/2026-12-31-claude-merges-sol-lis
   request use the same rule, so both now work for such a PR.
 - **Catch-ups stay with a person:** Claude's merge check refuses a PR into `Dev` that carries `staging`'s own commits, because
   an agent's squash would drop them from Dev's history (Luna's finding on this change).
+- **Stricter into `Dev` than elsewhere:** a proof with a skipped finding never counts, and a branch that merged newer `Dev`
+  after its review needs a fresh review.
 - **Restamp:** a Dev branch's proof carries over a migration restamp, as a staging branch's does.
 - **Not changed:** a `skip` of a Sol finding works only for `staging` and `main`.
 

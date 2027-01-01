@@ -74,6 +74,7 @@ import {
   GUARDED_BASE,
   STAGING_BASE,
   currentSolTarget,
+  solTargetCommit,
   solTargetRef,
   detachedSolWarning,
   isCodexSandboxStartupFailure,
@@ -2895,6 +2896,30 @@ not json
           assert.equal(into(devProof, ref, devTip), false, `Dev base: refused into ${ref} by its recorded branch alone`);
           assert.equal(into({ ...devProof, review_ref: `origin/${ref}` }, "dev", devTip), false, `Dev base: a ${ref} proof is refused into Dev`);
         }
+        // A skipped finding never counts into Dev, whichever way the proof records it (Sol, 2026-12-31).
+        assert.equal(into({ ...devProof, owner_accepted: [{}] }, "dev", devTip), false, "Dev base: a proof with a skipped finding is refused");
+        assert.equal(into({ ...devProof, carry: { root_review: { owner_accepted: true } } }, "dev", devTip), false, "Dev base: so is one whose original review had a skip");
+        // Docs pushed after the review keep the proof; merging newer Dev needs a fresh review, as a conflict may have been settled by hand.
+        {
+          const later = (headSha, baseSha) => proofValidForMerge({ data: devProof, headSha, nowMs: Date.now(), baseSha, isAncestor, mergeBase, baseRef: "dev" });
+          git("checkout", "-q", "Dev");
+          writeFileSync(path.join(repo, "dev-later.sql"), "select 10;\n");
+          git("add", ".");
+          git("commit", "-qm", "dev moves on");
+          const devLater = git("rev-parse", "HEAD");
+          git("checkout", "-q", "-b", "claude/on-dev-docs", devHead);
+          writeFileSync(path.join(repo, "note.md"), "note\n");
+          git("add", ".");
+          git("commit", "-qm", "docs");
+          assert.equal(later(git("rev-parse", "HEAD"), devLater), true, "Dev base: docs after the review keep the proof while Dev moves on");
+          git("merge", "-q", "--no-edit", "--no-ff", devLater);
+          assert.equal(later(git("rev-parse", "HEAD"), devLater), false, "Dev base: a branch that merged newer Dev after the review needs a fresh one");
+        }
+        // A local branch named like the remote ref never stands in for it.
+        git("checkout", "-q", "claude/on-dev");
+        git("branch", "origin/Dev", devHead);
+        assert.equal(solTargetCommit(repo, "origin/Dev"), devTip, "Dev base: the remote-tracking ref is read, not a local branch of that name");
+        git("branch", "-D", "origin/Dev");
         git("checkout", "-q", "hotfix/on-dev");
         assert.equal(currentSolTarget(repo), "origin/main", "Dev base: a hotfix name keeps origin/main whatever it was cut from");
         git("checkout", "-q", "claude/feature");

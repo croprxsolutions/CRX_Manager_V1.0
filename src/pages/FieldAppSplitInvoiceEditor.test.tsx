@@ -39,7 +39,9 @@ function recordingChain(table: string, result: { data: unknown; error: unknown }
 }
 
 vi.mock('../lib/db', async () => ({
-  supabase: { from: mockFrom, rpc: vi.fn() },
+  RpcErrorCodes: (await vi.importActual<typeof import('../lib/db')>('../lib/db')).RpcErrorCodes,
+  hasRpcCode: () => false,
+  supabase: { from: mockFrom, rpc: vi.fn(), auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }) } },
   supabaseUntyped: { from: vi.fn(), rpc: vi.fn() },
   assertRpcResult: vi.fn((value) => value),
   // The REAL sanitizeError, never a stub. The previous stub was typed

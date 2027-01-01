@@ -1,0 +1,3 @@
+## 2027-01-01 - One command runs the database smoke chains on Dev
+
+`scripts/smoke/prove-smoke-chains-real-schema.mjs` now runs every smoke chain on a throwaway database, except those listed with a reason in `scripts/smoke/smoke-chains-not-run.json`, instead of only the chains registered to it. It adds its own invented starter data. Three chains were brought up to date without changing what they check: `application-record-lots-stale-write` sends the record version that 20270502010000 added, and `role-reads-require-active-profile` and `supplier-pricing-phase1b` use the Central date, so they no longer fail from 6 PM to midnight. Copied from #4643 without its GitHub workflow, so nothing runs this by itself yet. No app or database change.

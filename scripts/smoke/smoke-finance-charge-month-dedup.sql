@@ -42,6 +42,8 @@ BEGIN
   WHERE NOT EXISTS (
     SELECT 1 FROM public.accounting_periods ap
     WHERE gs::date BETWEEN ap.period_start AND ap.period_end AND ap.status = 'closed')
+    -- The 1st has no earlier date in its own month, so on that day the chain uses the month before.
+    AND extract(day FROM gs) > 1
   ORDER BY gs DESC LIMIT 1;
   IF v_late IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no open finance-charge date available'; END IF;
 

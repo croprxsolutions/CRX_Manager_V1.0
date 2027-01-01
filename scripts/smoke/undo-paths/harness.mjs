@@ -24,7 +24,7 @@ import { dropSnapshot, fingerprint, pruneSnapshots, readSnapshot, snapshotDir, s
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 export const NAME = process.env.UNDO_PATHS_CONTAINER || `crx-undo-paths-${process.pid}-${Date.now().toString(36)}`;
-const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
+export const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const PARKED = new Set([

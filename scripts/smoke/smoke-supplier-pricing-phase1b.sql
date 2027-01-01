@@ -317,7 +317,7 @@ BEGIN
     'new_cost', '123.45',
     'price_unit', 'case',
     'package_quantity', '1',
-    'effective_date', current_date,
+    'effective_date', (now() AT TIME ZONE 'America/Chicago')::date,
     'price_kind', 'quote',
     'has_formula', false
   ));
@@ -325,7 +325,7 @@ BEGIN
 
   PERFORM set_config('request.jwt.claims', '', true);
   BEGIN
-    PERFORM public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, NULL, v_stage_key || '-p1');
+    PERFORM public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, NULL, v_stage_key || '-p1');
     RAISE EXCEPTION 'SMOKE_FAIL: stage import no-auth was allowed';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
@@ -333,7 +333,7 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claims', '{"role":"anon"}', true);
   BEGIN
-    PERFORM public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, NULL, v_stage_key || '-p2');
+    PERFORM public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, NULL, v_stage_key || '-p2');
     RAISE EXCEPTION 'SMOKE_FAIL: stage import anon was allowed';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
@@ -341,7 +341,7 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_wrong, 'role', 'authenticated')::text, true);
   BEGIN
-    PERFORM public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_wrong, v_stage_key || '-p3');
+    PERFORM public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_wrong, v_stage_key || '-p3');
     RAISE EXCEPTION 'SMOKE_FAIL: stage import wrong role was allowed';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
@@ -349,7 +349,7 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   BEGIN
-    PERFORM public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_wrong, v_stage_key || '-p4');
+    PERFORM public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_wrong, v_stage_key || '-p4');
     RAISE EXCEPTION 'SMOKE_FAIL: stage import forged actor was allowed';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
@@ -358,7 +358,7 @@ BEGIN
   SELECT count(*) INTO v_n FROM public.supplier_price_imports WHERE idempotency_key LIKE v_stage_key || '-p%';
   IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: rejected stage-import probes wrote % row(s)', v_n; END IF;
 
-  v_res := public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_admin, v_stage_key);
+  v_res := public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_admin, v_stage_key);
   v_import_id := (v_res->>'id')::uuid;
   v_import_row_id := (v_res->'rows'->0->>'id')::uuid;
   IF v_import_id IS NULL OR v_import_row_id IS NULL
@@ -366,11 +366,11 @@ BEGIN
      OR v_res->'rows'->0->>'row_status' IS DISTINCT FROM 'new' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: staged import malformed: %', v_res;
   END IF;
-  v_replay := public.stage_supplier_price_import(v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_admin, v_stage_key);
+  v_replay := public.stage_supplier_price_import(v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL, v_rows, v_admin, v_stage_key);
   IF v_replay IS DISTINCT FROM v_res THEN RAISE EXCEPTION 'SMOKE_FAIL: stage import replay changed response'; END IF;
   BEGIN
     PERFORM public.stage_supplier_price_import(
-      v_vendor, current_date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL,
+      v_vendor, (now() AT TIME ZONE 'America/Chicago')::date, 'quick_quote', 'crx-supplier-quote-phase1b-v1', NULL, NULL, NULL,
       jsonb_set(v_rows, '{0,new_cost}', '"999.99"'::jsonb), v_admin, v_stage_key
     );
     RAISE EXCEPTION 'SMOKE_FAIL: stage import idempotency payload mismatch was allowed';

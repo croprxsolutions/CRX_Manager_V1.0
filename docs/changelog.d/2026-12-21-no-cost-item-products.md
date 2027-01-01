@@ -16,7 +16,9 @@
 - Product page: admins see "Mark as no-cost item" on a new $0-cost, $0-price product, with a permanent-change
   confirm and a required reason; an older $0 product says to add a new product instead. A marked product's cost
   and tier price controls are locked.
-- After the apply: turn off today's "Water - De-Chlorinated", add a new water product at $0, and mark it.
+- **On hold for v0.6.0: mark no product until the vendor bill fix is live (item 17
+  of `docs/manual/known-issues.d/2026-12-25-v060-accepted-release-review-findings.md`).** Once it is lifted:
+  turn off today's "Water - De-Chlorinated", add a new water product at $0, and mark it.
 - Contract: `docs/plans/2026-12-20-zero-cost-products-and-quote-line-release-CONTRACT.md`.
 - Proof: `node scripts/smoke/prove-no-cost-item-real-schema.mjs` (Docker; production baseline plus every
   migration): red before, then mark, quote, copy, version restore, convert (commission profit excludes the

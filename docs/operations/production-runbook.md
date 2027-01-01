@@ -31,7 +31,7 @@ The step-by-step procedures live in `DEPLOYMENT.md` and `.claude/commands/ship.m
 
 ### 2.1 Normal deploy (frontend)
 
-Vercel builds a preview for every PR and deploys production when a PR merges into `main`.
+Vercel builds a site only for `main` (production), `staging` and `Dev`. A PR branch gets no preview site.
 Nobody pushes to `main` directly — the `protect-main` ruleset rejects it.
 
 1. Open a PR, ready, once Luna is clean; only an owner hold (`[HOLD FOR MASON]`) opens as a draft. The Codex GitHub App
@@ -46,8 +46,8 @@ Nobody pushes to `main` directly — the `protect-main` ruleset rejects it.
 3. Watch [Vercel deployments](https://vercel.com/dashboard) until the new build is "Ready."
 4. Hit https://croprxsolutions.app → hard refresh → confirm the new build.
 
-A preview deployment talks to the live database (there is no staging project yet), so do
-not create or change records while checking one.
+Each site has its own database, so try changes on the staging or Dev site, never on the live app. Don't open
+old preview links: a preview built before 2027-01-01 15:47 UTC still talks to the live database.
 
 ### 2.2 Database migration deploy
 

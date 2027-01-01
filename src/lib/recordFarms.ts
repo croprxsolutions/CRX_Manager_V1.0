@@ -68,6 +68,18 @@ export function recordForFarm<T extends number | null | undefined>(
   };
 }
 
+/**
+ * Which of these jobs have a field of this farm. A job closed pass by pass files one record for each field, all under the job's
+ * customer. On such a job a record of a field the farm does not own is the neighbor's. Throws when the fields could not be read.
+ */
+export async function jobsWithFieldOf(farmId: string, jobIds: string[]): Promise<Set<string>> {
+  const { data, error } = await fetchAllRowsForIds([...new Set(jobIds)], (ids, from, to) => pageWithList(supabase
+    .from('job_fields').select('id, job_id, field:fields(customer_id)', { count: 'exact' }).in('job_id', ids).order('id').range(from, to)));
+  if (error) throw error;
+  const rows = (data ?? []) as unknown as Array<{ job_id: string; field: { customer_id: string } | null }>;
+  return new Set(rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id));
+}
+
 /** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */
 export async function readRecordFields(recordIds: string[]): Promise<Map<string, RecordField[]>> {
   const { data, error } = await fetchAllRowsForIds(recordIds, (ids, from, to) => pageWithList(supabase

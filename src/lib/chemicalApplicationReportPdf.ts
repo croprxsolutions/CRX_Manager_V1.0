@@ -92,13 +92,13 @@ function ensureRoom(doc: JsPDFWithAutoTable, y: number, needed: number, margin: 
 
 function drawFiledPasses(
   doc: JsPDFWithAutoTable, autoTable: typeof import('jspdf-autotable').default,
-  passes: NonNullable<ChemicalApplicationReportData['filedPasses']>, y: number, margin: number,
+  { filedPasses: passes = [], oneFarmOfSeveral }: ChemicalApplicationReportData, y: number, margin: number,
 ): number {
   y = ensureRoom(doc, y, 70, margin);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(...CHARCOAL);
-  doc.text(passes.length ? 'Filed Spray Passes' : 'Ended unsprayed', margin, y);
+  doc.text(passes.length ? 'Filed Spray Passes' : oneFarmOfSeveral ? 'No spray pass is filed on this farm\'s fields' : 'Ended unsprayed', margin, y);
   if (!passes.length) return y + 16;
   const rows = passes.flatMap((pass) => {
     const place = `${pass.fieldName}\n${fmtNum(pass.acres)} acres`;
@@ -246,7 +246,7 @@ function drawReport(
     alternateRowStyles: { fillColor: ALT_ROW_BG },
   });
   y = doc.lastAutoTable.finalY + 16;
-  if (data.filedPasses) y = drawFiledPasses(doc, autoTable, data.filedPasses, y, margin);
+  if (data.filedPasses) y = drawFiledPasses(doc, autoTable, data, y, margin);
 
   // ── Compliance note + certification line ─────────────────────────────────────
   y = ensureRoom(doc, y, 60, margin);

@@ -143,9 +143,15 @@ describe('generateChemicalApplicationReportPdf', () => {
     expect(renderedText().filter((value) => value.startsWith('This job also covers land of another farm.'))).toHaveLength(1);
     expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-Sons-Öst.pdf');
 
+    // Its fields got no pass: that is not the whole job ending unsprayed.
+    await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, filedPasses: [] }));
+    expect(renderedText()).toContain('No spray pass is filed on this farm\'s fields');
+    expect(renderedText()).not.toContain('Ended unsprayed');
+
     mockDoc.text.mockClear();
-    await generateChemicalApplicationReportPdf(makeReport());
+    await generateChemicalApplicationReportPdf(makeReport({ filedPasses: [] }));
     expect(renderedText().join()).not.toContain('another farm');
+    expect(renderedText()).toContain('Ended unsprayed');
   });
 
   it('uses safe missing-value fallbacks, saves predictably, and draws every footer', async () => {

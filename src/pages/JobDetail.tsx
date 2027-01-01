@@ -6554,10 +6554,10 @@ export default function JobDetail() {
         />
       )}
 
-      {/* Complete Job Modal */}
-      {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
       {reportFarm.dialog}
 
+      {/* Complete Job Modal */}
+      {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
       <Modal open={showCompleteModal} onClose={() => { if (!completing) closeCompleteForm(); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();

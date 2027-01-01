@@ -13,7 +13,7 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../lib/printStamp', () => ({ stampJobPrinted: stamp }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../lib/chemicalApplicationReportPdf', () => ({ generateChemicalApplicationReportPdf: generate }));
-vi.mock('../hooks/useReportFarmChoice', () => ({ useReportFarmChoice: () => ({ choose, dialog: null }) }));
+vi.mock('../hooks/useReportFarmChoice', () => ({ useReportFarmChoice: () => ({ choose, dialog: <p>The farm question</p> }) }));
 vi.mock('../lib/chemicalApplicationReportFetch', () => ({
   fetchChemicalApplicationReportData: vi.fn(async () => ({ job_number: 'JOB-001', products: [{}], fields: [{}] })),
   fetchApplicatorSheetData: vi.fn(),
@@ -124,6 +124,7 @@ describe('Chemical Application Report whose Printed update fails', () => {
     choose.mockResolvedValueOnce(null);
     await printReport();
     await waitFor(() => expect(choose).toHaveBeenCalledTimes(1));
+    expect(screen.getByText('The farm question')).toBeInTheDocument();
     const button = screen.getAllByRole('button', { name: 'Print chemical application report for job JOB-001' })[0];
     await waitFor(() => expect(button).toBeEnabled());
     expect(generate).not.toHaveBeenCalled();

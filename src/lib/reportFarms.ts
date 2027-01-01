@@ -15,7 +15,7 @@ export interface ReportFarm {
 
 /**
  * Whose fields these are. `shared`: more than one farm's, also when this person may not read one of them. `farms`: those whose name
- * they may read, in the order of the fields. Throws when the owners could not be read, so no report goes out naming a neighbor unasked.
+ * they may read, in the order of the fields. Throws when no owner could be read, so no report goes out naming a neighbor unasked.
  */
 export async function readReportFarms(sheet: Pick<ApplicatorSheetData, 'fields'>): Promise<{ shared: boolean; farms: ReportFarm[] }> {
   const ids = [...new Set(sheet.fields.flatMap((field) => field.field_id ?? []))];
@@ -26,6 +26,8 @@ export async function readReportFarms(sheet: Pick<ApplicatorSheetData, 'fields'>
   const rows = (data ?? []) as unknown as Array<{
     id: string; customer_id: string; customer: { farm_name: string | null; account_number: string | null } | null;
   }>;
+  // Rows this person may not read are left out without an error.
+  if (rows.length === 0) throw new Error('Could not read which farms this job\'s fields belong to. Nothing was printed.');
   const ownerOf = new Map(rows.map((row) => [row.id, row]));
   const farms = new Map<string, ReportFarm>();
   for (const id of ids) {
@@ -50,8 +52,8 @@ export function farmPartOfSheet(sheet: ApplicatorSheetData, farm: ReportFarm): A
   const sumAcres = (some: ApplicatorSheetData['fields']) => some.reduce((sum, field) => sum + field.acres, 0);
   const jobAcres = sumAcres(sheet.fields);
   const passes = sheet.filedPasses?.filter((pass) => own(pass.fieldId));
-  const known = passes != null || (jobAcres > 0 && sheet.fields.every((field) => field.acres > 0 || field.notSprayed));
-  const part = (amount: number | null) => (amount == null || !known ? null : amount * sumAcres(fields) / jobAcres);
+  const known = passes != null || sheet.fields.every((field) => field.acres > 0 || field.notSprayed);
+  const part = (amount: number | null) => (amount == null || !known ? null : jobAcres > 0 ? amount * sumAcres(fields) / jobAcres : 0);
   const products: RawSheetProduct[] = passes
     ? filedPassProducts(passes).map((product) => ({ ...product, product_form: null, rei_hours: null, phi_days: null }))
     : sheet.products.map((product) => ({ ...product, unit: product.total_unit,

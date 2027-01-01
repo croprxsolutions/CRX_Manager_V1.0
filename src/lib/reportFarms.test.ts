@@ -51,6 +51,10 @@ describe('readReportFarms', () => {
     expect(await readReportFarms(sheet())).toMatchObject({ shared: true, farms: [{ name: 'Alder Farm' }] });
   });
 
+  it('stops when no owner comes back at all, which the row rules give without an error', async () => {
+    await expect(readReportFarms(sheet())).rejects.toThrow('Nothing was printed');
+  });
+
   it('stops when the owners cannot be read, and reads nothing for a job of one field', async () => {
     db.reply = { data: null, error: new Error('offline') };
     await expect(readReportFarms(sheet())).rejects.toThrow('offline');
@@ -68,7 +72,7 @@ describe('farmPartOfSheet', () => {
     expect(parts.map((part) => [part.chemicals[0].total_applied_display, part.chemicals[0].gl_lb_display])).toEqual([['150 pt', '18.75 gal'], ['50 pt', '6.25 gal']]);
     expect(parts[0].chemicals[0]).toMatchObject({ rate_per_acre_display: '2 pt/ac', rei_display: '12 hr', phi_display: '30 d', epa_registration: '987-654' });
     expect(JSON.stringify(farmPartOfSheet(sheet(), alder))).not.toMatch(/Birch|Field 2|Crop 2/);
-    expect(JSON.stringify(farmPartOfSheet(sheet(), birch))).not.toMatch(/Alder Farm"(?!,"account)|Field 1|Field 3/);
+    expect(JSON.stringify(farmPartOfSheet(sheet(), birch))).not.toMatch(/Alder|Field 1|Field 3/);
   });
 
   it('works out a part from the rate too, and keeps the filed day and applicator', () => {
@@ -91,6 +95,9 @@ describe('farmPartOfSheet', () => {
     const data = sheet({ fields, products: [product({ total_quantity: 150 })] });
     expect(farmPartOfSheet(data, alder).products[0].total_applied).toBe(150);
     expect(farmPartOfSheet(data, birch).products[0].total_applied).toBe(0);
+    // Nothing sprayed at all is a 0 too, as on the whole job's report.
+    const none = sprayedFields({ fieldAcres: new Map(), plannedAcres: 100, sprayedAcres: 0 }, [field('1', 60), field('2', 25), field('3', 15)]);
+    expect(farmPartOfSheet(sheet({ fields: none, products: [product({ total_quantity: 0 })] }), alder).products[0].total_applied).toBe(0);
     // Without planned acres, the 0 on file says only that nobody entered them.
     const blank = sprayedFields({ fieldAcres: new Map([['1', 60], ['2', 0], ['3', 15]]), plannedAcres: 75, sprayedAcres: 75 },
       [field('1', 60), field('2', 0), field('3', 15)]);

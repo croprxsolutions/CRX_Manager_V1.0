@@ -291,8 +291,8 @@ export default function Jobs() {
   // Original applicator-sheet print state for the selection action.
   const [sheetExporting, setSheetExporting] = useState(false);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
-  // Chemical Application Reports that downloaded without their Printed update (#3483).
   const reportFarm = useReportFarmChoice();
+  // Chemical Application Reports that downloaded without their Printed update (#3483).
   const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
   const clearUnstampedReport = (jobId: string) =>
     setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));

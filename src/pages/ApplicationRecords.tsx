@@ -14,7 +14,7 @@ import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import RecordNumber from '../components/reports/RecordNumber';
 import { correctionStatusColumn } from '../lib/beingCorrected';
-import { RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, recordForFarm, type RecordField, type RecordWithFields } from '../lib/recordFarms';
+import { jobsWithFieldOf, RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, recordForFarm, type RecordField, type RecordWithFields } from '../lib/recordFarms';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -214,7 +214,24 @@ export default function ApplicationRecords() {
     if (!fresh?.length) return;
     // One customer's file can go to that customer, so it leaves the other farms out. The screen still names them.
     const farm = customerFilter ? { id: customerFilter, name: customers.find((c) => c.id === customerFilter)?.farm_name ?? '' } : null;
-    const rows = farm ? fresh.map((r) => ({ ...r, ...recordForFarm({ fields: r.record_fields, total_acres: r.total_acres }, farm) })) : fresh;
+    let rows = fresh;
+    if (farm) {
+      const passElsewhere = (r: AppRecordRow) => r.job_applied_record_id != null && !r.record_fields.some((f) => f.customer_id === farm.id);
+      let shared: Set<string>;
+      try {
+        shared = await jobsWithFieldOf(farm.id, fresh.filter(passElsewhere).flatMap((r) => r.source_id ?? []));
+      } catch (error) {
+        Sentry.captureException(error, { tags: { source: 'fetch', action: 'export_application_records' } });
+        toast('error', 'Could not check which records belong to this customer. Nothing was exported.');
+        return;
+      }
+      rows = fresh.filter((r) => !(passElsewhere(r) && shared.has(r.source_id ?? '')))
+        .map((r) => ({ ...r, ...recordForFarm({ fields: r.record_fields, total_acres: r.total_acres }, farm) }));
+      if (rows.length === 0) {
+        toast('info', 'These records are all on another farm\'s fields, so there is nothing to export for this customer.');
+        return;
+      }
+    }
     exportToCSV(
       rows as unknown as Record<string, unknown>[],
       [
@@ -388,7 +405,7 @@ export default function ApplicationRecords() {
         {customerFilter && (
           <p className="mt-3 text-xs text-secondary">
             The CSV for one customer names only that customer. On a spray shared with another farm it holds only this customer&apos;s fields
-            and acres. A spray on fields this customer no longer owns is shown whole.
+            and acres. A spray filed for this customer on fields it does not own is shown whole.
           </p>
         )}
       </Card>

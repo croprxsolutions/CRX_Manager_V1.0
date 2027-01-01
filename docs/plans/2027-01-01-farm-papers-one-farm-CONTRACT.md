@@ -20,14 +20,18 @@ The applicator sheet, loader worksheet, summaries and every other paper do not c
 ## Record Book file
 
 1. With **one customer picked**, the CSV names only that customer. On a record shared with another farm it holds only that customer's fields and their acres; the acres are blank when one of those fields has none on file. The column reads "Acres (part, if shared)".
-2. A record whose customer owns none of its fields (any longer) is shown whole, under that customer's name.
-3. The screen still names every farm, and so does the CSV of all customers. A line under the filters says what the file of one customer holds.
+2. A job closed pass by pass files one record for each field, all under the job's customer. When the picked customer owns a field of that job, the passes on other farms' fields stay out of its file. When that cannot be checked, nothing is exported.
+3. Any other record whose customer owns none of its fields is shown whole, under that customer's name: the fields were sold since, or were sprayed for a customer who does not own them.
+4. The screen still names every farm, and so does the CSV of all customers. A line under the filters says what the file of one customer holds.
 
 ## Known gaps
 
 - A field sold since counts as the new owner's, because nothing filed says who owned it that day.
 - Parts are rounded to four decimals, so the farms' parts can miss the job's total by 0.0001.
 - On a job finished before sprayed acres were kept, the part goes by the planned acres, as the whole report does.
+- The question can stay open while somebody corrects the job. The report then prints what was on file when it was asked for.
+- In the Record Book file a field filed at 0 counts as 0 acres, also when nobody entered its acres. The logbook leaves those blank, because only there the plan is at hand.
+- The same passes on a neighbor's field still show in the By Customer logbook (`20270507110000`). Jobs closed pass by pass need field stock, which is off.
 - A job number, and the line in rule 3, still show that a job is shared.
 - The logbook By Field and the "Grower shares" on invoices and year-end summaries still name the others. They are not part of this decision.
 

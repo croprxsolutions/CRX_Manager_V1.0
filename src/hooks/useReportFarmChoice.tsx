@@ -13,6 +13,9 @@ type Answer = (sheet: ApplicatorSheetData | null) => void;
 export function useReportFarmChoice() {
   const [asking, setAsking] = useState<{ sheet: ApplicatorSheetData; farms: ReportFarm[] } | null>(null);
   const waiting = useRef<Answer | null>(null);
+  // Questions take turns: a second report waits until the first is answered.
+  const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
+  const left = useRef(false);
 
   const answer = useCallback<Answer>((sheet) => {
     const done = waiting.current;
@@ -22,17 +25,21 @@ export function useReportFarmChoice() {
   }, []);
 
   // Leaving the page is no answer.
-  useEffect(() => () => { waiting.current?.(null); waiting.current = null; }, []);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; waiting.current?.(null); waiting.current = null; };
+  }, []);
 
   const choose = useCallback(async (sheet: ApplicatorSheetData): Promise<ApplicatorSheetData | null> => {
     const { shared, farms } = await readReportFarms(sheet);
     if (!shared) return sheet;
-    return new Promise((resolve) => {
-      // A second report asked for before the first was answered takes its place.
-      waiting.current?.(null);
+    const question = lastQuestion.current.then(() => new Promise<ApplicatorSheetData | null>((resolve) => {
+      if (left.current) { resolve(null); return; }
       waiting.current = resolve;
       setAsking({ sheet, farms });
-    });
+    }));
+    lastQuestion.current = question;
+    return question;
   }, []);
 
   const dialog = (
@@ -46,7 +53,7 @@ export function useReportFarmChoice() {
           <div className="flex flex-col gap-2">
             {asking.farms.map((farm) => (
               <Button key={farm.id} variant="secondary" showChevron={false} onClick={() => answer(farmPartOfSheet(asking.sheet, farm))}>
-                {farm.name}
+                {farm.account_number ? `${farm.name} (${farm.account_number})` : farm.name}
               </Button>
             ))}
             <Button variant="ghost" showChevron={false} onClick={() => answer(asking.sheet)}>

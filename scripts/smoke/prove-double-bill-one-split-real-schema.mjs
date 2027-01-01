@@ -145,8 +145,8 @@ try {
   // A big season on file, beside the jobs above: 6,000 billed jobs, every second one split between two farms.
   seedSql(`CREATE TEMP TABLE big AS SELECT gen_random_uuid() AS job, gen_random_uuid() AS grp, n FROM generate_series(1, 6000) n;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by) SELECT job, 'DBB-${TAG}-' || n, '${OLSON}'::uuid, date '2026-03-01' + n % 200, 'invoiced', '${ADMIN}'::uuid FROM big;
-    INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, job_id, invoice_group_id, created_by)
-      SELECT 'DBB-${TAG}-' || n || '-' || k, CASE k WHEN 1 THEN '${MILLER}'::uuid ELSE '${OLSON}'::uuid END, 'field_application', 'posted', date '2026-03-01' + n % 200, job, CASE WHEN n % 2 = 0 THEN grp END, '${ADMIN}'::uuid
+    INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, posted_at, invoice_date, job_id, invoice_group_id, created_by)
+      SELECT 'DBB-${TAG}-' || n || '-' || k, CASE k WHEN 1 THEN '${MILLER}'::uuid ELSE '${OLSON}'::uuid END, 'field_application', 'posted', now(), date '2026-03-01' + n % 200, job, CASE WHEN n % 2 = 0 THEN grp END, '${ADMIN}'::uuid
         FROM big CROSS JOIN generate_series(1, 2) k WHERE k = 1 OR n % 2 = 0;`);
   psql('ANALYZE;');
   /** The fastest of three checks of all jobs, in seconds. */

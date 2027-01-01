@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useToast } from '../components/ui/Toast';
@@ -13,13 +14,16 @@ import {
 } from '../components/field-app/applicatorPhoneApi';
 
 export default function ApplicatorPhone() {
-  const { profile } = useAuth();
+  const { profile, role } = useAuth();
   const { toast } = useToast();
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('field_app_job_done', profile?.id ?? 'signed-out');
   const [jobs, setJobs] = useState<ApplicatorPhoneJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  // A link can open this page on one job (?job=). The first list that loads settles whether that job is here.
+  const [searchParams] = useSearchParams();
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(() => searchParams.get('job'));
+  const askedJobId = useRef(selectedJobId);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [markingDoneJobId, setMarkingDoneJobId] = useState<string | null>(null);
   const [savingEntry, setSavingEntry] = useState(false);
@@ -32,13 +36,15 @@ export default function ApplicatorPhone() {
     setLoading(true);
     setLoadError(false);
     try {
-      const rows = await loadApplicatorPhoneJobs(profile.id);
+      const rows = await loadApplicatorPhoneJobs(profile.id, role);
       if (read !== latestRead.current) return;
       // A job whose field work could not be re-read keeps its last good copy, so an open form (and its draft) stays.
       setJobs((current) => rows.map((row) => row.fields === null ? current.find((job) => job.id === row.id && job.fields !== null) ?? row : row));
       // An old copy kept on screen is flagged, with Try again, so stale saved entries are never shown as current.
       if (rows.some((row) => row.fields === null)) setLoadError(true);
       setSelectedJobId((current) => current && rows.some((job) => job.id === current) ? current : null);
+      if (askedJobId.current && !rows.some((job) => job.id === askedJobId.current)) toast('info', 'That job is not one of your open field jobs. Ask the office if it should be.');
+      askedJobId.current = null;
     } catch {
       if (read !== latestRead.current) return;
       setLoadError(true);
@@ -46,7 +52,7 @@ export default function ApplicatorPhone() {
     } finally {
       if (read === latestRead.current) setLoading(false);
     }
-  }, [profile?.id, toast]);
+  }, [profile?.id, role, toast]);
 
   useEffect(dropExpiredSaves, []);
   useEffect(() => {

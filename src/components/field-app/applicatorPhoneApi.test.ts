@@ -97,7 +97,7 @@ describe('applicatorPhoneApi', () => {
     vi.clearAllMocks();
     const jobsCrew = new MockQueryBuilder({
       data: [{
-        id: 'job-1', job_number: 'J-101', status: 'in_progress', job_date: '2026-11-25',
+        id: 'job-1', applicator_id: 'applicator-1', job_number: 'J-101', status: 'in_progress', job_date: '2026-11-25',
         scheduled_time: null, total_acres: 40, applied_acres: 18, remaining_acres: 22,
       }],
       error: null,
@@ -115,13 +115,13 @@ describe('applicatorPhoneApi', () => {
 
   it('reads the growers for a long job list in chunks, and the field details paged (#3294 follow-up)', async () => {
     const rows = Array.from({ length: 250 }, (_, index) => ({
-      id: `job-${index}`, job_number: `J-${index}`, status: 'scheduled', job_date: '2026-11-25',
+      id: `job-${index}`, applicator_id: 'applicator-1', job_number: `J-${index}`, status: 'scheduled', job_date: '2026-11-25',
       scheduled_time: null, total_acres: 40, applied_acres: 0, remaining_acres: 40,
     }));
     const fields = new MockQueryBuilder({ data: [], error: null, count: 0 });
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : new MockQueryBuilder({ data: rows, error: null, count: rows.length })));
 
-    await loadApplicatorPhoneJobs('applicator-1');
+    await loadApplicatorPhoneJobs('applicator-1', 'applicator');
 
     const chunks = mocks.rpc.mock.calls.map((call) => (call[1] as { p_job_ids: string[] }).p_job_ids.length);
     expect(chunks).toEqual([50, 50, 50, 50, 50]);
@@ -130,11 +130,12 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('reads jobs through the crew view and each job\'s fields and passes through get_field_job_work', async () => {
-    const jobs = await loadApplicatorPhoneJobs('applicator-1');
+    const jobs = await loadApplicatorPhoneJobs('applicator-1', 'applicator');
 
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
-    // Only the signed-in applicator's own jobs, even for a user the view shows more.
-    expect(mocks.from.mock.results[0].value.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
+    // Their own jobs need no other read, so nothing new can stop a job's own applicator from working.
+    expect(mocks.untypedRpc.mock.calls.map((call) => call[0])).toEqual(['get_field_job_work']);
+    expect(jobs[0]).toMatchObject({ othersMarkDone: false, fields: [{ notSentToMe: false }] });
     // Paged on a unique sort key, so a long list is never cut off at the row cap (#3294).
     expect(mocks.from.mock.results[0].value.order).toHaveBeenLastCalledWith('id');
     expect(mocks.from.mock.results[0].value.range).toHaveBeenCalledWith(0, 999);
@@ -160,10 +161,90 @@ describe('applicatorPhoneApi', () => {
     expect(JSON.stringify(jobs[0])).not.toMatch(/price|cost|memo|commission|split_pct/i);
   });
 
+  describe('another applicator\'s tank job', () => {
+    const jobRow = (id: string, applicatorId: string | null) => ({ id, applicator_id: applicatorId, job_number: id, status: 'in_progress', job_date: '2026-11-25' });
+    const sent = (jobId: string, fieldId: string, dispatchStatus = 'dispatched') => ({ job_id: jobId, field_id: fieldId, dispatch_status: dispatchStatus });
+    const twoFields = { ...fieldWork, fields: [fieldWork.fields[0], { ...fieldWork.fields[0], field_id: 'field-2', field_name: 'South 30' }] };
+    const passOn = (fieldId: string, extraField: boolean) => ({ ...fieldWork.passes[0], record_id: `pass-${fieldId}`, field: { ...fieldWork.passes[0].field, field_id: fieldId, extra_field: extraField } });
+    let dispatches: unknown[] = [];
+    let jobsCrew: MockQueryBuilder;
+
+    beforeEach(() => {
+      const rows = [jobRow('own', 'applicator-1'), jobRow('shared', 'applicator-2'), jobRow('ordinary', null)];
+      jobsCrew = new MockQueryBuilder({ data: rows, error: null, count: rows.length });
+      mocks.from.mockImplementation((table: string) => (table === 'fields' ? new MockQueryBuilder({ data: [], error: null, count: 0 }) : jobsCrew));
+      mocks.untypedRpc.mockImplementation((name: string, args?: { p_job_id?: string }) => {
+        if (name === 'get_dispatched_list') return new MockQueryBuilder({ data: dispatches, error: null, count: dispatches.length });
+        if (args?.p_job_id === 'ordinary') return Promise.resolve({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
+        return Promise.resolve({ data: twoFields, error: null });
+      });
+    });
+    const load = (role: 'applicator' | 'admin' = 'applicator') => loadApplicatorPhoneJobs('applicator-1', role);
+
+    it('lists a job they were sent to, open only on the fields sent to them', async () => {
+      dispatches = [sent('shared', 'field-2')];
+      const jobs = await load();
+      expect(jobs.map((job) => job.id)).toEqual(['own', 'shared']);
+      expect(jobs[0]).toMatchObject({ othersMarkDone: false, fields: [{ notSentToMe: false }, { notSentToMe: false }] });
+      expect(jobs[1]).toMatchObject({ othersMarkDone: true, fields: [{ fieldId: 'field-1', notSentToMe: true }, { fieldId: 'field-2', notSentToMe: false }] });
+    });
+
+    it('lets them mark the job done when every field was sent to them, a finished one included', async () => {
+      dispatches = [sent('shared', 'field-1', 'completed'), sent('shared', 'field-2')];
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: [{ notSentToMe: true }, { notSentToMe: false }] });
+    });
+
+    it('an extra field somebody recorded stays open to them, and neither it nor fields that could not be read say that they were sent to part of the job', async () => {
+      dispatches = [sent('shared', 'field-1'), sent('shared', 'field-2')];
+      const lookup = mocks.untypedRpc.getMockImplementation()!;
+      const extra = { ...fieldWork.fields[0], field_id: 'field-3', field_name: 'Extra', planned_acres: 0, sprayed_acres: 4 };
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
+        ? Promise.resolve({ data: { ...twoFields, fields: [...twoFields.fields, extra], passes: [...fieldWork.passes, passOn('field-3', true)] }, error: null }) : lookup(name)));
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: false, fields: [{ notSentToMe: false }, { notSentToMe: false }, { fieldId: 'field-3', notSentToMe: false }] });
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work' ? Promise.resolve({ data: null, error: new Error('dropped') }) : lookup(name)));
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: null, fields: null });
+    });
+
+    it('a planned field with 0 acres that was not sent to them is not theirs to record on, nor the job theirs to mark done', async () => {
+      dispatches = [sent('shared', 'field-1')];
+      const lookup = mocks.untypedRpc.getMockImplementation()!;
+      const noAcres = { ...twoFields.fields[1], planned_acres: 0, sprayed_acres: 0 };
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
+        ? Promise.resolve({ data: { ...twoFields, fields: [twoFields.fields[0], noAcres] }, error: null }) : lookup(name)));
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: true, fields: [{ notSentToMe: false }, { notSentToMe: true }] });
+      // Nor once somebody else has sprayed it: the pass says that it is not an extra field.
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_field_job_work'
+        ? Promise.resolve({ data: { ...twoFields, fields: [twoFields.fields[0], { ...noAcres, sprayed_acres: 12 }], passes: [...fieldWork.passes, passOn('field-2', false)] }, error: null }) : lookup(name)));
+      expect((await load())[1]).toMatchObject({ id: 'shared', othersMarkDone: true, fields: [{ notSentToMe: false }, { notSentToMe: true }] });
+    });
+
+    it.each([
+      ['they were not sent to', []],
+      ['whose assignment is finished', [sent('shared', 'field-2', 'completed')]],
+      ['that is not a tank job', [sent('ordinary', 'field-1')]],
+    ])('leaves out a job %s', async (_case, rows) => {
+      dispatches = rows;
+      expect((await load()).map((job) => job.id)).toEqual(['own']);
+    });
+
+    it('keeps an admin to the jobs that name them, whatever is dispatched', async () => {
+      await load('admin');
+      expect(jobsCrew.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
+      expect(mocks.untypedRpc.mock.calls.map((call) => call[0])).not.toContain('get_dispatched_list');
+    });
+
+    it('reports a failed read instead of quietly leaving the sent jobs out', async () => {
+      const lookup = mocks.untypedRpc.getMockImplementation()!;
+      mocks.untypedRpc.mockImplementation((name: string) => (name === 'get_dispatched_list'
+        ? new MockQueryBuilder({ data: null, error: new Error('dropped') }) : lookup(name)));
+      await expect(load()).rejects.toThrow('dropped');
+    });
+  });
+
   it('numbers choices that would otherwise look identical', async () => {
     const twin = { ...fieldWork.fields[0], field_id: 'field-2' };
     mocks.untypedRpc.mockResolvedValueOnce({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], field_id: 'field-3' }, twin] }, error: null });
-    const fields = (await loadApplicatorPhoneJobs('applicator-1'))[0].fields ?? [];
+    const fields = (await loadApplicatorPhoneJobs('applicator-1', 'applicator'))[0].fields ?? [];
     expect(fields.map((field) => [field.detail, field.looksLikeAnother])).toEqual([['1 of 2', true], ['2 of 2', true]]);
 
     const crew = new MockQueryBuilder({ data: [
@@ -179,14 +260,14 @@ describe('applicatorPhoneApi', () => {
   it('still lists the fields when their county and FSA numbers cannot be read', async () => {
     const jobsCrew = mocks.from('jobs_crew');
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? new MockQueryBuilder({ data: null, error: new Error('denied') }) : jobsCrew));
-    const jobs = await loadApplicatorPhoneJobs('applicator-1');
+    const jobs = await loadApplicatorPhoneJobs('applicator-1', 'applicator');
     expect(jobs[0].fields?.[0]).toMatchObject({ fieldId: 'field-1', detail: null });
   });
 
   it('keeps the reported and the planned acres left as two separate figures', async () => {
     const withField = (extra: Record<string, unknown>) => ({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0], ...extra }] }, error: null });
     const figures = async () => {
-      const field = (await loadApplicatorPhoneJobs('applicator-1'))[0].fields?.[0];
+      const field = (await loadApplicatorPhoneJobs('applicator-1', 'applicator'))[0].fields?.[0];
       return [field?.reportedAcresLeft, field?.plannedAcresLeft];
     };
     // Reported 20 left, then the office closed those 20: both facts are kept.
@@ -213,21 +294,21 @@ describe('applicatorPhoneApi', () => {
 
   it('keeps restricted-use prompts null when the reader predates the per-field prompts, so saving stays closed', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ field_id: 'field-1', field_name: 'North 40', planned_acres: 40 }] }, error: null });
-    const [job] = await loadApplicatorPhoneJobs('applicator-1');
+    const [job] = await loadApplicatorPhoneJobs('applicator-1', 'applicator');
     expect(job.fields?.[0]).toMatchObject({ state: null, restrictedUsePrompts: null, sprayedAcres: null, closedAcres: null });
   });
 
   it('treats an unreadable restricted-use prompt as unknown questions, so saving stays closed', async () => {
     mocks.untypedRpc.mockResolvedValue({ data: { ...fieldWork, fields: [{ ...fieldWork.fields[0],
       rup_prompts: [{ prompt_id: 'prompt-1', label: 'Certification number' }, { label: 'No id' }] }] }, error: null });
-    const [job] = await loadApplicatorPhoneJobs('applicator-1');
+    const [job] = await loadApplicatorPhoneJobs('applicator-1', 'applicator');
     expect(job.fields?.[0].restrictedUsePrompts).toBeNull();
   });
 
   it('still lists a job when its field work or grower lookup fails', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: new Error('dropped') });
     mocks.untypedRpc.mockResolvedValue({ data: null, error: new Error('FIELD_WORK_AUTH: Sign in to view field work.') });
-    const jobs = await loadApplicatorPhoneJobs('applicator-1');
+    const jobs = await loadApplicatorPhoneJobs('applicator-1', 'applicator');
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ jobNumber: 'J-101', billedCustomerNames: [], fields: null, entries: [] });
   });
@@ -573,7 +654,7 @@ describe('applicatorPhoneApi', () => {
   });
 
   it('proposes both acre figures with the latest pass note', () => {
-    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, sprayedAcres: 18, closedAcres: 0, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null, looksLikeAnother: false };
+    const field = { fieldId: 'field-1', fieldName: 'North 40', state: 'IA', plannedAcres: 40, sprayedAcres: 18, closedAcres: 0, reportedAcresLeft: 12, plannedAcresLeft: 22, restrictedUsePrompts: [], detail: null, looksLikeAnother: false, notSentToMe: false };
     const job = {
       id: 'job-1', jobNumber: 'J-101', status: 'in_progress', readyForReview: false, jobDate: null, scheduledTime: null,
       plannedAcres: 40, appliedAcres: 18, remainingAcres: 22, carrierRateGpa: 10, billedCustomerNames: [], fields: [field],
@@ -581,6 +662,7 @@ describe('applicatorPhoneApi', () => {
         { id: 'a', fieldId: 'field-1', sprayDateCentral: '2026-11-24', startAt: '2026-11-24T14:00:00Z', acresSprayed: 9, resumeNote: 'old', tankUse: [] },
         { id: 'b', fieldId: 'field-1', sprayDateCentral: '2026-11-25', startAt: '2026-11-25T14:00:00Z', acresSprayed: 9, resumeNote: 'newest', tankUse: [] },
       ],
+      othersMarkDone: false,
     };
     expect(nextLoadProposalFor(job, field)).toEqual({ fieldId: 'field-1', fieldName: 'North 40', reportedAcresLeft: 12, plannedAcresLeft: 22, resumeNote: 'newest' });
     expect(nextLoadProposalFor(job, { ...field, reportedAcresLeft: null, plannedAcresLeft: 0 })).toBeNull();

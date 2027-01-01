@@ -127,8 +127,8 @@ function workEntryTankChecks(
   if (!tank) return { ...readings, overTank: null, shortTank: null, shortKey: null };
   const { carrierRateGpa } = draft;
   const gauge = readings.finishAlreadyRecorded ? null : draft.gauge;
-  // shortcut: earlier passes only cover this applicator's own open jobs (scheduled/in_progress), excluding closed jobs
-  // and other applicators' jobs on a shared tank. The server no longer refuses over-tank work (20270419170000), so
+  // shortcut: earlier passes only cover the open jobs this applicator's list shows (scheduled/in_progress), excluding closed
+  // jobs and jobs of others they were not sent to on a shared tank. The server no longer refuses over-tank work (20270419170000), so
   // office tank flags are the backstop. Upgrade by reading the tank's pass total from the server.
   const earlier = earlierTankGallons(jobs.flatMap((each) => each.entries), tank.loadId);
   const overTank = tankOverdrawMessage(tank, carrierRateGpa, gauge, earlier);

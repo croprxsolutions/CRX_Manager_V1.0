@@ -44,6 +44,7 @@ export function removeApplicatorPhoneTestRows(): number {
     DELETE FROM public.job_product_epa WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.field_job_price_snapshots WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.job_chemicals WHERE job_id IN (SELECT id FROM ap_jobs);
+    DELETE FROM public.job_location_dispatches WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.job_fields WHERE job_id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.jobs WHERE id IN (SELECT id FROM ap_jobs);
     DELETE FROM public.inventory WHERE product_id IN (SELECT id FROM ap_products);

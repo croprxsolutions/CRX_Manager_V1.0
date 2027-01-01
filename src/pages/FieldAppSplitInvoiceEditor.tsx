@@ -22,7 +22,8 @@ import { SPLIT_BILLING_SETTING_KEY, parseSplitBillingEnabled } from '../lib/spli
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import FieldSearchPicker, { type FieldSearchResult } from '../components/fields/FieldSearchPicker';
-import JobSearchPicker, { type JobSearchResult } from '../components/jobs/JobSearchPicker';
+import SplitSourceJobPicker from '../components/field-invoices/SplitSourceJobPicker';
+import type { JobSearchResult } from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import { acresText, readSprayedOnJob, recordedAtZero, sprayedAmount, sprayedDifferences, typedNumber, type SprayedOnJob } from '../components/field-invoices/sprayedForSplit';
@@ -982,8 +983,8 @@ export default function FieldAppSplitInvoiceEditor() {
             <div>
               <h2 className="text-lg font-semibold font-heading text-nav-dark">Per-line split billing is not enabled</h2>
               <p className="text-sm text-secondary mt-1">
-                This feature is turned off. An administrator can enable it in Settings once the billing engine has been
-                switched on. Nothing here affects your current invoicing.
+                This feature is turned off, and there is no switch for it in the app. Nothing here affects your
+                current invoicing.
               </p>
               <div className="mt-4">
                 <Button variant="secondary" icon={<ArrowLeft className="w-4 h-4" />} showChevron={false} onClick={() => navigate('/field-invoices')}>
@@ -1097,18 +1098,10 @@ export default function FieldAppSplitInvoiceEditor() {
           </label>
           <div className="block sm:col-span-2">
             <span className="text-xs font-medium text-secondary">Source job (optional — for job-share precedence)</span>
-            {/* #E (Codex round-2): only COMPLETED, not-yet-invoiced jobs can be billed. An 'invoiced'
-                job is already billed (via split or the normal flow); offering it would invite a
-                double-bill that the save RPC hard-refuses anyway. */}
-            <JobSearchPicker
+            <SplitSourceJobPicker
               value={sourceJobId}
               selectedLabel={sourceJobLabel}
-              onSelect={(job) => pickSourceJob(job?.id ?? '', job ? jobSearchLabel(job) : '')}
-              statuses={['completed']}
-              placeholder="No source job. Search completed jobs..."
-              ariaLabel="Source job"
-              clearLabel="Clear source job"
-              className="mt-1"
+              onPick={pickSourceJob}
             />
           </div>
           <label className="block sm:col-span-3">

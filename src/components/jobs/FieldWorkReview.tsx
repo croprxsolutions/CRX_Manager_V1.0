@@ -368,7 +368,7 @@ function CloseActions({ work, busy, hasUnsavedEdits, chemicalsLoading, jobHasLoa
 
 const closeMessage = (work: FieldJobWork) => {
   const filed = work.passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0).length;
-  return `This writes the legal spray record for each active pass (${filed} passes, ${acres(work.applied_acres)} sprayed) and marks the job completed. `
+  return `This writes the legal spray record for each active pass (${filed === 1 ? '1 pass' : `${filed} passes`}, ${acres(work.applied_acres)} sprayed) and marks the job completed. `
     + `After this, passes change only through Correct job. ${work.ready_for_review ? 'The crew marked this job done.' : 'The crew has not marked this job done.'} `
     + 'Stock was already taken when the tanks were mixed; closing takes none.';
 };

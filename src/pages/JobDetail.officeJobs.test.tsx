@@ -172,7 +172,10 @@ const JOB = {
   applied_info: null,
 };
 
-async function mountJob(job: unknown = JOB, fields: unknown[] = [], programs: unknown[] = [], records: unknown[] = []) {
+// The job's field as the payer read answers it: owned by the job's customer, no split in Field Setup.
+const FIELD = { id: 'field-1', customer_id: 'cust-1', owner: { farm_name: 'Farm Alpha' }, billing_defaults: [] };
+
+async function mountJob(job: unknown = JOB, fields: unknown[] = [FIELD], programs: unknown[] = [], records: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });

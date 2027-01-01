@@ -196,27 +196,28 @@ Two older workflows, `production-migration.yml` and `production-approval-canary.
 exist.
 
 The jobs inside `ci.yml` are `phase3-private-artifact-containment`, `ci-scope`,
-`sql-validation`, `lint-typecheck-build`, `unit-test-shard-1` to `-3`, `unit-tests`, `regression-tests`,
-`lint-typecheck-test`, `phase3c-containment-windows`, `guard-hooks-windows`, and
+`sql-validation`, `lint-typecheck-build`, `unit-test-shard-1` to `-4`, `unit-tests`, `regression-tests`, `packet-tests`,
+`lint-typecheck-test`, `phase3c-containment-windows`, `guard-hooks-windows`, `guard-hooks-windows-2`, and
 `e2e-smoke`. `ci-scope` classifies each change fail-closed, so a docs-only pull
 request can skip the expensive proof steps while anything touching code, SQL, or
-the agent surface gets the full run.
+the agent surface gets the full run. A title or description edit reuses the
+earlier run on the same commit, waiting up to 20 minutes if it is still going; a failed run is never reused.
 
 Since 2026-10-21 the expensive work runs side by side instead of in one long
 job: `lint-typecheck-build` (audit, lint, type check, Deno, docs, workflow map,
-build), three `unit-test-shard-*` jobs (Vitest), and `regression-tests` (guard-hook,
-Phase 3C packet, Phase 2 smoke guard, agent-workflow, and RPC-contract tests)
+build), four `unit-test-shard-*` jobs (Vitest), `regression-tests` (guard-hook,
+Phase 2 smoke guard, agent-workflow, and RPC-contract tests), and `packet-tests` (Phase 3C packet)
 start together, alongside `sql-validation`, once containment and `ci-scope` have
-both passed. Since 2026-11-01 Vitest runs as three shards: `unit-tests` merges them and enforces the coverage
+both passed. Vitest runs as four shards (three until 2027-01-01): `unit-tests` merges them and enforces the coverage
 ratchet on the total. A failed shard skips `unit-tests`, and that skip turns the required check red. The
 guard suite runs its scripts side by side through `scripts/run-correction-guards.mjs`,
 which reads the `test:correction-guards` list in `package.json`; the agent-workflow chain runs through it too (its list is `test:agent-workflows:suites`)
 — one suite at a time in CI, four at once on a developer computer.
 Each suite gets a private temp folder and fails if it leaves anything there; tests make temp folders with
-`tempDir()` from `scripts/lib/test-temp-dir.mjs`, which removes them on exit without following junctions. The two Windows suites likewise run as two parallel jobs
-(`phase3c-containment-windows`, `guard-hooks-windows`). The required check
+`tempDir()` from `scripts/lib/test-temp-dir.mjs`, which removes them on exit without following junctions. The two Windows suites likewise run as three parallel jobs
+(`phase3c-containment-windows`, and the guard suite in two halves, `guard-hooks-windows` and `guard-hooks-windows-2`). The required check
 **Lint, Type Check, Test, Build** (`lint-typecheck-test`) runs last; it is red
-unless containment, routing, SQL validation, all three Ubuntu parts, and both
+unless containment, routing, SQL validation, every Ubuntu part, and all three
 Windows jobs passed (the test and Windows jobs may be skipped only on the
 documentation-only route), and it alone publishes the full-CI proof.
 

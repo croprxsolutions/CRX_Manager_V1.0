@@ -11,8 +11,12 @@ const SAFE_PATH_RE = /^[A-Za-z0-9._/-]+$/;
 const REGULAR_BLOB_MODES = new Set(['100644', '100755']);
 const MAX_CHANGED_PATHS = 5000;
 const FULL_PROOF_ARTIFACT_PREFIX = 'crx-full-ci-proof';
+const DRAFT_PROOF_ARTIFACT_PREFIX = 'crx-draft-ci-proof';
 const GITHUB_API_ROOT = 'https://api.github.com';
 const GITHUB_API_TIMEOUT_MS = 5000;
+const PROOF_POLL_MS = 30000;
+const MAX_PROOF_WAIT_SECONDS = 1500;
+const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 const PROTECTED_CONTROL_SEGMENTS = new Set(['.agents', '.claude', '.codex', '.github', '.husky']);
 const PROTECTED_INSTRUCTION_BASENAME_RE = /^(?:(?:agents|claude)(?:\.[a-z0-9_-]+)*|gemini|skill)\.md$|^copilot-instructions\.md$/;
 
@@ -82,99 +86,177 @@ export function applyDraftWindowsHold(result, draft) {
   return { ...result, windowsCi: result.fullCi === true && draft !== true };
 }
 
-export function fullProofArtifactName(baseSha, headSha) {
+function proofArtifactName(prefix, baseSha, headSha) {
   const base = String(baseSha ?? '').toLowerCase();
   const head = String(headSha ?? '').toLowerCase();
   if (!SHA_RE.test(base) || !SHA_RE.test(head)) throw new Error('invalid full-proof artifact SHA');
-  return `${FULL_PROOF_ARTIFACT_PREFIX}-${base}-${head}`;
+  return `${prefix}-${base}-${head}`;
 }
 
-export async function verifyPriorFullCiProof({
-  repository,
-  baseSha,
-  headSha,
-  currentRunId,
-  fetchImpl = globalThis.fetch,
-  apiRoot = GITHUB_API_ROOT,
-  requestTimeoutMs = GITHUB_API_TIMEOUT_MS,
-}) {
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repository ?? ''))) {
-    throw new Error('invalid GitHub repository name');
-  }
-  if (!/^\d+$/.test(String(currentRunId ?? ''))) throw new Error('invalid current workflow run id');
-  if (typeof fetchImpl !== 'function') throw new Error('fetch implementation unavailable');
-  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30000) {
-    throw new Error('invalid GitHub API timeout');
-  }
+export function fullProofArtifactName(baseSha, headSha) {
+  return proofArtifactName(FULL_PROOF_ARTIFACT_PREFIX, baseSha, headSha);
+}
 
-  const artifactName = fullProofArtifactName(baseSha, headSha);
+// Published by a green draft run, which skips the Windows jobs. Only an edit to a PR that is still a
+// draft may reuse it; marking the PR ready always runs everything.
+export function draftProofArtifactName(baseSha, headSha) {
+  return proofArtifactName(DRAFT_PROOF_ARTIFACT_PREFIX, baseSha, headSha);
+}
+
+// How long a title/body edit may wait for a run that is still going. The workflow sets this together
+// with the job timeout, so a branch with an older ci.yml sets nothing and never waits.
+export function parseProofWaitMs(value) {
+  if (value === undefined || value === '') return 0;
+  if (!/^\d{1,4}$/.test(value) || Number(value) > MAX_PROOF_WAIT_SECONDS) {
+    throw new Error('invalid proof wait');
+  }
+  return Number(value) * 1000;
+}
+
+const PROVEN = 'proven';
+const NOT_PROVEN = 'not-proven';
+const STILL_RUNNING = 'still-running';
+
+async function lookUpPriorProof({
+  repository, baseSha, headSha, currentRunId, draft, fetchImpl, apiRoot, requestTimeoutMs, token,
+}) {
   const headers = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': 'crx-ci-event-router',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
-  const request = url => fetchImpl(url, {
-    headers,
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
-  const normalizedBase = String(baseSha).toLowerCase();
+  const requestJson = async (url, label) => {
+    const reply = await fetchImpl(url, { headers, signal: AbortSignal.timeout(requestTimeoutMs) });
+    if (!reply.ok) throw new Error(`${label} lookup failed (${reply.status})`);
+    const payload = await reply.json();
+    if (!isPlainObject(payload)) throw new Error(`${label} lookup returned an invalid payload`);
+    return payload;
+  };
   const normalizedHead = String(headSha).toLowerCase();
-  const runsUrl = `${apiRoot}/repos/${repository}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${normalizedHead}&per_page=100`;
-  const runsResponse = await request(runsUrl);
-  if (!runsResponse.ok) throw new Error(`workflow-run lookup failed (${runsResponse.status})`);
-  const runListing = await runsResponse.json();
-  if (!isPlainObject(runListing) || !Array.isArray(runListing.workflow_runs)) {
+  const runListing = await requestJson(
+    `${apiRoot}/repos/${repository}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${normalizedHead}&per_page=100`,
+    'workflow-run',
+  );
+  if (!Array.isArray(runListing.workflow_runs)) {
     throw new Error('workflow-run lookup returned an invalid payload');
   }
   if (!Number.isSafeInteger(runListing.total_count) || runListing.total_count > runListing.workflow_runs.length) {
     throw new Error('workflow-run lookup was incomplete');
   }
-  const matchingRuns = runListing.workflow_runs
+  // Only runs created before this one count (run ids only go up). A newer edit queued behind this run
+  // has no result yet, and used to send both of them through the full CI.
+  // The base is bound by the artifact name below, not here: the listing's pull_requests field follows
+  // the live PR, and a run against any base that did not pass still blocks.
+  const earlierRuns = runListing.workflow_runs
     .filter(run => (
       isPlainObject(run)
       && Number.isSafeInteger(run.id)
-      && String(run.id) !== String(currentRunId)
+      && run.id < Number(currentRunId)
       && run.event === 'pull_request'
       && (run.path === '.github/workflows/ci.yml' || String(run.path ?? '').startsWith('.github/workflows/ci.yml@'))
       && String(run.head_sha ?? '').toLowerCase() === normalizedHead
-      && typeof run.created_at === 'string'
-      && Number.isFinite(Date.parse(run.created_at))
-      && Array.isArray(run.pull_requests)
-      && run.pull_requests.some(pullRequest => (
-        isPlainObject(pullRequest)
-        && String(pullRequest.base?.sha ?? '').toLowerCase() === normalizedBase
-        && String(pullRequest.head?.sha ?? '').toLowerCase() === normalizedHead
-      ))
     ))
-    .sort((left, right) => (
-      Date.parse(right.created_at) - Date.parse(left.created_at)
-      || right.id - left.id
-    ));
-  const newestRun = matchingRuns[0];
-  if (
-    !newestRun
-    || newestRun.status !== 'completed'
-    || newestRun.conclusion !== 'success'
-  ) return false;
+    .sort((left, right) => right.id - left.id);
 
-  const listUrl = `${apiRoot}/repos/${repository}/actions/artifacts?per_page=100&name=${encodeURIComponent(artifactName)}`;
-  const listResponse = await request(listUrl);
-  if (!listResponse.ok) throw new Error(`artifact lookup failed (${listResponse.status})`);
-  const listing = await listResponse.json();
-  if (!isPlainObject(listing) || !Array.isArray(listing.artifacts)) {
-    throw new Error('artifact lookup returned an invalid payload');
+  const passedRunIds = new Set();
+  let stillRunning = false;
+  for (const run of earlierRuns) {
+    // Keep reading: an older failure rules out reuse now, so there is no point waiting.
+    if (run.status !== 'completed') {
+      stillRunning = true;
+      continue;
+    }
+    if (run.conclusion === 'success') {
+      passedRunIds.add(run.id);
+      continue;
+    }
+    // GitHub cancels a waiting edit run when a newer edit replaces it. That run never started a job, so
+    // it says nothing about the code. Any other result that is not green blocks reuse.
+    if (run.conclusion === 'cancelled') {
+      const jobs = await requestJson(
+        `${apiRoot}/repos/${repository}/actions/runs/${run.id}/jobs?filter=all&per_page=1`,
+        'workflow-job',
+      );
+      if (jobs.total_count === 0) continue;
+    }
+    return NOT_PROVEN;
   }
-  if (!Number.isSafeInteger(listing.total_count) || listing.total_count > listing.artifacts.length) {
-    throw new Error('artifact lookup was incomplete');
+  if (stillRunning) return STILL_RUNNING;
+  if (passedRunIds.size === 0) return NOT_PROVEN;
+
+  // A green edit run publishes no proof of its own, so look for the run that did the full work.
+  const artifactNames = [fullProofArtifactName(baseSha, headSha)];
+  if (draft === true) artifactNames.push(draftProofArtifactName(baseSha, headSha));
+  for (const artifactName of artifactNames) {
+    const listing = await requestJson(
+      `${apiRoot}/repos/${repository}/actions/artifacts?per_page=100&name=${encodeURIComponent(artifactName)}`,
+      'artifact',
+    );
+    if (!Array.isArray(listing.artifacts)) throw new Error('artifact lookup returned an invalid payload');
+    if (!Number.isSafeInteger(listing.total_count) || listing.total_count > listing.artifacts.length) {
+      throw new Error('artifact lookup was incomplete');
+    }
+    if (listing.artifacts.some(artifact => (
+      isPlainObject(artifact)
+      && artifact.name === artifactName
+      && artifact.expired === false
+      && isPlainObject(artifact.workflow_run)
+      && passedRunIds.has(artifact.workflow_run.id)
+      && String(artifact.workflow_run.head_sha ?? '').toLowerCase() === normalizedHead
+    ))) return PROVEN;
   }
-  return listing.artifacts.some(artifact => (
-    isPlainObject(artifact)
-    && artifact.name === artifactName
-    && artifact.expired === false
-    && isPlainObject(artifact.workflow_run)
-    && artifact.workflow_run.id === newestRun.id
-    && String(artifact.workflow_run.head_sha ?? '').toLowerCase() === normalizedHead
-  ));
+  return NOT_PROVEN;
+}
+
+// True only when an earlier CI run on this exact base and head did the full work and passed, and no
+// earlier run on that head failed. Waits up to waitMs for earlier runs that are still going.
+export async function verifyPriorFullCiProof({
+  repository,
+  baseSha,
+  headSha,
+  currentRunId,
+  draft = false,
+  waitMs = 0,
+  token = '',
+  fetchImpl = globalThis.fetch,
+  apiRoot = GITHUB_API_ROOT,
+  requestTimeoutMs = GITHUB_API_TIMEOUT_MS,
+  now = Date.now,
+  sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); }),
+}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repository ?? ''))) {
+    throw new Error('invalid GitHub repository name');
+  }
+  if (!/^\d+$/.test(String(currentRunId ?? '')) || !Number.isSafeInteger(Number(currentRunId))) {
+    throw new Error('invalid current workflow run id');
+  }
+  if (typeof fetchImpl !== 'function') throw new Error('fetch implementation unavailable');
+  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30000) {
+    throw new Error('invalid GitHub API timeout');
+  }
+  if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > MAX_PROOF_WAIT_SECONDS * 1000) {
+    throw new Error('invalid proof wait');
+  }
+
+  const deadline = now() + waitMs;
+  let consecutiveErrors = 0;
+  for (;;) {
+    let verdict = STILL_RUNNING;
+    try {
+      verdict = await lookUpPriorProof({
+        repository, baseSha, headSha, currentRunId, draft, fetchImpl, apiRoot, requestTimeoutMs, token,
+      });
+      consecutiveErrors = 0;
+    } catch (error) {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS || now() + PROOF_POLL_MS > deadline) throw error;
+      console.error(`Prior full-CI proof lookup will retry: ${error.message}`);
+    }
+    if (verdict === PROVEN) return true;
+    if (verdict === NOT_PROVEN || now() + PROOF_POLL_MS > deadline) return false;
+    await sleep(PROOF_POLL_MS);
+  }
 }
 
 export function applyPriorFullProof(result, eventRoute, priorFullProof) {
@@ -429,7 +511,7 @@ function writeGithubOutputs(outputPath, result) {
   );
 }
 
-export async function runClassifier(options, { fetchImpl = globalThis.fetch } = {}) {
+export async function runClassifier(options, { fetchImpl = globalThis.fetch, env = process.env, now, sleep } = {}) {
   if (!options.repoRoot || !options.eventName || !options.baseSha || !options.headSha || !options.githubOutput) {
     throw new Error('required arguments: --repo-root --event-name --base --head --github-output');
   }
@@ -452,7 +534,16 @@ export async function runClassifier(options, { fetchImpl = globalThis.fetch } = 
   let result = classifyCiScope({ ...options, eventRoute: eventClassification.route });
   if (eventClassification.route === 'metadata') {
     try {
-      priorFullProof = await verifyPriorFullCiProof({ ...options, fetchImpl });
+      priorFullProof = await verifyPriorFullCiProof({
+        ...options,
+        draft,
+        // The documentation-only lane is already short, so there is nothing to wait for.
+        waitMs: result.fullCi ? parseProofWaitMs(env.CI_PROOF_WAIT_SECONDS) : 0,
+        token: env.GITHUB_TOKEN,
+        fetchImpl,
+        now,
+        sleep,
+      });
     } catch (error) {
       console.error(`Prior full-CI proof lookup failed closed: ${error.message}`);
     }

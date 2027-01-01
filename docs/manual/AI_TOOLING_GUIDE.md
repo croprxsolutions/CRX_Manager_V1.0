@@ -162,7 +162,7 @@ Codex install has a global hook too, but the two are complementary: it reminds o
 `posttool-router`, `eslint-autofix`, `registry-freshness`, `applied-snapshot-invalidate`.
 
 Files ending in `-lib.mjs` hold the shared logic; files ending in `.test.mjs` are their tests and run
-in CI (`Guard, Packet, and Contract Regression Tests`, Linux and Windows).
+in CI (`Guard and Contract Regression Tests` on Linux, `Guard-Hook Regression Tests` on Windows).
 
 ## The review scripts
 

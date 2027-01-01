@@ -28,12 +28,17 @@ CREATE TEMP TABLE invoice_reads_by_role_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
+DECLARE v record;
 BEGIN
   IF to_regclass('pg_temp.invoice_reads_by_role_tx') IS NULL THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
   END IF;
   IF (SELECT transaction_id FROM pg_temp.invoice_reads_by_role_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file as one transaction (psql -1 or the apply script)';
+  END IF;
+  -- Each statement below must see what a completion saved while this file waited for its locks.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'PREFLIGHT_FAIL: run this file at the read committed isolation level';
   END IF;
   -- First, so the rule cannot change after the checks below. Deliveries too: a completion reads its delivery before it
   -- reaches the body replaced here, so a running one finishes before this file starts (or the file stops after 1 second and
@@ -49,17 +54,21 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = 'public.invoices'::regclass AND relrowsecurity AND NOT relforcerowsecurity) THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: invoices must have row level security on and not forced';
   END IF;
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.get_invoice_early_pay(uuid[])'))
-       IS DISTINCT FROM 'd94690a2ed0cac0361de497e58da5353'
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_catalog.pg_proc
-          WHERE oid = to_regprocedure('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)'))
-       IS DISTINCT FROM 'bbe9c44f7ade7d12f86bfe1c039d16ac' THEN
-    RAISE EXCEPTION 'PREFLIGHT_FAIL: get_invoice_early_pay or the completion body is not the reviewed text';
-  END IF;
+  FOR v IN SELECT * FROM (VALUES
+      ('public.get_invoice_early_pay(uuid[])', 'd94690a2ed0cac0361de497e58da5353', 's'::"char", 0),
+      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', 'bbe9c44f7ade7d12f86bfe1c039d16ac', 'v'::"char", 6)
+    ) x(sig, body, volatility, defaults) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                    WHERE p.oid = to_regprocedure(v.sig) AND md5(replace(p.prosrc, chr(13), '')) = v.body
+                      AND p.prosecdef AND p.proowner = 'postgres'::regrole AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                      AND p.provolatile = v.volatility AND p.pronargdefaults = v.defaults AND NOT p.proisstrict AND p.proparallel = 'u') THEN
+      RAISE EXCEPTION 'PREFLIGHT_FAIL: % is not the reviewed function', v.sig;
+    END IF;
+  END LOOP;
   -- The table's own check would refuse such a complete_delivery row only at commit; stop here instead, for both operations.
   IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE operation IN ('complete_delivery', 'start_and_complete_delivery')
                AND (request_actor_id IS NULL OR request_fingerprint IS NULL)
-               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, '$.bill_split_invoices[*].total_cents'))) THEN
+               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, 'strict $.bill_split_invoices[*] ? (@.type() == "object" && exists(@.total_cents))', '{}', true))) THEN
     RAISE EXCEPTION 'PREFLIGHT_FAIL: a saved completion reply has no recorded caller, so it cannot be updated; settle it first';
   END IF;
 END
@@ -705,6 +714,7 @@ END;
 $function$;
 
 -- Replies saved before this file: the same two amounts leave them; everything else in them stays.
+-- The strict path matches what the rewrite handles, a list of objects; any other shape is left as it is.
 UPDATE public.idempotency_keys k
    SET result = k.result
      || CASE WHEN jsonb_typeof(k.result -> 'auto_invoice') = 'object'
@@ -716,7 +726,7 @@ UPDATE public.idempotency_keys k
                       FROM jsonb_array_elements(k.result -> 'bill_split_invoices') WITH ORDINALITY e)) ELSE '{}'::jsonb END
  WHERE k.operation IN ('complete_delivery', 'start_and_complete_delivery')
    AND jsonb_typeof(k.result) = 'object'
-   AND (k.result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(k.result, '$.bill_split_invoices[*].total_cents'));
+   AND (k.result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(k.result, 'strict $.bill_split_invoices[*] ? (@.type() == "object" && exists(@.total_cents))', '{}', true));
 
 UPDATE public.offline_action_receipts r
    SET result = r.result
@@ -729,7 +739,7 @@ UPDATE public.offline_action_receipts r
                       FROM jsonb_array_elements(r.result -> 'bill_split_invoices') WITH ORDINALITY e)) ELSE '{}'::jsonb END
  WHERE r.operation = 'complete_delivery'
    AND jsonb_typeof(r.result) = 'object'
-   AND (r.result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(r.result, '$.bill_split_invoices[*].total_cents'));
+   AND (r.result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(r.result, 'strict $.bill_split_invoices[*] ? (@.type() == "object" && exists(@.total_cents))', '{}', true));
 
 DO $postflight$
 DECLARE v record;
@@ -745,12 +755,13 @@ BEGIN
     RAISE EXCEPTION 'POSTFLIGHT_FAIL: invoices_select is not the one rule this file sets';
   END IF;
   FOR v IN SELECT * FROM (VALUES
-      ('public.get_invoice_early_pay(uuid[])', '9baa6cf41fbb2e4dcdddf92fcf8395c1', true),
-      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', '555e2a0dedb90c491e83a37a0d098a1a', false)
-    ) x(sig, body, client) LOOP
+      ('public.get_invoice_early_pay(uuid[])', '9baa6cf41fbb2e4dcdddf92fcf8395c1', true, 's'::"char", 0),
+      ('public._complete_delivery_body_impl_20270307(uuid,text,uuid,jsonb,text,text,text,timestamp with time zone)', '555e2a0dedb90c491e83a37a0d098a1a', false, 'v'::"char", 6)
+    ) x(sig, body, client, volatility, defaults) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
                     WHERE p.oid = to_regprocedure(v.sig) AND md5(replace(p.prosrc, chr(13), '')) = v.body
                       AND p.prosecdef AND p.proowner = 'postgres'::regrole AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                      AND p.provolatile = v.volatility AND p.pronargdefaults = v.defaults AND NOT p.proisstrict AND p.proparallel = 'u'
                       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
                       AND has_function_privilege('authenticated', p.oid, 'EXECUTE') = v.client
                       AND has_function_privilege('service_role', p.oid, 'EXECUTE') = v.client) THEN
@@ -758,9 +769,9 @@ BEGIN
     END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE operation IN ('complete_delivery', 'start_and_complete_delivery')
-               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, '$.bill_split_invoices[*].total_cents')))
+               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, 'strict $.bill_split_invoices[*] ? (@.type() == "object" && exists(@.total_cents))', '{}', true)))
      OR EXISTS (SELECT 1 FROM public.offline_action_receipts WHERE operation = 'complete_delivery'
-               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, '$.bill_split_invoices[*].total_cents'))) THEN
+               AND (result #> '{auto_invoice,total_cents}' IS NOT NULL OR jsonb_path_exists(result, 'strict $.bill_split_invoices[*] ? (@.type() == "object" && exists(@.total_cents))', '{}', true))) THEN
     RAISE EXCEPTION 'POSTFLIGHT_FAIL: a saved completion reply still carries an amount';
   END IF;
   RAISE NOTICE 'POSTFLIGHT_OK';

@@ -1,5 +1,5 @@
--- Reverse of 20270505050000_recipe_saves_by_role.sql, for the proof's throwaway database. It widens the write rules again, so
--- a live correction goes forward instead and keeps the role test.
+-- Reverse of 20270505050000_recipe_saves_by_role.sql, for the proof's throwaway database. A correction on live goes
+-- forward instead and keeps the role test.
 SET LOCAL lock_timeout = '1s';
 -- The checks compare rule text, which names functions as this path sees them.
 SET LOCAL search_path = public, pg_temp;
@@ -23,7 +23,8 @@ BEGIN
        WHERE schemaname = 'public'
          AND policyname IN ('blend_recipes_insert', 'blend_recipes_update',
                             'blend_recipe_items_insert', 'blend_recipe_items_update', 'blend_recipe_items_delete')
-         AND regexp_replace(COALESCE(qual, with_check), '\s+', ' ', 'g') = CASE tablename
+         AND CASE cmd WHEN 'INSERT' THEN qual ELSE with_check END IS NULL
+         AND regexp_replace(CASE cmd WHEN 'INSERT' THEN with_check ELSE qual END, '\s+', ' ', 'g') = CASE tablename
            WHEN 'blend_recipes' THEN '(( SELECT is_admin() AS is_admin) OR (( SELECT is_sales_rep() AS is_sales_rep) AND (created_by = ( SELECT auth.uid() AS uid))))'
            ELSE '(( SELECT is_admin() AS is_admin) OR (( SELECT is_sales_rep() AS is_sales_rep) AND (EXISTS ( SELECT 1 FROM blend_recipes br WHERE ((br.id = blend_recipe_items.recipe_id) AND (br.created_by = ( SELECT auth.uid() AS uid)))))))' END) <> 5 THEN
     RAISE EXCEPTION 'REVERSE_FAIL: the recipe write rules are not the 20270505050000 rules';
@@ -51,7 +52,8 @@ BEGIN
        WHERE schemaname = 'public'
          AND policyname IN ('blend_recipes_insert', 'blend_recipes_update',
                             'blend_recipe_items_insert', 'blend_recipe_items_update', 'blend_recipe_items_delete')
-         AND regexp_replace(COALESCE(qual, with_check), '\s+', ' ', 'g') = CASE tablename
+         AND CASE cmd WHEN 'INSERT' THEN qual ELSE with_check END IS NULL
+         AND regexp_replace(CASE cmd WHEN 'INSERT' THEN with_check ELSE qual END, '\s+', ' ', 'g') = CASE tablename
            WHEN 'blend_recipes' THEN '(is_admin() OR (created_by = ( SELECT auth.uid() AS uid)))'
            ELSE '(is_admin() OR (EXISTS ( SELECT 1 FROM blend_recipes br WHERE ((br.id = blend_recipe_items.recipe_id) AND (br.created_by = ( SELECT auth.uid() AS uid))))))' END) <> 5 THEN
     RAISE EXCEPTION 'REVERSE_FAIL: the earlier recipe write rules did not come back';

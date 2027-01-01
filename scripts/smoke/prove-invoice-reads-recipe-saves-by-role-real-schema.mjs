@@ -136,8 +136,8 @@ const RECEIPT = id('e1');
 const SIGNATURE = (k, key) => `signatures/${del(k)}/${createHash('sha256').update(k.endsWith('Start') ? `${key}:complete` : key).digest('hex').slice(0, 32)}.png`;
 const upload = (k, key) => `INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ('delivery-signatures', '${SIGNATURE(k, key)}', '${DRIVER}', '{"mimetype":"image/png","size":"4000"}'::jsonb);`;
 const load = (k) => `'[{"order_item_id":"${LINES[DELIVERIES[k][0]]}","product_id":"${PROD}","quantity":4,"delivered":4}]'::jsonb`;
-const complete = (k, key, signer = '[IRR] Signer') => `public.complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '${signer}', p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)})`;
-const startAndComplete = (k, key) => `public.start_and_complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '[IRR] Signer', p_delivered_on => ${TODAY}, p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)})`;
+const complete = (k, key, signer = '[IRR] Signer') => `public.complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '${signer}', p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)}, p_record_completion_notice => true)`;
+const startAndComplete = (k, key) => `public.start_and_complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '[IRR] Signer', p_delivered_on => ${TODAY}, p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)}, p_record_completion_notice => true)`;
 // Everything a completion writes that a person sees, without the ids and numbers a rolled-back run cannot repeat.
 const WRITTEN = (k) => `(SELECT jsonb_build_object(
   'invoices', (SELECT jsonb_agg(jsonb_build_array(i.invoice_type, i.status, i.customer_id, i.created_by, i.salesman_id, i.total_amount_cents, i.order_id, i.invoice_date,
@@ -147,6 +147,9 @@ const WRITTEN = (k) => `(SELECT jsonb_build_object(
   'moves', (SELECT jsonb_agg(jsonb_build_array(transaction_type, quantity) ORDER BY transaction_type, quantity) FROM public.inventory_transactions WHERE product_id = '${PROD}'),
   'lines', (SELECT jsonb_agg(jsonb_build_array(id, quantity_delivered, quantity_remaining) ORDER BY id) FROM public.order_items WHERE id IN ('${LINES.plain}', '${LINES.split}')),
   'delivery', (SELECT jsonb_build_array(status, signed_by, completed_at IS NOT NULL) FROM public.deliveries WHERE id = '${del(k)}'),
+  'audit', (SELECT jsonb_agg(jsonb_build_array(a.entity_type, a.operation_type, a.actor_user_id) ORDER BY a.entity_type, a.operation_type) FROM public.financial_audit_log a
+      WHERE a.entity_id = '${del(k)}' OR a.entity_id IN (SELECT id FROM public.invoices WHERE delivery_id = '${del(k)}')),
+  'notices', (SELECT count(*) FROM public.delivery_completion_notice_events e JOIN public.delivery_brand_events b ON b.seq = e.completion_seq WHERE b.delivery_id = '${del(k)}'),
   'feed', (SELECT jsonb_agg(event_type ORDER BY event_type) FROM public.activity_feed WHERE related_entity_id = '${del(k)}')))`;
 const probe = (body) => okJson(attempt(DRIVER, body));
 const RETRY = (call, changed) => `${asUser(`r2 := ${call};`)}
@@ -167,7 +170,7 @@ const completions = () => ({
 });
 const fixedReply = (r) => ({ ...r, updated_at: null });
 const amounts = (value) => (JSON.stringify(value).match(/total_cents|amount|price/gi) ?? []).length;
-const numbers = (reply) => [reply.auto_invoice, ...(reply.bill_split_invoices ?? [])].filter(Boolean).map((i) => i.invoice_number);
+const numbers = (reply) => [reply.auto_invoice, ...(reply.bill_split_invoices ?? [])].filter(Boolean).map((i) => i.invoice_number).filter((n) => /^\S+$/.test(n ?? ''));
 const strip = (reply) => JSON.parse(JSON.stringify(reply, (key, value) => (key === 'total_cents' ? undefined : value)));
 
 // Replies saved before the change: three real ones, the same reply on an offline receipt, and rows the file must leave alone.
@@ -185,6 +188,8 @@ function saveReplies() {
     INSERT INTO public.idempotency_keys (idempotency_key, operation, result, request_actor_id, request_fingerprint) SELECT k, o, r, '${DRIVER}', 'irr' FROM (VALUES
       ('irr-odd-text', 'complete_delivery', '"total_cents"'::jsonb), ('irr-odd-null', 'complete_delivery', '{"auto_invoice": null, "bill_split_invoices": null}'::jsonb),
       ('irr-odd-list', 'complete_delivery', '{"auto_invoice": "x", "bill_split_invoices": ["x", 7, {"invoice_number": "IRR-1"}]}'::jsonb),
+      ('irr-mixed', 'complete_delivery', '{"bill_split_invoices": ["x", {"invoice_number": "IRR-2"}, {"invoice_number": "IRR-3", "total_cents": 5}]}'::jsonb),
+      ('irr-odd-object', 'complete_delivery', '{"bill_split_invoices": {"total_cents": 100}}'::jsonb), ('irr-odd-nested', 'complete_delivery', '{"bill_split_invoices": [[{"total_cents": 100}]]}'::jsonb),
       ('irr-other', 'create_invoice', '{"auto_invoice": {"total_cents": 5}, "total_cents": 5}'::jsonb)) x(k, o, r);`);
 }
 
@@ -232,7 +237,9 @@ try {
   refused(readsSql, 'CREATE POLICY probe_extra ON public.invoices FOR SELECT TO authenticated USING (false);', /PREFLIGHT_FAIL: invoices_select is not the rule/);
   refused(readsSql, 'ALTER POLICY invoices_select ON public.invoices USING (public.is_admin());', /PREFLIGHT_FAIL: invoices_select is not the rule/);
   refused(readsSql, 'ALTER TABLE public.invoices DISABLE ROW LEVEL SECURITY;', /PREFLIGHT_FAIL: invoices must have row level security on/);
-  refused(readsSql, `CREATE OR REPLACE FUNCTION public.get_invoice_early_pay(p_invoice_ids uuid[]) RETURNS jsonb LANGUAGE sql AS $x$ SELECT '[]'::jsonb $x$;`, /PREFLIGHT_FAIL: get_invoice_early_pay or the completion body/);
+  refused(readsSql, `CREATE OR REPLACE FUNCTION public.get_invoice_early_pay(p_invoice_ids uuid[]) RETURNS jsonb LANGUAGE sql AS $x$ SELECT '[]'::jsonb $x$;`, /PREFLIGHT_FAIL: public.get_invoice_early_pay\(uuid\[\]\) is not the reviewed function/);
+  refused(readsSql, 'ALTER FUNCTION public.get_invoice_early_pay(uuid[]) VOLATILE;', /PREFLIGHT_FAIL: public.get_invoice_early_pay/);
+  refused(readsSql, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;', /PREFLIGHT_FAIL: run this file at the read committed/);
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
   refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
   // A completion still running: the file gives up after its 1 second and changes nothing.
@@ -259,21 +266,25 @@ try {
   assert.ok(amounts(done0.nowOffline.savedStatus) > 0 && numbers(done1.nowOffline.savedStatus.result).length === 1, 'fixture: the saved offline action has a reply');
   assert.deepEqual(fixedReply(done1.nowOffline.savedStatus), fixedReply(strip(done0.nowOffline.savedStatus)), 'a saved offline action reads the same without amounts');
   for (const [k, now] of Object.entries(done1).filter(([k]) => k !== 'nowOffline')) {
-    assert.deepEqual(now.written, done0[k].written, `${k}: same invoices, lines, stock, moves, order lines, delivery and feed`);
+    assert.deepEqual(now.written, done0[k].written, `${k}: same invoices, lines, stock, moves, order lines, delivery, audit rows, notice and feed`);
     assert.ok(now.written.invoices.length === (k === 'nowSplit' ? 2 : 1) && now.written.invoices.every((i) => i[5] > 0), `${k}: the drafts are priced`);
     assert.equal(now.driverReads, 0, `${k}: the driver reads no invoice`);
     assert.equal(numbers(now.reply).length, now.written.invoices.length, `${k}: the reply names every draft`);
     assert.equal(amounts([now.reply, now.retry, now.detail ?? '']), 0, `${k}: no amount in the reply, a retry or a changed retry's error`);
     assert.deepEqual(now.retry, now.reply, `${k}: a retry reads the same`);
     assert.deepEqual(Object.keys(now.reply).sort(), Object.keys(done0[k].reply).sort(), `${k}: the reply keeps every other field`);
-    if ('changed' in now) assert.match(now.changed, /IDEMPOTENCY/, `${k}: a changed retry is refused as before`);
+    assert.ok(now.written.audit?.length > 0 && Number(now.written.notices) === 1, `${k}: the audit rows and the notice are written`);
+    if ('changed' in now) {
+      assert.match(now.changed, /IDEMPOTENCY/, `${k}: a changed retry is refused as before`);
+      for (const n of numbers(now.reply)) assert.ok(now.detail.includes(n), `${k}: its error still names ${n}`);
+    }
   }
   console.log('COMPLETIONS: plain, Bill Split and start-and-complete write the same rows; reply, retry and changed-retry error name the invoices and carry no amount');
 
   // Case 2: replies saved before.
   const saved1 = saved();
   assert.deepEqual(Object.keys(saved1), Object.keys(saved0));
-  for (const [key, row] of Object.entries(saved0)) assert.deepEqual(saved1[key], key.includes('irr-other') ? row : { ...row, result: strip(row.result) }, key);
+  for (const [key, row] of Object.entries(saved0)) assert.deepEqual(saved1[key], /irr-(other|odd)/.test(key) ? row : { ...row, result: strip(row.result) }, key);
   assert.ok(Object.entries(saved0).filter(([, row]) => amounts(row.result) > 0).length >= 5, 'fixture: saved replies had the field');
   for (const k of ['savedPlain', 'savedSplit']) {
     const again = attempt(DRIVER, `${asUser(`r := ${complete(k, `irr-${k}`)};`)} v := r::text;`);

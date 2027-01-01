@@ -1,5 +1,5 @@
--- Reverse of 20270505040000_invoice_reads_by_role.sql, for the proof's throwaway database. It widens the read rule again, so
--- a live correction goes forward instead and keeps the role test. Amounts removed from saved replies are not put back; the
+-- Reverse of 20270505040000_invoice_reads_by_role.sql, for the proof's throwaway database. A correction on live goes
+-- forward instead and keeps the role test. Amounts removed from saved replies are not put back; the
 -- invoice holds them.
 SET LOCAL lock_timeout = '1s';
 -- The checks compare rule text, which names functions as this path sees them.

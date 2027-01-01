@@ -370,10 +370,10 @@ to show was stale: live also pins the actor.
 | team_note_comments | All authenticated | Own created_by | Own created_by / Admin | Own created_by / Admin |
 | activity_feed | All authenticated | Own performed_by | - | - |
 | notifications | Own user_id | Admin / Sales Rep / own user_id. Receiving damage notices use the receipt workflow. | Own user_id, `is_read` only | Admin |
-| invoices | Admin / Own created_by / Assigned salesman | Admin / Sales Rep | Admin | Admin |
+| invoices | Admin / Office / the Sales Rep who created it or is its salesman (`20270505040000`, pending live) | Admin / Sales Rep | Admin | Admin |
 | invoice_items | Any visible invoice (inherits `invoices` RLS) | Admin / Sales Rep | Admin | Admin |
 | financial_audit_log | Admin | Admin / own actor_user_id | - | - |
-| blend_recipes | Admin / Sales Rep / Applicator | Admin / own created_by | Admin / own created_by | Admin |
+| blend_recipes | Admin / Sales Rep / Applicator | Admin / the creating Sales Rep (`20270505050000`, pending live) | Same | Admin |
 | warehouses | All authenticated | Admin | Admin | Admin |
 | cycle_counts | Admin / Sales Rep | Admin | Admin | Admin |
 | returns | Admin / Sales Rep / requester | - (RPC only, since `20260715203911`) | Admin / requester | Admin |

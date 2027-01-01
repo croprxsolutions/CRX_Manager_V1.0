@@ -6,7 +6,7 @@ import { localSql } from './local-db';
 
 // 20270505040000 and 20270505050000: a driver completes a delivery and opens it afterwards with no invoice amount in any reply,
 // office screens show the invoice as before, and a sales rep still deletes their own recipe. Invented data, removed afterwards.
-// 2 x $431.17 = $862.34.
+// 2 x $431.17 = $862.34, at a cost of $297.31 each.
 const TOTAL = '86234', SHOWN = '$862.34';
 type Role = 'TEST' | 'REP' | 'OFFICE' | 'DRIVER';
 type Reply = { path: string; status: number; text: string };
@@ -20,7 +20,7 @@ async function signIn(browser: Browser, baseURL: string, role: Role) {
     const { pathname } = new URL(route.request().url());
     const work = (async () => {
       const response = await route.fetch().catch(() => null);
-      if (!response) { await route.abort().catch(() => undefined); return; }
+      if (!response) { replies.push({ path: pathname, status: 599, text: 'no reply' }); await route.abort().catch(() => undefined); return; }
       const body = await response.body();
       replies.push({ path: pathname, status: response.status(), text: body.toString('utf8') });
       await route.fulfill({ response, body }).catch(() => undefined);
@@ -67,16 +67,17 @@ test('a driver completes a delivery and sees no amount; office screens still sho
   const tag = id.delivery.slice(0, 6).toUpperCase();
   const farm = `Invented Role Farm ${tag}`, recipe = `Invented Role Recipe ${tag}`;
   const who = (role: Role) => localSql(`SELECT id FROM public.profiles WHERE email = '${process.env[`LOCAL_${role}_EMAIL`]!.replaceAll("'", "''")}';`);
+  const started = localSql('SELECT clock_timestamp();');
   const [admin, rep, driver] = [who('TEST'), who('REP'), who('DRIVER')];
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${id.customer}', '${farm}', true);
       INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-        VALUES ('${id.product}', 'Invented Role Product ${tag}', 'IRR-${tag}', 'liquid', 'Gal', 'Gal', 300, 431.17, 431.17, 431.17, 1, true);
+        VALUES ('${id.product}', 'Invented Role Product ${tag}', 'IRR-${tag}', 'liquid', 'Gal', 'Gal', 297.31, 431.17, 431.17, 431.17, 1, true);
       INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size) VALUES ('${id.product}', 'Main Warehouse', 20, 2, 'Gal');
       INSERT INTO public.orders (id, order_number, customer_id, status, salesman_id) VALUES ('${id.order}', 'IRR-${tag}', '${id.customer}', 'confirmed', '${rep}');
       INSERT INTO public.order_items (id, order_id, product_id, product_name, unit_size, total_units_needed, quantity_delivered, quantity_remaining, price_per_unit, cost_per_unit, total_price, profit, net_margin)
-        VALUES ('${id.orderLine}', '${id.order}', '${id.product}', 'Invented Role Product ${tag}', 'Gal', 2, 0, 2, 431.17, 300, 862.34, 262.34, 30.42);
+        VALUES ('${id.orderLine}', '${id.order}', '${id.product}', 'Invented Role Product ${tag}', 'Gal', 2, 0, 2, 431.17, 297.31, 862.34, 267.72, 31.05);
       INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, assigned_driver, status, scheduled_date)
         VALUES ('${id.delivery}', 'IRR-D-${tag}', '${id.order}', '${id.customer}', '${admin}', '${driver}', 'in_progress', (now() AT TIME ZONE 'America/Chicago')::date);
       INSERT INTO public.delivery_items (id, delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size) VALUES ('${id.line}', '${id.delivery}', '${id.orderLine}', '${id.product}', 2, 0, 'Gal');
@@ -92,8 +93,8 @@ test('a driver completes a delivery and sees no amount; office screens still sho
     await d.page.getByRole('button', { name: 'Complete Delivery' }).click();
     await expect(d.page.getByRole('button', { name: /Next Stop/i })).toBeVisible({ timeout: 30_000 });
     await d.settle();
-    const number = localSql(`SELECT invoice_number || '|' || total_amount_cents || '|' || (created_by = '${driver}') || '|' || (salesman_id = '${rep}') FROM public.invoices WHERE delivery_id = '${id.delivery}';`).split('|');
-    expect(number.slice(1)).toEqual([TOTAL, 'true', 'true']);
+    const number = localSql(`SELECT invoice_number || '|' || total_amount_cents || '|' || (salesman_id = '${rep}') FROM public.invoices WHERE delivery_id = '${id.delivery}';`).split('|');
+    expect(number.slice(1)).toEqual([TOTAL, 'true']);
     // The done step names the invoice; the reply behind it holds no amount.
     await expect(d.page.getByText(new RegExp(number[0])).first()).toBeVisible();
     const done = d.replies.filter((r) => r.path.endsWith('/rpc/complete_delivery'));
@@ -111,7 +112,7 @@ test('a driver completes a delivery and sees no amount; office screens still sho
     expect(invoiceReads.length).toBeGreaterThan(0);
     expect(invoiceReads.map((r) => `${r.status} ${r.text}`).filter((r) => r !== '200 []')).toEqual([]);
     expect(d.replies.filter((r) => r.status >= 400).map((r) => `${r.status} ${r.path} ${r.text.slice(0, 160)}`)).toEqual([]);
-    expect(d.replies.filter((r) => new RegExp(`[:,[]\\s*"?(${TOTAL}|862\\.34|431\\.17|43117)\\b`).test(r.text)).map((r) => r.path)).toEqual([]);
+    expect(d.replies.filter((r) => new RegExp(`[:,[]\\s*"?(${TOTAL}|862\\.34|431\\.17|43117|297\\.31|29731|594\\.62|59462|267\\.72|26772)\\b`).test(r.text)).map((r) => r.path)).toEqual([]);
     await d.page.context().close();
 
     for (const role of ['REP', 'OFFICE', 'TEST'] as const) {
@@ -134,7 +135,8 @@ test('a driver completes a delivery and sees no amount; office screens still sho
       await s.page.context().close();
     }
   } finally {
-    await removeSignatures(id.delivery);
+    // A failed file removal is reported only after the rows are gone.
+    const signatureError = await removeSignatures(id.delivery).then(() => null, (error: unknown) => error);
     const invoices = `SELECT id FROM public.invoices WHERE delivery_id = '${id.delivery}'`;
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.notifications WHERE related_entity_id IN ('${id.delivery}', '${id.order}');
@@ -146,7 +148,7 @@ test('a driver completes a delivery and sees no amount; office screens still sho
       DELETE FROM public.delivery_completion_notice_claims WHERE completion_seq IN (SELECT seq FROM public.delivery_brand_events WHERE delivery_id = '${id.delivery}');
       DELETE FROM public.delivery_completion_notice_events WHERE completion_seq IN (SELECT seq FROM public.delivery_brand_events WHERE delivery_id = '${id.delivery}');
       DELETE FROM public.delivery_brand_events WHERE delivery_id = '${id.delivery}';
-      DELETE FROM public.idempotency_keys WHERE operation IN ('complete_delivery', 'notify_saved_delivery_completion') AND result ->> 'delivery_id' = '${id.delivery}';
+      DELETE FROM public.idempotency_keys WHERE operation IN ('complete_delivery', 'notify_saved_delivery_completion') AND request_actor_id = '${driver}' AND created_at >= '${started}';
       DELETE FROM public.inventory_transactions WHERE delivery_id = '${id.delivery}';
       DELETE FROM public.delivery_receipt_queue WHERE delivery_id = '${id.delivery}';
       DELETE FROM public.delivery_items WHERE delivery_id = '${id.delivery}'; DELETE FROM public.deliveries WHERE id = '${id.delivery}';
@@ -154,5 +156,6 @@ test('a driver completes a delivery and sees no amount; office screens still sho
       DELETE FROM public.blend_recipe_items WHERE recipe_id = '${id.recipe}'; DELETE FROM public.blend_recipes WHERE id = '${id.recipe}';
       DELETE FROM public.inventory WHERE product_id = '${id.product}'; DELETE FROM public.products WHERE id = '${id.product}';
       DELETE FROM public.customers WHERE id = '${id.customer}'; COMMIT;`);
+    expect.soft(signatureError, 'the signature file is removed').toBeNull();
   }
 });

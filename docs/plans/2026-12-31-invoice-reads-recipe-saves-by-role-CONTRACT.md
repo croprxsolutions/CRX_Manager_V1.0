@@ -16,7 +16,9 @@ Read at `origin/Dev` 698ade1768 (2026-12-31). Production checked read-only the s
 
 **Facts**
 - The rules on invoice lines, shares, billing sets, tax and discount rates and return sources look the invoice up as the
-  caller, and the views `invoices_postable` and `delivery_billing_remainders` run as the caller, so all follow `invoices_select`.
+  caller, and the view `invoices_postable` runs as the caller, so all follow `invoices_select`. Some keep a narrower test of their
+  own (field billing sets and line shares: no Office). `delivery_billing_remainders` also runs as the caller; its rows start from
+  the deliveries and order lines the person may read, so crews read none and a rep reads what they read before.
 - `get_invoice_early_pay` runs as owner and carries its own copy of the rule, so it changes with it.
 - No file in `src/` or `supabase/functions/` reads the reply's amounts. Field Stop shows invoice numbers on purpose.
 - `is_admin()`, `is_office()` and `is_sales_rep()` each require an active profile.

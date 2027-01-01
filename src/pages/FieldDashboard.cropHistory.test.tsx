@@ -143,7 +143,8 @@ describe('Field Dashboard crop history save', () => {
   it('reads the field again for an export, so a correction started since it loaded is marked in the file and on screen', async () => {
     const record: FieldApplicationRecord = {
       id: 'record-1', record_number: 'AR-1', application_date: '2026-11-02', application_time: null, total_acres: 40, total_volume: null,
-      total_volume_unit: null, product_data: [], weather_conditions: null, notes: null, source_type: 'job', season: currentSeason,
+      total_volume_unit: null, product_data: [{ product_name: 'Invented Herbicide', epa_registration: '987-654' }, { product_name: 'Invented Adjuvant', epa_registration: null }],
+      weather_conditions: null, notes: null, source_type: 'job', season: currentSeason,
       applicator_name: 'Sam', vehicle_name: null,
     } as unknown as FieldApplicationRecord;
     let correcting = false;
@@ -156,7 +157,7 @@ describe('Field Dashboard crop history save', () => {
     correcting = true;
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV', hidden: true }));
     await waitFor(() => expect(mockExport).toHaveBeenCalledWith(
-      [expect.objectContaining({ 'Record #': 'AR-1', being_corrected: true })],
+      [expect.objectContaining({ 'Record #': 'AR-1', being_corrected: true, Products: 'Invented Herbicide [EPA 987-654], Invented Adjuvant' })],
       expect.arrayContaining([expect.objectContaining({ header: 'Correction status' })]), 'field-North Field-applications'));
     // Both layouts are in the page (CSS shows one): the phone list and the table each carry the mark.
     expect(await screen.findAllByText('Being corrected')).toHaveLength(2);

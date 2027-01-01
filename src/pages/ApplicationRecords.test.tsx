@@ -137,3 +137,67 @@ it('exports nothing when the fresh read fails, and one file when Export is press
   expect(exportToCSV).not.toHaveBeenCalled();
   expect(toast).toHaveBeenLastCalledWith('error', 'Failed to load application records');
 });
+
+it('keeps a field filed at 0 acres and its farm, and says so beside the name', async () => {
+  const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
+  const filed = (...acres: Array<number | null>) => acres.map((one, at) => ({ id: String(at), sort_order: at, acres: one, field: at === 0 ? field('North Eighty', 'a') : field('Olson East', 'b') }));
+  const skipped = { ...records[0], customer: { farm_name: 'Farm A' }, application_record_fields: filed(75.1, 0) };
+  const blankPlans = { ...records[0], id: 'z', record_number: 'Record Z', customer: { farm_name: 'Farm A' }, application_record_fields: filed(0, 0) };
+  const unknown = { ...records[0], id: 'n', record_number: 'Record N', customer: { farm_name: 'Farm A' }, application_record_fields: filed(75.1, null) };
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [skipped, blankPlans, unknown]));
+  render(<ApplicationRecords />);
+  const row = async (number: string) => (await screen.findByText(number)).closest('tr');
+  expect(await row('Record A')).toHaveTextContent('North Eighty, Olson East (0 ac)');
+  expect(await row('Record Z')).toHaveTextContent('North Eighty (0 ac), Olson East (0 ac)');
+  expect(await row('Record N')).toHaveTextContent('North Eighty, Olson East');
+  expect(await row('Record N')).not.toHaveTextContent('0 ac');
+  for (const number of ['Record A', 'Record Z', 'Record N']) expect(await row(number)).toHaveTextContent('Farm A, Farm B');
+  await screen.findByRole('option', { name: 'Farm B' });
+  selectCustomer('b');
+  expect(await screen.findByText('Record A')).toBeInTheDocument();
+  expect(screen.getByText('Record Z')).toBeInTheDocument();
+});
+
+it('offers an inactive farm too, so its records can still be found', async () => {
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? [customers[0], { ...customers[1], is_active: false }] : records));
+  render(<ApplicationRecords />);
+  await screen.findByRole('option', { name: 'Farm B (inactive)' });
+  selectCustomer('b');
+  expect(await screen.findByText('Record B')).toBeInTheDocument();
+  expect(screen.queryByText('Record A')).not.toBeInTheDocument();
+});
+
+it('names every field and every farm of a record, finds it under each farm, and exports the same', async () => {
+  const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
+  const shared = {
+    ...records[0], field: field('North Eighty', 'a'),
+    application_record_fields: [
+      { id: '3', sort_order: 2, field: field('Olson East', 'b') },
+      { id: '1', sort_order: 0, field: field('North Eighty', 'a') },
+      { id: '2', sort_order: 1, field: field('South Forty', 'a') },
+      // A field this login may not read, and one whose owner's name it may not.
+      { id: '4', sort_order: 3, field: null },
+      { id: '5', sort_order: 4, field: { ...field('Far Side', 'x'), customer: null } },
+    ],
+  };
+  const old = { ...records[1], id: 'c', customer_id: 'c', customer: null, record_number: 'Record C', field: field('Back Ten', 'c'), application_record_fields: [] };
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [shared, old]));
+  render(<ApplicationRecords />);
+  const row = async (number: string) => (await screen.findByText(number)).closest('tr');
+  expect(await row('Record A')).toHaveTextContent('North Eighty, South Forty, Olson East, Far Side');
+  expect(await row('Record A')).toHaveTextContent('Farm A, Farm B, another farm');
+  expect(await row('Record C')).toHaveTextContent('Back Ten');
+  expect(await row('Record C')).toHaveTextContent('Unknown');
+
+  await screen.findByRole('option', { name: 'Farm B' });
+  selectCustomer('b');
+  await screen.findByText('Record A');
+  expect(screen.queryByText('Record C')).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ customer_name: 'Farm A, Farm B, another farm', field_name: 'North Eighty, South Forty, Olson East, Far Side' })], expect.any(Array), 'application_records');
+
+  await screen.findByText('Record A');
+  const search = screen.getByPlaceholderText('Search records...');
+  fireEvent.change(search, { target: { value: 'olson east' } });
+  expect(await screen.findByText('Record A')).toBeInTheDocument();
+});

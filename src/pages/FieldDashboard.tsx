@@ -33,6 +33,7 @@ import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
+import { filedProductText } from '../lib/filedProductText';
 import { computeBounds } from '../hooks/useFitBounds';
 import { formatLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
@@ -159,7 +160,7 @@ function FieldDashboard({ id }: { id: string }) {
       Date: fmtDateCSV(r.application_date),
       'Record #': r.record_number,
       being_corrected: r.being_corrected,
-      Products: (r.product_data || []).map((p) => p.product_name || '').join(', '),
+      Products: (r.product_data || []).map((p) => filedProductText(p)).join(', '),
       'Acres Treated': r.total_acres ?? '',
       Applicator: r.applicator_name,
       Vehicle: r.vehicle_name ?? '',

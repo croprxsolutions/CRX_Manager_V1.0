@@ -5,6 +5,7 @@
 --   c. the FAA logbook shows it once, naming every field and county.
 -- Fails before the migration: the second field shows nothing. The full cases (completed jobs, unsprayed fields, older
 -- records, every role, undo) are in prove-logbook-multi-field-real-schema.mjs.
+-- The acres 20270506100000 puts beside each name are left out here; smoke-logbooks-name-every-farm.sql checks those.
 -- Run as ONE statement; it ALWAYS ends with SMOKE_PASS_ROLLBACK (pass) or another error (fail). Nothing is kept.
 DO $smoke$
 DECLARE
@@ -51,15 +52,15 @@ BEGIN
     END IF;
   END LOOP;
   FOR v_got IN
-    SELECT string_agg(l.field_name || ' ' || l.total_acres::float8, '; ') FROM public.get_logbook_by_customer(v_customer, v_day, v_day) l
+    SELECT string_agg(regexp_replace(l.field_name, ' \([0-9.]+ ac\)', '', 'g') || ' ' || l.total_acres::float8, '; ') FROM public.get_logbook_by_customer(v_customer, v_day, v_day) l
     UNION ALL
-    SELECT string_agg(l.field_name || ' ' || l.total_acres::float8, '; ') FROM public.get_logbook_by_applicator(v_admin, v_day, v_day) l
+    SELECT string_agg(regexp_replace(l.field_name, ' \([0-9.]+ ac\)', '', 'g') || ' ' || l.total_acres::float8, '; ') FROM public.get_logbook_by_applicator(v_admin, v_day, v_day) l
   LOOP
     IF v_got IS DISTINCT FROM '[SMOKE] F1, [SMOKE] F2, [SMOKE] F3 75.5' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: (b) one row naming every field was expected: %', COALESCE(v_got, 'nothing');
     END IF;
   END LOOP;
-  SELECT string_agg(l.field_name || ' ' || l.total_acres::float8 || ' ' || l.field_county, '; ') INTO v_got
+  SELECT string_agg(regexp_replace(l.field_name, ' \([0-9.]+ ac\)', '', 'g') || ' ' || l.total_acres::float8 || ' ' || l.field_county, '; ') INTO v_got
     FROM public.get_logbook_faa(v_day, v_day) l WHERE l.record_id = v_record;
   IF v_got IS DISTINCT FROM '[SMOKE] F1, [SMOKE] F2, [SMOKE] F3 75.5 Smoke1 IN, Smoke2 IN, Smoke3 IN' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (c) one FAA row with every field and county was expected: %', COALESCE(v_got, 'nothing');

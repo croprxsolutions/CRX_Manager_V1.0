@@ -10,6 +10,7 @@ const SERVICE_ROW = {
   default_rate_per_acre_cents: 1200,
   is_active: true,
   sort_order: 0,
+  updated_at: '2026-12-01T10:00:00.123456+00:00',
 };
 
 const mocks = vi.hoisted(() => ({
@@ -94,7 +95,7 @@ beforeEach(() => {
       return Promise.resolve({ data: [{ service_id: 'service-1', cost_per_acre_cents: '650' }], error: null });
     }
     return Promise.resolve({
-      data: { success: true, service_id: 'service-1', created: false },
+      data: { success: true, service_id: 'service-1', created: false, updated_at: '2026-12-02T11:00:00.654321+00:00' },
       error: null,
     });
   });
@@ -136,8 +137,33 @@ describe('ApplicationServiceDetail billing fields', () => {
       p_cost_per_acre_cents: 650,
       p_service_id: 'service-1',
       p_idempotency_key: 'retry-key-1',
+      p_expected_updated_at: '2026-12-01T10:00:00.123456+00:00',
     });
     expect(mocks.toast).toHaveBeenCalledWith('success', 'Service saved');
+
+    // The next save goes out on the version the first one came back with.
+    fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: '43' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service',
+      expect.objectContaining({ p_sort_order: 43, p_expected_updated_at: '2026-12-02T11:00:00.654321+00:00' })));
+  });
+
+  it('says nothing was saved when somebody changed the service since this tab opened it, and keeps what was typed (#2914)', async () => {
+    const answer = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service'
+      ? Promise.resolve({ data: null, error: { message: 'APPLICATION_SERVICE_CHANGED: Nothing was saved.', code: 'P0001' } })
+      : answer(name, args)));
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+
+    fireEvent.change(await screen.findByLabelText(/Service Name/), { target: { value: 'Renamed in an old tab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error',
+      'Nothing was saved. This service was changed since you opened it. Reload it and make your changes again.'));
+    expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.anything());
+    expect(mocks.log).not.toHaveBeenCalled();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Service Name/)).toHaveValue('Renamed in an old tab');
   });
 
   it('clears a company selected and saved earlier when the user clears it and saves again', async () => {
@@ -341,18 +367,21 @@ describe('ApplicationServiceDetail billing fields', () => {
       expect(sent()[2]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
     });
 
-    it('gets the first company stored even when the unanswered save had gone through', async () => {
+    it('asks for a reload when the unanswered save had gone through, because the service is newer than this form', async () => {
       await open(lostReply);
       await saveWith('Outside company', 'vendor-B');
       // The database refuses a changed edit under a spent key instead of replaying the old success:
       // the edit's operation holds its payload (20270419180000), and check_idempotency compares it (20260714230000).
       const answer = mocks.rpc.getMockImplementation()!;
-      mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service' && sent().length === 2
-        ? Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_CROSS_OP_KEY_REUSE: idempotency_key is already in use', code: 'P0001' } })
+      // The retry under a new key then meets the version check (20270506170000).
+      const refusals = ['IDEMPOTENCY_CROSS_OP_KEY_REUSE: idempotency_key is already in use', 'APPLICATION_SERVICE_CHANGED: Nothing was saved.'];
+      mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service' && refusals.length > 0
+        ? Promise.resolve({ data: null, error: { message: refusals.shift(), code: 'P0001' } })
         : answer(name, args)));
       fireEvent.change(screen.getByLabelText('Outside company'), { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Service saved'));
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', 'This save was not stored, but your earlier one may have been. Reload the service, check it, and make your later changes again.'));
+      expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.anything());
       expect(sent()).toHaveLength(3);
       expect(sent()[2]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: true });
     });

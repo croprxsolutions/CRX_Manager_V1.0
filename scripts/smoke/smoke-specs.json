@@ -2926,6 +2926,12 @@
       "covers": ["get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_logbook_faa", "get_field_dashboard"],
       "area": ["regression"]
     },
+    "logbooks_name_every_farm": {
+      "chain": "smoke-logbooks-name-every-farm.sql",
+      "description": "REQUIRES 20270506100000. As a real active admin under RLS: one invented aerial record on the fields of two farms, billed to both, is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each, with both farms and both invoice numbers; every logbook but By Field names each field with its acres. Fails before the migration (the second farm's logbook is empty). Self-seeding, terminal rollback.",
+      "covers": ["get_logbook_by_field", "get_logbook_by_customer", "get_logbook_by_applicator", "get_logbook_faa"],
+      "area": ["regression"]
+    },
     "vehicle_logbook_registration": {
       "chain": "smoke-vehicle-logbook-registration.sql",
       "psql_only": true,

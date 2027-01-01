@@ -1,0 +1,11 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507070000_commission_follows_credited_returns.sql` (canonical LF SQL sha256: `7062aefec8429ad095ad3be8262ec55070a15dbc0fe767f44f60874362a26dcf`). A credited return takes back its share of the sale's commission, in the commission rows and in the profit reports; voiding the credit puts it back (KI-13 return part, KI-184, #4531). Designed and first written by Muhammad Taha Khan.
+
+- New column `commissions.returned_cents` (0 or more): what returns took off the row. New append-only table `commission_return_takebacks` (row security, read by admins): what the reports take back, and when.
+- Replaces the bodies of `_settle_order_commission_20270306` (from `20270308140000`) and `_report_commission_cents_20270203` (from `20270206110000`). Eight private functions and eight triggers are new; no signed-in user can run any of them. No existing trigger, signature or grant changes.
+- **It changes rows:** every sale that already has a credited return is settled once. Its pending commission drops by the returned share, and the reports take it back on the day of the apply. No closed month changes. Paid and batched rows keep their amounts.
+
+**Order:** after `20270308140000` and `20270409110000`; no app version depends on it. Apply at a quiet time, as one transaction: it locks invoices, orders and commissions, waits at most 5 seconds for each, and stops with nothing written if a function it rests on has changed or today's month is closed. **Before the live apply, list the sales with a credited return and the commission each will lose.**
+
+Contract: `docs/plans/2027-01-01-credited-return-commission-CONTRACT.md`. Proof: `node scripts/smoke/prove-commission-follows-credited-returns-real-schema.mjs` (Docker, network off). Rollback: a new reviewed migration with the body of `scripts/smoke/commission-follows-credited-returns-reverse.sql`; it stops by name while a closed month holds a take-back or a paid, batched or cancelled row carries a return.
+
+After the live apply: refresh the schema registry and generated types, add `returned_cents` to `COMMISSION_COLUMNS` in `src/lib/costFields.ts`, and review the pins of the two replaced functions in `scripts/db-invariant-sweeps/allowlist.json`.

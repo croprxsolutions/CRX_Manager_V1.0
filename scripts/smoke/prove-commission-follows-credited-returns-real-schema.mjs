@@ -380,6 +380,8 @@ async function attack() {
   await closedMonth();
   await todayClosed();
   await closeRace();
+  midnight();
+  hairUnderHalfCent();
   await randomSales();
 }
 
@@ -618,18 +620,82 @@ COMMIT;\n` });
   console.log('[case] 6k CLOSE RACE: this month closing while a Cancel Remaining would write a take-back: the change waits and is refused whole, nothing enters the closed month; once the month is open again its retry lands today');
 }
 
+/** The ledger function as shipped, reading the given clock instead of the real one. */
+function ledgerOnClock(clock) {
+  const candidate = lf(CAND_PATH);
+  const from = candidate.indexOf('CREATE FUNCTION public._commission_return_ledger_20270420(');
+  const sql = candidate.slice(from, candidate.indexOf('$function$;', from) + 11).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+  assert.ok(sql.split('clock_timestamp()').length === 3, 'the ledger must read the clock twice: at the start and under the month lock');
+  return sql.replaceAll('clock_timestamp()', clock);
+}
+
+// 6o. Midnight passing between the start of a settle and its entry: the entry is dated the new day, like its own time stamp.
+function midnight() {
+  const order = sale('midnight');
+  deliver(order, 100, 'midnight');
+  const r = ret(order, 20, 'midnight');
+  // (the clock reads yesterday once, then the real time; all rolled back)
+  const got = scalar(`BEGIN; CREATE SEQUENCE public.crt_ticks;
+    CREATE FUNCTION public.crt_clock() RETURNS timestamptz LANGUAGE sql VOLATILE SECURITY DEFINER AS $c$
+      SELECT clock_timestamp() - CASE WHEN nextval('public.crt_ticks') = 1 THEN interval '1 day' ELSE interval '0' END $c$;
+    ${ledgerOnClock('public.crt_clock()')}
+    ${claims(ADMIN)} ${issue(r, 'crt-midnight-ic')} ${step}
+    SELECT string_agg((recognized_on = (created_at AT TIME ZONE 'America/Chicago')::date AND recognized_on = (clock_timestamp() AT TIME ZONE 'America/Chicago')::date)::text || ':' || cents, ',' ORDER BY cents DESC)
+      FROM public.commission_return_takebacks WHERE order_id = '${order}'; ROLLBACK;`);
+  assert.equal(got.split('\n').at(-1), 'true:4800,true:3200', `MIDNIGHT: an entry is dated before it was written: ${got}`);
+  console.log('[case] 6o MIDNIGHT: the day ends between the start of a credit and its entry: the entry is dated the new day, as its own time stamp');
+}
+
+// 6p. Two lines and two credits whose exact share ends less than a trillionth of a cent under a half cent: rounded down, on
+// the row, its base and in the reports. (Fixture: the app takes returns to two decimals, so the finer units, and a
+// price under that product's cost, are written here.)
+function hairUnderHalfCent() {
+  const tag = 'hair';
+  const order = scalar(`BEGIN; ${claims(ADMIN)}
+    SELECT (public.create_direct_order('${CUST}', (now() AT TIME ZONE 'America/Chicago')::date, '[PROVER] CRT ${tag}', NULL,
+      jsonb_build_array(jsonb_build_object('product_id', '${PROD}', 'product_name', '[PROVER] CRT', 'quantity', 37.5747,
+          'price_per_unit', 11.09, 'unit_cost', 6, 'unit_size', 'Gal'),
+        jsonb_build_object('product_id', '${id('f2')}', 'product_name', '[PROVER] CRT at cost', 'quantity', 12.2022,
+          'price_per_unit', 24.24, 'unit_cost', 24, 'unit_size', 'Gal')), '${ADMIN}', 'crt-order-${tag}-${RUN}') ->> 'order_id');
+    COMMIT;`);
+  assert.equal(scalar(`SELECT string_agg(total_price::numeric(12,2)::text, '/' ORDER BY total_price DESC) FROM public.order_items WHERE order_id = '${order}';`), '416.70/295.78', 'HALF CENT: the fixture');
+  deliver(order, 37.5747, `${tag}-1`, { product: PROD });
+  deliver(order, 12.2022, `${tag}-2`, { product: id('f2') });
+  ret(order, 28.58, `${tag}-1`, { issue: true, product: PROD });
+  ret(order, 8.99, `${tag}-2`, { issue: true, product: id('f2') });
+  const got = psql(`BEGIN; SET LOCAL session_replication_role = replica;
+    DELETE FROM public.commission_return_takebacks WHERE order_id = '${order}';
+    UPDATE public.order_items SET price_per_unit = 14.24, total_price = 173.76 WHERE order_id = '${order}' AND product_id = '${id('f2')}';
+    UPDATE public.orders SET total_price = 590.46 WHERE id = '${order}';
+    UPDATE public.invoice_items l SET unit_price_cents = 1424, extended_cents = 17376 FROM public.invoices i
+     WHERE i.id = l.invoice_id AND i.order_id = '${order}' AND i.invoice_type = 'chemical_sale' AND l.product_id = '${id('f2')}';
+    UPDATE public.invoice_items cl SET quantity = CASE WHEN cl.quantity = -28.58 THEN -28.5830 ELSE -8.9979 END
+      FROM public.invoices i WHERE i.id = cl.invoice_id AND i.order_id = '${order}' AND i.invoice_type = 'credit_memo' AND cl.quantity IN (-28.58, -8.99);
+    UPDATE public.commissions SET commission_amount = CASE split_percentage WHEN 60 THEN 196.52 ELSE 0 END, returned_cents = 0,
+      split_percentage = CASE split_percentage WHEN 60 THEN 100 ELSE 0.01 END, deleted_at = CASE split_percentage WHEN 60 THEN NULL ELSE now() END
+     WHERE order_id = '${order}';
+    SELECT public._settle_order_commission_20270306('${order}');
+    SELECT 'GOT ' || c.commission_amount::numeric(12,2) || '+' || c.returned_cents || ' ' || (SELECT sum(t.cents) FROM public.commission_return_takebacks t WHERE t.order_id = '${order}')
+      FROM public.commissions c WHERE c.order_id = '${order}' AND c.deleted_at IS NULL;
+    ROLLBACK;`, { user: 'supabase_admin' });
+  assert.match(got.stdout, /GOT 48\.38\+14814 14814/, `HALF CENT: 14,814.49999999999974 cents must come off as $148.14: ${got.stdout}`);
+  console.log('[case] 6p HALF CENT: a share less than a trillionth of a cent under a half cent is rounded down, on the row and in the reports');
+}
+
 // 6n. 300 random sales: billed in parts at random prices and days, credited, voided, days passing into later months, months
 // closing, half of them with steps taken before the change was applied. After each step the rows, every earlier day and the
-// running total are compared with a second calculation written from the contract. Then three mistakes are put back, one in
+// running total are compared with a second calculation written from the contract. Then four mistakes are put back, one in
 // each run: the check must fail on each. Every run has its own connection and is rolled back.
 async function randomSales() {
   const body = lf(path.join(SMOKE, 'random-commission-returns.sql'));
   const candidate = lf(CAND_PATH);
-  const from = candidate.indexOf('CREATE FUNCTION public._commission_return_ledger_20270420(');
   const swap = (sql, what, a, b) => { assert.equal(sql.split(a).length, 2, `RANDOM: cannot put in: ${what}`); return sql.replace(a, () => b); };
   // the function as shipped, reading the test's own clock
-  const ledger = swap(candidate.slice(from, candidate.indexOf('$function$;', from) + 11).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'),
-    'the clock', 'clock_timestamp()', "current_setting('crt.now')::timestamptz");
+  const ledger = ledgerOnClock("current_setting('crt.now')::timestamptz");
+  const sources = candidate.indexOf('CREATE FUNCTION public._order_returned_cents_20270420(');
+  const early = candidate.slice(sources, candidate.indexOf('$function$;', sources) + 11).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
+    .replaceAll('GREATEST(ci.invoice_date, si.invoice_date)', 'ci.invoice_date');
+  assert.ok(!early.includes('GREATEST(ci'), 'RANDOM: cannot put in: a credit counts before its invoice');
   const run = (seed, sql) => new Promise((resolve) => {
     const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { cwd: ROOT });
     let out = '';
@@ -641,10 +707,13 @@ async function randomSales() {
   await Promise.all(passes);
   await Promise.all([
     ['how much was billed today depends on later days', 'v_full := v_booked > 0 AND', 'v_full := v_part - v_left = v_take AND v_booked > 0 AND'],
-    ['a change is written on an earlier day', 'WHERE x.d > v_today', 'WHERE x.d IS NOT NULL'],
+    // (past the clock check under the month lock too, which would otherwise never let such a day be written)
+    ['a change is written on an earlier day', null, swap(swap(ledger, 'an earlier day', 'WHERE x.d > v_today', 'WHERE x.d IS NOT NULL'),
+      'an earlier day', "::date > v_day THEN", '::date > v_today THEN')],
     ['billing dated later is counted now or never', 'WHERE x.d > v_today', 'WHERE false'],
-  ].map(async ([what, a, b]) => assert.match(await run('0.2', swap(ledger, what, a, b)), /ERROR:\s+(FUZZ: |Date .* falls in closed accounting period)/, `RANDOM: the check does not notice that ${what}`)));
-  console.log('[case] 6n RANDOM: 300 random sales, the calendar moving through month changes and closes, agree with a second calculation after every step (rows, every earlier day, the total through today and ahead); with any of three mistakes put back the check fails');
+    ['a credit counts before the invoice it reverses', null, `${ledger}\n${early}`],
+  ].map(async ([what, a, b]) => assert.match(await run('0.2', a === null ? b : swap(ledger, what, a, b)), /ERROR:\s+(FUZZ: |Date .* falls in closed accounting period)/, `RANDOM: the check does not notice that ${what}`)));
+  console.log('[case] 6n RANDOM: 300 random sales, the calendar moving through month changes and closes, agree with a second calculation after every step (rows, every earlier day, the total through today and ahead); with any of four mistakes put back the check fails');
 }
 
 // 6i today's month closed: a Cancel Remaining that would change a take-back is refused and nothing moves. 6e's sale, all
@@ -874,7 +943,7 @@ COMMIT;\n` });
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-AJ): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-AK): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES
@@ -903,10 +972,16 @@ COMMIT;\n` });
     assert.equal(scalar(`BEGIN; SET LOCAL ROLE service_role; SET LOCAL crx.commission_return_settle = '${old}';
       UPDATE public.commissions SET commission_amount = 200 WHERE id = '${row}'; RESET ROLE;
       SELECT returned_cents FROM public.commissions WHERE id = '${row}'; ROLLBACK;`), '4000', 'GUARD: a written $200.00 must start again from no return (a fifth off it), whoever sets the flag');
+    // nor written back at the value it has, alone or beside the amount: the return would come off twice
+    for (const set of ['returned_cents = returned_cents', 'returned_cents = returned_cents, commission_amount = commission_amount']) {
+      const same = psql(`BEGIN; SET LOCAL ROLE service_role; UPDATE public.commissions SET ${set} WHERE id = '${row}'; COMMIT;`, { allowFailure: true });
+      assert.match(same.stderr, /COMMISSION_RETURNED_CENTS_BY_SETTLE_ONLY/, `GUARD: ${set} was accepted: ${same.stderr}`);
+    }
+    assert.equal(rows(old), '192.00+4800/128.00+3200|320.00', 'GUARD: a refused write moved the rows');
     const below = psql(`BEGIN; SET LOCAL crx.commission_return_settle = '${old}';
       UPDATE public.commissions SET returned_cents = -1 WHERE id = '${row}'; COMMIT;`, { allowFailure: true });
     assert.match(below.stderr, /commissions_returned_cents_non_negative_chk/, `GUARD: returned_cents below zero: ${below.stderr}`);
-    console.log('[case] 5a GUARD: returned_cents cannot be typed in, by the server role or with the settle\'s flag, nor go below zero');
+    console.log('[case] 5a GUARD: returned_cents cannot be written, typed in or unchanged, by the server role or with the settle\'s flag, nor go below zero');
   }
   const ledgerSeen = (uid) => scalar(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;
     SELECT count(*) FROM public.commission_return_takebacks; ROLLBACK;`);
@@ -1005,7 +1080,8 @@ COMMIT;\n` });
   // (fixtures, each put back: a row paid after its return, as payouts will do once they are on; cancelled or hidden by hand)
   const only = `WHERE order_id = '${old}' AND split_percentage = 60`;
   for (const [what, set, undo] of [['paid', "status = 'paid'", "status = 'pending'"], ['cancelled', "status = 'cancelled'", "status = 'pending'"],
-    ['hidden', 'deleted_at = now()', 'deleted_at = NULL']]) {
+    ['hidden', 'deleted_at = now()', 'deleted_at = NULL'],
+    ['tied', `invoice_id = (SELECT id FROM public.invoices WHERE order_id = '${old}' AND invoice_type = 'chemical_sale' LIMIT 1)`, 'invoice_id = NULL']]) {
     psql(`SET session_replication_role = replica; UPDATE public.commissions SET ${set} ${only};`, { user: 'supabase_admin' });
     const stuck = psqlFile('/tmp/rev.sql', ['-1']);
     assert.match(stuck.stderr, /COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW/, `ROLLBACK: a ${what} row carrying a return must stop the reverse: ${stuck.stderr}`);
@@ -1036,7 +1112,7 @@ COMMIT;\n` });
   assert.equal(rowsOld(old), '240.00/160.00|400.00', 'ROLLBACK: the backfilled sale is not back on the base before returns');
   assert.match(psqlFile('/tmp/rev.sql', ['-1']).stderr, /COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT/, 'a second reverse must be refused');
   expectBefore('ROLLBACK');
-  console.log('[case] 8 ROLLBACK: refused outside one transaction, and by name while a paid, cancelled or hidden row still carries a return; restores M4\'s bodies byte for byte, the rows before returns and the BEFORE behaviour; a second reverse is refused');
+  console.log('[case] 8 ROLLBACK: refused outside one transaction, and by name while a paid, cancelled or hidden row, or one tied to an invoice, still carries a return; restores M4\'s bodies byte for byte, the rows before returns and the BEFORE behaviour; a second reverse is refused');
   // (the ledger row stays through a reverse, so the re-apply is the file alone in one transaction)
   const reapplied = psqlFile('/tmp/cand.sql', ['-1']);
   assert.match(reapplied.stderr, /POSTFLIGHT_OK/, `the candidate re-applies after the reverse: ${reapplied.stderr}`);

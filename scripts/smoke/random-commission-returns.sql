@@ -14,7 +14,8 @@ CREATE FUNCTION pg_temp.want(p_order uuid, p_day date, p_booked numeric, p_total
                  COALESCE(-sum(l.quantity * round(oi.total_price * 100) / oi.total_units_needed) FILTER (WHERE l.quantity < 0), 0) AS took,
                  COALESCE(-sum(l.quantity * s.extended_cents / s.quantity) FILTER (WHERE l.quantity < 0), 0) AS back
             FROM public.invoice_items l JOIN public.invoices i ON i.id = l.invoice_id AND i.status = 'posted' JOIN public.order_items oi ON oi.id = l.order_item_id
-            LEFT JOIN public.invoice_items s ON s.id = l.return_credit_source_item_id WHERE i.order_id = p_order AND i.invoice_date <= p_day) x $w$;
+            LEFT JOIN public.invoice_items s ON s.id = l.return_credit_source_item_id LEFT JOIN public.invoices si ON si.id = s.invoice_id
+           WHERE i.order_id = p_order AND i.invoice_date <= p_day AND (si.id IS NULL OR si.invoice_date <= p_day)) x $w$;
 DO $fuzz$
 DECLARE
   c_trials int := current_setting('crt.trials')::int;
@@ -24,7 +25,7 @@ DECLARE
   v_order uuid; v_n int; v_step int; v_kind int; v_total bigint; v_booked bigint; v_trial int;
   v_closed date; v_past text; v_day date; v_item record; v_line record; v_memo record;
   v_q numeric; v_p bigint; v_inv uuid; v_a numeric; v_b numeric; v_part numeric; v_left numeric; v_bill numeric; v_back numeric;
-  v_want numeric; v_got numeric; v_rows int; v_cnt bigint; v_last_cnt bigint; v_take numeric; v_checks bigint := 0; v_steps bigint := 0; v_fulls bigint := 0; v_closes bigint := 0; v_msg text; v_sql text; v_quiet int; v_rolls bigint := 0;
+  v_want numeric; v_got numeric; v_rows int; v_cnt bigint; v_last_cnt bigint; v_take numeric; v_checks bigint := 0; v_steps bigint := 0; v_fulls bigint := 0; v_closes bigint := 0; v_msg text; v_sql text; v_quiet int; v_rolls bigint := 0; v_early bigint := 0;
 BEGIN
   SELECT format('INSERT INTO invoices (%1$s) SELECT %1$s FROM jsonb_populate_record($1, $2)', string_agg(quote_ident(attname), ', ')) INTO v_sql
     FROM pg_attribute WHERE attrelid = 'public.invoices'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '';
@@ -79,7 +80,7 @@ BEGIN
           'invoice_date', v_day, 'delivery_id', NULL, 'invoice_type', 'chemical_sale', 'status', 'posted');
         INSERT INTO invoice_items SELECT (jsonb_populate_record(v_tl, jsonb_build_object('id', gen_random_uuid(), 'invoice_id', v_inv, 'order_item_id', v_item.id,
           'quantity', v_q, 'unit_price_cents', v_p, 'extended_cents', round(v_q * v_p)))).*;
-      ELSIF v_kind <= 7 THEN  -- credit some of a billed line, on or after the day it was billed
+      ELSIF v_kind <= 7 THEN  -- credit some of a billed line, on any day, now and then before the day it was billed (an invoice dated ahead)
         SELECT l.*, i.invoice_date AS billed_on, l.quantity + COALESCE((SELECT sum(c.quantity) FROM invoice_items c JOIN invoices ci ON ci.id = c.invoice_id AND ci.status = 'posted'
                  WHERE c.return_credit_source_item_id = l.id), 0) AS open
           INTO v_line FROM invoice_items l JOIN invoices i ON i.id = l.invoice_id
@@ -89,7 +90,7 @@ BEGIN
         CONTINUE WHEN NOT FOUND;
         v_q := CASE WHEN random() < 0.5 THEN v_line.open ELSE round((v_line.open * random())::numeric, 2) END;
         CONTINUE WHEN v_q <= 0;
-        v_day := GREATEST(v_day, v_line.billed_on);
+        IF v_day < v_line.billed_on THEN v_early := v_early + 1; END IF;
         EXECUTE v_sql USING v_tv, jsonb_build_object('id', v_inv, 'order_id', v_order, 'invoice_number', 'FUZZ-' || v_inv,
           'invoice_date', v_day, 'delivery_id', NULL, 'invoice_type', 'credit_memo', 'total_amount_cents', -100000, 'paid_amount_cents', 0, 'status', 'posted');
         INSERT INTO invoice_items SELECT (jsonb_populate_record(v_tl, jsonb_build_object('id', gen_random_uuid(), 'invoice_id', v_inv, 'order_item_id', v_line.order_item_id,
@@ -141,6 +142,7 @@ BEGIN
     END LOOP;
   END LOOP;
   IF v_rolls < c_trials OR v_closes < c_trials / 4 THEN RAISE EXCEPTION 'FUZZ: only % month changes and % closes were tried', v_rolls, v_closes; END IF;
+  IF v_early < 5 THEN RAISE EXCEPTION 'FUZZ: only % credits were dated before their invoice', v_early; END IF;
   RAISE EXCEPTION 'FUZZ_PASS: % sales, % steps, % report days, % month changes, % month closes', c_trials, v_steps, v_checks, v_rolls, v_closes;
 END
 $fuzz$;

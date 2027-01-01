@@ -49,7 +49,7 @@ BEGIN
                      'public._commission_direct_edit_settles_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM '3f87d57a82b855736c012d6855966350,6927727fc68680334b2d4a3edd4e3363,765a291a152c67c3f656584342ad4242,ce3508eb3bbc0b12bea088f4ddff0b52,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,e3790a377b44205f23d6f0271b953559,9e626d96b931c8b34c4da7aafd0b8a0f,642b8177e39113b015156aa30d7f61fb,dd460299a198450663876573163a3ebf,b94ecd19e7df28e88471a80992f6fc34' THEN
+     IS DISTINCT FROM '3f87d57a82b855736c012d6855966350,c993c7b8b3cd609c64b5e96354ecaa9c,765a291a152c67c3f656584342ad4242,dc5927e832d281b8ff6d10f395e816fb,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,37a4bb2c25217a70449f5e3077126c3c,9e626d96b931c8b34c4da7aafd0b8a0f,e03159baf562e7165f8c9d22a182642f,dd460299a198450663876573163a3ebf,791eee1490983c9101ef3c3439bac351' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270508150000';
   END IF;
   SELECT string_agg(x.m::text, ', ' ORDER BY x.m) INTO v_bad
@@ -62,15 +62,16 @@ BEGIN
   END IF;
   -- A row paid or batched after a return carries the cents it gave up; dropping them would move the months it was billed
   -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: writing its amount again, even unchanged, clears it.
+  -- A row tied to an invoice by hand is left alone by the settle, so its cents would be lost: untie it first.
   SELECT string_agg(c.id::text, ', ' ORDER BY c.id) INTO v_bad FROM public.commissions c
               WHERE c.returned_cents <> 0
-                AND (c.status <> 'pending' OR c.deleted_at IS NOT NULL
+                AND (c.status <> 'pending' OR c.deleted_at IS NOT NULL OR c.invoice_id IS NOT NULL
                      OR EXISTS (SELECT 1 FROM public.commission_payment_items cpi
                                   JOIN public.commission_payments cp ON cp.id = cpi.commission_payment_id
                                  WHERE cpi.commission_id = c.id AND cp.status <> 'voided'))
                 AND NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id);
   IF v_bad IS NOT NULL THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; write the amount of a cancelled or hidden row again, unchanged, to clear it', v_bad;
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; write the amount of a cancelled or hidden row again, unchanged, to clear it; take a row tied to an invoice off that invoice', v_bad;
   END IF;
 END
 $preflight$;
@@ -85,6 +86,7 @@ DROP TRIGGER invoice_items_credit_delete_settles_20270420 ON public.invoice_item
 DROP TRIGGER commissions_takeback_refuses_delete_20270420 ON public.commissions;
 DROP TRIGGER commissions_direct_insert_settles_20270420 ON public.commissions;
 DROP TRIGGER commissions_direct_edit_settles_20270420 ON public.commissions;
+DROP TRIGGER commissions_returned_cents_by_settle_only_20270420 ON public.commissions;
 DROP TRIGGER orders_takeback_refuses_delete_20270420 ON public.orders;
 DROP TRIGGER commissions_returned_cents_follows_writer_20270420 ON public.commissions;
 CREATE OR REPLACE FUNCTION public._report_commission_cents_20270203(p_start date, p_end date)

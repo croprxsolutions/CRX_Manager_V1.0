@@ -56,6 +56,8 @@
 --   AI 120.01 gal on a $370.83 commission, 13.39 back: 4,137.49996¢ is not a half cent: $41.37 off, $329.46 left
 --   AJ Two lines at $10, one ordered as 50.00001 gal and billed (50 gal) at $20; 25 of it back: $88.00 off the rows and off
 --      the P&L alike
+--   AK 60 gal billed today and 40 of another product on an invoice dated next month; 20 of those credited today: this month
+--      keeps the $231.12 it earned, next month earns $84.44 (half of the later invoice's share)
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -126,7 +128,7 @@ BEGIN
       RETURN v_order;
     END $b$;
     -- Deliver p_qty and draft its invoice(s). Returns the delivery.
-    CREATE FUNCTION pg_temp.cr_deliver(p_admin uuid, p_order uuid, p_qty numeric, p_tag text) RETURNS uuid
+    CREATE FUNCTION pg_temp.cr_deliver(p_admin uuid, p_order uuid, p_qty numeric, p_tag text, p_product uuid DEFAULT NULL) RETURNS uuid
     LANGUAGE plpgsql AS $b$
     DECLARE v_delivery uuid;
     BEGIN
@@ -135,7 +137,7 @@ BEGIN
           FROM orders o WHERE o.id = p_order
         RETURNING id INTO v_delivery;
       INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
-        SELECT v_delivery, oi.id, oi.product_id, p_qty, 'Gal' FROM order_items oi WHERE oi.order_id = p_order;
+        SELECT v_delivery, oi.id, oi.product_id, p_qty, 'Gal' FROM order_items oi WHERE oi.order_id = p_order AND (p_product IS NULL OR oi.product_id = p_product);
       PERFORM confirm_delivery(v_delivery, p_admin, 'smk-crt-confirm-' || p_tag);
       PERFORM complete_delivery(v_delivery, 'No proof — recorded by office', p_admin, NULL, NULL, NULL,
         'smk-crt-complete-' || p_tag, NULL, 'no_proof', 'Rolled-back smoke; commission follows returns');
@@ -186,6 +188,22 @@ BEGIN
       RETURN (SELECT r.status || '/' || coalesce(abs(i.total_amount_cents), r.total_credit_cents) || '/'
                      || CASE WHEN r.credit_invoice_id IS NULL THEN 'no memo' ELSE 'memo' END
                 FROM returns r LEFT JOIN invoices i ON i.id = r.credit_invoice_id WHERE r.id = v_ret);
+    END $b$;
+    -- The same for some of the lines: product id -> units.
+    CREATE FUNCTION pg_temp.cr_return_lines(p_admin uuid, p_customer uuid, p_order uuid, p_units jsonb, p_tag text) RETURNS void
+    LANGUAGE plpgsql AS $b$
+    DECLARE v_ret uuid;
+    BEGIN
+      v_ret := (create_return(jsonb_build_object('customer_id', p_customer, 'order_id', p_order, 'reason', 'damaged'),
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', oi.id, 'quantity', (p_units ->> oi.product_id::text)::numeric,
+                                             'condition', 'unopened', 'restock', false))
+           FROM order_items oi WHERE oi.order_id = p_order AND p_units ? oi.product_id::text),
+        'smk-crt-ret-' || p_tag) ->> 'return_id')::uuid;
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      PERFORM approve_return(v_ret, p_admin, 'smk-crt-ap-' || p_tag);
+      PERFORM receive_return(v_ret, p_admin, 'smk-crt-rc-' || p_tag);
+      PERFORM issue_return_credit(v_ret, p_admin, 'smk-crt-ic-' || p_tag);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     END $b$;
     -- The sale's live commission rows: 'amount/amount|order_profit', largest share first.
     CREATE FUNCTION pg_temp.cr_rows(p_order uuid) RETURNS text LANGUAGE sql AS $b$
@@ -1061,9 +1079,38 @@ BEGIN
     v_fails := v_fails || ' (AJ) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AK: a credit issued today on an invoice dated next month: nothing is taken back before that invoice earns anything.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_p1 := pg_temp.cr_pnl((v_month + interval '1 month')::date);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 60, v_rep2, 40) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ak-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+          'quantity', 60, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'Gal'),
+        jsonb_build_object('product_id', v_product2, 'product_name', '[SMOKE] Commission follows returns 2',
+          'quantity', 40, 'price_per_unit', 10.96, 'unit_cost', 6.96, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ak-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 60, 'ak-' || v_suffix, v_product);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ak-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 40, 'ak2-' || v_suffix, v_product2);
+    v_inv := pg_temp.cr_draft(v_order);
+    UPDATE invoices SET invoice_date = (v_month + interval '1 month')::date + 4, due_date = (v_month + interval '1 month')::date + 34
+     WHERE id = v_inv;  -- fixture: the office dates it next month
+    PERFORM pg_temp.cr_post(v_inv, 'ak2-' || v_suffix);
+    PERFORM pg_temp.cr_return_lines(v_admin, v_customer, v_order, jsonb_build_object(v_product2, 20), 'ak-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' this month ' || (pg_temp.cr_pnl(v_month) - v_p0)
+             || ' next month ' || (pg_temp.cr_pnl((v_month + interval '1 month')::date) - v_p1);
+    IF v_got IS DISTINCT FROM '189.34/126.22|315.56 this month 23112 next month 8444' THEN
+      v_fails := v_fails || ' (AK) a credit on next month''s invoice: want 189.34/126.22|315.56 this month 23112 next month 8444, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AK) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AJ)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AK)';
 END
 $smoke$;

@@ -91,7 +91,8 @@ out. Where the invoice charges the booked price, both give the same cents.
    billed came back. A sale billed below its booking earns its lower billed share in the reports, with or without a
    return, as today.
 5. Take-back entries are never edited or deleted. Each change is a new entry, dated the day it happens (America/Chicago). Only
-   a bill or credit dated later than that gets its entry on its own later day. No entry is ever written on an earlier day,
+   a bill or credit dated later than that gets its entry on its own later day, and a credit on an invoice dated ahead counts
+   on that invoice's day, never before it earned anything. No entry is ever written on an earlier day,
    so no past month changes, closed or open. An entry is the difference to the right total for its day, not a mirror of an
    older entry, so a void after a later repricing still lands on the right amount.
 6. Nothing is ever written into a closed month. When today's own month is closed, or closes at that very moment, a credit or
@@ -128,7 +129,7 @@ nothing back, as today (X9). Billing the rest of the sale does not correct that 
 
 **Direct admin edits.** An admin can add, write or move a commission row directly; no screen does. On a sale with a credited return
 the sale settles at once, whichever column was written and after every row's own history entry, so the rows, the reports and
-the commission history stay together.
+the commission history stay together. `returned_cents` itself is never written by hand, not even at the value it has.
 
 **Accepted cents.** With three or more people on a sale, a further return can move one cent between them (largest
 remainder), and a tie goes by row id. The sale's total is always exact. Each amount is
@@ -151,7 +152,7 @@ return on the rows. Today's screens always link the line; older data may not.
 7. The simulation's own sale as a case, and the two reports read as a signed-in admin.
 8. The apply stops unless the seven M4 and report functions it rests on are the ones it was proven against. `returned_cents`
    cannot go below zero or be typed in. The server role cannot run the helpers, and the reporting login cannot read the take-backs.
-9. The rollback stops by name while a paid, batched or cancelled row still carries a return.
+9. The rollback stops by name while a paid, batched, cancelled or hidden row, or one tied to an invoice by hand, still carries a return.
 
 ## 4. Delivery
 

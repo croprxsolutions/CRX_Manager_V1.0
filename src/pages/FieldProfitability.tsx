@@ -48,6 +48,9 @@ const headers: Array<{ key: SortKey; label: string; align?: 'right' }> = [
   { key: 'margin_per_acre_cents', label: 'Margin / Acre', align: 'right' },
 ];
 
+/** Why a row's margin may not divide out over its acres, and why the total can be higher than every row. */
+const MARGIN_PER_ACRE_NOTE = 'A row\'s margin per acre leaves out bills that show no acres on that field, such as chemical only. The total divides all field margin by all acres.';
+
 function normalizeRow(row: FieldProfitabilityRow): FieldProfitabilityRow {
   return {
     ...row,
@@ -269,6 +272,7 @@ export default function FieldProfitability() {
                 </tr>
               </tfoot>
             </table>
+            <p className="px-4 py-3 text-xs text-secondary">{MARGIN_PER_ACRE_NOTE}</p>
           </div>
         )}
       </Card>

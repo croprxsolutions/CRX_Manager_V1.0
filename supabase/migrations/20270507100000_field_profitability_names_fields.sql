@@ -5,8 +5,9 @@
 -- acres sprayed and the payers saved on the job. When the report was written those could still change after billing. Since 20270226150000
 -- a job's fields and payers are locked while it is invoiced, and since 20270507023000 a tank bill keeps its own.
 -- The fields' acres must add up to the acres on the bill itself, to 0.01 and what Split Billing's own rounding can make, so a bill made on
--- other acres or another split is left as it was. The acres shown then add up to the bill exactly. A split changed before those locks without
--- changing the farm's total would pass; production had no posted bill from a job on 2027-01-01.
+-- other acres or another split is left as it was. The acres shown then add up to the bill, except a field where it shows 0 because another
+-- bill has the spraying. A split changed before those locks without changing the farm's total would pass; production had no posted bill from
+-- a job on 2027-01-01.
 -- Where one farm pays the chemical and another the spraying of the same field, the field's acres are the ones sprayed, counted once, and the
 -- margin per acre of a row leaves out the money of a bill that shows no acres on that field.
 -- What is not certain stays as it was: that, a job with a field without saved payers, a split bill without a job, a bill on a field that is
@@ -212,7 +213,8 @@ BEGIN
   ),
   bill_fields AS (
     -- `acres` shares the money. `shown_acres` is what was sprayed for that payer: who pays only the chemical there has none while another
-    -- accepted bill of the same tank billing has the spraying, so the field is not counted twice. Made to add up to the acres on the bill.
+    -- accepted bill of the same tank billing has the spraying, so the field is not counted twice. The others are
+    -- made to add up to the acres on the bill.
     SELECT own.invoice_id, own.field_id, own.acres,
            CASE WHEN bool_or(own.application_acres > 0) OVER (PARTITION BY own.billing_id, own.field_id)
                 THEN own.application_acres ELSE own.acres END * own.billed_acres / own.added_acres AS shown_acres
@@ -719,10 +721,11 @@ BEGIN
     (mbf.revenue_cents - mbf.cost_cents)::bigint AS margin_cents,
     CASE
       WHEN COALESCE(abf.total_acres_applied, 0) = 0 THEN 0::bigint
-      ELSE TRUNC(
+      -- Rounded first: acres made to add up to the bill can be 66.666666666666666667, and 20000 cents over that is a hair under 300.
+      ELSE TRUNC(ROUND(
         mbf.margin_with_acres_cents
         / abf.total_acres_applied
-      )::bigint
+      , 10))::bigint
     END AS margin_per_acre_cents
   FROM money_by_field mbf
   LEFT JOIN acres_by_field abf
@@ -760,7 +763,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._get_field_profitability_cost_impl_20261019(text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '30d8124465183e1b7a2eae19bf832c90'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '75fa4b5870c007d1831cab97e26f0d00'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

@@ -111,8 +111,8 @@ try {
   const NAMES = { [SOUTH]: 'South Forty', [NORTH]: 'North Eighty', [EAST]: 'Olson East' };
   const ALL = { [SOUTH]: 41.2, [NORTH]: 75.1, [EAST]: 63.8 }, TWO = { [SOUTH]: 38.5, [NORTH]: 20.5 };
 
-  /** Each case has a season of its own: what the report says before, and after. `perAcre`: a farm's margin per acre where it is not its margin
-   *  over its acres, because one of its bills shows no acres there. */
+  /** Each case has a season of its own: what the report says before, and after. `perAcre`: a farm's margin per acre, given by hand where its margin
+   *  over its acres does not say it: one of its bills shows no acres there, or the acres repeat. */
   const cases = {};
   const add = (name, season, before, after, perAcre = {}) => { cases[name] = { season, before, after, perAcre }; };
   const none = (...farms) => farms.map((f) => `${f} (unassigned field) 0`).join(', ');
@@ -223,6 +223,12 @@ try {
   posted(split(sprayedJob(A, { [SECTION]: 600, [EAST]: 40 }, 2121), { [SECTION]: 600, [EAST]: 40 }));
   add('Split Billing with three payers of 33.33', 2121, `Olson Olson East 2.5, Olson Section 37.5, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Olson East 12.5, Thirds ${n} Section 187.5`).join(', ')}`,
     `Olson Olson East 40, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Section 200`).join(', ')}`);
+  // The same three on fields of 200 and 400 acres, each with 600 dollars of margin: 3 dollars per acre on both, 66.666666666666666667 acres or not.
+  const [SMALLER, LARGER] = ['Field of 200', 'Field of 400'].map((name) => field(A, name, [[A, 33.33], [B, 33.33], [C, 33.33]]));
+  const thirds = posted(split(sprayedJob(A, { [SMALLER]: 200, [LARGER]: 400 }, 2143), { [SMALLER]: 200, [LARGER]: 400 }));
+  seedSql(`UPDATE public.invoices SET total_amount_cents = 60000, total_cost_cents = 0 WHERE job_id = '${thirds}';`);
+  const onBoth = ['A', 'B', 'C'].map((n) => `Thirds ${n} Field of 200 66.6667, Thirds ${n} Field of 400 133.3333`).join(', ');
+  add('Split Billing with three payers of 33.33 on two fields', 2143, onBoth, onBoth, { 'Thirds A': 300, 'Thirds B': 300, 'Thirds C': 300 });
   // Six fields of 10.0049 acres and one of 40: Miller's bill says 60.03, and Split Billing keeps 10.00 for each field.
   const SIX = [1, 2, 3, 4, 5, 6].map((n) => field(MILLER, `Six ${n}`)), small = { ...Object.fromEntries(SIX.map((f) => [f, 10.0049])), [EAST]: 40 };
   const sixes = (farmName, acres) => SIX.map((_, i) => `${farmName} Six ${i + 1} ${acres}`).join(', ');
@@ -320,6 +326,7 @@ try {
   for (const [name, c] of Object.entries(cases)) say(`[after] ${name}: ${c.before === c.after ? 'unchanged, ' : ''}${c.after}`);
   const P2row = report(2135).find((r) => plain(r.customer_name) === 'P2');
   say(`[margin] P2's row of season 2135: ${P2row.revenue_cents} less ${P2row.cost_cents} is ${P2row.margin_cents} cents, and ${P2row.margin_per_acre_cents} cents per acre on ${P2row.total_acres_applied} acres`);
+  say(`[margin] three payers of 33.33 on two fields, cents per acre: ${report(2143).map((r) => `${plain(r.field_name)} ${r.margin_per_acre_cents}`).join(', ')}`);
   assert.deepEqual([money(2141), money(2142)], [money(2101), money(2103)]);
   say(`[posted by the app] the same report as with the status written: ${says(2141)} | ${says(2142)}`);
   for (const season of [2130, 2131, 2132, 2133]) say(`[after] money of season ${season}, farm by farm as on its invoices: ${farmMoney(season)}`);

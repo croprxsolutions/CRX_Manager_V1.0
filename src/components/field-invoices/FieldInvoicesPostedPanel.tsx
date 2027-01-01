@@ -165,7 +165,7 @@ export default function FieldInvoicesPostedPanel() {
     if (groupIds.length > 0) {
       const { data: groupLocs, error: groupErr } = await fetchAllRowsForIds(groupIds, (idChunk, from, to) => pageWithList(supabase
         .from('field_app_locations')
-        .select('id, invoice_group_id, applied_acres, crop_type, field:fields!field_app_locations_field_id_fkey(field_name, crop_type)', { count: 'exact' })
+        .select('id, invoice_group_id, applied_acres, crop_type, field:fields!field_app_locations_field_id_fkey(field_name, crop_type), shares:field_app_location_shares(customer_id, acres)', { count: 'exact' })
         .in('invoice_group_id', idChunk)
         .order('id')
         .range(from, to)))

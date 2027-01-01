@@ -308,6 +308,14 @@ describe('buildInvoicePdfDataFromRow — customer / shares / billing / acres rea
     const data = await buildInvoicePdfDataFromRow(listRow());
     expect(data.total_acres).toBe(40);
   });
+
+  it("a grouped invoice's acres are its own farm's, not the whole group's", async () => {
+    const grouped = { invoice_items: [ONE_LINE], invoices: { diluent_rate_gpa: 15, total_acres: null, invoice_group_id: 'grp-1' }, field_app_locations: [{ applied_acres: 38.5 }, { applied_acres: 20.5 }] };
+    installFromMock({ ...grouped, invoice_shares: [{ split_percentage: 100, acres: 8.2, amount_cents: 100000 }] });
+    expect((await buildInvoicePdfDataFromRow(listRow())).total_acres).toBe(8.2);
+    installFromMock(grouped);
+    expect((await buildInvoicePdfDataFromRow(listRow())).total_acres).toBe(59);
+  });
 });
 
 describe('buildBatchInvoicePdfData — skip and name a bad invoice', () => {

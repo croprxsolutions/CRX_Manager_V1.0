@@ -520,6 +520,8 @@ export default function FieldApplicationInvoice() {
   const [locations, setLocations] = useState<FieldLocation[]>([]);
   const [chemicals, setChemicals] = useState<ChemicalLine[]>([]);
   const [shares, setShares] = useState<CustomerShareResult[]>([]);
+  /** Field id -> the customers who pay a share of it, as saved with the invoice or as last worked out from the fields on screen. */
+  const [fieldPayers, setFieldPayers] = useState<Record<string, string[]>>({});
   // #2913: only the latest field-owner lookup may set the payers and price tier.
   const shareLookupRef = useRef(0);
 
@@ -1108,6 +1110,17 @@ export default function FieldApplicationInvoice() {
     return entry?.[0] ?? null;
   }, [id, customerToInvoiceId]);
 
+  // A group's locations are every farm's. This invoice's own are the ones its farm pays a share of, and its acres are on its share.
+  // A Split Billing invoice, whose locations carry no payers, never gets here: the load above sends it to its own page.
+  const billedCustomerId = customerForThisInvoice ?? pdfSnapshot?.customer_id ?? null;
+  // A share that rounds to 0.00 acres is 0, not the group's; only one saved without acres falls back to the group's.
+  const ownShare = invoiceGroupId ? shares.find((s) => s.customer_id === billedCustomerId) : undefined;
+  const ownAcres = ownShare && !ownShare.acres_missing ? ownShare.total_acres : null;
+  const ownLocations = useMemo(() => {
+    const own = invoiceGroupId && billedCustomerId ? locations.filter((l) => fieldPayers[l.field_id]?.includes(billedCustomerId)) : [];
+    return own.length > 0 ? own : locations;
+  }, [invoiceGroupId, billedCustomerId, locations, fieldPayers]);
+
   // #33: typed dollars → bigint cents for a given customer (0 when blank/invalid).
   // Used to print the THIS-invoice Discount Earned line on the PDF.
   const discountCentsForCustomer = useCallback((custId: string | null): number => {
@@ -1472,7 +1485,7 @@ export default function FieldApplicationInvoice() {
     // otherwise by invoice_id.
     const locQuery = supabase
       .from('field_app_locations')
-      .select('*, field:fields!field_app_locations_field_id_fkey(field_name, crop_type, total_acres, measured_acres, override_acres, customer:customers!fields_customer_id_fkey(farm_name))')
+      .select('*, field:fields!field_app_locations_field_id_fkey(field_name, crop_type, total_acres, measured_acres, override_acres, customer:customers!fields_customer_id_fkey(farm_name)), shares:field_app_location_shares(customer_id)')
       .order('sort_order');
     const { data: locs, error: locsError } = groupId
       ? await locQuery.eq('invoice_group_id', groupId)
@@ -1500,6 +1513,9 @@ export default function FieldApplicationInvoice() {
         };
       })
     );
+
+    setFieldPayers(Object.fromEntries((locs as Array<{ field_id: string; shares?: Array<{ customer_id: string }> | null }>)
+      .map((l) => [l.field_id, (l.shares ?? []).map((s) => s.customer_id)])));
 
     const { data: rawItems, error: itemsError } = await supabase
       .from('invoice_items')
@@ -1628,6 +1644,7 @@ export default function FieldApplicationInvoice() {
         customer_name: (s.customer_name as string) || '',
         is_primary: (s.is_primary as boolean) || false,
         total_acres: (s.acres as number) || 0,
+        acres_missing: s.acres == null,
         split_pct: (s.split_percentage as number) || 0,
       }))
     );
@@ -1806,6 +1823,9 @@ export default function FieldApplicationInvoice() {
         split_pct: c.overall_split_pct,
       }));
       setShares(legacyShares);
+      const payers: Record<string, string[]> = {};
+      for (const row of result.rows || []) (payers[row.field_id] ??= []).push(row.customer_id);
+      setFieldPayers(payers);
       const primary = (result.customers || []).find((c) => c.is_primary) || result.customers?.[0];
       setPrimaryCustomerTier(primary?.tier ?? 1);
     } catch (err) {
@@ -2820,9 +2840,9 @@ export default function FieldApplicationInvoice() {
       // customer-keyed draft via the URL invoice's billed customer. Informational line
       // on the PDF — it does NOT change the Total/Balance math (passed through untouched).
       discount_earned_cents: discountCentsForCustomer(customerForThisInvoice),
-      crop_type: locations[0]?.crop_type ?? null,
-      field_names: locations.length > 0 ? locations.map((l) => l.field_name) : null,
-      total_acres: totalAppliedAcres || null,
+      crop_type: ownLocations[0]?.crop_type ?? null,
+      field_names: ownLocations.length > 0 ? ownLocations.map((l) => l.field_name) : null,
+      total_acres: (ownAcres ?? totalAppliedAcres) || null,
       // #2: print the LIVE diluent rate (gal/acre) so an in-editor edit prints without a
       // reload; the PDF renderer derives the total from total_acres above. null = omit.
       diluent_gpa: diluentRateNum,
@@ -3278,7 +3298,7 @@ export default function FieldApplicationInvoice() {
               {isNew ? 'New Field Application Invoice' : `Field Application ${invoiceNumber}`}
             </h1>
             <p className="text-sm text-gray-500">
-              {totalAppliedAcres.toFixed(1)} acres &middot; {locations.length} locations &middot; {fmt(invoiceTotalCents)} <span className="text-gray-400">est.</span>
+              {ownAcres !== null && `${Number(ownAcres.toFixed(2))} of `}{Number(totalAppliedAcres.toFixed(2))} acres &middot; {locations.length} locations &middot; {fmt(invoiceTotalCents)} <span className="text-gray-400">est.</span>
             </p>
           </div>
           {/* #29: canonical status→variant map so a voided/cancelled invoice reads as a

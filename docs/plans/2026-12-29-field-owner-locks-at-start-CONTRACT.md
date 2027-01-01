@@ -144,7 +144,7 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **HIGH, fixed:** on a planned job the crew's page still took one farm saved for a whole field as who pays, so the WPS notice a crew member printed had a copy for a farm that the start passes over. The crew's page now goes by Field Setup, like the office's. Where Field Setup has no split the saved farm is still shown, but it gets no copy; the field's owner does.
 - **MED, fixed (second time raised):** the apply now locks the field of every pass, also one the office removed, so a field taken off and put back after a sale keeps its farm. Proof case O4.
 - **MED, fixed:** details typed in the Complete form stay when the start behind it saved empty ones.
-- **MED, fixed:** Complete Job waits while a WPS notice is being made, and Start Job reads the job again when no answer came.
+- **MED, fixed:** Complete Job waits while a WPS notice is being made. Left as it is: after a Start Job that gets no answer the page can show, and print for, the payers it read before. They differ only when Field Setup changed since the page was opened.
 - **LOW, fixed:** the Mixer Tablet's question speaks only of a field where one farm was picked for all of it.
 - **MED, not from this change (second time raised):** the few minutes after midnight, see round 4. The same save stores the same split and bills by it without this file.
 - **MED, put off:** an office page left open over the apply, on a job already started with no split saved, can save the owner it showed when the field was sold in between. The app and this file go live together, and a page opened after that is right.
@@ -152,3 +152,11 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **MED, put off:** an unsaved program pick at Start, and the note of a tank job invoiced before the apply, see round 5. Neither changes a saved record or a bill.
 - **MED, no change needed:** the undo script refuses while later migrations are in, on purpose. This file gets the newest number when it lands.
 - **LOW and the 4 older:** the pinned entry for `get_job_proof_data`, see round 3; the older ones are on Mason's private findings list.
+
+**A second reader (Opus), at `14abf28940`: 1 HIGH, 4 MED, 4 LOW.**
+
+- **HIGH, fixed:** the first fix of the crew's page did nothing. The crew's rows carry no percent, and the rule looked for 100; the test gave its rows a percent the real ones do not have. One row alone for a field now counts as all of it, the test's rows look like the real ones, and the browser walk prints the notice as a crew member.
+- **A result of that fix:** a crew member is not shown the name of every farm in Field Setup. Where such a farm pays for a field with one farm saved, the notice is not printed and the page says to ask the office, as it already does for any farm it cannot name.
+- **MED, fixed:** weather that was looked up, kept over such a start, is still emptied when the day sprayed is changed.
+- **MED, put off, as today:** the WPS notice of a started job goes to the field's owner of now and to who pays; the field sheet, the loader worksheet and the chemical report of a planned job can still name the farm saved; the page goes back to the list when a reload after the Complete form fails.
+- **LOW:** two are gone with the fixes, and two are as today: a tank job with no split anywhere is under the job's customer in the season acres report, and an office report can prefer the job's split.

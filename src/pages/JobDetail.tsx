@@ -565,7 +565,8 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
     payerLabel: savedPayerName(share.payer),
   }));
   if (office) return fetchOfficeShares(job, saved);
-  const paidByOneFarm = passedOver(job, saved);
+  // The crew's rows carry no percent: one row alone for a field is the whole of it, as every saved split is 100%.
+  const paidByOneFarm = passedOver(job, saved.map((share) => ({ ...share, split_pct: '100' })));
   const shares = saved.filter((share) => !paidByOneFarm.has(share.field_id));
   const fieldsNeedingSeed = unsplitFieldIds(job, shares);
   if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null, unreadFieldIds: [], unreadSavedRows: [] };
@@ -3191,7 +3192,10 @@ export default function JobDetail() {
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     setSprayedDay(aiData?.actual_start_time ? todayInBusinessTz(new Date(aiData.actual_start_time)) : null);
-    if (aiData) {
+    // A start saves the hour it began and no details: what the Complete form holds then stays.
+    const onlyStarted = aiData && j.status === 'in_progress' && [aiData.wind_speed, aiData.wind_direction, aiData.temperature, aiData.humidity,
+      aiData.actual_gallons_applied, aiData.notes].every((value) => value === null || value === undefined || value === '');
+    if (aiData && !onlyStarted) {
       forgetFetchedWeather();
       setAppliedInfo({
         wind_speed: aiData.wind_speed?.toString() || '',
@@ -4324,8 +4328,6 @@ export default function JobDetail() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'start_job' } });
       // A refusal that lands after the user opened another job names the job it belongs to (jobNumber is the clicked job's).
       toast('error', stillOnThisJob() ? sanitizeError(err) : `Job ${jobNumber}: ${sanitizeError(err)}`);
-      // No usable answer: it may have started, and then others can pay than this page shows.
-      if (stillOnThisJob() && !isDefinitiveRpcRejection(err)) await fetchJob();
     }
     setStarting(false);
   };
@@ -4381,15 +4383,14 @@ export default function JobDetail() {
     return undefined;
   };
 
-  // The start can have changed who pays, so the page reads the job again. What was typed in the form stays for the next try, also
-  // over the empty details a start saves.
+  // The start can have changed who pays, so the page reads the job again. What was typed in the form stays for the next try: a read
+  // replaces it only with saved details.
   const leaveCompleteForm = () => {
     closeCompleteForm();
     if (!startedInForm.current) return;
     startedInForm.current = false;
     setLoading(true); // nothing can be typed that the answer would overwrite
-    const typed = Object.fromEntries(Object.entries(appliedInfo).filter(([, value]) => value.trim() !== ''));
-    void fetchJob().then((read) => { if (read) setAppliedInfo((now) => ({ ...now, ...typed })); });
+    void fetchJob();
   };
   const closeCompleteForm = () => {
     completionAcres.close();

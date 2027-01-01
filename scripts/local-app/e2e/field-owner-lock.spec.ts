@@ -4,7 +4,8 @@
  * Needs 20270507030000. The walk sets the two settings it needs and puts the switch back.
  * Smith's job on Jones's field, no split anywhere. The job is started, then the field is sold to West. The window before spraying, the
  * window after it and the bill all keep to Jones: once on an ordinary job, once on a tank job. Then West is picked by hand for the
- * whole field on a planned job: the page says what the start does, shows Jones again after the save, and the started job is Jones's.
+ * whole field on a planned job: the page says what the start does, shows Jones again after the save, the crew's printed notice is
+ * for Jones alone, and the started job is Jones's.
  * Last, Complete Job on a job nobody started: it starts, Jones is written as the payer, and the acres typed are the ones filed.
  */
 import { randomUUID } from 'node:crypto';
@@ -175,6 +176,22 @@ test('a farm picked by hand for the whole field gives way to the owner when the 
   await page.screenshot({ path: test.info().outputPath('picked-by-hand.png') });
   await page.getByRole('button', { name: 'Save Changes' }).first().click();
   await expect.poll(saved, { timeout: 20_000 }).toBe(`${c.west.name} 100`);
+  // The worker protection notice the crew member prints now goes to the owner, not to the farm picked. A crew member sees the names of
+  // the job's customer and of its payers only, so the job is Jones's for this step.
+  const jobOf = (farm: string) => owner(`UPDATE public.jobs SET customer_id = '${farm}' WHERE id = '${c.job}';`);
+  const files: string[] = [];
+  page.on('download', (file) => files.push(file.suggestedFilename()));
+  jobOf(c.jones.id);
+  setRole('applicator');
+  try {
+    await page.reload();
+    await page.getByRole('button', { name: 'WPS Notice' }).click();
+    await expect.poll(() => localSql(`SELECT printed_at IS NOT NULL FROM public.jobs WHERE id = '${c.job}';`), { timeout: 20_000 }).toBe('t');
+    await expect(page.getByRole('alertdialog', { name: 'Did every WPS file arrive?' })).toHaveCount(0);
+    expect(files).toHaveLength(1);
+    await page.screenshot({ path: test.info().outputPath('crew-wps.png') });
+  } finally { setRole('admin'); }
+  jobOf(c.smith.id);
   await page.reload();
   await expect(payer).toHaveValue(c.jones.name);
   await page.getByRole('button', { name: 'Start Job' }).first().click();

@@ -1,5 +1,5 @@
 -- ============================================================================
--- SMOKE TEST (rolled back by design): a field's owner is locked for a job when the job starts (20270507260000).
+-- SMOKE TEST (rolled back by design): a field's owner is locked for a job when the job starts (20270508180000).
 -- Run AFTER applying it; before, job_field_owners does not exist. Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
 -- Invented farms and fields; no product, so no stock and no bill.
 --   1. Ordinary job on a field of A with no split saved: sold to B before the start, B is saved at 100%; sold on to C, B stays, and

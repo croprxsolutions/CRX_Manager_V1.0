@@ -1,4 +1,4 @@
--- Undo of 20270507260000_field_owner_locks_at_start.sql. One transaction. Newest first: it refuses while any later migration is in
+-- Undo of 20270508180000_field_owner_locks_at_start.sql. One transaction. Newest first: it refuses while any later migration is in
 -- the ledger. The job page that came with it goes back first.
 --
 -- Puts back the eight function bodies of before and takes away the triggers, their functions and job_field_owners. The splits written
@@ -20,14 +20,14 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270507260000' OR name = '20270507260000_field_owner_locks_at_start') THEN
-    RAISE EXCEPTION 'OWNER_LOCK_REVERSE: 20270507260000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270508180000' OR name = '20270508180000_field_owner_locks_at_start') THEN
+    RAISE EXCEPTION 'OWNER_LOCK_REVERSE: 20270508180000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE (me.version = '20270507260000' OR me.name = '20270507260000_field_owner_locks_at_start')
-     AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > '20270507260000_field_owner_locks_at_start'));
+   WHERE (me.version = '20270508180000' OR me.name = '20270508180000_field_owner_locks_at_start')
+     AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > '20270508180000_field_owner_locks_at_start'));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'OWNER_LOCK_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -52,7 +52,7 @@ BEGIN
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
       OR (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) IS DISTINCT FROM pin.grants;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'OWNER_LOCK_REVERSE: not as 20270507260000 wrote it: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'OWNER_LOCK_REVERSE: not as 20270508180000 wrote it: %. Find out what changed it first.', v_names;
   END IF;
 END
 $reverse_preflight$;
@@ -655,6 +655,6 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270507260000' OR name = '20270507260000_field_owner_locks_at_start';
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270508180000' OR name = '20270508180000_field_owner_locks_at_start';
 NOTIFY pgrst, 'reload schema';
 COMMIT;

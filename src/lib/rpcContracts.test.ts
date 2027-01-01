@@ -2099,9 +2099,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _field_job_capture_close_prices:
     'private first-spray price capture called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
   _lock_job_field_owners:
-    'AFTER UPDATE OF status trigger on jobs (20270507260000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; it runs once, when the job leaves scheduled',
+    'AFTER UPDATE OF status trigger on jobs (20270508180000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; it runs once, when the job leaves scheduled',
   _lock_joining_field_owner:
-    'AFTER INSERT/UPDATE trigger on job_fields and job_applied_record_fields (20270507260000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; the (job, field) primary key keeps one row',
+    'AFTER INSERT/UPDATE trigger on job_fields and job_applied_record_fields (20270508180000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; the (job, field) primary key keeps one row',
   _field_job_file_records:
     'private spray-record filing called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
   bump_cycle_count_item_revision:

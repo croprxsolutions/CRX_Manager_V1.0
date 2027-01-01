@@ -209,6 +209,60 @@ it('exports amounts to four decimals, not as the long ones some spray records ho
   expect([pdf('total_acres')(40.10000000000001), pdf('total_volume')(0)]).toEqual(['40.1', '0']);
 });
 
+it('says on By Customer, and in both its files, that a shared spray shows only this farm\'s part', async () => {
+  // One farm's part of a record, and one whose part cannot be worked out: the amounts come back empty, never as the whole record's.
+  rpc.mockImplementation(() => pagedRpcReply({ data: [
+    { ...row('Shared record'), customer_name: 'Farm A', field_name: 'South', total_acres: 25.5, total_volume: 168.87417218543047, total_volume_unit: 'gal',
+      product_data: [{ product_name: 'Invented Herbicide', quantity: 30.414238410596028, unit: 'gal', epa_registration: '987-654' }] },
+    { ...row('No part'), customer_name: 'Farm A', field_name: 'South', total_acres: null, total_volume: null, total_volume_unit: 'gal',
+      product_data: [{ product_name: 'Invented Herbicide', quantity: null, unit: 'gal', epa_registration: '987-654' }] },
+  ], error: null }));
+  render(<LogbookReport />);
+  const note = /On a spray shared with another farm, acres and amounts are this farm's part, by acres, where known\. A spray on fields this farm no longer owns is shown whole\.$/;
+  const part = ['Acres (part, if shared)', 'Volume (part, if shared)', 'Products (part, if shared)'];
+  await screen.findByRole('option', { name: 'Farm A' });
+  changeCustomer('farm-a');
+  expect(screen.queryByText(note)).not.toBeInTheDocument();
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  const shared = (await screen.findByText('Shared record')).closest('tr');
+  const unknown = screen.getByText('No part').closest('tr');
+  expect(shared).toHaveTextContent('168.8742 gal');
+  const headings = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+  const cell = (heading: string) => unknown?.querySelectorAll('td')[headings.indexOf(heading)]?.textContent?.trim();
+  expect([cell('Acres'), cell('Volume')]).toEqual(['-', '-']);
+  expect(screen.getByText(note)).toBeInTheDocument();
+
+  const createUrl = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  const [header, first, second] = (await fileText(createUrl.mock.lastCall?.[0])).split('\n');
+  for (const heading of part) expect(header).toContain(`"${heading}"`);
+  expect(first).toContain('"25.5","168.8742"');
+  expect(first).toContain('"Invented Herbicide (30.4142 gal) [EPA 987-654]"');
+  expect(second).toContain('"South","","",');
+  expect(second).toContain('"Invented Herbicide (amount not known) [EPA 987-654]"');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  const { footerNote, columns, data } = downloadReportPdf.mock.lastCall![0];
+  expect(footerNote).toMatch(/^2 application records\. On a spray shared/);
+  expect(footerNote).toMatch(note);
+  expect(columns.map((c: { header: string }) => c.header)).toEqual(expect.arrayContaining(part));
+  const pdf = (key: string) => columns.find((c: { key: string }) => c.key === key).format(data[1][key]);
+  expect([pdf('total_acres'), pdf('total_volume'), pdf('product_data')]).toEqual(['', '', 'Invented Herbicide (amount not known) [EPA 987-654]']);
+
+  // The other tabs are not one farmer's list: no note, and their headings as before.
+  fireEvent.click(screen.getByRole('button', { name: 'By Field' }));
+  await screen.findByRole('option', { name: /^South/ });
+  fireEvent.change(screen.getByLabelText('Select field'), { target: { value: 'farm-a' } });
+  await screen.findByText('Shared record');
+  expect(screen.queryByText(note)).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  expect((await fileText(createUrl.mock.lastCall?.[0])).split('\n')[0]).not.toContain('if shared');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  expect(downloadReportPdf.mock.lastCall![0].footerNote).toBe('2 application records');
+  expect(downloadReportPdf.mock.lastCall![0].columns.map((c: { header: string }) => c.header).join()).not.toContain('if shared');
+});
+
 it('puts each state beside its own county when one aerial record covers several (#3807)', async () => {
   rpc.mockImplementation(() => pagedRpcReply({ data: [
     { ...row('Two states'), field_county: 'Adams IN, Paulding OH', field_state: null },

@@ -43,13 +43,16 @@ test('a job on three fields of two farms shows on each field and for each farm',
     await page.screenshot({ path: test.info().outputPath('by-field.png'), fullPage: true });
 
     await page.getByRole('button', { name: 'By Customer', exact: true }).click();
-    for (const farm of [customer, neighbor]) {
+    // Each farm's list shows only its own part of the record (Mason, 2027-01-01).
+    for (const [farm, ...own] of [
+      [customer, `Invented Logbook Farm ${tag}`, [0, 1].map((i) => `${name(i)} (${acres[i]} ac)`).join(', '), '65.5', '650.6623 gal'],
+      [neighbor, `Invented Neighbor ${tag}`, name(2), '10', '99.3377 gal'],
+    ]) {
       await page.getByLabel('Select customer').selectOption(farm);
       await expect(line).toHaveCount(1);
-      await expect(line.getByRole('cell', { name: `Invented Logbook Farm ${tag}, Invented Neighbor ${tag}`, exact: true })).toBeVisible();
-      await expect(line.getByRole('cell', { name: [0, 1, 2].map((i) => `${name(i)} (${acres[i]} ac)`).join(', '), exact: true })).toBeVisible();
-      await expect(line.getByRole('cell', { name: '75.5', exact: true })).toBeVisible();
+      for (const cell of own) await expect(line.getByRole('cell', { name: cell, exact: true })).toBeVisible();
     }
+    await expect(page.getByText('On a spray shared with another farm')).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('by-customer.png'), fullPage: true });
 
     // The Record Book finds it under the neighbor too, and names both farms and every field.

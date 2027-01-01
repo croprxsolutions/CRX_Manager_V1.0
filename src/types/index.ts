@@ -4019,7 +4019,8 @@ export interface CustomerApplicationRate {
 export interface ApplicationProduct {
   product_id: string;
   product_name: string;
-  quantity: number;
+  /** Null only in the By Customer logbook: one farm's part of a shared record that cannot be worked out (20270507110000). */
+  quantity: number | null;
   unit: string;
   rate_per_acre: number | null;
   rate_unit: string | null;

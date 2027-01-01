@@ -98,7 +98,7 @@ try {
   const before = books(), beforeFunctions = functions(), beforeDashboards = dashboards();
   assert.deepEqual(found(before), { Miller: 'hired shared single skipped three ticket', Olson: 'old', Hayes: '', North: 'skipped three ticket', South: 'shared single three', East: 'hired old skipped three ticket', applicator: ALL, aerial: ALL });
   assert.deepEqual([before.applicator.three.customer_name, before.applicator.three.field_name, before.applicator.three.invoice_number], ['Miller Farm', 'North, South, East', `A1-${TAG}`]);
-  assert.match(run(file('smoke-logbooks-name-every-farm.sql')).stderr, /SMOKE_FAIL: the first farm's logbook/);
+  assert.match(run(file('smoke-logbooks-name-every-farm.sql')).stderr, /SMOKE_FAIL: a farm's logbook does not have the record once/);
   say('[before] the record of two farms is missing from Olson\'s logbook, names Miller only and one of the two invoices (the gap)');
 
   // Refusals change nothing.

@@ -51,7 +51,7 @@ invoice function.
 | Any other function writing a commission amount | the prover lists every writer in the migrated database and fails on one not accounted for |
 | Field-job commission (`invoice_id` set) | out of scope, never touched |
 | Office-typed credit memos naming no sale line | not a return; change nothing |
-| Direct table writes | admins already can (row security); a written amount counts as the amount before returns, and the sale's next settle takes returns off. No screen does this |
+| Direct table writes | admins already can (row security); a written amount counts as the amount before returns, and the sale settles at once. No screen does this |
 
 A source invoice cannot be unposted, voided or edited while a live credit names it (`guard_return_credit_*`), so the
 basis of a credit cannot move under it.
@@ -121,8 +121,8 @@ every posted credit at once, including one dated later; only the reports wait fo
 **Units never billed.** A return of delivered units that were never billed has a $0 credit and no memo, so it takes
 nothing back, as today (X9). Billing the rest of the sale does not correct that (follow-up).
 
-**Direct admin edits.** An admin who hides a commission row by hand (`deleted_at`) leaves its take-backs on record. No screen
-does this.
+**Direct admin edits.** An admin can write or hide a commission row directly; no screen does. On a sale with a take-back on
+record the sale settles at once, so the rows and the reports stay together.
 
 **Accepted cents.** With three or more people on a sale, a further return can move one cent between them (largest
 remainder), and a tie goes by row id. The sale's total is always exact.

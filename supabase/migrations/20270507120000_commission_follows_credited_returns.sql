@@ -419,6 +419,7 @@ BEGIN
       LEFT JOIN LATERAL (
         SELECT CASE
                  WHEN (v_returned <= 0 AND v_back <= 0) OR COALESCE(v_booked, 0) <= 0 OR v_billed <= 0 THEN 0
+                 WHEN v_settled AND v_part <= v_left THEN 0  -- every credit voided
                  -- A split row can sit up to a cent and a half from its own share (the pool's rounding and the row's). A
                  -- row the settle no longer moves that never gave a cent up was paid or batched before the return: its
                  -- own share, rounded.
@@ -752,6 +753,33 @@ CREATE TRIGGER orders_takeback_refuses_delete_20270420
   BEFORE DELETE ON public.orders
   FOR EACH ROW EXECUTE FUNCTION public._commission_takeback_refuses_delete_20270420();
 
+-- (returns) An admin can write a commission row directly (no screen does). On a sale with a take-back on record that would
+-- leave the reports on the old figures until the sale's next settle, so it settles at once. The functions that write
+-- commissions run as their owner and settle themselves; a sale with no return is left alone.
+CREATE FUNCTION public._commission_direct_edit_settles_20270420()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_order uuid;
+BEGIN
+  FOR v_order IN
+    SELECT DISTINCT x.id FROM unnest(ARRAY[OLD.order_id, NEW.order_id]) AS x(id)
+     WHERE EXISTS (SELECT 1 FROM commission_return_takebacks t WHERE t.order_id = x.id) ORDER BY 1
+  LOOP
+    PERFORM public._settle_order_commission_20270306(v_order);
+  END LOOP;
+  RETURN NULL;
+END
+$function$;
+REVOKE ALL ON FUNCTION public._commission_direct_edit_settles_20270420() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER commissions_direct_edit_settles_20270420
+  AFTER UPDATE OF commission_amount, status, deleted_at, split_percentage, order_id ON public.commissions
+  FOR EACH ROW WHEN (current_user IN ('authenticated', 'service_role'))
+  EXECUTE FUNCTION public._commission_direct_edit_settles_20270420();
+
 -- 4. The profit reports take the return back in the month it happens (20270206110000's body; (returns) hunks new) ---
 CREATE OR REPLACE FUNCTION public._report_commission_cents_20270203(p_start date, p_end date)
  RETURNS TABLE(earned_cents bigint, paid_count bigint)
@@ -877,6 +905,7 @@ BEGIN
                     'public._order_billed_booked_cents_20270420(uuid,date)'::regprocedure,
                     'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
                     'public._credit_settles_source_sales_20270420()'::regprocedure,
+                    'public._commission_direct_edit_settles_20270420()'::regprocedure,
                     'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                     'public._commission_returned_cents_follows_writer_20270420()'::regprocedure)
                   AND p.proacl IS DISTINCT FROM ARRAY['postgres=X/postgres']::aclitem[])
@@ -886,10 +915,11 @@ BEGIN
                                       ('public.invoice_items'::regclass, 'invoice_items_credit_insert_settles_20270420'),
                                       ('public.invoice_items'::regclass, 'invoice_items_credit_delete_settles_20270420'),
                                       ('public.commissions'::regclass, 'commissions_takeback_refuses_delete_20270420'),
+                                      ('public.commissions'::regclass, 'commissions_direct_edit_settles_20270420'),
                                       ('public.orders'::regclass, 'orders_takeback_refuses_delete_20270420'),
                                       ('public.commissions'::regclass, 'commissions_returned_cents_follows_writer_20270420'),
                                       ('public.commission_return_takebacks'::regclass, 'commission_return_takebacks_append_only'),
-                                      ('public.commission_return_takebacks'::regclass, 'commission_return_takebacks_no_truncate'))) <> 8
+                                      ('public.commission_return_takebacks'::regclass, 'commission_return_takebacks_no_truncate'))) <> 9
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.commission_return_takebacks'::regclass AND contype = 'f')
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.commission_return_takebacks'::regclass)
      -- besides its owner, only signed-in users (through the admin policy) and the server role, and only to read

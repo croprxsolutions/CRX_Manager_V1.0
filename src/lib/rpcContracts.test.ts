@@ -2067,6 +2067,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'helper of _settle_order_commission_20270306: appends a take-back row only for a difference from what is already recorded, so a replay writes nothing; every API-role EXECUTE is revoked',
   _commission_returned_cents_follows_writer_20270420:
     'BEFORE row trigger on commissions: only adjusts returned_cents on the row being written and names the settle just to check who owns it; writes no table, so a replay writes nothing; every API-role EXECUTE is revoked',
+  _commission_direct_edit_settles_20270420:
+    'AFTER row trigger for an admin\'s direct edit of a commission row on a sale with a return: calls _settle_order_commission_20270306, which writes only differences; RETURNS trigger, and every API-role EXECUTE is revoked',
   _credit_settles_source_sales_20270420:
     'trigger function on return credits and their lines: calls _settle_order_commission_20270306 for the sales they reverse, inside the keyed credit or void RPC; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _end_no_cost_eligibility:

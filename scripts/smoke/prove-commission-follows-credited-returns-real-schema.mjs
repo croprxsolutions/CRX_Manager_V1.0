@@ -102,7 +102,7 @@ const RED = [
   ['S', /\(S\) a legacy \$120\.00 row, 20 of 100 returned: want 96\.00\/128\.00\|320\.00, got 120\.00\/160\.00\|400\.00/, 'a writer\'s row is not re-based'],
 ];
 const GUARDS = [['I', 'a $0 return of unbilled units (X9) moves nothing'], ['K', 'a sale with no return is never touched'],
-  ['O', 'a report range ending before it starts earns nothing']];
+  ['O', 'a report range ending before it starts earns nothing'], ['AG', 'a voided credit leaves the reports whole']];
 
 function seed() {
   seedUsers();
@@ -763,7 +763,7 @@ COMMIT;\n` });
   // 4. AFTER
   const after = chain(NEW_CHAIN);
   assert.ok(after.pass, `AFTER: the chain fails: ${after.fail}`);
-  console.log('[case] 4a AFTER: every case passes (A-AF): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
+  console.log('[case] 4a AFTER: every case passes (A-AG): 10/6/2 → commission on 4; a discount, Cancel Remaining, partial returns, a return after payment, a voided credit, a Bill Split payer, a closed month (the take-back lands in the open month), a replay, a price over the booked one, a row paid before the return (kept, and taken back in the reports), cents (no row below zero), a live set under 100%, a sale billed in full below or above its booking, three reps to the cent, a writer\'s row never re-based, Cancel Remaining at the same amounts, billing dated next month, the season simulation sale ($19.00 to $16.62) with one and two reps, and the reports moving by the rows\' own cents; the controls hold');
   covering('AFTER', coveringBefore);
   console.log('[case] 4b AFTER: every covering chain shows exactly what it showed before');
   // 5. ROLES
@@ -791,7 +791,7 @@ COMMIT;\n` });
     assert.match(typed.stderr, /COMMISSION_RETURNED_CENTS_BY_SETTLE_ONLY/, `GUARD: returned_cents was typed in: ${typed.stderr}`);
     assert.equal(scalar(`BEGIN; SET LOCAL ROLE service_role; SET LOCAL crx.commission_return_settle = '${old}';
       UPDATE public.commissions SET commission_amount = 200 WHERE id = '${row}'; RESET ROLE;
-      SELECT returned_cents FROM public.commissions WHERE id = '${row}'; ROLLBACK;`), '0', 'GUARD: a written amount must start again from no return, whoever sets the flag');
+      SELECT returned_cents FROM public.commissions WHERE id = '${row}'; ROLLBACK;`), '4000', 'GUARD: a written $200.00 must start again from no return (a fifth off it), whoever sets the flag');
     const below = psql(`BEGIN; SET LOCAL crx.commission_return_settle = '${old}';
       UPDATE public.commissions SET returned_cents = -1 WHERE id = '${row}'; COMMIT;`, { allowFailure: true });
     assert.match(below.stderr, /commissions_returned_cents_non_negative_chk/, `GUARD: returned_cents below zero: ${below.stderr}`);
@@ -806,6 +806,23 @@ COMMIT;\n` });
   await reportsAsTheOfficeSeesThem();
   writerInventory();
   await refusedAfterACredit();
+  // 5e an admin's own edit of a commission row (no screen does this) on a sale with a return: the sale settles at once.
+  {
+    const order = sale('direct-edit');
+    deliver(order, 100, 'direct-edit');
+    ret(order, 20, 'direct-edit', { issue: true });
+    const only = `WHERE order_id = '${order}' AND split_percentage = 60`;
+    const figures = () => scalar(`SELECT (SELECT commission_amount || '+' || returned_cents FROM public.commissions ${only}) || ' ' || (SELECT sum(cents) FROM public.commission_return_takebacks WHERE order_id = '${order}');`);
+    assert.equal(figures(), '192.00+4800 8000', 'DIRECT EDIT: the fixture');
+    const edit = await session(`UPDATE public.commissions SET commission_amount = 200 ${only};`);
+    assert.equal(edit.status, 0, `DIRECT EDIT: ${edit.out}`);
+    assert.equal(figures(), '160.00+4000 7200', 'DIRECT EDIT: a written amount must give up its share at once');
+    const hide = await session(`UPDATE public.commissions SET deleted_at = now() ${only};`);
+    assert.equal(hide.status, 0, `DIRECT EDIT: ${hide.out}`);
+    assert.equal(scalar(`SELECT sum(cents) FROM public.commission_return_takebacks WHERE order_id = '${order}';`), '3200', 'DIRECT EDIT: a hidden row must leave no take-back behind');
+    psql(`SET session_replication_role = replica; UPDATE public.commissions SET returned_cents = 0 ${only};`, { user: 'supabase_admin' });  // (the reverse below names a hidden row)
+    console.log('[case] 5e DIRECT EDIT: an admin writing or hiding a commission row on a sale with a return: the sale settles at once, in the rows and the take-backs');
+  }
   // 6. ATTACK
   await attack();
   const afterBodies = bodies();

@@ -51,6 +51,7 @@
 --   AD P's discounted sale, 20 back, then the 60% row paid at $144.00, then 10 more back: the 40% row $84.00, P&L $210.00
 --   AE Two lines of 2.5 gal at $7.91 (each rounded up to $19.78), everything returned: nothing left, P&L $0
 --   AF Two lines booked at $10, one billed at $8; that one returned whole: $176.00 left and the P&L earns $176.00
+--   AG N's 5¢ sale, 1 back (1¢ off the first row), that row paid, the credit voided: the P&L earns the whole 5¢ again
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -948,9 +949,33 @@ BEGIN
     v_fails := v_fails || ' (AF) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AG: a cent taken off a row that is then paid comes back to the reports when the credit is voided.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 60, v_rep2, 40) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ag-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+        'quantity', 5, 'price_per_unit', 6.01, 'unit_cost', 6, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ag-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 5, 'ag-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ag-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 1, 'ag-' || v_suffix);
+    UPDATE commissions SET status = 'paid' WHERE order_id = v_order AND split_percentage = 60;  -- fixture (payouts are off)
+    v_inv := (SELECT credit_invoice_id FROM returns WHERE order_id = v_order AND status = 'credited');
+    PERFORM void_invoice(v_inv, 'Rolled-back smoke: return credited in error', 'smk-crt-void-ag-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    v_got := 'earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM 'earned 5' THEN
+      v_fails := v_fails || ' (AG) 1 of 5 back, paid, voided: want earned 5, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AG) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AF)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AG)';
 END
 $smoke$;

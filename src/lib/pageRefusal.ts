@@ -4,7 +4,7 @@ import { sanitizeError } from './errorSanitizer';
 const PAGE_QUESTION_MS = 5_000;
 
 /**
- * What to tell a person whose page was switched off while they had it open (20270505160000); null for any other error, so a
+ * What to tell a person whose page was switched off while they had it open (20270506160000); null for any other error, so a
  * screen keeps its own message for those.
  */
 export function pageRefusal(error: unknown): string | null {

@@ -57,7 +57,7 @@ Accepted, because closing it means making each of these one save in the database
 
 ## Database part
 
-`20270505160000_page_off_locks_job_extras.sql`.
+`20270506160000_page_off_locks_job_extras.sql`.
 
 - **Two small functions** read the caller's own active profile: `my_page_is_on(pages)` answers yes or no, `require_my_page(pages)` refuses with the existing page message. They say nothing about roles. The older `_require_page_access` answers for sales reps only, which would have stopped the assigned applicator, so it is left alone. That also keeps the dispatch change's undo working.
 - **Tags, tags on jobs, worksheets, attachment rows and files:** one extra restrictive rule for each of add, change and delete, fifteen in all. The older rules are not rewritten. Nobody can change a tag link, an attachment row or an attachment file in place today; those three "change" rules only make sure the page still counts if a later rule allows it. The page is read once per statement, not per row. On the four tables the rule refuses out loud, so a delete is never quietly ignored. File storage is shared by every bucket, so there the rule only answers yes or no, and only for the job attachments bucket.

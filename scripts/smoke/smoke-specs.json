@@ -3265,7 +3265,7 @@
       "chain": "smoke-field-page-locks.sql",
       "container_only": true,
       "container_prover": "prove-field-page-locks-real-schema.mjs",
-      "description": "REQUIRES 20270505160000. One invented sales rep: a tag, worksheet, attachment row, lot entry and both notices save with the page on; with it off each is refused with the page message and nothing changes; the notice after spraying goes with one of its two pages on; an admin is never stopped. Self-seeding, terminal rollback. The prover adds every write before, after and after the undo, applicators, retries, inactive accounts, page lists, every other file bucket and the undo order.",
+      "description": "REQUIRES 20270506160000. One invented sales rep: a tag, worksheet, attachment row, lot entry and both notices save with the page on; with it off each is refused with the page message and nothing changes; the notice after spraying goes with one of its two pages on; an admin is never stopped. Self-seeding, terminal rollback. The prover adds every write before, after and after the undo, applicators, retries, inactive accounts, page lists, every other file bucket and the undo order.",
       "covers": [
         "my_page_is_on",
         "require_my_page",

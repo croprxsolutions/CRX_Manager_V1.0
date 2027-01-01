@@ -1,4 +1,4 @@
--- Reverse of 20270505160000_page_off_locks_job_extras.sql.
+-- Reverse of 20270506160000_page_off_locks_job_extras.sql.
 -- Takes the page check out of the four functions, and drops the fifteen page rules and the two functions behind them. Page Access then
 -- hides the screens again but no longer stops these saves. No row is touched: tags, worksheets, attachments, notices and lots stay.
 -- Each function is made from the one in place by taking out exactly the lines the migration put in. It must start as the body the
@@ -24,7 +24,7 @@ DECLARE
   v_file_rule CONSTANT text := '((bucket_id IS DISTINCT FROM ''job-attachments''::text) OR ( SELECT my_page_is_on(ARRAY[''jobs''::text]) AS my_page_is_on))';
 BEGIN
   IF to_regprocedure('public.my_page_is_on(text[])') IS NULL THEN
-    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: 20270505160000 is not applied here';
+    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: 20270506160000 is not applied here';
   END IF;
   -- A later migration that changed one of these bodies must be reversed first, or this would overwrite it.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
@@ -39,7 +39,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: a function is not the body 20270505160000 wrote: %. Reverse the later migration first.', v_names;
+    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: a function is not the body 20270506160000 wrote: %. Reverse the later migration first.', v_names;
   END IF;
   -- So must a later migration that changed or removed one of the rules: dropping it by name would lose that change.
   SELECT string_agg(pin.tbl || ' ' || pin.rule, ', ' ORDER BY pin.tbl, pin.rule) INTO v_names
@@ -54,7 +54,7 @@ BEGIN
       OR replace(w.qual, 'public.', '') IS DISTINCT FROM CASE WHEN pin.cmd <> 'INSERT' THEN pin.says END
       OR replace(w.with_check, 'public.', '') IS DISTINCT FROM CASE WHEN pin.cmd <> 'DELETE' THEN pin.says END;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: a page rule is not the one 20270505160000 wrote: %. Reverse the later migration first.', v_names;
+    RAISE EXCEPTION 'PAGE_LOCKS_REVERSE: a page rule is not the one 20270506160000 wrote: %. Reverse the later migration first.', v_names;
   END IF;
   -- So must a later function or rule that uses what this file takes away.
   SELECT string_agg(x.name, ', ' ORDER BY x.name) INTO v_names
@@ -160,7 +160,7 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270505160000' OR name = '20270505160000_page_off_locks_job_extras';
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270506160000' OR name = '20270506160000_page_off_locks_job_extras';
 
 NOTIFY pgrst, 'reload schema';
 

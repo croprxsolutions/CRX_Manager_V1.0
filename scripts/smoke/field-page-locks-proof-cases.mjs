@@ -365,7 +365,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('Before: a job attachment from nobody is refused, from the service key it is saved', `refused: new row violates row-level security, nothing changed / ${OK()}`, noPersonBefore);
   matrix('BEFORE', false);
   const runSmoke = () => container(lf(smoke('smoke-field-page-locks.sql'))).stderr;
-  same('SMOKE: says the migration is missing before it is applied', true, /SMOKE_PREREQ: 20270505160000/.test(runSmoke()));
+  same('SMOKE: says the migration is missing before it is applied', true, /SMOKE_PREREQ: 20270506160000/.test(runSmoke()));
 
   // --- Apply -------------------------------------------------------------------------------------------------------------
   // It starts only from the reviewed lot save, and changes nothing when it refuses.
@@ -464,19 +464,19 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   ]) {
     psql(`${change};`);
     const said = undo().stderr;
-    same(`UNDO: refused when a page rule was ${what}, and that rule stays`, true, said.includes(`PAGE_LOCKS_REVERSE: a page rule is not the one 20270505160000 wrote: ${rule}. Reverse`)
+    same(`UNDO: refused when a page rule was ${what}, and that rule stays`, true, said.includes(`PAGE_LOCKS_REVERSE: a page rule is not the one 20270506160000 wrote: ${rule}. Reverse`)
       && val("SELECT count(*) FROM pg_policies WHERE policyname ~ '^job_.*_page_(insert|update|delete)$';") === (what === 'taken away' ? '14' : '15'));
     psql(`${back};`);
   }
   const mine = Buffer.from(val("SELECT encode(convert_to(pg_get_functiondef('public.record_job_pre_notifications(uuid,text,text,uuid,text)'::regprocedure),'UTF8'),'hex');"), 'hex').toString('utf8');
   psql(`${mine.replace('BEGIN\n', 'BEGIN\n  -- a later body\n')};`);
-  same('UNDO: refused over a later body', true, /PAGE_LOCKS_REVERSE: a function is not the body 20270505160000 wrote: public.record_job_pre_notifications/.test(undo().stderr));
+  same('UNDO: refused over a later body', true, /PAGE_LOCKS_REVERSE: a function is not the body 20270506160000 wrote: public.record_job_pre_notifications/.test(undo().stderr));
   psql(`${mine};`);
   const undone = undo();
   assert.equal(undone.status, 0, `undo failed: ${undone.stderr.slice(0, 900)}`);
-  same('UNDO: a second run is refused', true, /PAGE_LOCKS_REVERSE: 20270505160000 is not applied here/.test(undo().stderr));
+  same('UNDO: a second run is refused', true, /PAGE_LOCKS_REVERSE: 20270506160000 is not applied here/.test(undo().stderr));
   same('UNDO: every function, rule, grant and trigger is as before the migration', JSON.stringify(start.all), JSON.stringify(catalog(true)));
-  same('UNDO: nothing of the migration is left', '0 rules, 0 functions, 0 in the ledger', val(`SELECT (SELECT count(*) FROM pg_policies WHERE policyname ~ '^job_.*_page_(insert|update|delete)$') || ' rules, ' || (SELECT count(*) FROM pg_proc WHERE proname IN (${MADE})) || ' functions, ' || (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name LIKE '20270505160000%') || ' in the ledger';`));
+  same('UNDO: nothing of the migration is left', '0 rules, 0 functions, 0 in the ledger', val(`SELECT (SELECT count(*) FROM pg_policies WHERE policyname ~ '^job_.*_page_(insert|update|delete)$') || ' rules, ' || (SELECT count(*) FROM pg_proc WHERE proname IN (${MADE})) || ' functions, ' || (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name LIKE '20270506160000%') || ' in the ledger';`));
   matrix('UNDONE', false);
   apply();
   same('FORWARD AGAIN: rep, page off, tag', OFF('jobs'), save(REP, JOBS, ITEMS['tag: create']));
@@ -489,10 +489,10 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   // Newest first, down to the migration this one starts from: every migration this checkout has, so one that is not listed here fails.
   const REVERSES = {
-    '20270505160000': 'field-page-locks', '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
+    '20270506160000': 'field-page-locks', '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
     '20270505080000': 'field-rig-carry-in', '20270505070000': 'field-before-stock-switch',
   };
-  const chain = val("SELECT string_agg(left(name,14),',' ORDER BY left(name,14) DESC) FROM supabase_migrations.schema_migrations WHERE left(name,14) BETWEEN '20270505070000' AND '20270505160000';").split(',');
+  const chain = val("SELECT string_agg(left(name,14),',' ORDER BY left(name,14) DESC) FROM supabase_migrations.schema_migrations WHERE left(name,14) BETWEEN '20270505070000' AND '20270506160000';").split(',');
   const steps = chain.map((stamp) => {
     if (!REVERSES[stamp]) return `${stamp}: no undo file is listed here`;
     const text = lf(smoke(`${REVERSES[stamp]}-reverse.sql`));
@@ -501,5 +501,5 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     return `${stamp} done`;
   });
   same('ORDER: undone newest first, down to 20270505070000', chain.map((stamp) => `${stamp} done`).join(', '), steps.join(', '));
-  same('ORDER: from the first to the last', '20270505160000 20270505070000', `${chain[0]} ${chain.at(-1)}`);
+  same('ORDER: from the first to the last', '20270506160000 20270505070000', `${chain[0]} ${chain.at(-1)}`);
 }

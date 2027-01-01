@@ -4885,6 +4885,12 @@ export interface FieldJobInvoicesView {
   }[];
 }
 
+/** get_field_jobs_on_hold: completed, unbilled tank-stock jobs that field billing does not take. */
+export interface FieldJobsOnHold {
+  start_date: string | null;
+  jobs: { job_id: string; first_spray_day: string | null; hold: 'BEFORE_START_DATE' | 'NOTHING_SPRAYED' }[];
+}
+
 export interface FieldJobLabelNote {
   id: string;
   job_id: string;

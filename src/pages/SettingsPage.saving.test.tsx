@@ -6,7 +6,7 @@
  * change is confirmed before admin_update_profile is called. Uses the REAL data router and blocker.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 
 // Same module copy for the page's useNavigate and the hook's useBlocker.
@@ -112,6 +112,19 @@ describe('SettingsPage — per-part Save', () => {
     fireEvent.click(saveButton('Save defaults'));
     await waitFor(() => expect(saveButton('Save defaults')).toBeDisabled());
     expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ setting_key: 'ar_reminder_days', setting_value: '45' }));
+  });
+
+  it('warns before leaving with a start date that is not saved', async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'field_billing_start_date', setting_value: '2026-12-01', updated_at: '2026-12-02T10:00:00Z' },
+    ]));
+    const router = createMemoryRouter([{ path: '/settings', element: <SettingsPage /> }, { path: '/jobs', element: <p>Jobs page</p> }], { initialEntries: ['/settings'] });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear date' }));
+    await act(async () => { await router.navigate('/jobs'); });
+    expect(screen.queryByText('Jobs page')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    expect(await screen.findByText('Jobs page')).toBeInTheDocument();
   });
 
   it('keeps Save on when the save fails', async () => {

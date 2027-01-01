@@ -215,7 +215,7 @@ changes a spray job, call `useOtherRepWarning(jobIds)`, render `OtherRepNotice`,
 its other questions. Pass a save's retry name as the second argument so a retry is never stopped to ask. For a bulk
 action, put `OtherRepJobsLine` in its dialog. An owner that is not known never holds up the action. The
 job page shares its warning through `OtherRepWarningContext`, so a panel inside it does not ask a second time;
-`useAskedFieldWork` does this for the Field work review.
+`useAskOtherRep` does this for the Field work review and Billing.
 
 ---
 

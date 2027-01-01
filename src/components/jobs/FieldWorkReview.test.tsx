@@ -58,6 +58,9 @@ vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
 const captureException = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException } }));
 
+// Its own tests: FieldJobBilling.test.tsx.
+vi.mock('./FieldJobBilling', () => ({ default: () => <p>Billing part</p> }));
+
 import FieldWorkReview from './FieldWorkReview';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkPass } from './fieldWorkReviewModel';
 import { distinctLabels } from './fieldWorkDetails';
@@ -81,12 +84,13 @@ const usage = (over: Partial<FieldJobUsage> = {}): FieldJobUsage => ({
   job_id: 'J1', status: 'in_progress', invoiced: false, products: [], fields: [], tanks: [], flags: [], label_notes: [], label_over: [],
   label_unchecked: [], corrections: [], open_correction_id: null, ready_reasons: [], ...over,
 });
-const onJobClosed = vi.fn();
+const onWritten = vi.fn();
+const onRead = vi.fn();
 const onPassesRead = vi.fn();
 const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean; chemicalsLoading: boolean }> = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
     vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} isAdmin={props.isAdmin ?? true}
-    hasUnsavedEdits={props.hasUnsavedEdits ?? false} chemicalsLoading={props.chemicalsLoading ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} onPassesRead={onPassesRead} /></MemoryRouter>,
+    hasUnsavedEdits={props.hasUnsavedEdits ?? false} chemicalsLoading={props.chemicalsLoading ?? false} shownCustomerId="C1" onWritten={onWritten} onRead={onRead} onPassesRead={onPassesRead} /></MemoryRouter>,
 );
 
 describe('fieldWorkReviewModel', () => {
@@ -119,7 +123,7 @@ describe('fieldWorkReviewModel', () => {
 describe('FieldWorkReview', () => {
   beforeEach(() => {
     window.sessionStorage.clear();
-    rpc.mockReset(); usageRpc.mockReset(); usageRpc.mockResolvedValue({ data: usage(), error: null }); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
+    rpc.mockReset(); usageRpc.mockReset(); usageRpc.mockResolvedValue({ data: usage(), error: null }); toast.mockReset(); onWritten.mockReset(); onRead.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
     creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
   });
 
@@ -159,7 +163,7 @@ describe('FieldWorkReview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     expect(await screen.findByText(/\(1 pass, 40 ac sprayed.*The crew has not marked this job done/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
-    await waitFor(() => expect(onJobClosed).toHaveBeenCalled());
+    await waitFor(() => expect(onWritten).toHaveBeenCalledWith('J1', 'completed', false));
     expect(rpc.mock.calls[3][0]).toBe('close_field_job');
     expect(rpc.mock.calls[3][1]).toEqual({ p_job_id: 'J1', p_idempotency_key: expect.any(String) });
     expect(await screen.findByText('Closed', { selector: 'span' })).toBeInTheDocument();
@@ -185,10 +189,34 @@ describe('FieldWorkReview', () => {
     }
     const closes = rpc.mock.calls.filter((c) => c[0] === 'close_field_job');
     expect(closes[0][1].p_idempotency_key).toBe(closes[1][1].p_idempotency_key);
-    expect(onJobClosed).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onWritten).toHaveBeenCalledWith('J1', 'completed', false));
   });
 
-  it('a close that committed but lost its reply still tells the page the job closed', async () => {
+  it.each([['Close job', { }, false], ['End unsprayed', { applied_acres: 0, passes: [] }, true]])('%s: the page follows its answer when the read after it fails', async (button, over, unsprayed) => {
+    let done = false;
+    rpc.mockImplementation(async (name: string) => {
+      if (name === 'get_field_job_work') return done ? { data: null, error: { message: 'timeout' } } : { data: work(over), error: null };
+      done = true;
+      return { data: { success: true, status: 'completed' }, error: null };
+    });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByText(/^(Close this job|End this job unsprayed)\?$/);
+    const reason = screen.queryByRole('textbox', { name: /reason/i });
+    if (reason) fireEvent.change(reason, { target: { value: 'Rained out' } });
+    fireEvent.click(screen.getAllByRole('button', { name: button }).at(-1)!);
+    expect(await screen.findByText(/Field work could not load/)).toBeInTheDocument();
+    expect(onWritten).toHaveBeenLastCalledWith('J1', 'completed', unsprayed);
+  });
+
+  it.each([[null, false], ['2026-12-03T15:00:00Z', true]])('every read tells the page whether the job ended with nothing sprayed (%s)', async (endedAt, unsprayed) => {
+    creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1', field_ended_unsprayed_at: endedAt }, error: null }));
+    rpc.mockResolvedValue({ data: work({ status: 'completed' }), error: null });
+    show();
+    await waitFor(() => expect(onRead).toHaveBeenLastCalledWith('J1', 'completed', unsprayed));
+  });
+
+  it('a close that committed but lost its reply reaches the page as a read, not as an answer', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
@@ -198,7 +226,8 @@ describe('FieldWorkReview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     await screen.findByText('Close this job?');
     fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
-    await waitFor(() => expect(onJobClosed).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onRead).toHaveBeenLastCalledWith('J1', 'completed', undefined));
+    expect(onWritten).not.toHaveBeenCalled();
   });
 
   it('passes that change while the close confirmation is open withdraw it; nothing is filed', async () => {
@@ -651,7 +680,7 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByRole('button', { name: /^Restore pass/ })).not.toBeInTheDocument();
   });
 
-  it('a customer changed by someone else withdraws the close and reloads the page; nothing is filed', async () => {
+  it('a customer changed by someone else withdraws the close and asks for a reload; nothing is filed', async () => {
     rpc.mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null })
       .mockResolvedValueOnce({ data: work(), error: null });
@@ -660,9 +689,9 @@ describe('FieldWorkReview', () => {
     await screen.findByText('Close this job?');
     creator.mockReturnValue({ data: { created_by: 'someone-else', customer_id: 'C2' }, error: null });
     fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining("customer was changed by someone else")));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/customer was changed by someone else\. Reload the page/)));
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
-    expect(onJobClosed).toHaveBeenCalledTimes(1);
+    expect(onWritten).not.toHaveBeenCalled();
   });
 
   it('End unsprayed is offered only once a tank is confirmed for the job', async () => {
@@ -678,10 +707,10 @@ describe('FieldWorkReview', () => {
     const view = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     await screen.findByText('Close this job?');
-    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits chemicalsLoading={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits chemicalsLoading={false} shownCustomerId="C1" onWritten={onWritten} onRead={onRead} /></MemoryRouter>);
     await waitFor(() => expect(screen.queryByText('Close this job?')).not.toBeInTheDocument());
     // Saving the edit must not bring the old confirmation back.
-    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} chemicalsLoading={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} chemicalsLoading={false} shownCustomerId="C1" onWritten={onWritten} onRead={onRead} /></MemoryRouter>);
     await screen.findByRole('button', { name: 'Close job' });
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
@@ -698,7 +727,7 @@ describe('FieldWorkReview', () => {
 
   const view = (chemicalsLoading: boolean, hasUnsavedEdits = false) => (
     <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={hasUnsavedEdits}
-      chemicalsLoading={chemicalsLoading} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>
+      chemicalsLoading={chemicalsLoading} shownCustomerId="C1" onWritten={onWritten} onRead={onRead} /></MemoryRouter>
   );
 
   it('products that start loading while Close re-reads the work keep the confirmation from opening', async () => {
@@ -1000,20 +1029,33 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText('Before the correction can finish:')).not.toBeInTheDocument();
   });
 
-  it('Finish correction sends the open correction once the passes are the same', async () => {
+  it.each([true, false])('Finish correction sends the open correction once the passes are the same, and tells the page if nothing was sprayed (%s)', async (unsprayed) => {
     const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
       opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
     usageRpc.mockResolvedValue({ data: usage(open), error: null });
-    rpc.mockImplementation(async (name: string) => ({ data: name === 'finish_field_job_correction' ? { success: true } : work({ status: 'completed' }), error: null }));
+    rpc.mockImplementation(async (name: string) => ({ data: name === 'finish_field_job_correction' ? { success: true, ended_unsprayed: unsprayed } : work({ status: 'completed' }), error: null }));
     show({ isAdmin: false });
     expect(await screen.findByText(/Only an admin can correct a tank/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
     await screen.findByText('Finish this correction?');
-    rpc.mockImplementation(async (name: string) => { if (name === 'finish_field_job_correction') onPassesRead.mockClear(); return { data: name === 'finish_field_job_correction' ? { success: true } : work({ status: 'completed' }), error: null }; });
+    rpc.mockImplementation(async (name: string) => { if (name === 'finish_field_job_correction') onPassesRead.mockClear(); return { data: name === 'finish_field_job_correction' ? { success: true, ended_unsprayed: unsprayed } : work({ status: 'completed' }), error: null }; });
     fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('finish_field_job_correction', { p_job_id: 'J1', p_correction_id: 'C1', p_idempotency_key: expect.any(String) }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Correction finished.'));
     await waitFor(() => expect(onPassesRead).toHaveBeenCalled()); // so the page's harvest warning reads the corrected days
+    expect(onWritten).toHaveBeenLastCalledWith('J1', 'completed', unsprayed);
+  });
+
+  it('a success anywhere in the panel clears what Billing was refused before', async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const { result } = renderHook(() => useFieldWork('J1', 'u1'));
+    await waitFor(() => expect(result.current.work).not.toBeNull());
+    act(() => result.current.setRefusal({ action: 'invoice_field_job', text: 'Not ready yet.', typed: null, of: 's1' }));
+    const attempt = (answers: () => Promise<{ success: boolean }>) => act(async () => { await result.current.send('decide_field_job_product', answers, ['decide_field_job_product', 'J1'], 'Saved.'); });
+    await attempt(async () => { throw new Error('Failed to fetch'); });
+    expect(result.current.refusal).not.toBeNull();
+    await attempt(async () => ({ success: true }));
+    expect(result.current.refusal).toBeNull();
   });
 
   it("another action's success leaves a label note's retry key alone, and drops the rest (Luna r2)", async () => {

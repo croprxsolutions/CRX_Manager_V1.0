@@ -35,6 +35,8 @@ vi.mock('./passPeople', () => ({ loadPassPeople: () => peopleRead() }));
 vi.mock('../ui/DatePicker', () => ({ default: ({ label, value, onChange }: { label: string; value: string | null; onChange: (day: string) => void }) => (
   <label>{label}<input value={value ?? ''} onChange={(e) => onChange(e.target.value)} /></label>
 ) }));
+// Its own tests: FieldJobBilling.test.tsx.
+vi.mock('./FieldJobBilling', () => ({ default: () => null }));
 
 import FieldWorkReview from './FieldWorkReview';
 
@@ -61,7 +63,7 @@ let readFails = false;
 let saves: (() => Reply)[] = [];
 const onPassSaved = vi.fn();
 const show = (over: { isAdmin?: boolean; actorId?: string } = {}) => render(
-  <MemoryRouter><FieldWorkReview jobId="J1" actorId={over.actorId ?? 'u1'} isAdmin={over.isAdmin ?? true} hasUnsavedEdits={false} chemicalsLoading={false} shownCustomerId="C1" onJobClosed={vi.fn()} onPassSaved={onPassSaved}
+  <MemoryRouter><FieldWorkReview jobId="J1" actorId={over.actorId ?? 'u1'} isAdmin={over.isAdmin ?? true} hasUnsavedEdits={false} chemicalsLoading={false} shownCustomerId="C1" onWritten={vi.fn()} onRead={vi.fn()} onPassSaved={onPassSaved}
     applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
 );
 const PEOPLE = { applicators: [{ id: 'a1', name: 'Sam Spray', detail: null }, { id: 'a9', name: 'Fern Former', detail: 'no longer active' }], crew: [{ id: 'm1', name: 'Casey', detail: 'Crew A' }] };

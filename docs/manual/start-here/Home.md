@@ -29,7 +29,7 @@ CRX Manager is the operating system for **Crop RX Solutions**. From **January 1,
 | What you need | Open |
 |---|---|
 | The current plan and goals (October 2026) | [[plans/2026-10-13-direction-and-goals\|Direction and Goals]] |
-| The approved to-do list, in build order | [[manual/TO_DO_LIST\|To-Do List]] |
+| Mason's priorities | [[manual/TO_DO_LIST\|To-Do List]] |
 | What's live right now | [[manual/CURRENT_STATE\|Current State]] |
 | Known bugs and gaps | [[manual/KNOWN_ISSUES\|Known Issues]] |
 | Every business decision Mason has made | [[manual/DECISION_LOG\|Decision Log]] |

@@ -38,7 +38,7 @@ hooks themselves. If this page and those disagree, they win; please fix this pag
 | Sol | `gpt-6.2-sol` at high effort, the single final review that must run last, on the exact commit that will merge. |
 | CodeRabbit | A GitHub review bot. Advisory since 2026-10-19 and silent unless asked since 2026-10-21. Optional: only a PR labelled `needs-coderabbit` (added when Mason asks) needs one completed review; never post `@coderabbitai` commands on an unlabelled PR (`.claude/commands/ship.md` Step 8). |
 | Codex GitHub App | A second GitHub review bot (`chatgpt-codex-connector`). It reviews when a PR opens ready (or a draft is marked ready). |
-| Gemini Code Assist | Advisory pilot only. Keep activation on hold until automatic reviews on open are disabled on both `main` and `staging`. See [pilot checks](known-issues.d/2026-12-15-gemini-activation.md). |
+| Gemini Code Assist | Advisory pilot only. Keep activation on hold until automatic reviews on open are disabled on both `main` and `staging`. See pilot checks (removed 2026-12-23, now issue #4625, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-15-gemini-activation.md)). |
 | Sol list | The files that need a Sol review: money, inventory, database and logins. A PR off the list merges on green checks. Defined in `docs/reference/sol-required-paths.md` and `.claude/hooks/sol-risk-lib.mjs`. |
 
 ## Gemini pilot
@@ -74,7 +74,7 @@ arrived before merge, delay, unique issues, duplicates, false alarms,
 gaps and any quota failure. Check costs privately. Never publish billing
 details or amounts in the repository, PRs or comments.
 On Taha's PRs use a comment instead. Track the count and aggregate results
-in [the pilot record](known-issues.d/2026-12-15-gemini-activation.md).
+in the pilot record (removed 2026-12-23, now issue #4625, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-12-15-gemini-activation.md)).
 Check late findings separately. Report a quota failure as a gap.
 
 ## What runs where

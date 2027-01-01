@@ -50,7 +50,7 @@ product is corrected later. A job not yet marked keeps reading the live product.
 |---|---|---|
 | **A (this one)** | Database only: the kept label columns and provenance on `job_product_epa`, capture at insert, the cutover fill. No reader changes. | None. Nothing reads the new columns yet, so customer and staff output stay identical and consistent with each other. |
 | **B** | Every past-work reader switches together: a migration re-emitting `get_job_proof_data` and `refresh_watchdog_flags`, plus the screens/printouts (shared helper in `src/lib/jobEpa.ts`). One PR so customer proof and staff screens never disagree. Needs PR A live. Its own contract section and challenge. | Sprayed jobs stop moving with catalog corrections. |
-| **C** | Catalog clearing on a real EPA change + Label Review / workbook refusals, rebuilt on the current function bodies. Needs B live. | Corrected products lose the old label's values. |
+| **C** (clearing dropped by Mason, 2026-12-22; see the end of this page) | Catalog clearing on a real EPA change + Label Review / workbook refusals, rebuilt on the current function bodies. Needs B live. | Corrected products lose the old label's values. |
 
 ## PR A rules
 
@@ -208,3 +208,7 @@ values is PR B's decision to raise (recommendation there: print as today).
   rollback which is its own reviewed migration).
 - **PR B / C scope (not built here):** 1-6, 10, 21-38, 40-41, 43, 47-53, 56, 58-60, 65-89, 101-108, 110-112, 115-117.
   Each goes into PR B's or C's contract and challenge.
+
+## Update kept from the 2026-12-04 contract (removed 2026-12-23)
+
+Mason decided on 2026-12-22 not to clear label values automatically after an EPA number change (#2952, closed). Where this contract plans PR C to clear them, that work is no longer wanted. What PR B still owes is decided on the open issue for EPA number changes, #4580.

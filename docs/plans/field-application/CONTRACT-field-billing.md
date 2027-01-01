@@ -127,7 +127,7 @@ Migration `20270505030000_field_billing_before_invoices`, issue #4654. No price,
 
 **Undo.** `scripts/smoke/field-billing-before-invoices-reverse.sql` puts the six bodies back and leaves the direct writes closed (the migration's header keeps the statements that opened them). It takes its own row out of the migration ledger, so the migration can be applied again. After an undo, job usage tells an always-$0 product from one the office gave at $0 again. Undo newest first: it refuses while the ledger holds any later migration, whatever that one does, when one of these bodies is not the one it wrote, or when a function that is in no migration uses the calculation. Run it before the preview's own reverse.
 
-**Review answers, 2026-12-31.** A quantity between 99,999,999.99995 and 100,000,000, or a service on 100 million acres or more, still reads as ready: both lines are the preview's own text, no field job comes near them, and the invoice column refuses such a line, so nothing wrong can be billed.
+**Review answers, 2026-12-31.** A quantity between 99,999,999.99995 and 100,000,000, or a service on 100 million acres or more, still reads as ready until `20270505090000`, whose line amounts refuse both: both lines are the preview's own text, no field job comes near them, and the invoice column refuses such a line, so nothing wrong can be billed.
 
 **Notes for PR 2 (what `invoice_field_job` must honor):**
 

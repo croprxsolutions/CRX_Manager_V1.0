@@ -1410,9 +1410,9 @@ async function cases(x) {
 }
 
 prepareDatabase();
-// Staging's own migration with this change's first number, and one another branch holds: earlier than both files, so in nobody's way.
+// The quote price lookup, replayed with the rest, and one another branch holds: earlier than both files, so in nobody's way.
 const EARLIER = ['20270502230000_quote_price_lookup', '20270503010000_on_another_branch'];
-psql(EARLIER.map((name) => `INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${name.slice(0, 14)}','${name}');`).join(' '));
+psql(EARLIER.slice(1).map((name) => `INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${name.slice(0, 14)}','${name}');`).join(' '));
 // In filename order: before 20270504080000, which prove() applies, and the files after it.
 if (ON_SPLIT) { applyAsOneMessage(SPLIT); say('RUN_ON_TOP_OF 20270502120000 (PR 4472)'); }
 await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, fixturesOnly: QUICK,

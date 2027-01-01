@@ -684,9 +684,9 @@ AS $function$
       LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
   ), lines AS (
     -- A customer-supplied amount too small to print shows 0.0001, never nothing (R7).
-    -- An amount or quantity too large to be real is left blank: the job is then not complete and is never billed.
-    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 THEN round(round(u.qty, 8) * u.price)::bigint END AS cents,
-           CASE WHEN u.qty < 1e11 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 8) * 10000))::bigint END AS units
+    -- An amount too large to be real, or a quantity an invoice line cannot hold (8 digits), is left blank: the job is then not complete and is never billed.
+    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 AND round(u.qty, 4) < 1e8 THEN round(round(u.qty * u.price, 6))::bigint END AS cents,
+           CASE WHEN round(u.qty, 4) < 1e8 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 8) * 10000))::bigint END AS units
       FROM u WHERE u.qty IS NULL OR u.qty > 0
     UNION ALL
     SELECT 'service', NULL, false, svc.service_name, 'ac', svc.acres, 'sprayed', svc.rate_cents, svc.source,
@@ -1754,6 +1754,29 @@ DROP FUNCTION public._field_job_invoice_payer_lines();
 DROP FUNCTION public._refuse_field_job_invoice_side_save(uuid[],text);
 DROP TABLE public.field_job_billings;
 DROP FUNCTION public._field_job_billings_final();
+
+DO $restored$
+DECLARE v_names text;
+BEGIN
+  -- Each body is the one the migration started from, so it can be applied again and the undo before this one still runs.
+  SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
+    FROM (VALUES
+      ('public._field_job_bill_basis(uuid)', 'd65c6b606909e6c3b2bb7bbcc854459b'),
+      ('public._enforce_below_cost_line()', 'edb02d3d924a28a6e3cb3753220919ab'),
+      ('public._field_job_billing_answer(uuid)', '4d357cd01552f90ceb002dc12ec704b8'),
+      ('public.preview_field_job_invoices(uuid)', '4e2e756e13322d3f05592aaf4f9438c5'),
+      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
+      ('public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text)', '7394bd0343c19e98bf746576a56bf6e4'),
+      ('public._update_field_app_invoice_billing_replay_impl_20261015(uuid[],text,text,text,date,text,text,jsonb,uuid,text,jsonb)', 'a28f8cb180a037f2468c749345c1b784'),
+      ('public._update_field_app_applied_info_replay_impl_20261015(uuid[],text,text,text,uuid,text,numeric,numeric,text,numeric,time,text,numeric,numeric,text,numeric,time,text,boolean,boolean,numeric,boolean)', 'e6d5f41411e96cd4453d2209c846645d')
+    ) AS pin(sig, body_md5)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
+   WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
+  IF v_names IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function was not put back as it was: %', v_names;
+  END IF;
+END
+$restored$;
 
 DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270505090000_field_job_invoices';
 COMMIT;

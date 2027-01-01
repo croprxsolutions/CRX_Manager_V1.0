@@ -541,7 +541,6 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     groupVersions: Record<string, string | null>;
   } | null>(null);
 
-
   // Unsaved edits: a snapshot of every editable field is taken after each load (and each save,
   // which reloads); any difference from it is an unsaved edit. Post is blocked until they are
   // saved, because the version check above cannot see edits that exist only in the browser.

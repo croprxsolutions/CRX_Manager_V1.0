@@ -34,7 +34,7 @@ const ok = (raw) => { assert.ok(raw.startsWith('ok|'), raw); return raw.slice(3)
 const functions = () => scalar(`SELECT string_agg(concat_ws(' ', p.oid::regprocedure, md5(p.prosrc), p.prosecdef, p.proisstrict, p.proparallel, p.provolatile, p.proconfig, p.proowner::regrole,
     (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(p.proacl) a), pg_get_function_arguments(p.oid), md5(pg_get_function_result(p.oid))), E' / ' ORDER BY p.proname)
   FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'get\\_logbook\\_%' OR p.proname = 'get_field_dashboard');`);
-const stored = () => ['application_records', 'application_record_fields', 'invoices', 'fields', 'customers', 'blend_tickets', 'blend_ticket_fields']
+const stored = () => ['application_records', 'application_record_fields', 'invoices', 'fields', 'customers', 'blend_tickets', 'blend_ticket_fields', 'jobs', 'job_fields']
   .map((t) => scalar(`SELECT md5(COALESCE(string_agg(x::text, ',' ORDER BY x.id), '')) FROM public.${t} x;`)).join(' ');
 
 const farm = (name, active = true) => { const id = randomUUID(); seed(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${id}', '${name}', 1, ${active});`); return { id, name }; };
@@ -72,18 +72,21 @@ try {
   const LABEL = {}, FILED = {};
   /** Two days, and a time of its own for each record in no order; "thirds", which three farms list, has none. */
   const when = (label, i) => ({ date: i % 3 ? DAY : DAY_BEFORE, time: label === 'thirds' ? null : `07:${String((i * 7) % 59).padStart(2, '0')}:00` });
-  /** One filed record. `lines`: [field, acres] in the record's order; null for a record from before the field list. */
-  const record = (label, customer, total, lines, { first = lines?.[0][0], invoiceId = null, entered = null, volume = VOLUME, products = PRODUCTS } = {}) => {
+  /** One filed record. `lines`: [field, acres] in the record's order; null for a record from before the field list. `entered`: the acres on its
+   *  blend ticket, `planned`: on its job, null where nobody entered any. */
+  const record = (label, customer, total, lines, { first = lines?.[0][0], invoiceId = null, entered = null, planned = null, volume = VOLUME, products = PRODUCTS } = {}) => {
     const id = randomUUID(), ticket = randomUUID(), { date, time } = when(label, Object.keys(FILED).length);
     if (entered) seed(`INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, ticket_date, status, review_status, customer_id, total_acres, source) VALUES ('${ticket}', 'OF-T-${id.slice(0, 8)}', '${USERS.admin}', '${DAY}', 'completed', 'approved', '${customer.id}', ${total}, 'manual');
       INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, planned_acres, sort_order) VALUES ${lines.map(([f], i) => `('${ticket}', '${f.id}', ${entered[i] ?? 'NULL'}, ${i})`).join(', ')};`);
+    if (planned) seed(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, season) VALUES ('${ticket}', 'OF-J-${id.slice(0, 8)}', '${customer.id}', '${DAY}', 'completed', '${USERS.admin}', ${total}, 'at_completion', 2027);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ${lines.map(([f], i) => `('${ticket}', '${f.id}', ${planned[i] ?? 'NULL'}, ${i})`).join(', ')};`);
     seed(`INSERT INTO public.application_records (id, record_number, source_type, source_id, customer_id, field_id, applicator_id, applicator_name, application_date, application_time, total_acres, total_volume, total_volume_unit, vehicle_id, invoice_id, season, product_data)
-        VALUES ('${id}', 'OF-${label}', '${entered ? 'blend_ticket' : 'job'}', ${entered ? `'${ticket}'` : 'gen_random_uuid()'}, '${customer.id}', '${first.id}', '${USERS.applicator}', 'Invented Applicator', '${date}', ${time ? `'${time}'` : 'NULL'}, ${total}, ${volume}, 'gal', '${PLANE}', ${invoiceId ? `'${invoiceId}'` : 'NULL'}, 2027, '${JSON.stringify(products)}');
+        VALUES ('${id}', 'OF-${label}', '${entered ? 'blend_ticket' : 'job'}', ${entered || planned ? `'${ticket}'` : 'gen_random_uuid()'}, '${customer.id}', '${first.id}', '${USERS.applicator}', 'Invented Applicator', '${date}', ${time ? `'${time}'` : 'NULL'}, ${total}, ${volume}, 'gal', '${PLANE}', ${invoiceId ? `'${invoiceId}'` : 'NULL'}, 2027, '${JSON.stringify(products)}');
       ${lines ? `INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES ${lines.map(([f, a], i) => `('${id}', '${f.id}', ${a}, ${i})`).join(', ')};` : ''}`);
-    LABEL[id] = label; FILED[label] = { lines, volume, products, sort: `${date} ${time ?? ''}`, notEntered: (lines ?? []).filter((_, i) => entered && entered[i] === null).map(([f]) => f) };
+    LABEL[id] = label; FILED[label] = { lines, volume, products, sort: `${date} ${time ?? ''}`, notEntered: (lines ?? []).filter(([, a], i) => (entered && entered[i] === null) || (planned && !planned[i] && a === 0)).map(([f]) => f) };
   };
   const BILL = randomUUID(), OLD_BILL = randomUUID();
-  const A1 = invoice(MILLER, `A1-${TAG}`, BILL); invoice(OLSON, `A2-${TAG}`, BILL);
+  const A1 = invoice(MILLER, `A1-${TAG}`, BILL), A2 = invoice(OLSON, `A2-${TAG}`, BILL);
   const B1 = invoice(MILLER, `B1-${TAG}`, null), C1 = invoice(OLSON, `C1-${TAG}`, OLD_BILL); invoice(MILLER, `C2-${TAG}`, OLD_BILL);
   const D1 = invoice(HAYES, `D1-${TAG}`, null);
   seed(`UPDATE public.invoices SET deleted_at = now() WHERE id = '${invoice(MILLER, `A4-${TAG}`, BILL)}';`); // deleted, of the same bill as A1 and A2
@@ -104,6 +107,11 @@ try {
   record('ticket', MILLER, 80, [[NORTH, 80], [EAST, 100]], { entered: [80, null] }); // nobody entered acres for East: its whole size was filed
   record('oneBlank', MILLER, 200, [[NORTH, 80], [SOUTH, 100], [EAST, 20]], { entered: [80, null, 20] }); // the same for one of Miller's two
   record('noSize', MILLER, 60, [[NORTH, 40], [SOUTH, 0], [EAST, 20]], { entered: [40, null, 20] }); // and its size is not on file, so 0 was filed
+  // A job. No acres planned for East, so 0 was filed: a blank. The same for one of Miller's two fields. Then 0 filed of 40 planned: not sprayed.
+  record('blankPlan', MILLER, 30, [[NORTH, 30], [EAST, 0]], { planned: [30, 0] });
+  record('ownBlankPlan', MILLER, 50, [[NORTH, 30], [SOUTH, 0], [EAST, 20]], { planned: [30, null, 20] });
+  record('plannedZero', MILLER, 30, [[NORTH, 30], [EAST, 0]], { planned: [30, 40] });
+  record('typedOnBlank', MILLER, 50, [[NORTH, 30], [EAST, 20]], { planned: [30, 0] }); // nothing planned, 20 entered when it was completed
   record('off', MILLER, 100, [[NORTH, 40], [EAST, 30]]); // 70 of 100
   record('off03', MILLER, 70.03, [[NORTH, 40], [EAST, 30]]); // 0.03 off, where two fields allow 0.02
   // The record's customer owns none of its fields now.
@@ -114,6 +122,7 @@ try {
   record('both', MILLER, 99, [[NORTH, 10], [SOUTH, 12.5]]); // does not add up either, and nothing is shared
   record('ownTicket', MILLER, 80, [[NORTH, 80], [SOUTH, 100]], { entered: [80, null] });
   record('ownNoSize', MILLER, 40, [[NORTH, 40], [SOUTH, 0]], { entered: [40, null] });
+  record('ownNoPlan', MILLER, 40, [[NORTH, 40], [SOUTH, 0]], { planned: [40, null] });
   record('ownObject', MILLER, 20, [[SOUTH, 20]], { products: NOT_A_LIST });
   record('old', OLSON, 60, null, { first: EAST });
   // One farm, and a bill another payer shares (oldBill, bill) or pays alone (elsewhere).
@@ -137,11 +146,32 @@ try {
     .map((call) => ok(attempt(USERS.admin, `${asUser(`SELECT jsonb_agg(to_jsonb(x) ORDER BY x.record_id) INTO r FROM public.${call} x;`)} v := r::text;`)))
     .concat([NORTH, EAST].map((f) => ok(attempt(USERS.admin, `${asUser(`r := public.get_field_dashboard('${f.id}', 2027);`)} v := r::text;`))));
 
+  // Two jobs completed today through complete_job: 30 acres sent for North and 0 for East, which had no acres planned in the one and 40 in the other.
+  const HERBICIDE = randomUUID(), TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
+  seed(`INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
+      VALUES ('${HERBICIDE}', 'Invented Product ${TAG}', 'liquid', 'Gal', 'Gal', 'Gal', 5, 15, 15, 15, 1, true);
+    INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES ('${HERBICIDE}', 'Main Warehouse', 'Gal', 1000, 0, 0);`);
+  const completed = (eastPlan) => {
+    const job = randomUUID();
+    seed(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, season) VALUES ('${job}', 'OF-C-${job.slice(0, 8)}', '${MILLER.id}', ${TODAY}, 'in_progress', '${USERS.admin}', ${30 + eastPlan}, 'at_completion', 2026);
+      INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${NORTH.id}', 30, 0), ('${job}', '${EAST.id}', ${eastPlan}, 1);
+      INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied) VALUES ('${job}', '${HERBICIDE}', 20, 'Gal', 1501, 503, 0, false);`);
+    const info = `jsonb_build_object('sprayed_on', ${TODAY}, 'actual_gallons_applied', 300, 'field_acres', '${JSON.stringify([[NORTH, '30'], [EAST, '0']].map(([f, acres_applied]) => ({ field_id: f.id, acres_applied })))}'::jsonb)`;
+    ok(attempt(USERS.admin, `${asUser(`PERFORM public.complete_job('${job}', ${info}, '${USERS.admin}', 'of-c-${job}');`)} v := 'done';`, { commit: true }));
+    return job;
+  };
+  const COMPLETED = { blank: completed(0), planned: completed(40) };
+  /** How a farm's logbook of today reads each of the two: acres, gallons, the product's amount. */
+  const readsToday = (who) => Object.entries(COMPLETED).map(([name, job]) => {
+    const row = JSON.parse(ok(attempt(USERS.admin, `${asUser(`SELECT to_jsonb(x) INTO r FROM public.get_logbook_by_customer('${who.id}', ${TODAY}, ${TODAY}) x WHERE x.record_id IN (SELECT ar.id FROM public.application_records ar WHERE ar.source_id = '${job}');`)} v := r::text;`)));
+    return `${name}: ${[row.total_acres, row.total_volume, row.product_data[0].quantity].map((n) => n ?? 'not known').join(' ')}`;
+  }).join(', ');
+
   // ── Before ──────────────────────────────────────────────────────────────────────────────────────────────────────
   const before = books(), wasFunctions = functions(), wasElsewhere = elsewhere(), wasStored = stored();
   const LISTED = {
-    'Miller Farm': 'bill blank both elsewhere entered inactive noProducts noSize notArray noVolume off off03 oneBlank ownNoSize ownObject ownTicket partSold single sold soldTwo thirds three ticket trio zero',
-    'Olson Farm': 'blank entered inactive noSize off off03 old oldBill oneBlank soldTwo thirds three ticket trio zero',
+    'Miller Farm': 'bill blank blankPlan both elsewhere entered inactive noProducts noSize notArray noVolume off off03 oneBlank ownBlankPlan ownNoPlan ownNoSize ownObject ownTicket partSold plannedZero single sold soldTwo thirds three ticket trio typedOnBlank zero',
+    'Olson Farm': 'blank blankPlan entered inactive noSize off off03 old oldBill oneBlank ownBlankPlan plannedZero soldTwo thirds three ticket trio typedOnBlank zero',
     'Hayes Farm': 'noProducts notArray noVolume partSold sold soldTwo thirds trio', 'Young Farm': 'inactive' };
   assert.deepEqual(labels(before), LISTED);
   assert.equal(new Set(Object.values(FILED).map((f) => f.sort)).size, Object.keys(FILED).length, 'no two records at the same time');
@@ -208,7 +238,7 @@ try {
   assert.deepEqual(elsewhere(), wasElsewhere);
 
   // Rows of one farm: the same text, whoever pays.
-  const SAME = { 'Miller Farm': ['both', 'ownTicket', 'ownNoSize', 'ownObject', 'single', 'bill', 'elsewhere'], 'Olson Farm': ['old', 'oldBill'] };
+  const SAME = { 'Miller Farm': ['both', 'ownTicket', 'ownNoSize', 'ownNoPlan', 'ownObject', 'single', 'bill', 'elsewhere'], 'Olson Farm': ['old', 'oldBill'] };
   for (const [name, list] of Object.entries(SAME)) for (const label of list) assert.equal(after[name][label], before[name][label], `${name}: ${label}`);
   say(`[after] the same records in each logbook in the same order, newest first; ${Object.values(SAME).flat().join(', ')} (one farm) the same text; the other three logbooks and the Field Dashboard as before`);
   const numberOf = (name, label) => JSON.parse(after[name][label]).invoice_number;
@@ -217,7 +247,7 @@ try {
   say(`[after] Miller's one-farm record billed to Miller and Olson keeps "${KEPT[0]}", the one billed to Hayes alone "${KEPT[1]}", the one on the field sold since "${KEPT[2]}"`);
 
   // Every other row, worked out here from what was filed.
-  const PART_UNKNOWN = ['zero of Olson Farm', 'blank', 'ticket', 'oneBlank', 'noSize', 'off', 'off03'];
+  const PART_UNKNOWN = ['zero of Olson Farm', 'blank', 'ticket', 'oneBlank', 'noSize', 'blankPlan', 'ownBlankPlan', 'plannedZero of Olson Farm', 'off', 'off03'];
   /** The farm's own invoices of a shared record. */
   const INVOICE = { 'three of Miller Farm': `A1-${TAG}`, 'three of Olson Farm': `A2-${TAG}`, 'trio of Hayes Farm': `D1-${TAG}` };
   /** Numbers to nine decimals, so that a third is a third on both sides. */
@@ -247,7 +277,7 @@ try {
     const numbers = ['A1', 'A2', 'B1', 'C1', 'C2', 'D1'].map((n) => `${n}-${TAG}`).filter((n) => isShared && n !== INVOICE[at]);
     for (const word of [...others, ...theirs, ...numbers]) assert.ok(!text.includes(word), `${at} shows ${word}`);
   }
-  for (const label of ['three', 'trio', 'thirds', 'entered', 'partSold', 'inactive', 'noVolume', 'noProducts', 'notArray', 'zero', 'blank', 'ticket', 'oneBlank', 'noSize', 'off', 'off03']) {
+  for (const label of ['three', 'trio', 'thirds', 'entered', 'partSold', 'inactive', 'noVolume', 'noProducts', 'notArray', 'zero', 'blank', 'ticket', 'oneBlank', 'noSize', 'blankPlan', 'ownBlankPlan', 'plannedZero', 'typedOnBlank', 'off', 'off03']) {
     say(`[after] ${label}: ${Object.entries(shown).filter(([at]) => at.startsWith(`${label} of`)).map(([at, text]) => `${at.split(' of ')[1]} ${text}`).join(' | ')}`);
   }
   const miller = (label) => JSON.parse(after['Miller Farm'][label]);
@@ -264,12 +294,27 @@ try {
     PRODUCTS.forEach((p, i) => AMOUNTS.filter((key) => key in p).forEach((key) => same(sum((r) => r.product_data[i][key]), p[key], `${p.product_name} ${key}`)));
     say(`[sums] ${label}: ${parts.map((r) => r.total_volume).join(' + ')} = ${sum((r) => r.total_volume)} gal, ${parts.map((r) => r.product_data[0].quantity).join(' + ')} = ${sum((r) => r.product_data[0].quantity)} gal of the herbicide (filed ${VOLUME} and ${PRODUCTS[0].quantity})`);
   }
-  // A cancelled or deleted invoice of this farm's gives way to its others, and to none of the neighbor's.
-  seed(`UPDATE public.invoices SET status = 'cancelled' WHERE id = '${A1}';`);
-  assert.deepEqual([miller('three').invoice_number, JSON.parse(texts(MILLER).three).invoice_number, JSON.parse(texts(OLSON).three).invoice_number], [`A1-${TAG}`, `A1-${TAG}`, `A2-${TAG}`]);
-  const A3 = invoice(MILLER, `A3-${TAG}`, BILL);
-  assert.equal(JSON.parse(texts(MILLER).three).invoice_number, `A3-${TAG}`);
-  seed(`DELETE FROM public.invoices WHERE id = '${A3}'; UPDATE public.invoices SET status = 'draft' WHERE id = '${A1}';`);
+  // Filed by complete_job itself: East's 0 is on both records, and only where nothing was planned are the amounts not known for both farms.
+  assert.equal(scalar(`SELECT string_agg(arf.acres::numeric(10, 2)::text, ' ') FROM public.application_records ar JOIN public.application_record_fields arf ON arf.application_record_id = ar.id WHERE ar.source_id IN ('${Object.values(COMPLETED).join("','")}') AND arf.field_id = '${EAST.id}';`), '0.00 0.00');
+  const [millerToday, olsonToday] = [MILLER, OLSON].map(readsToday);
+  say(`[complete_job] 0 acres sent for East, with nothing planned there (blank) and 40 planned: Miller ${millerToday} | Olson ${olsonToday}`);
+  assert.match(millerToday, /^blank: 30 not known not known, planned: 30 300 \d/);
+  assert.equal(olsonToday, 'blank: not known not known not known, planned: 0 not known not known');
+  // The plan is read as it is now: planned acres put in after the record was filed make the 0 a real one.
+  const plan = (acres) => seed(`UPDATE public.job_fields SET acres_to_treat = ${acres} WHERE job_id = '${COMPLETED.blank}' AND field_id = '${EAST.id}';`);
+  plan(40); assert.match(readsToday(MILLER), /^blank: 30 300 \d/); plan(0);
+
+  // An invoice of the shared record's bill that no longer counts. The record points at A1, Miller's; A2 is Olson's.
+  const set = (id, change) => seed(`UPDATE public.invoices SET ${change} WHERE id = '${id}';`);
+  const numbersNow = () => [texts(MILLER).three, texts(OLSON).three, texts(MILLER).bill].map((text) => JSON.parse(text).invoice_number?.replaceAll(`-${TAG}`, '') ?? 'none').join(' / ');
+  const live = numbersNow();
+  set(A1, "status = 'cancelled'"); const cancelled = numbersNow();
+  const A3 = invoice(MILLER, `A3-${TAG}`, BILL); const another = numbersNow();
+  seed(`DELETE FROM public.invoices WHERE id = '${A3}';`);
+  set(A2, "status = 'cancelled'"); const noneLive = numbersNow(); set(A2, "status = 'draft'");
+  set(A1, "status = 'draft', deleted_at = now()"); const deleted = numbersNow(); set(A1, 'deleted_at = NULL');
+  assert.deepEqual([live, cancelled, another, noneLive, deleted], ['A1 / A2 / A1, A2', 'none / A2 / A2', 'A3 / A2 / A2, A3', 'A1 / none / A1', 'none / A2 / A2']);
+  say(`[invoices] Miller / Olson on the shared record / Miller's one-farm record: ${live}; A1 cancelled ${cancelled}; with another of Miller's ${another}; both cancelled ${noneLive}; A1 deleted ${deleted}`);
 
   // ── Who may read it ─────────────────────────────────────────────────────────────────────────────────────────────
   const noNumbers = (all) => JSON.stringify(all).replace(/\\"invoice_number\\": (?:null|\\"[^"]*\\")/g, '');

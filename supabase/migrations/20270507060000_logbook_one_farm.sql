@@ -9,11 +9,13 @@
 --   2. A record is shared when the farm owns some of its fields and another farm owns others (owner now, as in Field Setup). Its row
 --      holds the farm's own fields and their filed acres. total_volume and the amounts in product_data are the farm's part: its acres
 --      over the record's filed acres.
---   3. Such a part is NULL, never the whole record's, when it cannot be worked out: nobody entered acres for a field of the blend
---      ticket, the field acres do not add up to the record's total, or the farm's own acres are 0 (not sprayed, or left blank).
---      planned_quantity is always NULL there: the record does not keep the plan of each field. total_acres is NULL when nobody
---      entered acres for one of the farm's ticket fields, and that field is named without acres, also when 0 was filed for it.
---   4. invoice_number of a shared record: this farm's invoices only. None of its own, no number.
+--   3. Such a part is NULL, never the whole record's, when it cannot be worked out: nobody entered acres for one of the record's
+--      fields (a ticket field without acres, or a job field filed at 0 whose plan has no acres), the field acres do not add up to the
+--      record's total, or the farm's own acres are 0. planned_quantity is always NULL there: the record does not keep the plan of
+--      each field. total_acres is NULL when nobody entered acres for one of the farm's own fields, which is then named without acres.
+--      A 0 filed on a field that had planned acres is a real 0.
+--   4. invoice_number of a shared record: this farm's invoices only. None of its own, no number. One that no longer counts shows only
+--      while no invoice of its bill counts.
 --   5. A record that is not shared keeps everything but the other farm's name, its invoice numbers too, whoever pays: a record of one
 --      farm, one with no field rows, and one whose customer owns none of its fields now (sold), which keeps every field.
 -- rls: no table, policy or function is added. It still runs as the caller and keeps its arguments, columns, page check, search_path,
@@ -74,7 +76,7 @@ BEGIN
                 WHERE line.product ? amount) ORDER BY line.place)
         FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY line(product, place)), '[]'::jsonb)
          ELSE '[]'::jsonb END, -- not a list, so it cannot be split
-    COALESCE(billed.numbers, CASE WHEN inv.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE THEN inv.invoice_number END),
+    COALESCE(billed.numbers, CASE WHEN sprayed.shared IS NOT TRUE OR (inv.customer_id = p_customer_id AND billed.live = 0) THEN inv.invoice_number END),
     ar.season, ar.source_type, ar.created_at, ar.being_corrected
   FROM public.application_records ar
   LEFT JOIN public.customers c ON c.id = p_customer_id
@@ -86,8 +88,8 @@ BEGIN
     SELECT count(*) AS field_count, bool_or(r.owns_some AND r.others_own_some) AS shared,
            CASE WHEN count(*) = 1 THEN min(r.field_name)
                 ELSE string_agg(r.field_name || CASE
-                  -- No acres were entered for this field on the ticket: its whole size was filed, or 0 when that is not on file, so
-                  -- name it without acres. A record that is not shared keeps its "(0 ac)", as before.
+                  -- No acres were entered for this field on the ticket or job: its whole size was filed, or 0, so name it without
+                  -- acres. A record that is not shared keeps its "(0 ac)", as before.
                   WHEN r.not_entered AND (r.acres > 0 OR (r.owns_some AND r.others_own_some)) THEN ''
                   ELSE ' (' || trim_scale(round(r.acres, 4)) || ' ac)' END, ', ' ORDER BY r.sort_order, r.field_name, r.id)
            END AS names,
@@ -110,9 +112,13 @@ BEGIN
           FROM public.application_record_fields arf
           JOIN public.fields sf ON sf.id = arf.field_id
           CROSS JOIN LATERAL (
-            SELECT ar.source_type = 'blend_ticket' AND EXISTS (SELECT 1 FROM public.blend_ticket_fields btf
-                    WHERE btf.blend_ticket_id = ar.source_id AND btf.field_id = arf.field_id
-                      AND btf.actual_acres IS NULL AND btf.planned_acres IS NULL) AS not_entered
+            SELECT (ar.source_type = 'blend_ticket' AND EXISTS (SELECT 1 FROM public.blend_ticket_fields btf
+                     WHERE btf.blend_ticket_id = ar.source_id AND btf.field_id = arf.field_id
+                       AND btf.actual_acres IS NULL AND btf.planned_acres IS NULL))
+                -- A job carries a blank plan forward as 0, so 0 filed where nothing was planned is a blank. 0 of planned acres is a real 0.
+                OR (ar.source_type = 'job' AND arf.acres = 0 AND EXISTS (SELECT 1 FROM public.job_fields jf
+                     WHERE jf.job_id = ar.source_id AND jf.field_id = arf.field_id
+                       AND COALESCE(jf.acres_to_treat, 0) = 0)) AS not_entered
           ) ticket
          WHERE arf.application_record_id = ar.id
       ) r
@@ -121,11 +127,12 @@ BEGIN
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
-  -- Every invoice of the same bill that still counts. On a shared record only this farm's.
+  -- Every invoice of the same bill that still counts (live). On a shared record only this farm's are shown.
   LEFT JOIN LATERAL (
-    SELECT string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number) AS numbers
+    SELECT string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number) FILTER (WHERE i.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE) AS numbers,
+           count(*) AS live
       FROM public.invoices i
-     WHERE i.invoice_group_id = inv.invoice_group_id AND (i.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE)
+     WHERE i.invoice_group_id = inv.invoice_group_id
        AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
   ) billed ON true
   WHERE (ar.customer_id = p_customer_id
@@ -140,7 +147,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_logbook_by_customer(uuid,date,date)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '794ae77b332ee6b1550c09c138d2fd22'
+       AND md5(replace(p.prosrc, chr(13), '')) = '36c0b36a9c721ea16ad1d6c6eb9e1631'
        AND NOT p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN

@@ -55,7 +55,7 @@ async function pickProduct(page: Page, at: ReturnType<typeof row>, product: stri
 const question = (page: Page) => page.getByRole('alertdialog');
 
 test('a tank correction adds a product that was left off', async ({ page }, info) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000); // A long walk: on a busy computer four minutes ran out near its end.
   await page.setViewportSize({ width: 820, height: 1180 });
   const product = (name: string) => `(${id(name.toLowerCase())}, '${name} ${tag}', 'liquid', 'Gal')`;
   const line = (n: string, jobKey: string, p: string, rate: number, order: number, customer = false, vendor = '') =>

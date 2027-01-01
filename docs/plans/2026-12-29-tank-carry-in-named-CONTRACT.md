@@ -57,7 +57,7 @@ An applicator may already mix for any open job on any active rig, and the saved 
 
 ## Screen
 
-`MixerCarryIn` reads the picked rig when the form opens, when a rig is picked (also the one that is picked already; its line in the list says so), and whenever the tablet starts to read its job list again while the form is open, also when that list read fails or never ends. Only the newest read may show, whatever order they answer in, and the old answer goes as soon as a read starts. Nothing is read while a tank is being saved, because the answer could already count that tank; what is due is read after it. A read with no answer in 15 seconds has failed. An answer that is incomplete, contradicts itself or is not known to the app has failed too. Nothing here blocks Confirm, suggests an amount, or touches what was typed or the pending tank.
+`MixerCarryIn` reads the picked rig when the form opens, when a rig is picked, when **Check the rig again** is pressed (always there under the words), and whenever the tablet starts to read its job list again while the form is open, also when that list read fails or never ends. Only the newest read may show, whatever order they answer in, and the old answer goes as soon as a read starts. Nothing is read while a tank is being saved, because the answer could already count that tank; what is due is read after it. A read with no answer in 15 seconds has failed. An answer that is incomplete, contradicts itself or is not known to the app has failed too. Nothing here blocks Confirm, suggests an amount, or touches what was typed or the pending tank.
 
 | When | Words |
 |---|---|
@@ -71,13 +71,13 @@ An applicator may already mix for any open job on any active rig, and the saved 
 | `NOT_RECORDED` *(amber)* | The last load's leftover was never recorded. Check the tank before filling: Confirm will count 0 gallons carried in. |
 | `EARLIER_NOT_COUNTED` *(amber)* | An earlier load's leftover is still recorded, but Confirm will not count it. Check the tank and ask the office. |
 | `ALREADY_TAKEN` *(amber)* | The last carry-in was already counted on another load. Check what is left in the tank before filling. |
-| Could not be read *(amber)* | Carry-in could not be checked. Confirm counts the leftover recorded for this rig, which may differ from what is in the tank. Check the tank before filling. **[Try again]** |
-| Refused *(amber)* | The reason: "The Mixer Tablet page is switched off for your login. Ask the office.", "Your login cannot mix loads. Ask the office." or "You are signed out. Sign in again." **[Try again]** |
+| Could not be read *(amber)* | Carry-in could not be checked. Confirm counts the leftover recorded for this rig, which may differ from what is in the tank. Check the tank before filling. |
+| Refused *(amber)* | The reason: "The Mixer Tablet page is switched off for your login. Ask the office.", "Your login cannot mix loads. Ask the office." or "You are signed out. Sign in again." |
 | Rig not in use *(amber)* | The rig you picked is no longer in use. Pick the rig this tank is on. |
 
 The "current mix" line says only what the stamp proves. When it is absent, nobody may have measured again: on a closed job the database moves the leftover to the corrected mix by itself.
 
-A picked rig that leaves the list, or that the database says is not active (on this read or at Confirm), is cleared, with the typed amounts kept. It is not picked again until somebody picks it. The **job list** keeps its figure and now adds "(the tank form shows the current figure)". The **saved tank** uses the same words for small and missing amounts and for the customer's own product, and still says "estimate".
+A picked rig that leaves the list, or that the database says is not active (on this read or at Confirm), is cleared, with the typed amounts kept. It is not picked again until somebody picks it. The **job list** keeps its figure and now adds "(the tank form shows the current figure)". The **saved tank** and the job's list of tanks use the same words for small and missing amounts and for the customer's own product, and still says "estimate".
 
 The "no open job" warning goes, because that rig is now read like any other. The "different rigs" warning stays.
 
@@ -116,13 +116,13 @@ What Confirm saves or takes; any stored row, stock, usage or billing; who may mi
 - **Refused:** on another body, owner, `SECURITY DEFINER` setting or search path of Confirm or the mix helper.
 - **Unchanged:** every other function, and every row of the nine tank and job tables, before and after the migration and the undo; then applied again. Other tables are not compared. The migration has no statement that writes a row of the app's data.
 - **Smoke:** gallons, each reason for none, products and amounts, one role refused and the page switched off. It is run against thirteen wrong versions of the read and catches each.
-- **Screen tests:** every wording; late, failed, stalled and malformed answers in any order; Try again; a rig taken out of use; a leftover recorded while the form is open; the saved tank and the job list.
+- **Screen tests:** every wording; late, failed, stalled and malformed answers in any order; asking again; a rig taken out of use; a leftover recorded while the form is open; the saved tank and the job list.
 
 ## Landing and files
 
 Database and screen land in `Dev` in one PR, with `20270505070000`. Until the migration has run, the form says the carry-in could not be checked; mixing goes on.
 
-Database: the migration, undo file, prover, smoke file and its spec entry, changelog, migration note, `rpc-functions.md`. Screen: `mixerTabletApi.ts`, `mixerLoadDraft.ts`, the new `MixerCarryIn.tsx`, `MixerLoadForm.tsx`, `MixerJobList.tsx`, `MixerLoadView.tsx`, tests. The combined branch also changes `MixerLoadForm.tsx` (the question about a product already on the tank); the two are joined there before its review. Follow-ups: Mason's private findings list.
+Database: the migration, undo file, prover, smoke file and its spec entry, changelog, migration note, `rpc-functions.md`. Screen: `mixerTabletApi.ts`, `mixerLoadDraft.ts`, the new `MixerCarryIn.tsx`, `MixerLoadForm.tsx`, `MixerJobList.tsx`, `MixerJobLoadsModal.tsx`, `MixerLoadView.tsx`, tests. The combined branch also changes `MixerLoadForm.tsx` (the question about a product already on the tank); the two are joined there before its review. Follow-ups: Mason's private findings list.
 
 ## Risks
 
@@ -148,12 +148,12 @@ Astra (`gpt-6.3-astra`), 2026-12-29, on `29006217ea`: 19 findings, "build after 
 6. HIGH, the saved tank can disagree: the cheap part is fixed (small, missing, customer's own). What its database answer leaves out is a follow-up.
 7. HIGH, a late answer for the same rig: fixed, only the newest read shows.
 8. HIGH, a repeated Confirm: the promise is narrowed; the lost reply is proven.
-9. HIGH, who may ask: any active rig for everyone who may mix (coordinator, from Mason's yes to this fix); this read follows the Mixer Tablet page. Page check for the other mixer functions: a separate permission change.
+9. HIGH, who may ask: any active rig for everyone who may mix (coordinator, from Mason's yes to this fix); this read follows the Mixer Tablet page.
 10. MED, amounts in the entered unit: declined. A second amount in a unit that cannot be compared with the others invites adding them up; the name and "amount not known" send the mixer to the tank.
 11. MED, grouping: fixed, by product id, unit and owner.
 12. MED, chains over 100 tanks: the claim is corrected, and such a chain gives no amounts.
 13. MED, "added when you confirm" could be poured twice: reworded.
-14. MED, one message for every failure: fixed; a stalled read ends in Try again.
+14. MED, one message for every failure: fixed; a stalled read ends in a message and can be asked again.
 15. MED, a rig that left the list: fixed, cleared, typed amounts kept.
 16. MED, the job list figure can differ: its words now point to the form.
 17. LOW, two descriptions of today: corrected.
@@ -171,3 +171,8 @@ Astra on `c807419edb`: no BLOCKER or HIGH, nine findings. Fixed on the screen, i
 
 - Past 100 tanks carried in a row without ever running dry, the form does not say that an older product may be missing (Risks).
 - After some 100 such tanks, an amount too small for the screen to hold is left out of the saved tank.
+
+## Settled for Luna
+
+- After Confirm, the saved tank can still leave out a carried product entered in a unit with no stock amount, though the form named it (Luna MED, review of the move to Dev). Kept: the database's answer for the saved tank is also what closing a job, usage and billing read, so changing it needs its own review. Nothing is lost: the product stays on the tank it was entered on, and the job's usage lists it as not compared with the label maximum (`20270505070000`, rule B5). On Mason's private findings list.
+- The form reads the rig when it opens, when a rig is picked, when asked, and with the job list, not at the Confirm press. Kept: the saved tank shows what was really taken. A check at Confirm is the recommended next step.

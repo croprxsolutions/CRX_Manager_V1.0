@@ -9,7 +9,7 @@ const NO_ANSWER_MS = 15_000;
 
 interface MixerCarryInProps {
   rigId: string;
-  /** Goes up each time the rig is due to be read again: somebody picked it, or the tablet started to read its job list. */
+  /** Goes up each time the tablet starts to read its job list: the rig is then due to be read again. */
   turn: number;
   saving: boolean;
   /** The plan is on the form. */
@@ -32,8 +32,8 @@ async function readInTime(rigId: string): Promise<RigCarryIn> {
 }
 
 /**
- * What the picked rig carries in: read when it is picked, also when it was picked already, and again each time the tablet starts to read its job list, whatever comes
- * of that read. Null until the newest read has its answer; an older one never stands in for it. Nothing is read while a tank is
+ * What the picked rig carries in: read when it is picked, when somebody asks again, and each time the tablet starts to read its job list, whatever comes of
+ * that read. Null until the newest read has its answer; an older one never stands in for it. Nothing is read while a tank is
  * being saved, because the answer could already count that tank: what is due is read after it.
  */
 function useRigCarryIn({ rigId, turn, saving, onRigOutOfUse }: MixerCarryInProps) {
@@ -58,7 +58,7 @@ function useRigCarryIn({ rigId, turn, saving, onRigOutOfUse }: MixerCarryInProps
     return () => { newest = false; };
   }, [rigId, due, saving, answered, outOfUse]);
 
-  return { shown: answered ? shown.read : null, tryAgain: () => setTries((count) => count + 1) };
+  return { shown: answered ? shown.read : null, checkAgain: () => setTries((count) => count + 1) };
 }
 
 const NOTHING_TO_TAKE: Record<Exclude<RigCarryIn['reason'], 'CARRIED'>, { check: boolean; words: string }> = {
@@ -73,26 +73,27 @@ const BOX = { check: 'border border-amber-300 bg-amber-50 text-amber-800', info:
 
 /** Says what Confirm will count as carried in on the picked rig. It never blocks Confirm and never suggests an amount. */
 export default function MixerCarryIn(props: MixerCarryInProps) {
-  const { shown, tryAgain } = useRigCarryIn(props);
+  const { shown, checkAgain } = useRigCarryIn(props);
   if (!props.rigId) return null;
   let box = BOX.info;
   let content: ReactNode;
   if (!shown) content = <p>Checking what this rig carries in…</p>;
   else if ('problem' in shown) {
     box = BOX.check;
-    content = (
-      <>
-        <p>{shown.problem}</p>
-        <Button variant="secondary" size="lg" disabled={props.saving} onClick={tryAgain}>Try again</Button>
-      </>
-    );
+    content = <p>{shown.problem}</p>;
   } else if (shown.answer.reason === 'CARRIED') content = <Carried answer={shown.answer} recipeRead={props.recipeRead} />;
   else {
     const { check, words } = NOTHING_TO_TAKE[shown.answer.reason];
     if (check) box = BOX.check;
     content = <p>{words}</p>;
   }
-  return <div role="status" className={`space-y-2 rounded-lg p-3 text-sm ${box}`}>{content}</div>;
+  // The button is always there, outside the words that are read out, so it keeps the keyboard's place while the rig is read again.
+  return (
+    <div className={`space-y-2 rounded-lg p-3 text-sm ${box}`}>
+      <div role="status" className="space-y-2">{content}</div>
+      <Button variant="secondary" size="lg" disabled={props.saving} onClick={checkAgain}>Check the rig again</Button>
+    </div>
+  );
 }
 
 function Carried({ answer, recipeRead }: { answer: RigCarryIn; recipeRead: boolean }) {
@@ -104,7 +105,7 @@ function Carried({ answer, recipeRead }: { answer: RigCarryIn; recipeRead: boole
           <p>Estimated from recorded loads:</p>
           <ul className="list-disc space-y-1 pl-5 text-base">
             {answer.products.map((product, index) => (
-              <li key={index}>
+              <li key={index} className="break-words">
                 {product.product_name}{product.customer_supplied ? " (customer's own)" : ''}: <span className="tabular-nums">{estimateText(product.amount, product.unit)}</span>
               </li>
             ))}

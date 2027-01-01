@@ -235,10 +235,10 @@ test('nothing to take says why: a first load, never recorded, ran dry, already c
   await expect(never).toBeVisible();
   await shotOf(never, '4-never-recorded');
 
-  // The rep's tablet still shows that tank, and the mixer's form is still open: picking the same rig again reads it again.
+  // The rep's tablet still shows that tank, and the mixer's form is still open: the button reads the rig again.
   await recordLeftover(rep, 'Ran dry');
   await expect(never).toBeVisible();
-  await pickRig(mixer, farm.rig);
+  await mixer.getByRole('button', { name: 'Check the rig again' }).click();
   await expect(mixer.getByText("No carry-in is recorded from this rig's last load.")).toBeVisible();
 
   // 150 gallons cannot be left of 100: the product is named, its amount is not.
@@ -257,7 +257,7 @@ test('nothing to take says why: a first load, never recorded, ran dry, already c
   await expect(mixer.getByText(/Already in this rig/)).toHaveCount(0);
 });
 
-test('the read fails: the form says so, keeps what was typed, and Try again reads it', async () => {
+test('the read fails: the form says so, keeps what was typed, and the button reads it', async () => {
   const farm = makeWorld(`${run}-5`, people.admin);
   const north = makeField(farm, 'North', 40);
   const [rep, mixer] = [await w.as('rep'), await w.as('mixer')];
@@ -273,10 +273,10 @@ test('the read fails: the form says so, keeps what was typed, and Try again read
   // Mixing can go on without it.
   await expect(mixer.getByRole('button', { name: 'Confirm load' })).toBeEnabled();
   await shotOf(mixer.getByText(NOT_CHECKED), '5-read-failed');
-  await mixer.getByRole('button', { name: 'Try again' }).click();
+  await mixer.getByRole('button', { name: 'Check the rig again' }).click();
   await expect(mixer.getByText(NOT_CHECKED)).toBeVisible();
   await mixer.unroute(CARRY_IN);
-  await mixer.getByRole('button', { name: 'Try again' }).click();
+  await mixer.getByRole('button', { name: 'Check the rig again' }).click();
   await showsCarried(mixer, 40, [`${farm.weed.name}: 0.6 Gal`]);
   await expect(mixer.getByText(NOT_CHECKED)).toHaveCount(0);
   await expect(mixer.getByLabel('Gallons mixed now (not counting carry-in)')).toHaveValue('123');

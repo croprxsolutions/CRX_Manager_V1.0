@@ -66,7 +66,7 @@ function asUser(userId: string, sql: string): string {
 }
 
 test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals', async ({ page }, info) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000); // A long walk: on a busy computer four minutes ran out partway.
   await page.setViewportSize({ width: 800, height: 1280 }); // a tablet held upright; the landscape check is at the end
   const crewBob = await createApplicator(`Crew Bob ${tag}`, true);
   const mixerAnn = await createApplicator(`Mixer Ann ${tag}`, true);

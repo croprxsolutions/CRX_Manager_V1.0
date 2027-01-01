@@ -48,9 +48,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   const [rigCleared, setRigCleared] = useState(false);
   const clearRig = () => { setRigId(''); setRigCleared(true); };
   if (rigId && !inUse(rigId)) clearRig();
-  // Picking the rig that is picked already reads it again.
-  const [picks, setPicks] = useState(0);
-  const pickRig = (id: string) => { setRigId(id); setPicks((count) => count + 1); };
+  const rigGone = rigCleared && !rigId;
   const [mixer, setMixer] = useState<string>(mixerNames.length === 1 ? mixerNames[0] : '');
   const [finished, setFinished] = useState('');
   const [water, setWater] = useState('');
@@ -148,14 +146,13 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
           )}
           {props.proposalNote && <p className="text-sm text-gray-600">{props.proposalNote}</p>}
           <div className="grid gap-4 md:grid-cols-2">
-            <RigPicker rigs={rigs} rigId={rigId} onPick={pickRig} disabled={saving} />
+            <Dropdown label="Rig" value={rigId || null} onChange={setRigId} options={rigs.map((r) => ({ value: r.id, label: r.name }))} placeholder="Pick the rig" disabled={saving} />
             <Dropdown label="Mixed by" value={mixer || null} onChange={setMixer} options={mixerNames.map((n) => ({ value: n, label: n }))} placeholder="Tap your name" disabled={saving} />
           </div>
           <DifferentRigs jobs={jobs} />
-          {rigCleared && !rigId && (
-            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">The rig you picked is no longer in use. Pick the rig this tank is on.</p>
-          )}
-          <MixerCarryIn rigId={rigId} turn={props.jobsRead + picks} saving={saving} recipeRead={props.recipe != null} onRigOutOfUse={clearRig} />
+          {/* Always here, so that its words are read out when they come. */}
+          <p role="status" className={rigGone ? 'rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800' : 'sr-only'}>{rigGone && 'The rig you picked is no longer in use. Pick the rig this tank is on.'}</p>
+          <MixerCarryIn rigId={rigId} turn={props.jobsRead} saving={saving} recipeRead={props.recipe != null} onRigOutOfUse={clearRig} />
         </div>
       </SectionCard>
 
@@ -215,15 +212,6 @@ function gallonProblems(finished: string, water: string): string[] {
   if (water.trim() === '' || !Number.isFinite(w) || w < 0) problems.push('Enter the water gallons (0 for a dry load).');
   else if (Number.isFinite(f) && w > f) problems.push('Water cannot be more than the finished gallons.');
   return problems;
-}
-
-/** Reports every pick, also of the rig that is picked already: a dropdown given its value drops that one, so this one is given only what to show. */
-function RigPicker({ rigs, rigId, onPick, disabled }: { rigs: Choice[]; rigId: string; onPick: (id: string) => void; disabled: boolean }) {
-  const picked = rigs.find((rig) => rig.id === rigId);
-  return (
-    <Dropdown label="Rig" value={null} valueLabel={picked && <span className="text-nav-dark">{picked.name}</span>} onChange={onPick} placeholder="Pick the rig" disabled={disabled}
-      options={rigs.map((r) => ({ value: r.id, label: r.name, description: r === picked ? 'Picked. Tap to check its carry-in again.' : undefined }))} />
-  );
 }
 
 function DifferentRigs({ jobs }: { jobs: MixableJob[] }) {

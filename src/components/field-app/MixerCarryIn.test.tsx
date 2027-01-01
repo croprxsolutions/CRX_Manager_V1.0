@@ -71,7 +71,7 @@ describe('what a rig carries in', () => {
   ])('tells %s apart', async (reason, words) => {
     await show(nothing(reason));
     expect(box()).toHaveTextContent(words);
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check the rig again' })).toBeEnabled();
   });
 
   it.each([
@@ -100,17 +100,17 @@ describe('what a rig carries in', () => {
     ['the Mixer page switched off', refuses('PAGE_ACCESS_DENIED: mixer'), 'The Mixer Tablet page is switched off for your login. Ask the office.'],
     ['a login that may not mix', refuses('INSUFFICIENT_ROLE'), 'Your login cannot mix loads. Ask the office.'],
 
-  ] as [string, Reply, string][])('%s never reads as an empty tank, and Try again reads it', async (_name, reply, words) => {
+  ] as [string, Reply, string][])('%s never reads as an empty tank, and it can be read again', async (_name, reply, words) => {
     await show(reply);
     expect(screen.getByText(words)).toBeVisible();
     rpc.mockResolvedValue(carried(60, [of('Atrazine', 1.5)]));
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check the rig again' }));
     expect(screen.queryByText(words)).toBeNull();
     await settle();
     expect(box()).toHaveTextContent('60 gal carried in');
   });
 
-  it('a read that never answers ends in Try again, and its late answer changes nothing', async () => {
+  it('a read that never answers ends in a message, and its late answer changes nothing', async () => {
     vi.useFakeTimers();
     const reads = held();
     render(panel());
@@ -119,7 +119,7 @@ describe('what a rig carries in', () => {
     expect(screen.getByText(UNKNOWN)).toBeVisible();
     await reads[0].answer(carried(60));
     expect(screen.getByText(UNKNOWN)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check the rig again' }));
     await reads[1].answer(nothing('NOTHING_CARRIED'));
     expect(box()).toHaveTextContent('No carry-in is recorded');
   });
@@ -148,15 +148,28 @@ describe('what a rig carries in', () => {
     expect(box()).toHaveTextContent('20 gal');
   });
 
+  it('the button keeps the keyboard, and its words are not part of the message', async () => {
+    await show(nothing('NOT_RECORDED'));
+    const button = screen.getByRole('button', { name: 'Check the rig again' });
+    expect(box()).not.toContainElement(button);
+    button.focus();
+    fireEvent.click(button);
+    expect(box()).toHaveTextContent('Checking');
+    expect(button).toHaveFocus();
+    await settle();
+    expect(button).toHaveFocus();
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
   it('a rig the database says is not in use is handed back to be cleared, not kept beside a message', async () => {
     await show(refuses('FIELD_LOAD_RIG_INVALID: select an active rig'));
     expect(outOfUse).toHaveBeenCalledOnce();
   });
 
-  it('while a tank is being saved nothing is read, by Try again or by a new job list; what is due is read after it', async () => {
+  it('while a tank is being saved nothing is read, by the button or by a new job list; what is due is read after it', async () => {
     const { rerender } = await show({ data: null, error: { message: 'TypeError: Failed to fetch' } });
     rerender(panel({ saving: true }));
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Check the rig again' })).toBeDisabled();
     rerender(panel({ saving: true, turn: 2 }));
     await settle();
     expect(rpc).toHaveBeenCalledTimes(1);

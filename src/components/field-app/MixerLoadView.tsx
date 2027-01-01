@@ -5,7 +5,7 @@ import Button from '../ui/Button';
 import SectionCard from '../ui/SectionCard';
 import MixerCorrectionForm from './MixerCorrectionForm';
 import MixerLeftoverFields from './MixerLeftoverFields';
-import { LEFTOVER_LABELS, currentInputs, estimateText, leftoverGallons, leftoverProblem, type TypedCorrection } from './mixerLoadDraft';
+import { LEFTOVER_LABELS, carriedInText, currentInputs, leftoverGallons, leftoverProblem, type TypedCorrection } from './mixerLoadDraft';
 import type { Choice, FieldLoad, LeftoverDisposition, LoadInputRequest } from './mixerTabletApi';
 import { tankCode } from './tankCode';
 
@@ -84,7 +84,7 @@ function LeftoverEntry({ again, certain, saving, onLeftover }: { again: boolean;
 export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onStartCorrection, onCorrect, onCancelCorrection, typed, onDismissTyped, onLeftover }: MixerLoadViewProps) {
   const inputs = currentInputs(load);
   // A product corrected to zero is no longer in it. A missing amount is not zero.
-  const carried = load.carried_in_mix.filter((m) => m.amount !== 0);
+  const carried = carriedInText(load.carried_in_mix);
   const [correcting, setCorrecting] = useState(false);
 
   return (
@@ -119,11 +119,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, left
               </li>
             ))}
           </ul>
-          {carried.length > 0 && (
-            <p className="text-sm text-gray-600">
-              Carried-in mix (estimate): {carried.map((m) => `${m.product_name}${m.customer_supplied ? " (customer's own)" : ''}: ${estimateText(m.amount, m.unit)}`).join(', ')}
-            </p>
-          )}
+          {carried && <p className="break-words text-sm text-gray-600">{carried}</p>}
         </div>
       </SectionCard>
 

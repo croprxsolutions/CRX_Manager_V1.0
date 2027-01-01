@@ -50,13 +50,20 @@ export function tankUnit(rateUnit: string | null): string {
 /** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
 export const readable = (value: number) => String(Number(value.toPrecision(4)));
 
-/** Acres as the office typed them, to the hundredth: readable() would show 141.15 as 141.2. */
-export const acresText = (value: number) => String(Math.round(value * 100) / 100);
+/** Acres as the office typed them, to the hundredth: readable() would show 141.15 as 141.2. A sliver never reads as 0. */
+export const acresText = (value: number) => (value > 0 && value < 0.01 ? readable(value) : String(Math.round(value * 100) / 100));
 
 /** An estimated amount in carried-in mix. One that is not known says so, and a trace never reads as 0. */
 export function estimateText(amount: number | null, unit: string | null): string {
   if (amount == null) return 'amount not known';
   return `${amount < 0.01 ? 'less than 0.01' : readable(amount)} ${unit ?? ''}`.trim();
+}
+
+/** What a tank carried in, each product with whose it is and its estimate; null when nothing of it is left. */
+export function carriedInText(mix: FieldLoad['carried_in_mix']): string | null {
+  const left = mix.filter((m) => m.amount !== 0);
+  return left.length === 0 ? null
+    : `Carried-in mix (estimate): ${left.map((m) => `${m.product_name}${m.customer_supplied ? " (customer's own)" : ''}: ${estimateText(m.amount, m.unit)}`).join(', ')}`;
 }
 
 /** The plan's tank total for some acres, as "1280 fl oz"; null when the rate, unit or acres are missing. */

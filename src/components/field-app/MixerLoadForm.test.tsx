@@ -112,13 +112,13 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     expect(onConfirm.mock.lastCall?.[0].vehicleId).toBe('r1');
   });
 
-  it('picking the rig that is picked already reads it again', async () => {
+  it('the picked rig can be read again without picking it', async () => {
     const answer = (gallons: number) => ({ reason: 'CARRIED', gallons, leftover_is_current: true, products: [] });
     loadRigCarryIn.mockResolvedValue(answer(60));
     open([line()]);
     expect(await screen.findByText(/60 gal carried in/)).toBeVisible();
     loadRigCarryIn.mockResolvedValue(answer(20));
-    pickRig('Rig 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Check the rig again' }));
     expect(await screen.findByText(/20 gal carried in/)).toBeVisible();
     expect(screen.queryByText(/60 gal carried in/)).toBeNull();
     expect(loadRigCarryIn).toHaveBeenCalledTimes(2);

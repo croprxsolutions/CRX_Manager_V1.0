@@ -4,6 +4,7 @@
  *     80 ac / 160 Gal on the Chemical Application Report, the Chemical Summary and the applicator sheet.
  *     The field's current crop never stands in for a crop the finished job did not save (#3482).
  *  2. (#3150) the season acres report credits the field's payer (grower B), not the job's customer (grower A).
+ *  3. (#3449) the Chemical Application Report prints the filed spray date, time and applicator, not the plan.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -129,6 +130,24 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
   const savedCrop = await detailReport('detail-saved-crop.pdf');
   expect(savedCrop).toContain('Corn');
   expect(savedCrop).not.toContain('Soybeans');
+
+  // Sprayed on another day by somebody else than planned: both ways of printing name the filed day and person, not the plan (#3449).
+  expect(savedCrop).not.toContain('Invented Sprayer');
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.jobs SET job_date = '2026-06-25', scheduled_time = '08:00' WHERE id = '${ids.job}';
+    UPDATE public.application_records SET application_date = '2026-06-27', application_time = '14:30', applicator_name = 'Invented Sprayer'
+      WHERE source_type = 'job' AND source_id = '${ids.job}';
+    COMMIT;`);
+  const filedDetail = await detailReport('detail-filed-date.pdf');
+  await page.goto('/jobs');
+  await filter.fill(jobNumber);
+  await filter.press('Enter');
+  const filedList = await save(() => row.getByRole('button', { name: `Print chemical application report for job ${jobNumber}` }).click(), 'list-filed-date.pdf');
+  for (const printed of [filedDetail, filedList]) {
+    expect(printed).toMatch(/Application: (?:0?6\/27\/2026|Jun(?:e)? 27, 2026) 14:30/);
+    expect(printed).toContain('Applicator: Invented Sprayer');
+    expect(printed).not.toMatch(/6\/25\/2026|25, 2026|08:00/);
+  }
 
   // Season acres report as the signed-in admin (authenticated role, the admin's id), as the app's call runs.
   const seasonRows = JSON.parse(localSql(`BEGIN;

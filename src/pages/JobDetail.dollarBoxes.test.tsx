@@ -168,6 +168,7 @@ describe('a job line priced in dollars', () => {
   it('shows a saved price in dollars per its unit', async () => {
     await openJob();
     expect(screen.getByLabelText('Price $/Gal')).toHaveValue('27.00');
+    expect(screen.getByText('An estimate. Each farm is billed its own quote or price level.')).toBeInTheDocument();
     expect(screen.getByText('Total Price: $540.00')).toBeInTheDocument();
     expect(screen.queryByText(/¢/)).toBeNull();
   });

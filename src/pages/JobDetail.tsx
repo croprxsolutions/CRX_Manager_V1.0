@@ -6021,7 +6021,7 @@ export default function JobDetail() {
                       )}
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
-                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
+                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" hint="An estimate. Each farm is billed its own quote or price level." unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
                           placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
                       </div>
                       )}

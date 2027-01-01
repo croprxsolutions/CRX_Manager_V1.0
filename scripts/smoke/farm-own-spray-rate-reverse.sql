@@ -23,7 +23,7 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._field_job_payer_rates(uuid)', 'bec0d80c30d29a9bd8600fae6fca103f'),
       ('public._field_job_bill_basis(uuid)', '1797aefb2782118cccf48b761e198f8c'),
-      ('public._field_job_split_bill(jsonb,uuid)', '245c77f9e78a13a4061f64858dd5204e'),
+      ('public._field_job_split_bill(jsonb,uuid)', 'c896e95f54cf09825ca4a748261b31fa'),
       ('public._field_job_total_reasons(jsonb,jsonb)', 'b6d539421587df9d54bf4c3fbf6674f0'),
       ('public._field_job_as_billed(uuid,jsonb)', '4a4be0a5440ebc51f396a6bac732f5f8')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -184,10 +184,10 @@ AS $function$
                    COALESCE(o.unclear OR (COALESCE(o.price, 0) <= 0 AND NOT o.billed), false) AS unpriced, CASE WHEN o.customer_id IS NOT NULL THEN o.price ELSE l.price END AS price
               FROM lines l JOIN weights w ON w.kind = l.kind AND w.product_id IS NOT DISTINCT FROM l.product_id AND w.cs = l.cs AND w.weight > 0
               LEFT JOIN own o ON o.product_id = l.product_id AND o.customer_id = w.customer_id AND l.kind = 'product' AND NOT l.cs) e
-  ), shared AS MATERIALIZED (
+  ), part AS MATERIALIZED (
     -- The whole line is shared once at each price somebody pays, and each payer is billed from the sharing at theirs. So a line at one
     -- price is shared as before.
-    SELECT l.kind, l.product_id, l.cs, l.product_name, l.unit, l.billed_as, r.price, l.price_source, x.customer_id, x.cents, x.units
+    SELECT l.kind, l.product_id, l.cs, l.product_name, l.unit, l.billed_as, r.price, l.price_source, x.customer_id, x.cents, x.units, l.units AS line_units
       FROM lines l CROSS JOIN j
       CROSS JOIN LATERAL (SELECT DISTINCT e.price FROM owed e WHERE e.kind = l.kind AND e.product_id IS NOT DISTINCT FROM l.product_id AND e.cs = l.cs) r
       CROSS JOIN LATERAL (SELECT CASE WHEN r.price IS NOT DISTINCT FROM l.price THEN l.cents
@@ -199,6 +199,13 @@ AS $function$
       JOIN owed e ON e.kind = l.kind AND e.product_id IS NOT DISTINCT FROM l.product_id AND e.cs = l.cs AND e.customer_id = x.customer_id AND e.price IS NOT DISTINCT FROM r.price
      -- A priced line that rounds to no cents is not made.
      WHERE NOT COALESCE(r.price > 0 AND t.cents = 0, false)
+  ), shared AS MATERIALIZED (
+    -- A share worth no cent at one farm's price is in that farm's quantity, and can have a line of its own at its own price. It counts once: what is
+    -- over the line's quantity comes off the biggest share. The money stays.
+    SELECT p.kind, p.product_id, p.cs, p.product_name, p.unit, p.billed_as, p.price, p.price_source, p.customer_id, p.cents,
+           CASE WHEN p.units > 0 AND min(p.price) OVER o < max(p.price) OVER o AND row_number() OVER (PARTITION BY p.kind, p.product_id, p.cs ORDER BY p.units DESC, p.customer_id) = 1
+                THEN GREATEST(1, p.units - GREATEST(0, sum(p.units) OVER o - p.line_units))::bigint ELSE p.units END AS units
+      FROM part p WINDOW o AS (PARTITION BY p.kind, p.product_id, p.cs)
   ), summed AS MATERIALIZED (
     -- The job's line: its amount is what its payers are billed. NULL while one of them has no amount yet.
     SELECT l.*, p.one_price, p.below, CASE WHEN p.one_price THEN l.cents WHEN p.known IS NOT TRUE THEN NULL ELSE p.cents END AS amount
@@ -308,7 +315,7 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733', '{postgres=X/postgres}'),
-      ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', '{postgres=X/postgres}'),
+      ('public._field_job_split_bill(jsonb,uuid)', 'ad30685df16686c114e14f5a005bf219', '{postgres=X/postgres}'),
       ('public._field_job_total_reasons(jsonb,jsonb)', '9e3c562ee16acd5a55db2164fffce9db', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', '{postgres=X/postgres}')) AS pin(sig, body_md5, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

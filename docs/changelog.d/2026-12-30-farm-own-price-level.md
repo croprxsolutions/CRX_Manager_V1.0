@@ -8,7 +8,7 @@ A field job is made with products and rates. Before, everyone who paid for it wa
 - **The price on the job screen is an estimate** and sets no bill. The office can still pick or type a price on a tank-stock job's Billing tab, for everyone on the job.
 - **When a farm's Firm quotes do not give one price** (two prices, another unit, two units that come to different prices, only some of its fields, changed since they were sent) nothing is guessed. The bill preview, or the refusal at Create Invoice, names the farm and the product. So does a farm with no price beside farms that have one.
 - **Below cost** is judged at each farm's own price, with the same rules as before for each kind of job.
-- **When Create Invoice refuses a job** (a price below cost, or no one price), it names Split Billing: choose the job there as the source job and type the price. The job then counts as invoiced, so it cannot be billed twice.
+- **When Create Invoice refuses a job** (a price below cost, or no one price), it names the farm and the product and says what to correct: the Firm quote, or the product's cost.
 - **Only a farm that got a product** can raise a question about its price.
 - **The price choices on the Billing tab** name each quote's farm.
 - Quantities, acres, who pays and the spray rate do not change. Invoices already made do not change, and "Usage changed" compares each farm at the price it was billed.

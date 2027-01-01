@@ -341,7 +341,7 @@ try {
   each(both(HALVES([line(product({ from: [30, 27, null] }), 3000)])), (J, kind) => same(`5 ${kind}: a blank level 3 price is level 1's`, linesOf(bill(J)), 'Home 6 x 3000 = 18000, North 4 x 3000 = 12000'));
   {
     const p = product({ history: [[15, [null, null, null]]] }); const J = both(HALVES([line(p, 3000)])); const mix = scalar(`SELECT product_name FROM public.products WHERE id = '${p}';`);
-    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote and no list price), ${mix} for North Farm ${TAG} (no Firm quote and no list price). Nothing was invoiced; fix the quote, or bill this job in Split Billing: choose it there as the source job and type the price.`);
+    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote and no list price), ${mix} for North Farm ${TAG} (no Firm quote and no list price). Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.`);
     same('19 tank: asked', asks(preview(J.tank)), 'ZERO_PRICE');
     setPrice(J.tank, 2000); same('19 tank: the office types it', linesOf(bill(J.tank)), 'Home 6 x 2000 = 12000, North 4 x 2000 = 8000');
     // Only North has a quote: Home's price is still missing.
@@ -416,6 +416,9 @@ try {
     ['one taken off after it was sent, its section renamed', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
     ['the same, renamed before it was sent and again after', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_section_confidence_changes SET section_name = 'R' WHERE quote_id = '${id}'; UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
     ['the same, and then the renamed section was taken off', (s, p) => { const id = quote(NORTH, s, p, 22.5, { gone: 'section' }); seedSql(`UPDATE public.quote_section_confidence_changes SET section_name = 'S again' WHERE quote_id = '${id}' AND to_level IS NULL;`); }, 'asks'],
+    ['the same line, with a Maybe section now under the old name', (s, p) => { const id = quote(NORTH, s, p, 22.5, { also: { level: 'maybe', price: 23 } }); seedSql(`UPDATE public.quote_sections SET section_name = CASE section_name WHEN 'S' THEN 'S again' ELSE 'S' END WHERE quote_id = '${id}'; DELETE FROM public.quote_items i USING public.quote_sections x WHERE x.id = i.section_id AND x.quote_id = '${id}' AND x.section_name = 'S again';`); }, 'asks'],
+    ['the same line, the names of the two sections swapped', (s, p) => { const id = quote(NORTH, s, p, 22.5, { also: { level: 'maybe', price: 23 } }); seedSql(`DELETE FROM public.quote_items i USING public.quote_sections x WHERE x.id = i.section_id AND x.quote_id = '${id}' AND x.section_name = 'S'; UPDATE public.quote_sections SET section_name = CASE section_name WHEN 'S' THEN 'T' ELSE 'S' END WHERE quote_id = '${id}';`); }, 'asks'],
+    ['Maybe, its line taken off a quote that also has a Firm section', (s, p) => { const id = quote(NORTH, s, p, 22.5, { also: { level: 'maybe', price: 23 } }); seedSql(`DELETE FROM public.quote_items i USING public.quote_sections x WHERE x.id = i.section_id AND x.quote_id = '${id}' AND x.section_name = 'T';`); }, 'asks'],
     ['Maybe, renamed and then taken off', (s, p) => { const id = quote(NORTH, s, p, 22.5, { level: 'maybe', gone: 'section' }); seedSql(`UPDATE public.quote_section_confidence_changes SET section_name = 'S again' WHERE quote_id = '${id}' AND to_level IS NULL;`); }, OWN],
     ['Maybe, its section renamed and its line taken off', (s, p) => { const id = quote(NORTH, s, p, 22.5, { level: 'maybe' }); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, OWN],
     ['P3: one sent at 25.00 and lowered on the quote since, as save_quote records it', (s, p) => changedQuote(NORTH, s, p, 25, 22.5), QUOTED],
@@ -611,26 +614,26 @@ try {
   // Case 8. Cost 25.00: North's 24.00 is below it, Home's 30.00 is not.
   const case8 = both(HALVES([line(P8, 3000)])); const mix8 = scalar(`SELECT product_name FROM public.products WHERE id = '${P8}';`);
   for (const [who, uid] of [['admin', ADMIN], ['rep', REP]]) same(`8 ordinary, ${who}: refused, with no override`, bill(case8.ordinary, { uid }),
-    `JOB_LINE_BELOW_COST: The price of ${mix8} for North Farm ${TAG} is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost.`);
-  same('8 ordinary, one payer who is not the job customer: named', bill(job('ordinary', { fields: [{ acres: 100, pays: { [NORTH]: 100 } }], lines: [line(P8, 3000)] })), `JOB_LINE_BELOW_COST: The price of ${mix8} for North Farm ${TAG} is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost.`);
+    `JOB_LINE_BELOW_COST: The price of ${mix8} for North Farm ${TAG} is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again.`);
+  same('8 ordinary, one payer who is not the job customer: named', bill(job('ordinary', { fields: [{ acres: 100, pays: { [NORTH]: 100 } }], lines: [line(P8, 3000)] })), `JOB_LINE_BELOW_COST: The price of ${mix8} for North Farm ${TAG} is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again.`);
   { const p = product({ from: [24, 24, 24], cost: 25 }); const mix = scalar(`SELECT product_name FROM public.products WHERE id = '${p}';`);
-    same('8 ordinary, two farms at the same price: both named', bill(HALVES([line(p, 3000)])('ordinary')), `JOB_LINE_BELOW_COST: The price of ${mix} for Home Farm ${TAG} and North Farm ${TAG} is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost.`); }
-  // The way out both refusals name is real: Split Billing with the job as its source job and a typed price, for an admin or a rep, for one payer or two. It takes the
-  // job with it, so Create Invoice cannot bill the same spraying again.
-  {
-    const [level24, quoted, two, none] = [product({ cost: 25 }), product({ cost: 25 }), product(), product({ from: [null, null, null] })];
-    quote(NORTH, null, quoted, 22.5); quote(NORTH, null, two, 22.5); quote(NORTH, null, two, 23);
-    const inSplit = (J, uid, p, cents) => answered(attempt(uid, `${asUser(`r := public.save_field_app_split_invoice(NULL, '${J.id}'::uuid, '{"invoice_date":"${ago(0)}"}'::jsonb,
-        ${q(JSON.stringify(J.fields.map((f, i) => ({ field_id: J.spots[i], applied_acres: f.acres }))))}::jsonb,
-        '[{"line_kind":"chemical","product_id":"${p}","description":"x","source_quantity":10,"rate_unit":"Gal","manual_override":true,"source_unit_price_cents":${cents}}]'::jsonb, '${uid}', NULL, 'fp-st-${randomUUID()}');`)}
-      v := ${itemsOf("i.invoice_group_id = (r->>'invoice_group_id')::uuid", p)};`, { commit: true }));
-    for (const [who, uid] of [['admin', ADMIN], ['rep', REP]]) for (const [why, p] of [['a level price below cost', level24], ['a Firm quote below cost', quoted], ['two Firm quotes', two], ['no price', none]]) {
-      for (const [payers, J, want] of [['one payer', job('ordinary', { customer: NORTH, fields: [{ acres: 100, pays: { [NORTH]: 100 } }], lines: [line(p, 3000)] }), 'North 2500'], ['two payers', HALVES([line(p, 3000)])('ordinary'), 'Home 2500, North 2500']]) {
-        assert.match(bill(J, { uid }), /^JOB_(LINE_BELOW_COST|FARM_PRICE_NEEDED): .* in Split Billing: choose it there as the source job and type /);
-        same(`24 ${who}, ${why}, ${payers}: the price typed in Split Billing`, inSplit(J, uid, p, 2500), want);
-        same(`24 ${who}, ${why}, ${payers}: and the job cannot be billed again`, bill(J, { uid }), 'Job already invoiced');
-      }
-    }
+    same('8 ordinary, two farms at the same price: both named', bill(HALVES([line(p, 3000)])('ordinary')), `JOB_LINE_BELOW_COST: The price of ${mix} for Home Farm ${TAG} and North Farm ${TAG} is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again.`); }
+  // What both refusals say to do works, for an admin and a rep: the Firm quote corrected without sending it again, or the product's cost when that was wrong.
+  for (const [who, uid] of [['admin', ADMIN], ['rep', REP]]) {
+    const ordinary = (p) => HALVES([line(p, 3000)])('ordinary');
+    const reprice = (id, from, to) => seedSql(`INSERT INTO public.quote_price_changes (quote_id, quote_item_id, product_id, old_price_cents, new_price_cents, changed_by, sent_version, grower_confirmed_by, grower_confirmed_at)
+        SELECT '${id}', i.id, i.product_id, ${from}, ${to}, '${ADMIN}', 1, ${to > from ? `'${ADMIN}', now()` : 'NULL, NULL'} FROM public.quote_items i WHERE i.quote_id = '${id}';
+      UPDATE public.quote_items SET price_per_unit = ${to / 100} WHERE quote_id = '${id}';`);
+    const refused = (name, J, code) => same(`24 ${who}, ${name}: refused`, bill(J, { uid }).split(':')[0], code);
+    const a = product({ cost: 25 }); const low = quote(NORTH, null, a, 22.5); const A = ordinary(a);
+    refused('a Firm quote below cost', A, 'JOB_LINE_BELOW_COST'); reprice(low, 2250, 2600);
+    same(`24 ${who}, a Firm quote below cost: its price raised with the grower's agreement`, linesOf(bill(A, { uid })), 'Home 6 x 3000 = 18000, North 4 x 2600 = 10400');
+    const b = product(); quote(NORTH, null, b, 22.5); const other = quote(NORTH, null, b, 23); const B = ordinary(b);
+    refused('two Firm quotes', B, 'JOB_FARM_PRICE_NEEDED'); reprice(other, 2300, 2250);
+    same(`24 ${who}, two Firm quotes: one corrected`, linesOf(bill(B, { uid })), 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000');
+    const c = product({ cost: 25 }); const C = ordinary(c);
+    refused('a level price below a wrong cost', C, 'JOB_LINE_BELOW_COST'); seedSql(`UPDATE public.products SET current_cost = 20 WHERE id = '${c}';`);
+    same(`24 ${who}, a level price below a wrong cost: the cost corrected`, linesOf(bill(C, { uid })), OWN);
   }
   same('8 tank, admin: a reason is asked for', bill(case8.tank), `FIELD_BILLING_BELOW_COST: The price is below cost for ${mix8}. Enter a reason to bill it.`);
   same('8 tank, admin, with a reason', linesOf(bill(case8.tank, { reason: 'agreed' })), OWN);
@@ -641,6 +644,10 @@ try {
     same(`8 ${kind}: a job price below cost that nobody pays`, linesOf(bill(J)), 'East 10 x 3000 = 30000');
     if (kind === 'tank') same('8 tank, rep: nothing to save for it', `${repSees(J)} ${linesOf(bill(J, { uid: REP }))}`, 'false no cost East 10 x 3000 = 30000');
   });
+
+  // A share worth no cent at Home's price and one cent at North's own: the tank's 10 gal are counted once.
+  { const p = product({ from: [0.9, 0.9, 0.9], cost: 0.5 }); quote(NORTH, null, p, 1.2);
+    same('9 tank: a very small share at its own price is counted once', linesOf(bill(job('tank', { fields: [{ acres: 100, pays: { [HOME]: 99.9, [NORTH]: 0.1 } }], lines: [line(p, 90)] }))), 'Home 9.99 x 90 = 900, North 0.01 x 120 = 1'); }
 
   // Case 9. One field, 60% Home and 40% North.
   const oneField = (kind) => job(kind, { fields: [{ acres: 100, pays: { [HOME]: 60, [NORTH]: 40 } }], lines: [line(P1, 3000)] });
@@ -721,7 +728,7 @@ try {
 
   // No API role may run the new or changed private functions.
   same('private', scalar(`SELECT count(*) FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r WHERE p.pronamespace = 'public'::regnamespace
-    AND p.proname IN ('_quote_section_sets_price','_sent_section_sets_price','_farm_level_price','_farm_quote_prices','_field_job_payer_prices','_field_job_share_basis','_field_job_line_weights','_field_job_product_payers','_job_farm_prices','_field_app_quote_eligible','_field_app_sent_quote_price_cents','_preview_field_app_invoice_split_impl_20260908','_field_job_prices','_field_job_price_options','_job_transfer_line_price_20270207','_field_job_split_bill','_field_job_bill_basis') AND has_function_privilege(r, p.oid, 'EXECUTE');`), '0');
+    AND p.proname IN ('_quote_section_sets_price','_sent_quote_sets_price','_farm_level_price','_farm_quote_prices','_field_job_payer_prices','_field_job_share_basis','_field_job_line_weights','_field_job_product_payers','_job_farm_prices','_field_app_quote_eligible','_field_app_sent_quote_price_cents','_preview_field_app_invoice_split_impl_20260908','_field_job_prices','_field_job_price_options','_job_transfer_line_price_20270207','_field_job_split_bill','_field_job_bill_basis') AND has_function_privilege(r, p.oid, 'EXECUTE');`), '0');
   same('smoke', runFile('smoke-farm-own-price-level.sql'), 'SMOKE_PASS_ROLLBACK');
 
   // Case 14. The undo puts back every function, and the jobs bill as before; then the file goes on again.

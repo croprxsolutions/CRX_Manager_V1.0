@@ -2056,7 +2056,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     mockFrom.mockClear();
     await renderPage();
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/split-billing/set-1', { replace: true }));
-    expect(mockFrom).not.toHaveBeenCalledWith('field_app_locations');
+    for (const table of ['invoice_shares', 'invoice_items']) expect(mockFrom).not.toHaveBeenCalledWith(table); // the row ids it compares on save are all it read
     expect(screen.queryByText(/INV-2001/)).toBeNull();
   });
 

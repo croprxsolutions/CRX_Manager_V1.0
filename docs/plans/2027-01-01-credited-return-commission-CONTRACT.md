@@ -90,7 +90,9 @@ out. Where the invoice charges the booked price, both give the same cents.
 5. Take-back entries are never edited or deleted. Each change is a new entry. It is dated with the billing or credit it
    belongs to while that month is open, and otherwise today (America/Chicago). So a credit dated last month and voided
    this month nets to zero in last month, where its sales figures move too. An entry is the difference to the right total
-   for that day, not a mirror of an older entry, so a void after a later repricing still lands on the right amount.
+   for that day, not a mirror of an older entry, so a void after a later repricing still lands on the right amount. A
+   later credit never re-prices an earlier one. What a closed month can no longer take is written today, never on an open
+   day in between.
 6. Nothing is ever written into a closed month. When today's own month is closed, a credit or void that would change a
    take-back is refused and rolls back whole. The same when a past month closes at that very moment; the retry lands today.
 7. A sale that never had a return credit gets exactly M4's result.
@@ -121,8 +123,8 @@ every posted credit at once, including one dated later; only the reports wait fo
 **Units never billed.** A return of delivered units that were never billed has a $0 credit and no memo, so it takes
 nothing back, as today (X9). Billing the rest of the sale does not correct that (follow-up).
 
-**Direct admin edits.** An admin can write or hide a commission row directly; no screen does. On a sale with a take-back on
-record the sale settles at once, so the rows and the reports stay together.
+**Direct admin edits.** An admin can add, write or hide a commission row directly; no screen does. On a sale with a credited
+return the sale settles at once, so the rows and the reports stay together.
 
 **Accepted cents.** With three or more people on a sale, a further return can move one cent between them (largest
 remainder), and a tie goes by row id. The sale's total is always exact.
@@ -174,7 +176,10 @@ Each runs as a real caller through the real functions, in a disposable database 
 - Billed in a closed month, returned now: the closed month does not move. Credited last month, voided now with last month
   open: last month nets to zero and this month does not move.
 - Today's month closed: the credit is refused and nothing moves.
-- Rows replaced by Fix Delivery; a hard delete refused.
+- The real Fix Delivery, refused on a sale with a credited return; rows an older fix replaced; a hard delete refused.
+- Two credits at different prices in two open months; a closed month's correction with an open month in between.
+- 300 random sales compared with a second calculation after every step, which must fail when either of those two mistakes
+  is put back.
 - A row an older writer priced on another base is reduced in proportion and keeps its base, both ways.
 - Cents: three reps whose rows and reports agree to the cent; a 5-cent sale split three ways never goes
   negative; a 10-cent sale returned in parts to nothing leaves nothing.

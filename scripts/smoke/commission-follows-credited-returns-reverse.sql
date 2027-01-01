@@ -39,13 +39,13 @@ BEGIN
                      'public._commission_split_cents_20270420(numeric,uuid[],numeric[],numeric)'::regprocedure,
                      'public._commission_return_ledger_20270420(uuid)'::regprocedure,
                      'public._order_billed_cents_20270420(uuid,date)'::regprocedure,
-                     'public._order_billed_booked_cents_20270420(uuid,date)'::regprocedure,
+                     'public._order_billed_booked_cents_20270420(uuid,date,boolean)'::regprocedure,
                      'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
                      'public._credit_settles_source_sales_20270420()'::regprocedure,
                      'public._commission_direct_edit_settles_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM 'c07a40e24cb3484294ce27d82a2420d8,76632e9a2594117ff2a9df04ccaba92d,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,f5acdbfc79b6bfd18ef0659a3b8515a3,9e626d96b931c8b34c4da7aafd0b8a0f,6cafd324fe4c76ed02b564e01753c93d,dd460299a198450663876573163a3ebf,5494a04c4549e1008dbf1407519ef40d' THEN
+     IS DISTINCT FROM 'df5c17cf9eff57682e9e6f53045f42b0,1abed7463a4b91786da8621d98da4317,765a291a152c67c3f656584342ad4242,9efc663b1aa35db89e4cfe0c6d4a8a3c,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,cf94fc353ef4b68debb68a4ad272de91,b1b4d0a68e18cf3b2b5c9a9978893287,9e626d96b931c8b34c4da7aafd0b8a0f,b43dc4d7d428336d335dd3986f050f4d,dd460299a198450663876573163a3ebf,c24fd7c87050f61282a4ee77faf59774' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270507200000';
   END IF;
   -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
@@ -332,7 +332,7 @@ DROP FUNCTION public._commission_takeback_refuses_delete_20270420();
 DROP FUNCTION public._commission_returned_cents_follows_writer_20270420();
 DROP FUNCTION public._commission_return_ledger_20270420(uuid);
 DROP FUNCTION public._order_billed_cents_20270420(uuid, date);
-DROP FUNCTION public._order_billed_booked_cents_20270420(uuid, date);
+DROP FUNCTION public._order_billed_booked_cents_20270420(uuid, date, boolean);
 DROP FUNCTION public._order_returned_cents_20270420(uuid);
 DROP TABLE public.commission_return_takebacks;
 DROP FUNCTION public._commission_return_takebacks_append_only_20270420();

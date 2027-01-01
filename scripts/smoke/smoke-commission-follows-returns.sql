@@ -52,6 +52,7 @@
 --   AE Two lines of 2.5 gal at $7.91 (each rounded up to $19.78), everything returned: nothing left, P&L $0
 --   AF Two lines booked at $10, one billed at $8; that one returned whole: $176.00 left and the P&L earns $176.00
 --   AG N's 5¢ sale, 1 back (1¢ off the first row), that row paid, the credit voided: the P&L earns the whole 5¢ again
+--   AH 1.2 gal at $12.01 ($4.86 commission), 0.1 back: exactly 40.5¢, rounded up: $4.45 left and earned
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -973,9 +974,31 @@ BEGIN
     v_fails := v_fails || ' (AG) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AH: an exact half cent rounds up, whatever repeating decimals the units make on the way.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = pg_temp.cr_split(v_rep1, 100, NULL, NULL) WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ah-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+        'quantity', 1.2, 'price_per_unit', 12.01, 'unit_cost', 6, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ah-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    -- fixture: a writer's own amount that puts a twelfth on a half cent (so its base stays)
+    UPDATE commissions SET commission_amount = 4.86, order_profit = 4.86 WHERE order_id = v_order;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 1.2, 'ah-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ah-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 0.1, 'ah-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '4.45|4.86 earned 445' THEN
+      v_fails := v_fails || ' (AH) a twelfth back: want 4.45|4.86 earned 445, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AH) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AG)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AH)';
 END
 $smoke$;

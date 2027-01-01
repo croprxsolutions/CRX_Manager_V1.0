@@ -2021,7 +2021,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'save_field_job_label_note',
   'start_field_job_correction',
   'choose_field_job_billing', // 20270504080000. Keyed office pick; saves its receipt and keeps its key on the row. Prune once generated types cover it.
-  // 20270505090000. Keyed; each saves its receipt, and the first two keep their keys on the billing record. Prune once generated types cover them.
+  // 20270505120000. Keyed; each saves its receipt, and the first two keep their keys on the billing record. Prune once generated types cover them.
   'invoice_field_job',
   'return_field_job_invoices',
   'set_field_billing_start_date',

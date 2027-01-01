@@ -207,6 +207,48 @@ describe('mapFieldInvoiceRow — grouped (split, multi-customer) invoice', () =>
     expect(row.total_acres).toBeGreaterThan(0);
   });
 
+  it("a Split Billing invoice shows its own farm's fields, crops and acres, not the whole job's", () => {
+    const wholeJob = [
+      { applied_acres: 38.5, crop_type: 'Corn', field: { field_name: 'South Forty', crop_type: 'Corn' } },
+      { applied_acres: 20.5, crop_type: null, field: { field_name: 'North Eighty', crop_type: 'Soybeans' } },
+    ];
+    const split = { invoice_group_id: 'grp-1', field_app_billing_set_id: 'set-1', field_app_locations: wholeJob };
+    expect(mapFieldInvoiceRow(baseRaw({ ...split, total_acres: 8.2 })).total_acres).toBe(8.2);
+    expect(mapFieldInvoiceRow(baseRaw({ ...split, total_acres: 0 })).total_acres).toBe(0); // a share that rounds to nothing
+    expect(mapFieldInvoiceRow(baseRaw({ ...split, total_acres: null })).total_acres).toBe(59);
+    const named = (over: Partial<RawFieldInvoiceRow>) => { const { locations, crops } = mapFieldInvoiceRow(baseRaw({ ...split, total_acres: 8.2, crop_type: 'Milo', ...over })); return [locations, crops]; };
+    // Every crop of its own fields; the invoice itself keeps only the first one.
+    expect(named({ field_names: ['North Eighty'] })).toEqual([['North Eighty'], ['Soybeans']]);
+    expect(named({ field_names: ['South Forty', 'North Eighty'] })).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans']]);
+    // Two farms each have a field of that name: the invoice's own crop, never the other farm's.
+    const twins = wholeJob.map((l) => ({ ...l, field: { ...l.field, field_name: 'North Eighty' } }));
+    expect(named({ field_names: ['North Eighty'], field_app_locations: twins })).toEqual([['North Eighty'], ['Milo']]);
+    expect(named({ field_names: ['North Eighty'], crop_type: null, field_app_locations: twins })).toEqual([['North Eighty'], []]);
+    expect(named({ field_names: null })).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans']]);
+    expect(named({ field_app_billing_set_id: null, field_names: ['North Eighty'] })).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans']]);
+    // Any other grouped invoice keeps the sum: an edit of one does not write total_acres.
+    expect(mapFieldInvoiceRow(baseRaw({ ...split, field_app_billing_set_id: null, total_acres: 8.2 })).total_acres).toBe(59);
+  });
+
+  it("a grouped invoice made in the editor shows its own farm's fields, crops and acres, not the whole group's", () => {
+    const group = [
+      { applied_acres: 38.5, crop_type: 'Corn', field: { field_name: 'South Forty', crop_type: 'Corn' }, shares: [{ customer_id: 'cust-1', acres: 38.5 }] },
+      { applied_acres: 20.5, crop_type: null, field: { field_name: 'North Eighty', crop_type: 'Soybeans' }, shares: [{ customer_id: 'cust-1', acres: 12.3 }, { customer_id: 'cust-2', acres: 8.2 }] },
+    ];
+    const shown = (customer_id: string, locations: RawFieldInvoiceRow['field_app_locations'] = group) => {
+      const row = mapFieldInvoiceRow(baseRaw({ invoice_group_id: 'grp-1', customer_id, field_names: null, crop_type: null, total_acres: null, field_app_locations: locations }));
+      return [row.locations, row.crops, row.total_acres];
+    };
+    expect(shown('cust-1')).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans'], 50.8]);
+    expect(shown('cust-2')).toEqual([['North Eighty'], ['Soybeans'], 8.2]);
+    // A share that rounds to 0.00 acres is still a share: its own field, not the whole group's list.
+    const sliver = group.map((l, i) => (i === 1 ? { ...l, shares: [{ customer_id: 'cust-4', acres: 0 }] } : l));
+    expect(shown('cust-4', sliver)).toEqual([['North Eighty'], ['Soybeans'], 0]);
+    // Without saved shares for this farm there is nothing to go by: the group's, as before.
+    expect(shown('cust-3')).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans'], 59]);
+    expect(shown('cust-2', group.map((l) => ({ ...l, shares: undefined })))).toEqual([['South Forty', 'North Eighty'], ['Corn', 'Soybeans'], 59]);
+  });
+
   it('a grouped invoice with NO injected locations and null snapshots blanks honestly (not a crash)', () => {
     // If the group fetch returned nothing, the row should degrade to empty —
     // never throw — so the list still renders.

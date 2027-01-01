@@ -14,6 +14,8 @@ interface ApplicationServicePickerProps {
   value: string | null;
   onChange: (id: string | null) => void;
   disabled?: boolean;
+  /** Name of the service already saved on the record, for when it is not in the active list. */
+  savedName?: string | null;
 }
 
 
@@ -27,9 +29,11 @@ export default function ApplicationServicePicker({
   value,
   onChange,
   disabled = false,
+  savedName = null,
 }: ApplicationServicePickerProps) {
   const [services, setServices] = useState<ApplicationService[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,6 +48,7 @@ export default function ApplicationServicePicker({
       if (error) {
         Sentry.captureException(error, { tags: { component: 'ApplicationServicePicker' } });
         setServices([]);
+        setLoadFailed(true);
       } else {
         setServices((data || []) as ApplicationService[]);
       }
@@ -60,6 +65,12 @@ export default function ApplicationServicePicker({
       className="w-full px-3 py-2 border rounded-lg text-sm bg-white disabled:bg-gray-50 disabled:text-gray-400"
     >
       <option value="">{loading ? 'Loading services...' : 'No service fee'}</option>
+      {/* Retired, activated after this list was read, or a list that failed: never "No service fee", and never a guess at which. */}
+      {value && !loading && !services.some((s) => s.id === value) && (
+        <option value={value}>
+          {savedName ?? 'Current service'} {loadFailed ? '(service list could not load)' : '(not in the active list)'}
+        </option>
+      )}
       {services.map((s) => (
         <option key={s.id} value={s.id}>
           {s.name} ({fmt(s.default_rate_per_acre_cents)}/ac default)

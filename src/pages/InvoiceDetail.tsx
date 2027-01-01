@@ -327,7 +327,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const takesCharges = isFromScratch || (routeArea !== 'field' && invoice.invoice_type === 'chemical_sale'
     && !!(invoice.order_id || invoice.delivery_id) && !invoice.blend_ticket_id);
   const [items, setItems] = useState<LineItem[]>([]);
-  // Field job billing (20270505090000): a tank-stock job's invoice. Its lines are locked and its save carries the loaded version.
+  // Field job billing (20270505120000): a tank-stock job's invoice. Its lines are locked and its save carries the loaded version.
   const [tankJobInvoice, setTankJobInvoice] = useState(false);
   // Whose name a tank-stock job's invoice is under, as loaded: the server lets a rep save only their own, and post only a set that is all theirs.
   const [tankJobOwn, setTankJobOwn] = useState({ save: true, post: true });

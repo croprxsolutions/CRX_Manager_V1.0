@@ -4,6 +4,9 @@ import type { ConfirmLoadRequest, FieldLoad, MixInput, MixableJob, RecipeLine } 
 
 vi.mock('../../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
 
+const loadRigCarryIn = vi.hoisted(() => vi.fn());
+vi.mock('./mixerTabletApi', async (importOriginal) => ({ ...(await importOriginal<object>()), loadRigCarryIn }));
+
 import MixerLoadForm from './MixerLoadForm';
 import { proposeRows } from './mixerLoadDraft';
 
@@ -29,11 +32,13 @@ const repeat = (inputs: MixInput[]): MixableJob => ({ ...job(1), rig_last_load: 
   load_id: 'last', confirmed_at: '2026-12-02T10:00:00Z', current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs }],
 } as unknown as FieldLoad });
 function open(recipe: RecipeLine[], jobs = [job(1)]) {
-  render(<MixerLoadForm loadId="abcdef12-0000-0000-0000-000000000000" jobs={jobs} allJobs={jobs} initialRows={proposeRows(jobs, recipe, warehouses).rows}
-    recipe={recipe} proposalNote={null} rigs={[{ id: 'r1', name: 'Rig 1' }]} mixerNames={['Sam']} products={products} warehouses={warehouses}
+  const form = (rigs = [{ id: 'r1', name: 'Rig 1' }]) => (<MixerLoadForm loadId="abcdef12-0000-0000-0000-000000000000" jobs={jobs} jobsRead={1} initialRows={proposeRows(jobs, recipe, warehouses).rows}
+    recipe={recipe} proposalNote={null} rigs={rigs} mixerNames={['Sam']} products={products} warehouses={warehouses}
     saving={false} onCancel={() => {}} onConfirm={onConfirm} />);
+  const { rerender } = render(form());
   fireEvent.change(screen.getByLabelText(/Gallons mixed now/), { target: { value: '300' } });
   fireEvent.change(screen.getByLabelText('Water gallons'), { target: { value: '290' } });
+  return { showRigs: (rigs: { id: string; name: string }[]) => rerender(form(rigs)) };
 }
 const rowsOnForm = () => screen.getAllByLabelText('Tank amount').map((box) => within(box.closest('li')!));
 function pick(row: ReturnType<typeof rowsOnForm>[number], name: string) {
@@ -43,10 +48,17 @@ function pick(row: ReturnType<typeof rowsOnForm>[number], name: string) {
   fireEvent.click(row.getByRole('option', { name }));
 }
 const fill = (value: string) => rowsOnForm().forEach((row) => fireEvent.change(row.getByLabelText('Tank amount'), { target: { value } }));
+const pickRig = (name: string) => {
+  fireEvent.click(screen.getByRole('button', { name: /Rig$/ }));
+  fireEvent.click(screen.getByRole('option', { name }));
+};
 const confirm = () => fireEvent.click(screen.getByRole('button', { name: 'Confirm load' }));
 
 describe('MixerLoadForm: a planned product removed and put back', () => {
-  beforeEach(() => { onConfirm.mockReset(); });
+  beforeEach(() => {
+    onConfirm.mockReset();
+    loadRigCarryIn.mockReset().mockResolvedValue({ reason: 'NO_EARLIER_LOAD', gallons: 0, leftover_is_current: null, products: [] });
+  });
 
   it("one tap puts back the row it was, plan hint included, so the customer's product takes no CRX stock", () => {
     open([line(), jug]);
@@ -70,6 +82,58 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     fill('4');
     confirm();
     expect(onConfirm.mock.lastCall?.[0].inputs).toContainEqual(expect.objectContaining({ product_id: 'p-2', job_chemical_id: 'line-2' }));
+  });
+
+  it('a rig taken out of use while the form is open is cleared and picked again; what was typed stays', async () => {
+    const { showRigs } = open([line()]);
+    fill('4');
+    expect(await screen.findByText(/^No earlier load is recorded/)).toBeVisible();
+    showRigs([{ id: 'r2', name: 'Rig 2' }]);
+    expect(screen.queryByText(/^No earlier load is recorded/)).toBeNull();
+    expect(screen.getByLabelText('Tank amount')).toHaveValue('4');
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('300');
+    confirm();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick the rig this tank is on.');
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('a rig that left the list and came back is not picked by itself', async () => {
+    const { showRigs } = open([line()]);
+    fill('4');
+    showRigs([{ id: 'r2', name: 'Rig 2' }]);
+    showRigs([{ id: 'r1', name: 'Rig 1' }, { id: 'r2', name: 'Rig 2' }]);
+    expect(screen.getByText('The rig you picked is no longer in use. Pick the rig this tank is on.')).toBeVisible();
+    confirm();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick the rig this tank is on.');
+    expect(onConfirm).not.toHaveBeenCalled();
+    pickRig('Rig 1');
+    expect(screen.queryByText(/^The rig you picked is no longer in use/)).toBeNull();
+    confirm();
+    expect(onConfirm.mock.lastCall?.[0].vehicleId).toBe('r1');
+  });
+
+  it('the picked rig can be read again without picking it', async () => {
+    const answer = (gallons: number) => ({ reason: 'CARRIED', gallons, leftover_is_current: true, products: [] });
+    loadRigCarryIn.mockResolvedValue(answer(60));
+    open([line()]);
+    expect(await screen.findByText(/60 gal carried in/)).toBeVisible();
+    loadRigCarryIn.mockResolvedValue(answer(20));
+    fireEvent.click(screen.getByRole('button', { name: 'Check the rig again' }));
+    expect(await screen.findByText(/20 gal carried in/)).toBeVisible();
+    expect(screen.queryByText(/60 gal carried in/)).toBeNull();
+    expect(loadRigCarryIn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a rig the database says is not in use is cleared, though the list still has it, and what was typed stays', async () => {
+    loadRigCarryIn.mockRejectedValue({ code: 'P0001', message: 'FIELD_LOAD_RIG_INVALID: select an active rig' });
+    open([line()]);
+    fill('4');
+    expect(await screen.findByText('The rig you picked is no longer in use. Pick the rig this tank is on.')).toBeVisible();
+    confirm();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick the rig this tank is on.');
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Tank amount')).toHaveValue('4');
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('300');
   });
 
   it("a job's rig that is no longer in use is picked again, never sent while its box shows nothing", () => {

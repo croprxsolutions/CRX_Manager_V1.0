@@ -131,6 +131,39 @@ Deno.test("an emailed invoice prints the credit applied between its total and it
   }
 });
 
+Deno.test("an emailed Split Billing invoice prints its own farm's fields, crop and acres", async () => {
+  const t = invoiceTables();
+  const own = { invoice_type: "field_application", invoice_group_id: "grp-1", field_app_billing_set_id: "set-1", total_acres: 8.2, field_names: ["North Eighty"], crop_type: "Milo", total_amount_cents: 2_452, paid_amount_cents: 0, balance_cents: 2_452 };
+  const tables = {
+    ...t,
+    invoices: [{ ...t.invoices[0], ...own }],
+    field_app_locations: [["South Forty", "Corn", 38.5], ["North Eighty", "Soybeans", 20.5]].map(([field_name, crop_type, applied_acres]) => ({ invoice_group_id: "grp-1", applied_acres, crop_type, field: { field_name, crop_type } })),
+  };
+  const printed = async (over: Record<string, unknown>) => {
+    const { field_names, crop_type, total_acres } = await loadInvoicePdfData(fakeDb({ ...tables, invoices: [{ ...tables.invoices[0], ...over }] }), "inv-1");
+    return [field_names, crop_type, total_acres];
+  };
+  // Its own crop, not one looked up by the field's name: two farms can each have a field of that name.
+  assertEquals(await printed({}), [["North Eighty"], "Milo", 8.2]);
+  // A share that rounds to 0.00 prints no acres, not the whole job's.
+  assertEquals((await printed({ total_acres: 0 }))[2], undefined);
+  const sliver = { ...tables, invoices: [{ ...tables.invoices[0], total_acres: 0, diluent_rate_gpa: 15, diluent_type: "Water" }], invoice_shares: [{ invoice_id: "inv-1", acres: 0 }] };
+  assertEquals((await loadInvoicePdfData(fakeDb(sliver), "inv-1")).total_acres || null, null); // nor beside a diluent rate
+  assertEquals((await printed({ total_acres: null }))[2], 59);
+  assertEquals(await printed({ field_app_billing_set_id: null }), [["South Forty", "North Eighty"], "Corn", 59]);
+});
+
+Deno.test("an emailed invoice of a group made in the field invoice editor prints its own farm's fields, crop and acres", async () => {
+  const t = invoiceTables();
+  const mine = t.invoices[0].customer_id;
+  const own = { invoice_type: "field_application", invoice_group_id: "grp-1", field_app_billing_set_id: null, total_acres: null, field_names: null, crop_type: null };
+  const shares = [[["other", 38.5]], [["other", 12.3], [mine, 8.2]]].map((list) => list.map(([customer_id, acres]) => ({ customer_id, acres })));
+  const field_app_locations = [["South Forty", "Corn", 38.5], ["North Eighty", "Soybeans", 20.5]]
+    .map(([field_name, crop_type, applied_acres], i) => ({ invoice_group_id: "grp-1", applied_acres, crop_type, field: { field_name, crop_type }, shares: shares[i] }));
+  const data = await loadInvoicePdfData(fakeDb({ ...t, invoices: [{ ...t.invoices[0], ...own }], field_app_locations }), "inv-1");
+  assertEquals([data.field_names, data.crop_type, data.total_acres], [["North Eighty"], "Soybeans", 8.2]);
+});
+
 Deno.test("any failed invoice read refuses instead of drawing a PDF with parts missing", async () => {
   for (const table of ["invoices", "profiles", "customers", "invoice_items", "invoice_shares", "app_settings"]) {
     let refused = false;

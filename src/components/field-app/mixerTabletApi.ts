@@ -1,5 +1,6 @@
 // Mixer tablet data layer: reads and writes only through the field-load database functions
-// (20270413210000_field_loads_and_stock, get_mixable_jobs re-emitted by 20270417120000_field_work_entries).
+// (20270413210000_field_loads_and_stock, get_mixable_jobs re-emitted by 20270505070000_field_before_stock_switch, get_rig_carry_in by
+// 20270505080000_rig_carry_in).
 // shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
@@ -56,7 +57,8 @@ export interface FieldLoad {
   review_flags: string[];
   jobs: { job_id: string; job_number: string; customer_name: string; field_names: string[] }[];
   revisions: LoadRevision[];
-  carried_in_mix: MixInput[];
+  /** An estimate. A null amount is not known, never zero. */
+  carried_in_mix: (Omit<MixInput, 'amount'> & { amount: number | null })[];
 }
 
 export interface MixableJob {
@@ -72,6 +74,18 @@ export interface MixableJob {
   latest_mix: MixInput[];
   rig_last_load: FieldLoad | null;
   carried_leftover_gallons: number | null;
+}
+
+const CARRY_IN_REASONS = ['CARRIED', 'NO_EARLIER_LOAD', 'NOTHING_CARRIED', 'NOT_RECORDED', 'EARLIER_NOT_COUNTED', 'ALREADY_TAKEN'] as const;
+
+/** What Confirm would take from a rig's last load now, from get_rig_carry_in (20270505080000), or why there is nothing. */
+export interface RigCarryIn {
+  reason: (typeof CARRY_IN_REASONS)[number];
+  gallons: number;
+  /** The leftover was recorded for the mix that load holds now; null when nothing is carried. */
+  leftover_is_current: boolean | null;
+  /** An estimate per product, stock unit and owner. A null amount is not known, never zero. */
+  products: { product_name: string; customer_supplied: boolean; amount: number | null; unit: string | null }[];
 }
 
 /** One planned product line of a job, from get_mixable_job_recipe (no price or cost). */
@@ -124,6 +138,31 @@ export async function loadMixableJobs(): Promise<MixableJob[]> {
   const { data, error } = await supabaseUntyped.rpc('get_mixable_jobs');
   if (error) throw error;
   return assertRpcResult<MixableJob[]>(data, 'get_mixable_jobs');
+}
+
+const isText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+/** A product with nothing of it left is not in the answer, so 0 is not a small amount here. */
+const isAboveZero = (value: unknown) => Number.isFinite(value) && Number(value) > 0;
+
+function isCarriedProduct(value: unknown): boolean {
+  const { product_name: name, customer_supplied: own, amount, unit } = (value ?? {}) as Partial<RigCarryIn['products'][number]>;
+  return isText(name) && typeof own === 'boolean' && (amount === null ? unit === null : isAboveZero(amount) && isText(unit));
+}
+
+function isRigCarryIn(value: unknown): value is RigCarryIn {
+  const { reason, gallons, leftover_is_current: current, products } = (value ?? {}) as Partial<RigCarryIn>;
+  if (!CARRY_IN_REASONS.some((known) => known === reason) || !Array.isArray(products)) return false;
+  return reason === 'CARRIED' ? isAboveZero(gallons) && typeof current === 'boolean' && products.every(isCarriedProduct)
+    : gallons === 0 && current === null && products.length === 0;
+}
+
+/** An answer this screen does not know is an error, so it can never read as an empty tank. */
+export async function loadRigCarryIn(rigId: string): Promise<RigCarryIn> {
+  const { data, error } = await supabaseUntyped.rpc('get_rig_carry_in', { p_vehicle_id: rigId });
+  if (error) throw error;
+  const answer = assertRpcResult<unknown>(data, 'get_rig_carry_in');
+  if (!isRigCarryIn(answer)) throw new Error('The carry-in answer could not be understood.');
+  return answer;
 }
 
 export async function loadFieldLoad(loadId: string): Promise<FieldLoad> {
@@ -288,6 +327,7 @@ export async function correctLoad(
 const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   INSUFFICIENT_ROLE: 'Your login cannot mix loads. Ask the office.',
   AUTH_REQUIRED: 'You are signed out. Sign in again.',
+  PAGE_ACCESS_DENIED: 'The Mixer Tablet page is switched off for your login. Ask the office.',
   FIELD_LOAD_JOB_NOT_OPEN_BATCH: 'A job on this load is no longer open for mixing. Refresh the job list.',
   FIELD_LOAD_ALREADY_INVOICED: {
     mixer: 'A job on this load is already billed, so the load cannot change.',
@@ -337,6 +377,23 @@ export function fieldLoadSizeRefusalMessage(error: unknown): string | null {
   const match = parseRefusalMessage(raw);
   const refusal = match ? REFUSALS[match[1]] : undefined;
   return typeof refusal === 'object' ? refusal.tankSize : null;
+}
+
+const CARRY_IN_REFUSALS = ['INSUFFICIENT_ROLE', 'AUTH_REQUIRED', 'PAGE_ACCESS_DENIED'];
+
+/** The database's answer for a rig that is not active. */
+export const isRigOutOfUse = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('FIELD_LOAD_RIG_INVALID');
+
+/** Why the carry-in is not shown: the database's refusal in plain words, else that it could not be checked. */
+export function carryInErrorMessage(error: unknown): string {
+  const unknown = 'Carry-in could not be checked. Confirm counts the leftover recorded for this rig, which may differ from what is in the tank. Check the tank before filling.';
+  const { code: state, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  // The login ran out, or the request was sent without one: every signed-in login may call this read, so only then is the function itself refused.
+  const signedOut = state === 'PGRST301' || String(message).startsWith('JWT expired')
+    || (state === '42501' && String(message).startsWith('permission denied for function get_rig_carry_in'));
+  if (signedOut) return mixerErrorMessage({ message: 'AUTH_REQUIRED' }, unknown, false);
+  const code = parseRefusalMessage(String(message ?? ''))?.[1];
+  return code && CARRY_IN_REFUSALS.includes(code) ? mixerErrorMessage(error, unknown, false) : unknown;
 }
 
 /**

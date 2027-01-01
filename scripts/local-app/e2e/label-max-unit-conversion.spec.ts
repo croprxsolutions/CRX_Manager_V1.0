@@ -68,9 +68,10 @@ test('the job screen warns over the label maximum across units, stays quiet unde
     await row(i).locator('div:has(> label:text-is("Rate Unit")) select').selectOption(p.rateUnit);
     await row(i).locator('div:has(> label:text-is("Unit")) select').selectOption(p.rateUnit);
     await box(i, 'Rate/ac').fill(rate);
+    const price = row(i).locator('div:has(> label:text-matches("^Price [$]/")) input');
     await expect(async () => {
-      await box(i, 'Price ¢/unit').fill('100');
-      await expect(box(i, 'Price ¢/unit')).toHaveValue('100', { timeout: 1000 });
+      await price.fill('1.00');
+      await expect(price).toHaveValue('1.00', { timeout: 1000 });
     }).toPass({ timeout: 10_000 });
   };
   for (const [i, p] of products.entries()) await addChemical(i, p, '40');

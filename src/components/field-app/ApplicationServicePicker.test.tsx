@@ -119,4 +119,15 @@ describe('ApplicationServicePicker', () => {
     expect(screen.getByRole('option', { name: /no service fee/i })).toBeInTheDocument();
     expect(screen.getAllByRole('option')).toHaveLength(1);
   });
+
+  it.each([
+    ['the service was retired', { data: [], error: null }, 'Old Airplane', 'Old Airplane (not in the active list)'],
+    ['the list failed to load', { data: null, error: { message: 'boom' } }, 'Old Airplane', 'Old Airplane (service list could not load)'],
+    ['its name is unknown too', { data: null, error: { message: 'boom' } }, null, 'Current service (service list could not load)'],
+  ])('never shows a chosen service as "No service fee" when %s', async (_name, result, savedName, shown) => {
+    mockOrderInner.mockResolvedValueOnce(result);
+    await renderPicker({ value: 'svc-old', savedName });
+    expect(screen.getByRole('combobox')).toHaveValue('svc-old');
+    expect(screen.getByRole('combobox')).toHaveDisplayValue(shown);
+  });
 });

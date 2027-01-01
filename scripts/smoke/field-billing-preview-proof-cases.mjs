@@ -247,7 +247,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     attemptAnon, V, TUE, WED, THU };
   if (fixturesOnly) { await extra(tools); return; }
   const xIn = (J, amount) => ({ inputs: [{ product: X, amount, line: J.lines[0] }] });
-  // With 20270505090000 on top a payer's service quantity is their own application acres, not the acres the cent rounding moved.
+  // With 20270505120000 on top a payer's service quantity is their own application acres, not the acres the cent rounding moved.
   const svc = (text) => (ownServiceAcres ? text.replace(/(^|\| )(228|227\.7|218|289)=[^|]*/g, (line) => line.replace(/\(([\d.]+)\)/g, (_, acres) => `(${Math.round(Number(acres) * 1000) / 1000})`)) : text);
   const SVC_STD = svc('228=199500: 111127(127.0002)/68249(77.9999)/20124(22.9999)');
   const X_STD = '57=235809: 131351(31.7502)/80671(19.4999)/23787(5.7499)';

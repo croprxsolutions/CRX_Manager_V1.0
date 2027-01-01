@@ -8,6 +8,7 @@ vi.mock('../../lib/db', () => ({
   assertRpcResult: <T,>(data: T) => data,
 }));
 
+import MixerJobList from './MixerJobList';
 import MixerRecipe from './MixerRecipe';
 import { loadRecipe, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
@@ -40,6 +41,15 @@ describe('loadRecipe', () => {
 });
 
 describe('MixerRecipe', () => {
+  it('shows the acres the office typed, not rounded to one decimal', () => {
+    const typed = job({ acres_left: 141.15, planned_acres: 1234.56 });
+    render(<MixerRecipe jobs={[typed]} recipe={[line({ rate_per_acre: 1 })]} />);
+    expect(screen.getByText('141.15 ac left')).toBeInTheDocument();
+    expect(screen.getByText(/for 141\.15 ac/)).toBeInTheDocument();
+    render(<MixerJobList jobs={[typed]} selected={new Set()} onToggle={vi.fn()} onOpenLoad={vi.fn()} onListLoads={vi.fn()} busy={false} />);
+    expect(screen.getByText(/141\.15 ac left of 1234\.56 ac/)).toBeInTheDocument();
+  });
+
   it('shows rate, total for the acres left and source per planned product, and no water rate (Sol r1 HIGH)', () => {
     render(<MixerRecipe jobs={[job()]} recipe={[line(), line({ id: 'line-2', product_name: 'Their Fungicide', customer_supplied: true, source_label: '(customer)' })]} />);
     expect(screen.getByRole('heading', { name: 'J-100 · Acme Farms' })).toBeInTheDocument();

@@ -168,7 +168,9 @@ export function LoaderWorksheetsPanel({
     if (draft.vesselValue !== MANUAL_VESSEL_VALUE && !optionValues.has(draft.vesselValue)) {
       options.push({
         value: draft.vesselValue,
-        label: `${vehicleNameById.get(draft.vesselValue) ?? 'Saved vehicle'} (not active)`,
+        // An active rig that is not an option has no tank size in gallons.
+        label: `${vehicleNameById.get(draft.vesselValue) ?? 'Saved vehicle'} (${
+          vehicles.some((v) => v.id === draft.vesselValue && v.status === 'active') ? 'no tank size in gallons' : 'not active'})`,
         capacity_gallons: null,
       });
     }

@@ -297,11 +297,13 @@ function mountWith(
       };
       return query;
     }
-    if (fixture?.defaultsError && (table === 'field_billing_defaults' || table === 'field_billing_defaults_crew')) {
+    // Crew read the names-only view; the office reads each field with its owner and split.
+    if (fixture?.defaultsError && (table === 'fields' || table === 'field_billing_defaults_crew')) {
       const query = buildChain({ data: null, error: { message: 'Field defaults lookup failed' } });
       query.select = (columns: unknown) => {
         jobSelects.push({ table, columns });
-        return query;
+        // The page's own list of fields is another read, and still works.
+        return table === 'fields' && !String(columns).includes('billing_defaults') ? buildChain({ data: [], error: null }) : query;
       };
       return query;
     }
@@ -442,13 +444,13 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     try {
       const { unmount } = mountWith(unpricedLine, 100, undefined, unpricedProduct);
       await screen.findByRole('heading', { name: 'Chemicals (1)' }, { timeout: 15000 });
-      expect(screen.queryByText(/cannot be saved|would bill|charges|cost ¢\/unit|total cost|bill for this product|billed customer/i)).toBeNull();
+      expect(screen.queryByText(/cannot be saved|would bill|charges|cost \$\/|total cost|bill for this product|billed customer/i)).toBeNull();
       expect(jobSelects.map(({ table }) => table)).toEqual(['jobs_crew', 'job_chemicals_crew']);
       expect(mockFrom).toHaveBeenCalledWith('job_field_shares_crew');
       for (const { columns } of jobSelects) {
         expect(columns).not.toMatch(/total_price_cents|total_cost_cents|internal_memo|commission_split|price_per_unit_cents|cost_per_unit_cents|split_pct|price_override_cents|pricing_note|job_chemicals\(|job_field_shares\(/);
       }
-      for (const text of [/Price ¢\/unit/, /Total Price/, /Internal Job\/Invoice Memo/, /Application Service/, /per-acre machine fee/]) {
+      for (const text of [/^Price \$\//, /Total Price/, /Internal Job\/Invoice Memo/, /Application Service/, /per-acre machine fee/]) {
         expect(screen.queryByText(text)).toBeNull();
       }
       unmount();
@@ -458,8 +460,8 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     mountWith(unpricedLine, 100, undefined, unpricedProduct);
     await screen.findByText(/This line cannot be saved/i, {}, { timeout: 15000 });
     expect(screen.getByText(/has no price for this customer's tier, so it would bill \$0/i)).toBeTruthy();
-    expect(jobSelects[jobSelects.length - 1]).toEqual({ table: 'jobs', columns: expect.stringMatching(/total_price_cents[\s\S]+job_chemicals\([^)]*price_per_unit_cents[\s\S]+job_field_shares\(\*\)/) });
-    for (const text of [/Price ¢\/unit/, /Total Price/, /Internal Job\/Invoice Memo/, /Application Service/]) {
+    expect(jobSelects[jobSelects.length - 1]).toEqual({ table: 'jobs', columns: expect.stringMatching(/total_price_cents[\s\S]+job_chemicals\([^)]*price_per_unit_cents[\s\S]+job_field_shares\(\*, payer:customers!job_field_shares_customer_id_fkey\(farm_name, is_active\)\)/) });
+    for (const text of [/^Price \$\//, /Total Price/, /Internal Job\/Invoice Memo/, /Application Service/]) {
       expect(screen.getAllByText(text).length).toBeGreaterThan(0);
     }
   }, 30000);
@@ -489,12 +491,18 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     try {
       mountWith(HAZARD_CHEM, 100, undefined, DRY_PRODUCT, { defaultsError: true });
       await screen.findByRole('heading', { name: role === 'admin' ? 'Chemicals / Charges (1)' : 'Chemicals (1)' });
-      expect(mockToast).toHaveBeenCalledWith('error', 'Could not load payer names');
       if (role === 'applicator') {
+        expect(mockToast).toHaveBeenCalledWith('error', 'Could not load payer names');
         expect(screen.queryByText('Proof Primary (PROOF-1)')).toBeNull();
         expect(jobSelects).toContainEqual({ table: 'field_billing_defaults_crew', columns: 'field_id, customer_id, is_primary' });
       } else {
-        expect(screen.getByPlaceholderText('%')).toHaveValue(100);
+        // The office is told, and no payer is guessed (JobDetail.fieldPayer.test.tsx has the save).
+        expect(screen.getByText(/^We couldn't load the billing split for /)).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('%')).toBeNull();
+        // The read itself failed; a field merely missing from a good answer is reported in other words.
+        expect(jobSelects).toContainEqual({ table: 'fields', columns: expect.stringContaining('billing_defaults') });
+        expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'Field defaults lookup failed' }), { tags: { source: 'fetch', page: 'job-detail', context: 'field_payers' } });
       }
     } finally {
       authRole.current = 'admin';
@@ -508,7 +516,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       mountWith(HAZARD_CHEM, 100, undefined, DRY_PRODUCT, { serviceName: 'Ground spray' });
       expect(await screen.findByText('Ground spray')).toBeInTheDocument();
       expect(screen.getByText('Application Service')).toBeInTheDocument();
-      expect(screen.queryByText(/per-acre machine fee|Price ¢\/unit/i)).toBeNull();
+      expect(screen.queryByText(/per-acre machine fee|Price \$\//i)).toBeNull();
       const crewJob = jobSelects.find((select) => select.table === 'jobs_crew');
       expect(crewJob?.columns).toMatch(/application_service:application_services_crew\(name\)/);
       expect(mockFrom).not.toHaveBeenCalledWith('application_services');
@@ -658,7 +666,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     fireEvent.change(unitSelect, { target: { value: 'Lb' } });
 
     await waitFor(() => {
-      expect(screen.getAllByDisplayValue('150').length).toBeGreaterThan(0);
+      expect(screen.getAllByDisplayValue('1.50').length).toBeGreaterThan(0);
     });
     const infos = mockToast.mock.calls.filter((c) => c[0] === 'info').map((c) => String(c[1]));
     expect(infos.some((m) => /cleared/i.test(m))).toBe(false);
@@ -1227,22 +1235,18 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       </MemoryRouter>,
     );
 
-    const priceInput = await waitFor(() => {
-      const found = screen.getAllByRole('spinbutton')
-        .find((el) => (el as HTMLInputElement).value === '150');
-      if (!found) throw new Error('price input not found');
-      return found as HTMLInputElement;
-    }, { timeout: 15000 });
-    fireEvent.change(priceInput, { target: { value: '150.7' } });
+    const priceInput = await screen.findByLabelText(/^Price \$\//, {}, { timeout: 15000 });
+    await waitFor(() => expect(priceInput).toHaveValue('1.50'), { timeout: 15000 });
+    fireEvent.change(priceInput, { target: { value: '1.507' } });
 
-    expect(await screen.findByText(/whole number of cents/i, {}, { timeout: 15000 })).toBeTruthy();
+    expect(await screen.findByText(/cannot be read as dollars and cents/i, {}, { timeout: 15000 })).toBeTruthy();
 
     // Same gate, the other precision failure: a cents value past 2^53 is ALREADY rounded by
     // the time Number() returns it, and reports as a whole integer. isSafeInteger refuses it.
     expect(Number.isInteger(Number('9007199254740993'))).toBe(true);      // the looser check passes
     expect(Number.isSafeInteger(Number('9007199254740993'))).toBe(false); // the real one does not
-    fireEvent.change(priceInput, { target: { value: '9007199254740993' } });
-    expect(await screen.findByText(/whole number of cents/i, {}, { timeout: 15000 })).toBeTruthy();
+    fireEvent.change(priceInput, { target: { value: '90071992547409.93' } });
+    expect(await screen.findByText(/cannot be read as dollars and cents/i, {}, { timeout: 15000 })).toBeTruthy();
 
     const saveButtons = await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 });
     await clickSave(saveButtons.find((b) => !/recipe/i.test(b.textContent || '')) as HTMLElement);
@@ -1285,14 +1289,10 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
 
     // Restore the quantity; a negative PRICE must be refused by the cents gate.
     fireEvent.change(qtyInput, { target: { value: '10' } });
-    const priceInput = await waitFor(() => {
-      const found = screen.getAllByRole('spinbutton')
-        .find((el) => (el as HTMLInputElement).value === '150');
-      if (!found) throw new Error('price input not found');
-      return found as HTMLInputElement;
-    }, { timeout: 15000 });
-    fireEvent.change(priceInput, { target: { value: '-150' } });
-    expect(await screen.findByText(/blank, negative, or not a whole number of cents/i, {}, { timeout: 15000 })).toBeTruthy();
+    const priceInput = await screen.findByLabelText(/^Price \$\//, {}, { timeout: 15000 });
+    await waitFor(() => expect(priceInput).toHaveValue('1.50'), { timeout: 15000 });
+    fireEvent.change(priceInput, { target: { value: '-1.50' } });
+    expect(await screen.findByText(/cannot be read as dollars and cents/i, {}, { timeout: 15000 })).toBeTruthy();
 
     const saveButtons = await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 });
     await clickSave(saveButtons.find((b) => !/recipe/i.test(b.textContent || '')) as HTMLElement);
@@ -1324,12 +1324,8 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       ...HAZARD_CHEM,
       quantity: 200, unit: 'Lb', rate_per_acre: 2, rate_unit: 'Lb/ac',
     });
-    const priceInput = await waitFor(() => {
-      const found = screen.getAllByRole('spinbutton')
-        .filter((el) => (el as HTMLInputElement).value === '150');
-      if (found.length === 0) throw new Error('price input not found');
-      return found[found.length - 1] as HTMLInputElement;   // cost then price; take price
-    }, { timeout: 15000 });
+    const priceInput = await screen.findByLabelText(/^Price \$\//, {}, { timeout: 15000 });
+    await waitFor(() => expect(priceInput).toHaveValue('1.50'), { timeout: 15000 });
     fireEvent.change(priceInput, { target: { value: '' } });
 
     const saveButtons = await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 });
@@ -1337,7 +1333,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     // Wait for the MATCHING toast, not the first toast of any kind (CI-interleaving race).
     await waitFor(() => {
       const errors = mockToast.mock.calls.filter((c) => c[0] === 'error').map((c) => String(c[1]));
-      expect(errors.some((m) => /its price is blank, negative, or not a whole number of cents/i.test(m))).toBe(true);
+      expect(errors.some((m) => /its price is blank, negative, or not an exact dollar amount/i.test(m))).toBe(true);
     }, { timeout: 15000 });
     expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
   }, 30000);

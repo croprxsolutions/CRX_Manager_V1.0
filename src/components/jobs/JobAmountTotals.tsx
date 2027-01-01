@@ -1,4 +1,5 @@
 import { calculateJobChemicalTotals, type JobChemicalPayloadSource } from '../../lib/jobChemicalPayload';
+import { jobTotalUnknown } from '../../lib/jobPriceEntry';
 import { sprayedQuantity } from '../../lib/sprayRecordFigures';
 import type { SprayedAmounts } from './useSprayedAmounts';
 
@@ -17,7 +18,7 @@ export function SprayedLineAmount({ amounts, quantity, unit }: { amounts: Spraye
   return sprayed == null ? null : <p className="mt-1 text-xs font-medium text-nav-dark">Sprayed: {sprayed} {unit}</p>;
 }
 
-/** The job's cost and price totals. The planned totals are passed in, because the save stores those same numbers. */
+/** The job's cost and price totals. The planned totals are passed in, because the save stores those same numbers. A missing or unreadable amount makes its total unknown, never lower. */
 export default function JobAmountTotals({ amounts, rows, planned, isAdmin, isCrew, costCalculatedOnSave }: {
   amounts: SprayedAmounts;
   rows: JobChemicalPayloadSource[];
@@ -26,10 +27,16 @@ export default function JobAmountTotals({ amounts, rows, planned, isAdmin, isCre
   isCrew: boolean;
   costCalculatedOnSave: boolean;
 }) {
+  const noCost = jobTotalUnknown(rows, 'cost_per_unit_cents');
+  const noPrice = jobTotalUnknown(rows, 'price_per_unit_cents');
+  const costText = (label: string, cents: number) => {
+    if (noCost) return `${label}Total Cost: unknown until every cost is entered`;
+    return costCalculatedOnSave ? 'Total cost is calculated on save.' : `${label}Total Cost: ${dollars(cents)}`;
+  };
   const line = (label: string, totals: typeof planned, tone: string) => (
     <div className={`flex justify-between text-sm ${tone}`}>
-      {isAdmin ? <span>{costCalculatedOnSave ? 'Total cost is calculated on save.' : `${label}Total Cost: ${dollars(totals.totalCostCents)}`}</span> : <span />}
-      {!isCrew && <span>{label}Total Price: {dollars(totals.totalPriceCents)}</span>}
+      {isAdmin ? <span>{costText(label, totals.totalCostCents)}</span> : <span />}
+      {!isCrew && <span>{label}Total Price: {noPrice ? 'unknown until every price is entered' : dollars(totals.totalPriceCents)}</span>}
     </div>
   );
   if (amounts.kind === 'sprayed') {

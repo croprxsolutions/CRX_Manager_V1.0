@@ -1,4 +1,4 @@
--- 20270507240000_farm_own_price_level
+-- 20270508160000_farm_own_price_level
 -- Every farm that pays for a field job is billed the price in a Firm section of its own sent quote, else its own price level on the first spray
 -- day. Maybe and Just quoting set no price and ask nothing. The price on the job screen is an estimate and sets no bill (Mason, 2026-12-30).
 -- Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md (P1 to P15). It replaces "one price per product per job" and "the job

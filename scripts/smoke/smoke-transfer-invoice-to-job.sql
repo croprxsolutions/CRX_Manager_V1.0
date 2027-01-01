@@ -85,7 +85,7 @@ BEGIN
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, total_price_cents, total_cost_cents, created_by)
     VALUES ('[SMOKE] RT JOB-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, 50000, 20000, v_admin) RETURNING id INTO v_job;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job, v_field, 100, 1);
-  -- Since 20270507150000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
+  -- Since 20270507210000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
   SET LOCAL session_replication_role = replica;
   UPDATE public.products SET tier1_price = 50, tier2_price = 50, tier3_price = 50 WHERE id = v_prodA;
   UPDATE public.cost_history SET new_tier1_price = 50, new_tier2_price = 50, new_tier3_price = 50, changed_at = changed_at - interval '1 year' WHERE product_id = v_prodA;

@@ -1665,7 +1665,7 @@ $function$;
 -- ---------------------------------------------------------------------------------------------------------------
 -- 9. get_field_job_invoices: what the job's billing screen reads. The people who may read the preview may read this. No cost.
 -- The invoices themselves follow invoices_select (20270505040000): a rep who may not read every invoice of a set sees who billed
--- it and when, and why it was sent back, and no number, amount, status or payer.
+-- it and when, and why it was sent back, and no number, amount, status or payer, nor the set's id: posting and unposting take that id.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public.get_field_job_invoices(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -1682,7 +1682,7 @@ BEGIN
    WHERE b.job_id = p_job_id AND (public.is_admin() OR NOT EXISTS (SELECT 1 FROM unnest(b.invoice_ids) u(id) LEFT JOIN public.invoices i ON i.id = u.id
      WHERE NOT COALESCE(CASE WHEN i.id IS NULL THEN b.billed_by = v_actor ELSE i.created_by = v_actor OR i.salesman_id = v_actor END, false)));
   IF v_row.id IS NOT NULL AND v_row.id <> ALL (v_seen) THEN
-    v_set := jsonb_build_object('hidden', true, 'invoice_group_id', v_row.invoice_group_id, 'billed_at', v_row.billed_at,
+    v_set := jsonb_build_object('hidden', true, 'billed_at', v_row.billed_at,
       'billed_by_name', (SELECT p.full_name FROM public.profiles p WHERE p.id = v_row.billed_by), 'can_post', false, 'can_send_back', false);
   ELSIF v_row.id IS NOT NULL THEN
     v_blocker := public._field_job_return_blocker(p_job_id, v_row.invoice_ids, v_actor);
@@ -1703,7 +1703,7 @@ BEGIN
   RETURN jsonb_build_object('job_id', p_job_id, 'status', v_job.status, 'start_date', public._field_billing_start_date(),
     -- Only for a job with nothing left to do: what an unfinished one still needs is in the preview.
     'blocked_by', CASE WHEN v_set IS NULL AND (public._field_job_billing_answer(p_job_id)->>'ready')::boolean THEN public._field_job_billing_gate(p_job_id) END, 'set', v_set,
-    'earlier_sets', COALESCE((SELECT jsonb_agg(jsonb_build_object('invoice_group_id', b.invoice_group_id, 'billed_at', b.billed_at, 'hidden', NOT x.seen, 'total_cents', CASE WHEN x.seen THEN b.total_cents END,
+    'earlier_sets', COALESCE((SELECT jsonb_agg(jsonb_build_object('invoice_group_id', CASE WHEN x.seen THEN b.invoice_group_id END, 'billed_at', b.billed_at, 'hidden', NOT x.seen, 'total_cents', CASE WHEN x.seen THEN b.total_cents END,
         'billed_by_name', (SELECT p.full_name FROM public.profiles p WHERE p.id = b.billed_by), 'sent_back_at', b.returned_at, 'sent_back_reason', b.return_reason,
         'sent_back_by_name', (SELECT p.full_name FROM public.profiles p WHERE p.id = b.returned_by),
         'not_billed', CASE WHEN x.seen THEN public._field_job_not_billed(b.id) ELSE '[]'::jsonb END,

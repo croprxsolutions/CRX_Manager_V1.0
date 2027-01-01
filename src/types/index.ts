@@ -4839,7 +4839,7 @@ export interface FieldJobInvoicesView {
   /** Only for a job that is otherwise ready; what it still needs is in the preview. */
   blocked_by: 'NO_START_DATE' | 'BEFORE_START_DATE' | 'BLEND_TICKET_BILLED' | null;
   /** hidden: this rep may not read every invoice of the set, so only who billed it and when is said. */
-  set: { hidden: true; invoice_group_id: string; billed_at: string; billed_by_name: string | null; can_post: false; can_send_back: false } | {
+  set: { hidden: true; billed_at: string; billed_by_name: string | null; can_post: false; can_send_back: false } | {
     hidden: false;
     invoice_group_id: string;
     group_state: string;
@@ -4869,7 +4869,8 @@ export interface FieldJobInvoicesView {
     usage: FieldJobUsageChange;
   } | null;
   earlier_sets: {
-    invoice_group_id: string;
+    /** null on a hidden one. */
+    invoice_group_id: string | null;
     billed_at: string;
     billed_by_name: string | null;
     /** As on set: then no total, and not_billed and invoice_numbers are empty. */

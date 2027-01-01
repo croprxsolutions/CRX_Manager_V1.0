@@ -15,7 +15,7 @@
  *     and it fills without a reload.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const SIGNATURE_DATA_URL = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(669)}`;
@@ -134,6 +134,7 @@ vi.mock('react-router-dom', async () => {
 });
 
 import DeliveryDetail from './DeliveryDetail';
+import { ENTRY_KEPT_MESSAGE, ENTRY_NOT_KEPT_MESSAGE, ENTRY_OTHER_TAB_MESSAGE, ENTRY_PLAN_CHANGED_MESSAGE } from '../lib/deliveryEntryDraft';
 import { signatureImagePathFor } from '../lib/deliveryEvidence';
 
 const OPEN_DELIVERY = {
@@ -160,6 +161,7 @@ function setRole(role: 'admin' | 'sales_rep' | 'driver' | 'office') {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   mockNotifyCompleted.mockImplementation(() => Promise.resolve());
   route.id = 'del-1';
   confirmationRead.countOffset = 0;
@@ -274,6 +276,109 @@ describe('one completion step for drivers and the office', () => {
     await waitFor(() => expect(completeRpcCalls()).toHaveLength(1));
     expect(completeRpcCalls()[0][1]).not.toHaveProperty('p_issue_type');
     expect(completeRpcCalls()[0][1]).not.toHaveProperty('p_issue_notes');
+  });
+});
+
+describe('a page reload in the middle of a delivery', () => {
+  const amount = () => screen.findByLabelText('Quantity for Test Chem');
+  const reload = async () => { cleanup(); await renderPage(); };
+
+  it('keeps the short amount and the issue, says so, and completes with them', async () => {
+    setRole('driver');
+    mockRpc.mockResolvedValue({ data: COMPLETE_RESULT, error: null });
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    fireEvent.change(screen.getByLabelText(/Report an issue/), { target: { value: 'other' } });
+    fireEvent.change(screen.getByLabelText('Describe the issue'), { target: { value: 'half a unit leaked' } });
+    await reload();
+    expect(await amount()).toHaveValue(1.5);
+    expect(screen.getByLabelText('Describe the issue')).toHaveValue('half a unit leaked');
+    expect(mockToast).toHaveBeenCalledWith('info', ENTRY_KEPT_MESSAGE);
+    await signAndFillSigner();
+    fireEvent.click(screen.getByRole('button', { name: /^Complete \(Partial\)$|^Complete Delivery$/ }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Complete/ }));
+    await waitFor(() => expect(completeRpcCalls()).toHaveLength(1));
+    expect(completeRpcCalls()[0][1]).toEqual(expect.objectContaining({
+      p_quantities: { 'item-1': 1.5 }, p_issue_type: 'other', p_issue_notes: 'half a unit leaked',
+    }));
+  });
+
+  it('asks for the amount again when the office changed the plan meanwhile', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    tables.data.delivery_items = [{ ...(tables.data.delivery_items as object[])[0], quantity: 3 }];
+    await reload();
+    expect(await amount()).toHaveValue(3);
+    expect(mockToast).toHaveBeenCalledWith('warning', ENTRY_PLAN_CHANGED_MESSAGE);
+  });
+
+  it('tells the driver once when the phone cannot keep the amounts', async () => {
+    setRole('driver');
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      await renderPage();
+      fireEvent.change(await amount(), { target: { value: '1.5' } });
+      fireEvent.change(await amount(), { target: { value: '1' } });
+      expect(mockToast.mock.calls.filter(([, message]) => message === ENTRY_NOT_KEPT_MESSAGE)).toHaveLength(1);
+      expect(await amount()).toHaveValue(1);
+    } finally { full.mockRestore(); }
+  });
+
+  // The other tab is played by writing its kept copy and firing the browser's storage event.
+  const entryKey = () => Object.keys(window.localStorage).find((key) => key.startsWith('crx_delivery_entry_'))!;
+  const otherTabSaves = (delivered: number) => {
+    const kept = JSON.parse(window.localStorage.getItem(entryKey())!);
+    kept.lines['item-1'].delivered = delivered;
+    window.localStorage.setItem(entryKey(), JSON.stringify(kept));
+    return window.localStorage.getItem(entryKey());
+  };
+
+  it('follows a change made in another tab, and never writes the older amount back', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    const saved = otherTabSaves(1);
+    act(() => { window.dispatchEvent(new Event('storage')); });
+    expect(await amount()).toHaveValue(1);
+    expect(mockToast).toHaveBeenCalledWith('warning', ENTRY_OTHER_TAB_MESSAGE);
+    expect(window.localStorage.getItem(entryKey())).toBe(saved);
+  });
+
+  it('looks again when the tab is shown, and stays quiet when nothing changed', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', ENTRY_OTHER_TAB_MESSAGE);
+    otherTabSaves(0.5);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(await amount()).toHaveValue(0.5);
+  });
+
+  it('keeps the amounts being saved when another tab changes them', async () => {
+    setRole('driver');
+    mockRpc.mockImplementation(() => new Promise(() => {}));
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    await signAndFillSigner();
+    fireEvent.click(screen.getByRole('button', { name: /^Complete \(Partial\)$|^Complete Delivery$/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Complete/ }));
+    await waitFor(() => expect(screen.getByLabelText('Quantity for Test Chem')).toBeDisabled());
+    otherTabSaves(1);
+    act(() => { window.dispatchEvent(new Event('storage')); });
+    expect(await amount()).toHaveValue(1.5);
+  });
+
+  it('drops the kept amounts once the delivery is completed', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    expect(window.localStorage.length).toBeGreaterThan(0);
+    tables.data.deliveries = [{ ...OPEN_DELIVERY, status: 'completed' }];
+    await reload();
+    await waitFor(() => expect(Object.keys(window.localStorage).filter((key) => key.startsWith('crx_delivery_entry_'))).toEqual([]));
   });
 });
 

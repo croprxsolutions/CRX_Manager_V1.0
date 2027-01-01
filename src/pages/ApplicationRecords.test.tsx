@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 import { correctionStatusColumn } from '../lib/beingCorrected';
 import ApplicationRecords from './ApplicationRecords';
@@ -88,7 +88,7 @@ it('clears the previous farm while loading and after failure, then exports only 
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await screen.findByText('Record B');
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records_Farm-B');
 });
 
 it('ignores a preceding filter response that arrives after the selected farm loads', async () => {
@@ -103,7 +103,7 @@ it('ignores a preceding filter response that arrives after the selected farm loa
 
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records_Farm-B');
 });
 
 it('reads the records again for an export, so a correction started since the list loaded is marked in the file and on screen', async () => {
@@ -167,7 +167,7 @@ it('offers an inactive farm too, so its records can still be found', async () =>
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
 });
 
-it('names every field and every farm of a record, finds it under each farm, and exports the same', async () => {
+it('names every field and every farm of a record, finds it under each farm, and leaves the others out of one customer\'s file', async () => {
   const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
   const shared = {
     ...records[0], field: field('North Eighty', 'a'),
@@ -189,15 +189,80 @@ it('names every field and every farm of a record, finds it under each farm, and 
   expect(await row('Record C')).toHaveTextContent('Back Ten');
   expect(await row('Record C')).toHaveTextContent('Unknown');
 
+  // The file of all customers is the office's: it reads as the screen does.
+  const everyone = { customer_name: 'Farm A, Farm B, another farm', field_name: 'North Eighty, South Forty, Olson East, Far Side' };
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining(everyone)]), expect.arrayContaining([{ key: 'total_acres', header: 'Acres' }]), 'application_records');
+
   await screen.findByRole('option', { name: 'Farm B' });
   selectCustomer('b');
   await screen.findByText('Record A');
   expect(screen.queryByText('Record C')).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ customer_name: 'Farm A, Farm B, another farm', field_name: 'North Eighty, South Forty, Olson East, Far Side' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenLastCalledWith([expect.objectContaining({ customer_name: 'Farm B', field_name: 'Olson East' })], expect.arrayContaining([{ key: 'total_acres', header: 'Acres (part, if shared)' }]), 'application_records_Farm-B');
+  expect(await row('Record A')).toHaveTextContent(everyone.customer_name);
 
   await screen.findByText('Record A');
   const search = screen.getByPlaceholderText('Search records...');
   fireEvent.change(search, { target: { value: 'olson east' } });
   expect(await screen.findByText('Record A')).toBeInTheDocument();
+});
+
+it('puts one customer\'s own acres in that customer\'s file, and the whole record only where it is theirs', async () => {
+  const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
+  const filed = (...fields: Array<[string, string, number | null]>) => fields.map(([name, farm, acres], at) => ({ id: String(at), sort_order: at, acres, field: field(name, farm) }));
+  const record = (id: string, customer: string, total_acres: number, ...fields: Array<[string, string, number | null]>) => ({
+    ...records[0], id, record_number: `Record ${id}`, customer_id: customer, customer: { farm_name: `Farm ${customer.toUpperCase()}` }, total_acres, application_record_fields: filed(...fields),
+  });
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [
+    record('shared', 'b', 100.3, ['North', 'a', 40.1], ['East', 'b', 40], ['South', 'a', 20.2]),
+    record('own', 'a', 60, ['North', 'a', 40], ['South', 'a', 20]),
+    record('sold', 'a', 30, ['West', 'b', 30]),
+    record('blank', 'a', 70, ['North', 'a', null], ['East', 'b', 70]),
+    record('skipped', 'a', 70, ['North', 'a', 0], ['South', 'a', 30], ['East', 'b', 40]),
+  ]));
+  render(<ApplicationRecords />);
+  await screen.findByRole('option', { name: 'Farm A' });
+  selectCustomer('a');
+  await screen.findByText('Record shared');
+  expect(screen.getByText(/The CSV for one customer names only that customer/)).toBeInTheDocument();
+  await act(async () => { fireEvent.click(exportButton()); });
+  const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
+  expect(Object.fromEntries(rows.map((r) => [r.id, [r.customer_name, r.field_name, r.total_acres]]))).toEqual({
+    shared: ['Farm A', 'North, South', 60.3],
+    own: ['Farm A', 'North, South', 60],
+    sold: ['Farm A', 'West', 30],
+    blank: ['Farm A', 'North', null],
+    skipped: ['Farm A', 'North (0 ac), South', 30],
+  });
+});
+
+describe('records of a job closed pass by pass, in one customer\'s file', () => {
+  // Every pass is filed under the job's customer, Farm A, also on Farm B's field.
+  const pass = (id: string, field_name: string, owner: string | null) => ({
+    ...records[0], id, record_number: `Record ${id}`, source_type: 'job', source_id: 'job-1', job_applied_record_id: `pass-${id}`, total_acres: 25,
+    application_record_fields: [{ id, sort_order: 0, acres: 25, field: owner && { field_name, customer_id: owner, customer: { farm_name: `Farm ${owner.toUpperCase()}` } } }],
+  });
+  const exportFor = async (rows: unknown[]) => {
+    from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : rows as never[]));
+    render(<ApplicationRecords />);
+    await screen.findByRole('option', { name: 'Farm A' });
+    selectCustomer('a');
+    await screen.findAllByText(/^Record /);
+    await act(async () => { fireEvent.click(exportButton()); });
+  };
+
+  it('leaves out the passes on a field the customer does not own, or that this person may not read, and says how many', async () => {
+    await exportFor([pass('own', 'North', 'a'), pass('theirs', 'East', 'b'), pass('hidden', 'West', null)]);
+    const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
+    expect(rows.map((r) => [r.id, r.customer_name, r.field_name])).toEqual([['own', 'Farm A', 'North']]);
+    expect(screen.getByText('Record theirs')).toBeInTheDocument();
+    expect(toast).toHaveBeenLastCalledWith('success', 'Application records exported, without 2 on fields this customer does not own');
+  });
+
+  it('exports nothing when that leaves no record', async () => {
+    await exportFor([pass('theirs', 'East', 'b')]);
+    expect(exportToCSV).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenLastCalledWith('info', expect.stringContaining('nothing to export'));
+  });
 });

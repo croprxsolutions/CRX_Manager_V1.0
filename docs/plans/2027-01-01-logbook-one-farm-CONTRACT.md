@@ -49,7 +49,7 @@ After `20270506100000`. Undo: `scripts/smoke/logbook-one-farm-reverse.sql`, afte
 - A record whose customer owns none of its fields now still names those fields, without the farm that owns them.
 - A record number, and the sentence in rule 10, still show that a spray can be shared.
 - Crews that close a job pass by pass file one record for each field. Those amounts are already exact for each field and are never split here. No other record keeps amounts by field.
-- Other papers that can go to one farmer still name the other one, such as the Record Book's file and the Chemical Application Report. They are not part of this decision.
+- The Record Book's file for one customer and the Chemical Application Report leave the other farm out since the same day: `2027-01-01-farm-papers-one-farm-CONTRACT.md`. Other papers that can go to one farmer, such as an invoice's "Grower shares", still name the other one.
 
 ## Proof
 

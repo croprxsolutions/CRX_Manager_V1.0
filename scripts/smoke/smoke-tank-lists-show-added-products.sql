@@ -1,4 +1,4 @@
--- 20270505240000 (tank lists show added products). An invented tank mixed for two jobs: Alpha planned on the first, Beta on the second, Gamma
+-- 20270506190000 (tank lists show added products). An invented tank mixed for two jobs: Alpha planned on the first, Beta on the second, Gamma
 -- added at the tank, and Delta added and then taken out again (0). Each job's tank list and "Last mix" name its own product and Gamma.
 -- Before the migration Gamma is missing. Terminal rollback.
 DO $smoke$

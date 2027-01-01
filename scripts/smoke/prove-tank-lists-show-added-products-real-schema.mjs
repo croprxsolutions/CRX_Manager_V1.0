@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270505240000_tank_lists_show_added_products.
+ * Disposable real-schema proof for 20270506190000_tank_lists_show_added_products.
  * Contract: docs/plans/2027-01-01-tank-list-products-CONTRACT.md.
  *
  *   node scripts/smoke/prove-tank-lists-show-added-products-real-schema.mjs
@@ -18,7 +18,7 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-tank-lists-${process.pid}-${Date.now().toString(36)}`;
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
-const STEM = '20270505240000_tank_lists_show_added_products';
+const STEM = '20270506190000_tank_lists_show_added_products';
 const LOADS = 'public.get_job_field_loads(uuid)', JOBS = 'public.get_mixable_jobs()';
 const { admin: ADMIN, applicator: APP, rep: REP, driver: DRIVER } = USERS;
 const TAG = randomUUID().slice(0, 8);
@@ -187,7 +187,7 @@ try {
   say('[who] an admin, a sales rep and the job\'s applicator read the same; a driver, a rep without Job Schedule, a caller who is not signed in, and on the phone\'s list an applicator of another job, are refused');
 
   // ── The undo ────────────────────────────────────────────────────────────────────────────────────────────────────
-  refusesEach(undo, /a function is not as 20270505240000 left it/);
+  refusesEach(undo, /a function is not as 20270506190000 left it/);
   for (const [version, name] of [['29990101000000', '29990101000000_later'], ['20260101000001', '29990101000000_later'], ['29990101000000', '20260101000000_older_file']]) {
     psql(`INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('${version}', '${name}', ARRAY[]::text[]);`);
     assert.equal(undo(), `later migrations are applied: ${name}. Undo them first, newest first.`);

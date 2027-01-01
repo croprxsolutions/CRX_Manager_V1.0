@@ -1,6 +1,6 @@
 ## 2027-01-01 - A product added at the tank shows on the applicator phone and in the mixer's last mix
 
-New migration `20270505240000_tank_lists_show_added_products.sql` (not applied anywhere live; goes after `20270505070000`).
+New migration `20270506190000_tank_lists_show_added_products.sql` (not applied anywhere live; goes after `20270505070000`).
 
 - A product added at the tank by hand was missing from the applicator phone's tank list and from the mixer's "Last mix" line, though the office review, the spray record and the bill had it. Both now name it, on every job of that tank. What is tied to another job of a shared tank still does not show.
 - The phone says that such an amount was "added to the whole tank", because a planned amount is only this job's part.

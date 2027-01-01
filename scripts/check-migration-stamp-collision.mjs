@@ -5,6 +5,9 @@
 // 2026-11-02; the apply-time ordering re-check catches it far later.
 // An identical file (same name, same content) elsewhere is fine — that is the
 // same migration checked out twice, e.g. one already on main.
+// The same name with other content is an older or newer draft of the same migration,
+// normal in stacked work: a warning (Mason, 2027-01-01), as long as Dev, staging and
+// main can all be read and none has that file. Otherwise it is refused.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -44,6 +47,9 @@ const mine = added.split("\n").map((p) => p.trim())
   }));
 if (mine.length === 0) process.exit(0);
 
+const isDraft = (name) => ["origin/staging", "origin/main", DEV_BASE].every((ref) =>
+  git(["ls-tree", "--full-tree", "--name-only", ref, "--", `${DIR}/${name}`])?.trim() === "");
+
 const self = normPath(top.trim());
 let collisions = 0;
 for (const wt of parseWorktreePorcelain(porcelain)) {
@@ -57,6 +63,11 @@ for (const wt of parseWorktreePorcelain(porcelain)) {
       if (!f.startsWith(stamp + "_") || !f.endsWith(".sql")) continue;
       // Own copy on disk may differ from the index (partial staging), so skip it by name.
       if (f === m.name && (isSelf || lf(readFileSync(join(dir, f), "utf8")) === m.content)) continue;
+      if (f === m.name && m.content !== null && isDraft(f)) {
+        console.log(`WARNING: ${DIR}/${f} has other content in worktree ${wt.path}`);
+        console.log("  Two drafts of one migration; this commit goes on. Check that yours is the one to keep, and leave the other worktree's copy alone.");
+        continue;
+      }
       console.log(`BLOCKED: ${DIR}/${m.name}`);
       console.log(`  Version stamp ${stamp} is already used by ${f} in worktree ${wt.path}`);
       console.log("  Pick a new, later stamp (rename the file) before committing: `npm run next-migration-stamp` prints a free one.");

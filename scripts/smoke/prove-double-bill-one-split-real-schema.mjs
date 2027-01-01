@@ -100,7 +100,7 @@ try {
   const beside = newJob(); split(beside, ACRES); extra(draft, beside);
   const twoSets = newJob(); split(twoSets, ACRES); const second = randomUUID(); extra(draft, twoSets, second); extra(draft, twoSets, second);
   const loose = newJob(); extra(draft, loose); extra(draft, loose);
-  // One tank-stock billing of two invoices: counted once since 20270505140000.
+  // One tank-stock billing of two invoices: counted once since 20270507080000.
   const tank = newJob(), tankGroup = randomUUID(); extra(draft, tank, tankGroup); extra(draft, tank, tankGroup);
   seedSql(`INSERT INTO public.field_job_billings (job_id, invoice_group_id, invoice_ids, first_spray_day, total_cents, basis, billed_by, idempotency_key, request_fingerprint)
     SELECT '${tank}', '${tankGroup}', array_agg(id), ${TODAY}, 100, '{}', '${ADMIN}', 'dbs-b-${tank}', 'x' FROM public.invoices WHERE job_id = '${tank}';`);

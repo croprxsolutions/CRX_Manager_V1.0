@@ -6,10 +6,10 @@
 -- Still flagged: two separate sets for one job, an invoice of its own beside a set, two invoices with no group. A false flag
 -- already there goes at the next check, as every flag that no longer applies does. Flags stay a warning.
 --
--- One function body, the private one 20270505150000 keeps under refresh_watchdog_flags. Its arguments, answer, owner and
+-- One function body, the private one 20270507090000 keeps under refresh_watchdog_flags. Its arguments, answer, owner and
 -- grants stay, and so does the public function every screen calls. It changes no row.
 --
--- NEEDS FIRST: 20270505150000 (billing guards). Without it this refuses and changes nothing.
+-- NEEDS FIRST: 20270507090000 (billing guards). Without it this refuses and changes nothing.
 -- caller-analysis: _refresh_watchdog_flags_impl_20270503 :: called only by refresh_watchdog_flags; EXECUTE stays with the owner
 -- ROLLBACK: scripts/smoke/double-bill-counts-a-split-once-reverse.sql (one transaction).
 -- actor-binding-check: exempt (no actor argument; the caller is read from auth.uid())
@@ -28,12 +28,12 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = '06c932d609b35787671628365e7ea8b5' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_PREFLIGHT: the check is not the body, setting or grants 20270505150000 left. Apply that first, or find out what changed it.';
+    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_PREFLIGHT: the check is not the body, setting or grants 20270507090000 left. Apply that first, or find out what changed it.';
   END IF;
 END
 $preflight$;
 
--- 20270505140000's body; only the count under FLAG 3 changed.
+-- 20270507080000's body; only the count under FLAG 3 changed.
 CREATE OR REPLACE FUNCTION public._refresh_watchdog_flags_impl_20270503(
   p_job_id                    uuid    DEFAULT NULL,
   p_acre_divergence_threshold numeric DEFAULT 10,

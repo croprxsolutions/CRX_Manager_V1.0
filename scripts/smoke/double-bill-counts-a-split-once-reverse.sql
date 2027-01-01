@@ -1,7 +1,7 @@
 -- Undo of 20270505200000_double_bill_counts_a_split_once.sql. One transaction. Newest first: it refuses while any later migration
 -- is in the ledger, and before billing-guards-reverse.sql.
 --
--- Puts back 20270505140000's body of the double-bill check, under the private name 20270505150000 gave it. Changes no row: the next
+-- Puts back 20270507080000's body of the double-bill check, under the private name 20270507090000 gave it. Changes no row: the next
 -- check flags each farm's invoice of one split again. Takes its own row out of the migration ledger.
 -- caller-analysis: _refresh_watchdog_flags_impl_20270503 :: called only by refresh_watchdog_flags; same arguments, answer, owner and grants
 BEGIN;
@@ -626,7 +626,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = '06c932d609b35787671628365e7ea8b5' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: the check is not as 20270505150000 left it';
+    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: the check is not as 20270507090000 left it';
   END IF;
 END
 $reverse_postflight$;

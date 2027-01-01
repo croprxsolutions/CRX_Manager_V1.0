@@ -3300,7 +3300,7 @@
       "chain": "smoke-double-bill-counts-a-split-once.sql",
       "container_only": true,
       "container_prover": "prove-double-bill-one-split-real-schema.mjs",
-      "description": "REQUIRES 20270505200000. Two farms' invoices of one split of an invented job are not flagged as billed twice; with an invoice of its own beside them all three are. Self-seeding, terminal rollback. The prover adds real splits (draft, posted, a split transfer), two splits, loose invoices, a tank billing, every other flag word for word, who may run it, the time over 6,000 more jobs, and the undo.",
+      "description": "REQUIRES 20270507130000. Two farms' invoices of one split of an invented job are not flagged as billed twice; with an invoice of its own beside them all three are. Self-seeding, terminal rollback. The prover adds real splits (draft, posted, a split transfer), two splits, loose invoices, a tank billing, every other flag word for word, who may run it, the time over 6,000 more jobs, and the undo.",
       "covers": [
         "refresh_watchdog_flags"
       ],

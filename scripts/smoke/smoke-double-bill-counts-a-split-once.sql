@@ -1,4 +1,4 @@
--- 20270505200000 (Possible Double-Bill counts one split once). An invented job with two farms' invoices of one split is not flagged;
+-- 20270507130000 (Possible Double-Bill counts one split once). An invented job with two farms' invoices of one split is not flagged;
 -- with an invoice of its own beside them, all three are. Before the migration the first case fails. Terminal rollback.
 DO $smoke$
 DECLARE

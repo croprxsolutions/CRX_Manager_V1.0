@@ -1,4 +1,4 @@
--- 20270505200000_double_bill_counts_a_split_once
+-- 20270507130000_double_bill_counts_a_split_once
 -- refresh_watchdog_flags, flag 3 only ("Possible Double-Bill"): the invoices one Split Billing (or one split transfer of a job)
 -- made, one for each farm, count once. They share an invoice_group_id, and every bill that makes one draws its own.
 -- Contract: docs/plans/2027-01-01-double-bill-one-split-CONTRACT.md.

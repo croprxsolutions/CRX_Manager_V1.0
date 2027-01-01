@@ -1,4 +1,4 @@
--- Undo of 20270505200000_double_bill_counts_a_split_once.sql. One transaction. Newest first: it refuses while any later migration
+-- Undo of 20270507130000_double_bill_counts_a_split_once.sql. One transaction. Newest first: it refuses while any later migration
 -- is in the ledger, and before billing-guards-reverse.sql.
 --
 -- Puts back 20270507080000's body of the double-bill check, under the private name 20270507090000 gave it. Changes no row: the next
@@ -13,13 +13,13 @@ LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270505200000_double_bill_counts_a_split_once') THEN
-    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: 20270505200000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507130000_double_bill_counts_a_split_once') THEN
+    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: 20270507130000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270505200000_double_bill_counts_a_split_once' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507130000_double_bill_counts_a_split_once' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -27,7 +27,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = 'b89ee8c2d641689b5c2d04d1447c008e' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: the check is not the body, setting or grants 20270505200000 wrote. Find out what changed it first.';
+    RAISE EXCEPTION 'DOUBLE_BILL_SPLIT_REVERSE: the check is not the body, setting or grants 20270507130000 wrote. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -631,5 +631,5 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270505200000_double_bill_counts_a_split_once';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507130000_double_bill_counts_a_split_once';
 COMMIT;

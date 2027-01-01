@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270505200000_double_bill_counts_a_split_once ("Possible Double-Bill" counts one split once).
+ * Disposable real-schema proof for 20270507130000_double_bill_counts_a_split_once ("Possible Double-Bill" counts one split once).
  * Contract: docs/plans/2027-01-01-double-bill-one-split-CONTRACT.md.
  *
  *   node scripts/smoke/prove-double-bill-one-split-real-schema.mjs
@@ -19,7 +19,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-double-bill-${process.pid}-${Dat
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270505200000_double_bill_counts_a_split_once';
+const STEM = '20270507130000_double_bill_counts_a_split_once';
 const PRIVATE = 'public._refresh_watchdog_flags_impl_20270503(uuid,numeric,numeric,text)';
 const { admin: ADMIN, applicator: APP, rep: REP, driver: DRIVER } = USERS;
 

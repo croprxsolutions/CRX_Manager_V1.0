@@ -1,6 +1,6 @@
 # "Possible Double-Bill" counts one split once
 
-Found by the click-through of the field work on 2026-12-30. One migration, `20270505200000_double_bill_counts_a_split_once.sql`, with its own undo. It changes no stored row, price, stock or who may do what. The flag stays a warning.
+Found by the click-through of the field work on 2026-12-30. One migration, `20270507130000_double_bill_counts_a_split_once.sql`, with its own undo. It changes no stored row, price, stock or who may do what. The flag stays a warning.
 
 ## Outcome
 

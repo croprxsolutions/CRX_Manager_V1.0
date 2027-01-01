@@ -1395,7 +1395,7 @@ async function cases(x) {
   });
   part('B8b', () => {
   const product = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: 100 } }, { from: WED, shares: { [P2]: 100 } }] }], recipe: [{ product, rate: 1, price: 1250 }] });
-  asFixture(`UPDATE public.job_chemicals SET quantity=10 WHERE job_id='${J.job}';`); // as the job screen saves it: the rate over the acres
+  asFixture(`UPDATE public.job_chemicals SET quantity=10 WHERE job_id='${J.job}'; UPDATE public.jobs SET season=2027 WHERE id='${J.job}';`); // as the job screen saves it: the rate over the acres, and the season of its date
   const { load, passes } = spray(J, [10]); const R = rounds(J, product); const steps = [`billed ${R.bill()}`]; let sent;
   const unchanged = R.fixed(() => { sent = R.back(); }); steps.push(`back ${sent}, nothing changed, ${unchanged}, billed ${R.bill()}`);
   steps.push(`moved, ${R.fixed(() => dayFix(J, passes[0], load, 10, WED))}, ${R.now()}`, `back ${R.back()}, billed ${R.bill()}`);

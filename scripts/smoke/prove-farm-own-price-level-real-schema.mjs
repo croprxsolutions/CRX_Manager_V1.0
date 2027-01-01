@@ -68,6 +68,7 @@ const SPLIT = (uid) => `'{"splits":[{"recipient":"[UNDO] Rep","recipient_user_id
 /**
  * A finished job. fields: [{ acres, pays: { farm: percent } }]. lines: [{ product, qty, price in cents (null = blank), unit, cs }].
  * tanks: [{ lines, fields, put }] by position, for a tank job mixed in more than one: which lines went in, how much (put), and the fields it was sprayed on.
+ * A tank can have its own day (sprayed), and products that are not in the recipe (extra: [{ product, qty }]).
  * made and sprayed: days ago. kind: 'ordinary' (finished with Complete Job) or 'tank' (a mixed tank, passes, Close job).
  */
 function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, serviced = false, tanks = [{ lines: lines.map((_, i) => i), fields: fields.map((_, i) => i) }] }) {
@@ -96,8 +97,9 @@ function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, 
     for (const tank of tanks) {
     const load = randomUUID();
     call(ADMIN, `public.confirm_field_load('${load}'::uuid, '${RIG}'::uuid, '[UNDO] Applicator', ${tank.fields.reduce((s, i) => s + fields[i].acres, 0) * 10 + 100}, 0, 0, 'ran_dry', ARRAY['${id}'::uuid],
-      ${q(JSON.stringify(tank.lines.map((i) => rows[i]).map((l, n) => ({ product_id: l.product, amount: tank.put?.[n] ?? l.qty, unit: 'gal', job_id: id, job_chemical_id: l.id }))))}::jsonb, 'fp-mix-${load}')`);
-    const revision = scalar(`SELECT current_revision_id FROM public.field_loads WHERE id = '${load}';`); const at = `${ago(sprayed)}T09:00:00-06:00`;
+      ${q(JSON.stringify([...tank.lines.map((i) => rows[i]).map((l, n) => ({ product_id: l.product, amount: tank.put?.[n] ?? l.qty, unit: 'gal', job_id: id, job_chemical_id: l.id })),
+        ...(tank.extra ?? []).map((l) => ({ product_id: l.product, amount: l.qty, unit: 'gal', job_id: id }))]))}::jsonb, 'fp-mix-${load}')`);
+    const revision = scalar(`SELECT current_revision_id FROM public.field_loads WHERE id = '${load}';`); const at = `${ago(tank.sprayed ?? sprayed)}T09:00:00-06:00`;
     tank.fields.forEach((i) => call(APP, `public.save_field_work_pass('${id}'::uuid, ${q(JSON.stringify({ applicator_id: APP, vehicle_id: RIG, field_id: spots[i], start_at: at, end_at: at, crew_member_ids: [], rup_values: [],
       segments: [{ load_id: load, sprayed_revision_id: revision, observed_revision_id: revision, applied_acres: fields[i].acres }] }))}::jsonb, NULL, NULL, NULL, 'fp-pass-${randomUUID()}')`));
     }
@@ -173,6 +175,13 @@ function quote(farm, spot, productId, price, { status = 'sent', written = 40, ex
     ${gone ? `DELETE FROM public.quote_items WHERE id = '${sections[0].item}';` : ''}
     ${gone === 'section' ? `DELETE FROM public.quote_sections WHERE id = '${sections[0].id}';
     INSERT INTO public.quote_section_confidence_changes (quote_id, section_id, section_name, from_level, changed_at, source) SELECT '${id}', '${sections[0].id}', 'S', '${level}', ${noon(written - 1)}, 'save' WHERE ${level !== null};` : ''}`);
+  return id;
+}
+/** A quote whose price is another one than was sent, as save_quote records it. A higher one is stored only with the grower's agreement. */
+function changedQuote(farm, spot, productId, sentPrice, price) {
+  const id = quote(farm, spot, productId, price, { sent: { price: sentPrice } }); const up = price > sentPrice;
+  seedSql(`INSERT INTO public.quote_price_changes (quote_id, quote_item_id, product_id, old_price_cents, new_price_cents, changed_by, sent_version, grower_confirmed_by, grower_confirmed_at)
+    SELECT '${id}', i.id, i.product_id, ${Math.round(sentPrice * 100)}, ${Math.round(price * 100)}, '${ADMIN}', 1, ${up ? `'${ADMIN}', now()` : 'NULL, NULL'} FROM public.quote_items i WHERE i.quote_id = '${id}';`);
   return id;
 }
 /** The level a section has now, set and logged so many days ago. */
@@ -316,6 +325,18 @@ try {
   const DAY = 'Home 6 x 3300 = 19800, North 4 x 2600 = 10400';
   each(both(HALVES([line(P5, 3000)])), (J, kind) => same(`5 ${kind}: the first spray day's list price`, linesOf(bill(J)), DAY));
   each(both(HALVES([line(P5, 4000)], { madeOn: 1 })), (J, kind) => same(`5 ${kind}: also when it is entered after it was sprayed`, linesOf(bill(J)), DAY));
+  // P4: two days. Both products go up on the day between. The one in the recipe keeps the job's first spray day, although it is first put in the second
+  // day's tank, and is shared by acres because it is billed as planned (80 and 20 of 100); the one that is not in the recipe has the day it was first sprayed. Quotes are read for the same day: one written between them counts for the second only.
+  {
+    const up = { history: [[30, [30, 27, 24]], [8, [40, 38, 35]]] }; const [a, b, extra] = [product(), product(up), product(up)];
+    const J = job('tank', { fields: [{ acres: 60, pays: { [HOME]: 100 } }, { acres: 40, pays: { [HOME]: 50, [NORTH]: 50 } }], lines: [line(a, 3000), line(b, 3000, 4)],
+      tanks: [{ lines: [0], fields: [0], put: [6] }, { lines: [0, 1], fields: [1], put: [4, 4], sprayed: 6, extra: [{ product: extra, qty: 4 }] }] });
+    call(ADMIN, `public.decide_field_job_product('${J.id}'::uuid, '${extra}'::uuid, 'actual', ${q(scalar(`SELECT u.state FROM public._field_job_usage_lines('${J.id}') u WHERE u.product_id = '${extra}';`))}, NULL, 'as used', 'fp-u-${J.id}')`);
+    const days = () => { const got = bill(J); return [b, extra].map((x) => linesOf(got, x)).join(' | '); };
+    same('5 tank: a recipe product first sprayed on the second day, and one that is not in the recipe', days(), 'Home 3.2 x 3000 = 9600, North 0.8 x 2400 = 1920 | Home 2 x 4000 = 8000, North 2 x 3500 = 7000');
+    quote(NORTH, null, b, 22.5, { written: 7 }); quote(NORTH, null, extra, 33, { written: 7 });
+    same('5 tank: and their quotes are read for the same day', days(), 'Home 3.2 x 3000 = 9600, North 0.8 x 2400 = 1920 | Home 2 x 4000 = 8000, North 2 x 3300 = 6600');
+  }
   // P4: a blank level 3 price is level 1's. Case 19: no list price at all on the spray day.
   each(both(HALVES([line(product({ from: [30, 27, null] }), 3000)])), (J, kind) => same(`5 ${kind}: a blank level 3 price is level 1's`, linesOf(bill(J)), 'Home 6 x 3000 = 18000, North 4 x 3000 = 12000'));
   {
@@ -325,6 +346,14 @@ try {
     setPrice(J.tank, 2000); same('19 tank: the office types it', linesOf(bill(J.tank)), 'Home 6 x 2000 = 12000, North 4 x 2000 = 8000');
     // Only North has a quote: Home's price is still missing.
     each(J, (K) => quote(NORTH, K.spots[1], p, 22.5));
+    {
+      const K = HALVES([line(p, 3000)])('tank'); const use1 = (sql) => scalar(`SELECT ${sql} FROM public._field_job_usage_lines('${K.id}') u WHERE u.product_id = '${p}';`);
+      same('19 tank: nobody has a price', `${asks(preview(K))} ${use1('u.has_price')}`, 'ZERO_PRICE f');
+      const id = quote(NORTH, K.spots[1], p, 22.5);
+      same('19 tank: one farm quoted, the other named; not "is it free?"', `${asks(preview(K))} ${use1('u.has_price')}`, 'PRICE_PICK_NEEDED payer_no_price Home t');
+      assert.match(attempt(ADMIN, asUser(`r := public.confirm_field_job_zero_price('${K.id}'::uuid, '${p}'::uuid, 'free for one', ${q(use1('u.state'))}, 'fp-z-${K.id}');`)), /FIELD_USAGE_PRICE_NOT_ZERO/); checks += 1; say('PASS 19 tank: and it cannot be given to everyone from Usage');
+      seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
+    }
     same('19 ordinary: one farm quoted, the other named', bill(J.ordinary).split(': ')[2].split('.')[0], `${mix} for Home Farm ${TAG} (no Firm quote and no list price)`);
   }
   // No price in the list or its history: a Firm quote is enough.
@@ -385,6 +414,10 @@ try {
     ['one per gallon with "per quart" printed beside the price', (s, p) => quote(NORTH, s, p, 22.5, { label: 'Qt' }), 'asks'],
     ['one per gallon with "per gallon" printed beside it', (s, p) => quote(NORTH, s, p, 22.5, { label: 'gal' }), QUOTED],
     ['one taken off after it was sent, its section renamed', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
+    ['the same, renamed before it was sent and again after', (s, p) => { const id = quote(NORTH, s, p, 22.5); seedSql(`UPDATE public.quote_section_confidence_changes SET section_name = 'R' WHERE quote_id = '${id}'; UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, 'asks'],
+    ['Maybe, its section renamed and its line taken off', (s, p) => { const id = quote(NORTH, s, p, 22.5, { level: 'maybe' }); seedSql(`UPDATE public.quote_sections SET section_name = 'S again' WHERE quote_id = '${id}'; DELETE FROM public.quote_items WHERE quote_id = '${id}';`); }, OWN],
+    ['P3: one sent at 25.00 and lowered on the quote since, as save_quote records it', (s, p) => changedQuote(NORTH, s, p, 25, 22.5), QUOTED],
+    ['P3: one sent at 20.00 and raised since, with the grower\'s agreement recorded', (s, p) => changedQuote(NORTH, s, p, 20, 22.5), QUOTED],
     ['one sent per quart', (s, p) => quote(NORTH, s, p, 22.5, { sent: { unit: 'Qt' } }), 'asks'],
     ['one whose price changed since it was sent', (s, p) => quote(NORTH, s, p, 22.5, { sent: { price: 25 } }), 'asks'],
     ['one sent for another field', (s, p) => quote(NORTH, s, p, 22.5, { sent: { spot: randomUUID() } }), 'asks'],
@@ -471,7 +504,7 @@ try {
 
   // Case 25. Tank 1 holds only the first product and is sprayed on Home's fields, tank 2 the second and goes on the rest. 12 and 8 gallons were used, 10 of each planned, and the
   // office bills what was used. So each product is one farm's: the other farm's quotes, or its having no price, are no question and no choice.
-  const use = (J, productId) => call(ADMIN, `public.decide_field_job_product('${J.id}'::uuid, '${productId}'::uuid, 'actual', ${q(scalar(`SELECT u.state FROM public._field_job_usage_lines('${J.id}') u WHERE u.product_id = '${productId}';`))}, NULL, 'as used', 'fp-u-${randomUUID()}')`);
+  const use = (J, productId, choice = 'actual') => call(ADMIN, `public.decide_field_job_product('${J.id}'::uuid, '${productId}'::uuid, '${choice}', ${q(scalar(`SELECT u.state FROM public._field_job_usage_lines('${J.id}') u WHERE u.product_id = '${productId}';`))}, NULL, 'as used', 'fp-u-${randomUUID()}')`);
   /** The quotes the office can click for a product: farm and cents. */
   const offered = (J, p) => preview(J).prices.find((x) => x.product_id === p).options.filter((o) => o.source === 'quote').map((o) => `${(o.customer_name ?? 'no farm').split(' ')[0]} ${o.price_cents}`).sort().join(', ') || 'none';
   {
@@ -501,10 +534,15 @@ try {
     const K = EITHER([line(product(), 3000), line(P1, 3000)], { tanks: [{ lines: [0, 1], put: [12, 10], fields: [0] }] });
     same('26: a quantity is not chosen yet', `${asks(preview(K))} | other: ${otherTotals(K)}`, 'DECISION_NEEDED | other: not shown');
     use(K, K.lines[0].product); same('26: and once it is', `${asks(preview(K))} | other: ${otherTotals(K)}`, 'ready | other: Home 33000, East 33000');
+    // North has no price and the two others have a quote. The $0 given for the 12 gallons used does not hold for the 10 planned.
+    const z = product({ from: [null, null, null] }); const Z = EITHER([line(z, null), line(P1, 3000)], { tanks: [{ lines: [0, 1], put: [12, 10], fields: [0] }] }); quote(HOME, null, z, 28); quote(EAST, null, z, 28);
+    use(Z, z); setPrice(Z, 0); same('26: given at $0', `${asks(preview(Z))} | other: ${otherTotals(Z)}`, 'ready | other: Home 15000, East 15000');
+    use(Z, z, 'planned'); same('26: a $0 given for another amount is a question under both splits', `${asks(preview(Z))} | other: ${otherTotals(Z)}`, 'ZERO_PRICE | other: not shown');
     // P6: a farm that would pay only under the other split: its quotes are not offered.
     const s = product(); const L = job('tank', { fields: [{ acres: 60, pays: { [HOME]: 100 }, jobSplit: { [HOME]: 50, [SOUTH]: 50 } }, { acres: 40, pays: { [NORTH]: 100 } }], lines: [line(s, 3000)] });
     quote(SOUTH, null, s, 21); quote(NORTH, null, s, 22.5, { expires: 11 }); quote(NORTH, null, s, 23, { expires: 11 }); quote(NORTH, null, s, 19, { expires: 11, level: 'maybe' }); quote(NORTH, null, s, 18, { expires: 11, status: 'draft' }); quote(HOME, null, s, 26, { level: 'maybe' });
-    same('27: the choices name their farm; after its expiry date only a quote that still sets a price', `${asks(preview(L))} | ${offered(L, s)}`, 'PRICE_PICK_NEEDED payer_quotes North | Home 2600, North 2250, North 2300');
+    const both27 = quote(NORTH, null, s, 21.5, { expires: 11, also: { level: 'firm', price: 17 } }); seedSql(`UPDATE public.quote_sections SET field_id = gen_random_uuid() WHERE quote_id = '${both27}' AND section_name = 'T';`);
+    same('27: the choices name their farm, without an expired quote\'s price for another field; after its expiry date only a quote that still sets a price', `${asks(preview(L))} | ${offered(L, s)}`, 'PRICE_PICK_NEEDED payer_quotes North | Home 2600, North 2150, North 2250, North 2300');
     setPrice(L, 2300, { from: scalar(`SELECT q.id FROM public.quotes q JOIN public.quote_items i ON i.quote_id = q.id WHERE i.product_id = '${s}' AND i.price_per_unit = 23;`) });
     same('27: an expired one clicked', linesOf(bill(L)), 'Home 6 x 2300 = 13800, North 4 x 2300 = 9200');
   }

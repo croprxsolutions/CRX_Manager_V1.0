@@ -4,9 +4,9 @@ New migration `20270507210000_farm_own_price_level.sql` (not applied anywhere li
 
 A field job is made with products and rates. Before, everyone who paid for it was billed one price per product, normally the one on the job screen. Now, on tank-stock jobs and ordinary jobs, every farm that pays, the job customer included, is billed:
 
-- **the price in a Firm section of its own sent quote**, else **its own price level** at the first spray day's price (a blank level 2 or 3 price falls back to level 1).
+- **the price in a Firm section of its own sent quote**, else **its own price level** at the first spray day's price (a blank level 2 or 3 price falls back to level 1). On a tank-stock job a product that was not in the recipe has the price of the day it was first sprayed, as before. A quote's price counts as sent also when it was lowered on the quote since, or raised with the grower's agreement recorded (the rule of 2026-10-27).
 - **The price on the job screen is an estimate** and sets no bill. The office can still pick or type a price on a tank-stock job's Billing tab, for everyone on the job.
-- **When a farm's Firm quotes do not give one price** (two prices, another unit, two units that come to different prices, only some of its fields, changed since they were sent) nothing is guessed. The bill preview, or the refusal at Create Invoice, names the farm and the product.
+- **When a farm's Firm quotes do not give one price** (two prices, another unit, two units that come to different prices, only some of its fields, changed since they were sent) nothing is guessed. The bill preview, or the refusal at Create Invoice, names the farm and the product. So does a farm with no price beside farms that have one.
 - **Below cost** is judged at each farm's own price, with the same rules as before for each kind of job.
 - **Only a farm that got a product** can raise a question about its price.
 - **The price choices on the Billing tab** name each quote's farm.

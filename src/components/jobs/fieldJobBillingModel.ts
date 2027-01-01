@@ -243,7 +243,8 @@ const PICK_WHY: Record<string, string> = {
   free_lapsed: 'its $0 was given for a different amount, and it has a price',
 };
 const pickWhyText = (why: string[] | undefined, payers: string[] | undefined) => (why ?? [])
-  .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
+  .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price`
+    : code === 'payer_no_price' ? `there is no price for ${payers?.join(' and ') || 'a farm on this job'}` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
 
 export function reasonText(reason: BillReason): string {
   const product = reason.product_name ?? 'A line on this job';

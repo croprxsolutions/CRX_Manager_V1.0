@@ -121,10 +121,10 @@ REVOKE ALL ON FUNCTION public._field_job_as_billed(uuid,jsonb) FROM PUBLIC, anon
 CREATE OR REPLACE FUNCTION public._field_job_total_reasons(p_questions jsonb, p_calc jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
--- A payer whose quotes do not give one price is named in that product's price question.
-DECLARE v_reasons jsonb := (SELECT COALESCE(jsonb_agg(CASE WHEN q.value->'why' ? 'payer_quotes' THEN q.value || jsonb_build_object('payers', (
+-- A payer whose quotes do not give one price, or the one without a price, is named in that product's price question.
+DECLARE v_reasons jsonb := (SELECT COALESCE(jsonb_agg(CASE WHEN q.value->'why' ?| ARRAY['payer_quotes','payer_no_price'] THEN q.value || jsonb_build_object('payers', (
     SELECT jsonb_agg(u->'customer_name' ORDER BY u->>'customer_name', u->>'customer_id') FROM jsonb_array_elements(p_calc->'unpriced') u
-     WHERE (u->>'unclear')::boolean AND u->>'product_id' = q.value->>'product_id')) ELSE q.value END ORDER BY q.n), '[]'::jsonb)
+     WHERE (u->>'unclear')::boolean = (q.value->'why' ? 'payer_quotes') AND u->>'product_id' = q.value->>'product_id')) ELSE q.value END ORDER BY q.n), '[]'::jsonb)
   FROM jsonb_array_elements(p_questions) WITH ORDINALITY q(value, n));
 BEGIN
   IF (p_calc->>'complete')::boolean AND (p_calc->>'total_cents')::bigint = 0
@@ -273,7 +273,8 @@ AS $function$
            CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost,
            COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved, COALESCE(pr.no_cost, false) AS no_cost,
            -- Its price is a question however the job is split. A payer without one price of their own is found by the sharing, for each split.
-           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why), false) AS asked
+           -- An earlier answer of the office that no longer holds stays a question under the other split too.
+           COALESCE(pr.status = 'unit_changed' OR 'free_lapsed' = ANY (pr.pick_why) OR (pr.status <> 'ok' AND pr.pick_lapsed), false) AS asked
       FROM public._field_job_usage_lines(p_job_id) l
       LEFT JOIN prices pr ON pr.product_id = l.product_id AND NOT l.customer_supplied
       LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
@@ -305,9 +306,9 @@ DO $reverse_postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._field_job_bill_basis(uuid)', '111f9f9076ad21a77ac2b78bc84b2e20', '{postgres=X/postgres}'),
+      ('public._field_job_bill_basis(uuid)', 'bb8b39787c506f03b7f21875aa00fa22', '{postgres=X/postgres}'),
       ('public._field_job_split_bill(jsonb,uuid)', '595f66d454c0d2c13ca0f2ce63e9ce49', '{postgres=X/postgres}'),
-      ('public._field_job_total_reasons(jsonb,jsonb)', 'dea7a81e01db6697ef14b040f8a9a4b3', '{postgres=X/postgres}'),
+      ('public._field_job_total_reasons(jsonb,jsonb)', '9e3c562ee16acd5a55db2164fffce9db', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', '{postgres=X/postgres}')) AS pin(sig, body_md5, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole

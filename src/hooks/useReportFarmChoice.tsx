@@ -4,6 +4,14 @@ import Modal from '../components/ui/Modal';
 import type { ApplicatorSheetData } from '../lib/applicatorSheetData';
 import { farmPartOfSheet, readReportFarms, type ReportFarm } from '../lib/reportFarms';
 
+/** The farm with its account number, and with its fields when another farm on the job reads the same. */
+function farmLabel(farm: ReportFarm, farms: ReportFarm[], sheet: ApplicatorSheetData): string {
+  const plain = ({ name, account_number: account }: ReportFarm) => (account ? `${name} (${account})` : name);
+  if (farms.filter((other) => plain(other) === plain(farm)).length === 1) return plain(farm);
+  const fields = sheet.fields.filter((field) => field.field_id && farm.fieldIds.has(field.field_id)).map((field) => field.field_name);
+  return `${plain(farm)}: ${fields.join(', ')}`;
+}
+
 type Answer = (sheet: ApplicatorSheetData | null) => void;
 
 /**
@@ -53,7 +61,7 @@ export function useReportFarmChoice() {
           <div className="flex flex-col gap-2">
             {asking.farms.map((farm) => (
               <Button key={farm.id} variant="secondary" showChevron={false} onClick={() => answer(farmPartOfSheet(asking.sheet, farm))}>
-                {farm.account_number ? `${farm.name} (${farm.account_number})` : farm.name}
+                {farmLabel(farm, asking.farms, asking.sheet)}
               </Button>
             ))}
             <Button variant="ghost" showChevron={false} onClick={() => answer(asking.sheet)}>

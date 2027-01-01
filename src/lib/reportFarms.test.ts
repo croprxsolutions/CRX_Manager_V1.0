@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => ({ reply: { data: [] as unknown[] | null, error: null as unknown }, from: vi.fn() }));
 vi.mock('./db', () => ({ supabase: { from: db.from } }));
 
+import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 import { buildApplicatorSheetData, type BuildSheetInput, type FiledBatchPass, type RawSheetField, type RawSheetProduct } from './applicatorSheetData';
 import { buildChemicalApplicationReportData } from './chemicalApplicationReportData';
 import { farmPartOfSheet, readReportFarms, type ReportFarm } from './reportFarms';
@@ -30,7 +31,12 @@ const owner = (id: string, customer_id: string, farm_name: string | null) => ({ 
 
 beforeEach(() => {
   db.reply = { data: [], error: null };
-  db.from.mockReset().mockImplementation(() => ({ select: () => ({ in: async () => db.reply }) }));
+  db.from.mockReset().mockImplementation(() => {
+    const query = buildInMemoryQuery((db.reply.data ?? []) as never[]);
+    const failed = Promise.resolve({ ...db.reply, count: null });
+    if (db.reply.error) query.then = failed.then.bind(failed) as typeof query.then;
+    return query;
+  });
 });
 
 describe('readReportFarms', () => {

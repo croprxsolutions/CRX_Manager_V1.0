@@ -20,7 +20,7 @@ The applicator sheet, loader worksheet, summaries and every other paper do not c
 ## Record Book file
 
 1. With **one customer picked**, the CSV names only that customer. On a record shared with another farm it holds only that customer's fields and their acres; the acres are blank when one of those fields has none on file. The column reads "Acres (part, if shared)".
-2. A job closed pass by pass files one record for each field, all under the job's customer. When the picked customer owns a field of that job, the passes on other farms' fields stay out of its file. When that cannot be checked, nothing is exported.
+2. A job closed pass by pass files one record for each field, all under the job's customer. When the picked customer owns a field of that job, the passes on other farms' fields stay out of its file. When that cannot be checked, nothing is exported, for example for a crew member who may no longer read the job.
 3. Any other record whose customer owns none of its fields is shown whole, under that customer's name: the fields were sold since, or were sprayed for a customer who does not own them.
 4. The screen still names every farm, and so does the CSV of all customers. A line under the filters says what the file of one customer holds.
 

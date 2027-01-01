@@ -70,14 +70,20 @@ export function recordForFarm<T extends number | null | undefined>(
 
 /**
  * Which of these jobs have a field of this farm. A job closed pass by pass files one record for each field, all under the job's
- * customer. On such a job a record of a field the farm does not own is the neighbor's. Throws when the fields could not be read.
+ * customer. On such a job a record of a field the farm does not own is the neighbor's. Throws when that cannot be told:
+ * the row rules leave out what this person may not read (crew, once the job's time is over) without an error.
  */
 export async function jobsWithFieldOf(farmId: string, jobIds: string[]): Promise<Set<string>> {
   const { data, error } = await fetchAllRowsForIds([...new Set(jobIds)], (ids, from, to) => pageWithList(supabase
     .from('job_fields').select('id, job_id, field:fields(customer_id)', { count: 'exact' }).in('job_id', ids).order('id').range(from, to)));
   if (error) throw error;
   const rows = (data ?? []) as unknown as Array<{ job_id: string; field: { customer_id: string } | null }>;
-  return new Set(rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id));
+  const withOwn = new Set(rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id));
+  for (const jobId of jobIds) {
+    const owners = rows.filter((row) => row.job_id === jobId).map((row) => row.field?.customer_id);
+    if (!withOwn.has(jobId) && (owners.length === 0 || owners.includes(undefined))) throw new Error('The fields of a job could not be read');
+  }
+  return withOwn;
 }
 
 /** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */

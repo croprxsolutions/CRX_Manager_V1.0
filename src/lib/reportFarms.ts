@@ -3,6 +3,7 @@
  * holds its fields, its acres and its part of each product. A farm is a field's owner now, as in the Application Logbooks.
  */
 import { supabase } from './db';
+import { fetchAllRowsForIds, pageWithList } from './pagedRead';
 import { buildApplicatorSheetData, type ApplicatorSheetData, type RawSheetProduct } from './applicatorSheetData';
 import { filedPassProducts } from './sprayRecordFigures';
 
@@ -20,8 +21,8 @@ export interface ReportFarm {
 export async function readReportFarms(sheet: Pick<ApplicatorSheetData, 'fields'>): Promise<{ shared: boolean; farms: ReportFarm[] }> {
   const ids = [...new Set(sheet.fields.flatMap((field) => field.field_id ?? []))];
   if (ids.length < 2) return { shared: false, farms: [] };
-  const { data, error } = await supabase.from('fields')
-    .select('id, customer_id, customer:customers_crew(farm_name, account_number)').in('id', ids);
+  const { data, error } = await fetchAllRowsForIds(ids, (chunk, from, to) => pageWithList(supabase.from('fields')
+    .select('id, customer_id, customer:customers_crew(farm_name, account_number)', { count: 'exact' }).in('id', chunk).order('id').range(from, to)));
   if (error) throw error;
   const rows = (data ?? []) as unknown as Array<{
     id: string; customer_id: string; customer: { farm_name: string | null; account_number: string | null } | null;

@@ -8,7 +8,7 @@ vi.mock('../lib/reportFarms', () => ({ readReportFarms, farmPartOfSheet: (sheet:
 
 import { useReportFarmChoice } from './useReportFarmChoice';
 
-const sheet = (job_number: string) => ({ job_number } as ApplicatorSheetData);
+const sheet = (job_number: string) => ({ job_number, fields: [1, 2, 3].map((id) => ({ field_id: String(id), field_name: `Field ${id}` })) } as ApplicatorSheetData);
 let choose: ReturnType<typeof useReportFarmChoice>['choose'];
 function Page() {
   const report = useReportFarmChoice();
@@ -19,6 +19,7 @@ function Page() {
 beforeEach(() => {
   readReportFarms.mockReset().mockResolvedValue({ shared: true, farms: [
     { id: 'a', name: 'Smith', account_number: '1001' }, { id: 'b', name: 'Smith', account_number: '1002' }, { id: 'c', name: 'Jones', account_number: null },
+    { id: 'd', name: 'Hill', account_number: null, fieldIds: new Set(['1', '3']) }, { id: 'e', name: 'Hill', account_number: null, fieldIds: new Set(['2']) },
   ] });
 });
 
@@ -30,7 +31,7 @@ it('asks about one report at a time, tells farms of one name apart, and answers 
     void choose(sheet('J2')).then((answer) => answers.push(answer));
   });
   expect(screen.getByText(/^Job J1 covers/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Jones' })).toBeInTheDocument();
+  for (const name of ['Jones', 'Hill: Field 1, Field 3', 'Hill: Field 2']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Smith (1002)' })); });
   expect(answers).toEqual(['J1 for b']);
   expect(screen.getByText(/^Job J2 covers/)).toBeInTheDocument();

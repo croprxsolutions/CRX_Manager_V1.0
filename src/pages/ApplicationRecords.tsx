@@ -218,13 +218,16 @@ export default function ApplicationRecords() {
     if (farm) {
       const passElsewhere = (r: AppRecordRow) => r.job_applied_record_id != null && !r.record_fields.some((f) => f.customer_id === farm.id);
       let shared: Set<string>;
+      const seq = fetchSeq.current;
       try {
         shared = await jobsWithFieldOf(farm.id, fresh.filter(passElsewhere).flatMap((r) => r.source_id ?? []));
       } catch (error) {
         Sentry.captureException(error, { tags: { source: 'fetch', action: 'export_application_records' } });
-        toast('error', 'Could not check which records belong to this customer. Nothing was exported.');
+        toast('error', 'Could not check which records belong to this customer, so nothing was exported. Ask the office for this file.');
         return;
       }
+      // Another filter was picked meanwhile.
+      if (seq !== fetchSeq.current) return;
       rows = fresh.filter((r) => !(passElsewhere(r) && shared.has(r.source_id ?? '')))
         .map((r) => ({ ...r, ...recordForFarm({ fields: r.record_fields, total_acres: r.total_acres }, farm) }));
       if (rows.length === 0) {

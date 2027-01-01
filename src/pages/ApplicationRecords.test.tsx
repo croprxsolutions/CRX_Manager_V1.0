@@ -273,8 +273,33 @@ describe('records of a job closed pass by pass, in one customer\'s file', () => 
     expect(exportToCSV).not.toHaveBeenCalled();
     expect(toast).toHaveBeenLastCalledWith('info', expect.stringContaining('nothing to export'));
     cleanup();
-    await exportFor([pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')], new Error('offline'));
+    // A failed read; rows a crew member may no longer read, which come back as none; and a field they may not read.
+    for (const answer of [new Error('offline'), [], [{ id: '2', job_id: 'job-1', field: null }]]) {
+      await exportFor([pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')], answer);
+      expect(exportToCSV).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('nothing was exported'));
+      toast.mockClear();
+      cleanup();
+    }
+  });
+
+  it('exports nothing when another customer is picked while it is being checked', async () => {
+    let answer!: (reply: unknown) => void;
+    const pending = new Promise((resolve) => { answer = resolve; });
+    const rows = [pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')];
+    from.mockImplementation((table: string) => {
+      const query = buildInMemoryQuery(table === 'customers_crew' ? customers : rows as never[]);
+      if (table === 'job_fields') query.then = pending.then.bind(pending) as typeof query.then;
+      return query;
+    });
+    render(<ApplicationRecords />);
+    await screen.findByRole('option', { name: 'Farm A' });
+    selectCustomer('a');
+    await screen.findByText('Record theirs');
+    await act(async () => { fireEvent.click(exportButton()); });
+    expect(from).toHaveBeenCalledWith('job_fields');
+    selectCustomer('b');
+    await act(async () => { answer({ data: jobFields, error: null, count: jobFields.length }); });
     expect(exportToCSV).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Nothing was exported'));
   });
 });

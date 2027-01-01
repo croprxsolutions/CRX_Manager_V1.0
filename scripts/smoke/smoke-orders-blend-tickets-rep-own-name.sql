@@ -6,7 +6,8 @@
 --
 -- Rule under test (Mason, 2026-10-06, narrowed 2026-10-13): a sales rep records only themselves
 -- (or no one) as salesperson on orders and blend tickets, changes a salesperson only from blank to
--- themselves, and bills or converts a blend ticket only when it is theirs or has no salesperson.
+-- themselves, and bills a blend ticket only when it is theirs or has no salesperson. Since then a rep
+-- also edits only their own tickets (20270501220000) and no ticket becomes an order (20261107050000).
 -- Admins are unrestricted. An update that leaves the salesperson alone is never refused.
 --
 -- Runs as the table owner with request.jwt.claims switched between an admin and a rep, so the
@@ -78,8 +79,8 @@ BEGIN
 
   -- Seven approved, unbilled tickets, inserted by the admin:
   --   1 other rep (rep bills: refused; admin bills it)      2 the rep (rep bills)
-  --   3 no one (rep bills)                                   4 other rep (rep converts: refused)
-  --   5 no one (rep converts)                                6 no one (rep's direct UPDATEs)
+  --   3 no one (rep bills)                                   4 other rep (converting: refused)
+  --   5 no one (converting: refused)                         6 no one (rep's direct UPDATEs)
   --   7 other rep (rep's direct UPDATEs)
   -- The admin naming a rep on new rows is itself a check: only sales reps are held to their own name.
   BEGIN
@@ -137,8 +138,8 @@ BEGIN
   END;
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
-    INSERT INTO public.orders (order_number, customer_id, order_date, status, booking_draw, salesman_id)
-    VALUES ('E2E-RSN-1B-' || v_suffix, v_customer, v_today, 'confirmed', false, v_admin);
+    INSERT INTO public.orders (order_number, customer_id, order_date, booking_draw, salesman_id)
+    VALUES ('E2E-RSN-1B-' || v_suffix, v_customer, v_today, false, v_admin);
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep created an order naming an admin through the Data API';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
@@ -161,8 +162,8 @@ BEGIN
   VALUES ('E2E-RSN-2B-' || v_suffix, v_customer, v_today, 'confirmed', false, NULL);
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
-    INSERT INTO public.orders (order_number, customer_id, order_date, status, booking_draw, salesman_id)
-    VALUES ('E2E-RSN-2C-' || v_suffix, v_customer, v_today, 'confirmed', false, v_rep);
+    INSERT INTO public.orders (order_number, customer_id, order_date, booking_draw, salesman_id)
+    VALUES ('E2E-RSN-2C-' || v_suffix, v_customer, v_today, false, v_rep);
     RAISE EXCEPTION 'SMOKE_STEP_OK';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
@@ -232,10 +233,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: order salespeople are not what the allowed and refused updates should leave';
   END IF;
 
-  -- 4. (Holds up to 20270501220000, which limits changes to the ticket's own rep or an admin.)
-  --    Blend tickets through the browser's path (blend_tickets_office_update): a blank never takes
-  --    another rep's name, another rep's name is never replaced or cleared; a blank takes the rep's
-  --    own, and edits that leave the salesperson alone work on another rep's ticket.
+  -- 4. Blend tickets through the browser's path (blend_tickets_office_update): a blank never takes
+  --    another rep's name and takes the rep's own. Another rep's ticket is not theirs to change at
+  --    all (20270501220000), so those updates reach no row; past row security (the RPCs' path) the
+  --    guard still refuses to replace the other rep's name and allows an edit that leaves it alone.
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.blend_tickets SET salesman_id = v_other_rep WHERE id = v_tickets[6];
@@ -250,6 +251,21 @@ BEGIN
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.blend_tickets SET salesman_id = v_rep WHERE id = v_tickets[7];
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: a sales rep took over another rep''s blend ticket through the Data API'; END IF;
+    UPDATE public.blend_tickets SET notes = 'rep note' WHERE id = v_tickets[7];
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: a sales rep edited another rep''s blend ticket through the Data API'; END IF;
+    RAISE EXCEPTION 'SMOKE_STEP_OK';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err IS DISTINCT FROM 'SMOKE_STEP_OK' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong Data API answer on another rep''s ticket: %', v_err;
+    END IF;
+  END;
+  BEGIN
+    UPDATE public.blend_tickets SET salesman_id = v_rep WHERE id = v_tickets[7];
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep took over another rep''s blend ticket';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
@@ -261,12 +277,13 @@ BEGIN
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
     UPDATE public.blend_tickets SET salesman_id = v_rep WHERE id = v_tickets[6];
-    UPDATE public.blend_tickets SET salesman_id = salesman_id, notes = 'rep note' WHERE id = v_tickets[7];
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count <> 1 THEN RAISE EXCEPTION 'the update reached % tickets', v_count; END IF;
     RAISE EXCEPTION 'SMOKE_STEP_OK';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err IS DISTINCT FROM 'SMOKE_STEP_OK' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not claim a blank ticket or edit another rep''s ticket: %', v_err;
+      RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not claim a blank ticket: %', v_err;
     END IF;
   END;
   -- That block rolled back with its sub-transaction; replay the allowed edits as the owner.
@@ -393,32 +410,38 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not bill an unassigned blend ticket: %', v_res;
   END IF;
 
-  -- 6. Converting a blend ticket to an order copies its salesperson: refused on another rep's
-  --    ticket, allowed on an unassigned one.
-  BEGIN
-    v_json := public.create_order_from_blend_ticket(v_tickets[4], 'E2E-RSN-6A-' || v_suffix, v_today, NULL, v_rep, 'e2e-rsn-order-other-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep converted another rep''s blend ticket into an order under that rep''s name: %', v_json;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err IS DISTINCT FROM 'SALESMAN_SCOPE_DENIED' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong ticket-conversion refusal: %', v_err;
+  -- 6. A blend ticket no longer becomes an order (20261107050000): the conversion is refused for a rep,
+  --    on another rep's ticket, an unassigned one and their own, and for an admin, and writes no order.
+  FOR v_i IN 1..4 LOOP
+    IF v_i = 3 THEN
+      UPDATE public.blend_tickets SET salesman_id = v_rep WHERE id = v_tickets[5];
+    ELSIF v_i = 4 THEN
+      PERFORM set_config('request.jwt.claims',
+        json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+      PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
     END IF;
-  END;
-  v_json := public.create_order_from_blend_ticket(v_tickets[5], 'E2E-RSN-6B-' || v_suffix, v_today, NULL, v_rep, 'e2e-rsn-order-none-' || v_suffix);
-  IF NOT EXISTS (SELECT 1 FROM public.orders WHERE order_number = 'E2E-RSN-6B-' || v_suffix AND salesman_id IS NULL) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not convert an unassigned blend ticket: %', v_json;
+    BEGIN
+      v_json := public.create_order_from_blend_ticket(
+        CASE WHEN v_i IN (2, 3) THEN v_tickets[5] ELSE v_tickets[4] END, 'E2E-RSN-6-' || v_i || '-' || v_suffix, v_today, NULL,
+        CASE WHEN v_i = 4 THEN v_admin ELSE v_rep END, 'e2e-rsn-order-' || v_i || '-' || v_suffix);
+      RAISE EXCEPTION 'SMOKE_FAIL: a blend ticket was converted into an order (case %): %', v_i, v_json;
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+      IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+      IF v_err NOT LIKE 'BLEND_TICKET_ORDERS_DISABLED:%' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong ticket-conversion refusal (case %): %', v_i, v_err;
+      END IF;
+    END;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM public.orders WHERE order_number LIKE 'E2E-RSN-6-%-' || v_suffix) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a refused ticket conversion left an order';
   END IF;
 
-  -- 7. An admin is unrestricted: converts another rep's ticket under that rep's name (step 5
-  --    showed an admin billing one), and reassigns orders and tickets.
+  -- 7. An admin is unrestricted (step 5 showed one billing another rep's ticket under that rep's
+  --    name): reassigns orders and tickets.
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  v_json := public.create_order_from_blend_ticket(v_tickets[4], 'E2E-RSN-7A-' || v_suffix, v_today, NULL, v_admin, 'e2e-rsn-order-admin-' || v_suffix);
-  IF NOT EXISTS (SELECT 1 FROM public.orders WHERE order_number = 'E2E-RSN-7A-' || v_suffix AND salesman_id = v_other_rep) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: an admin could not convert another rep''s blend ticket: %', v_json;
-  END IF;
   UPDATE public.orders SET salesman_id = v_rep WHERE id = v_order_other;
   UPDATE public.blend_tickets SET salesman_id = NULL WHERE id = v_tickets[7];
   INSERT INTO public.orders (order_number, customer_id, order_date, status, booking_draw, salesman_id)

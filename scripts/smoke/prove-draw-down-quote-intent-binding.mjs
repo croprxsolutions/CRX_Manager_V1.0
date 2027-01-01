@@ -18,6 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONTAINER = `crx-draw-intent-proof-${process.pid}-${Date.now().toString(36)}`.toLowerCase();
@@ -275,7 +276,7 @@ function restoreFullSchemaAndRunSmoke() {
   // The schema-only baseline has no unit rows; the chains' liquid test products need live's 'Gal'.
   psql(`INSERT INTO public.unit_conversions (unit, factor_oz, unit_type) SELECT 'Gal', 128, 'liquid'
     WHERE NOT EXISTS (SELECT 1 FROM public.unit_conversions WHERE unit = 'Gal');`);
-  const smokeSql = readFileSync(SMOKE_PATH, 'utf8');
+  const smokeSql = earlierChain(path.basename(SMOKE_PATH)); // #4500: today's chain needs a later schema
   const smoke = psql(smokeSql, { allowFailure: true });
   const smokeOutput = `${smoke.stdout}\n${smoke.stderr}`;
   assert.notEqual(smoke.status, 0, 'rollback smoke unexpectedly committed');

@@ -32,8 +32,9 @@ const removeProducts = () => {
 
 /** One posted bill for part of the 80 gal order. */
 const bill = (invoice: number, item: number, number: string, gallons: number, cents: number, minute: number) => asFixture(`
-  INSERT INTO public.invoices (id, invoice_number, customer_id, order_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_at)
-    VALUES ('${id(invoice)}', '${number}', '${PARTS.id}', '${id(21)}', 'chemical_sale', 'posted', CURRENT_DATE, CURRENT_DATE + 30, ${cents}, now() + interval '${minute} minutes');
+  INSERT INTO public.invoices (id, invoice_number, customer_id, order_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_at, created_by, posted_by, posted_at)
+    SELECT '${id(invoice)}', '${number}', '${PARTS.id}', '${id(21)}', 'chemical_sale', 'posted', CURRENT_DATE, CURRENT_DATE + 30, ${cents}, now() + interval '${minute} minutes', p.id, p.id, now()
+      FROM public.profiles p WHERE p.role = 'admin' ORDER BY p.created_at LIMIT 1;
   INSERT INTO public.invoice_items (id, invoice_id, order_item_id, product_id, description, quantity, unit_price_cents, extended_cents, unit_size)
     VALUES ('${id(item)}', '${id(invoice)}', '${id(31)}', '${SPRAY.id}', '${SPRAY.name}', ${gallons}, 819, ${cents}, 'gal');`);
 

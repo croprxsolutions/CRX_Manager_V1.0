@@ -1497,6 +1497,8 @@ async function scanGitObjectEntries(entries, root, budget) {
     child.once('close', code => { if (code === 0) resolve(); else reject(new Error('private Phase 3C containment Git blob stream failed')); });
   });
   child.stderr.resume();
+  // A Git that stops early also ends its output early, and the reader below refuses that.
+  child.stdin.on('error', () => {});
   child.stdin.end(`${entries.map(entry => entry.spec).join('\n')}\n`);
   const reader = new AsyncByteReader(child.stdout);
   const reasons = new Map();
@@ -1523,6 +1525,8 @@ async function scanGitObjectEntries(entries, root, budget) {
     await exit;
     return reasons;
   } catch (error) {
+    // Finish with Git's output before waiting for Git to close.
+    child.stdout.destroy();
     child.kill();
     try { await exit; } catch (_ignored) { /* preserve the containment error */ }
     throw error;
@@ -2306,4 +2310,21 @@ async function main() {
   else console.log(`PHASE3_PRIVATE_ARTIFACT_CONTAINMENT_PASS checked_paths=${result.checked_path_count} checked_commits=${result.checked_commit_count} scanned_candidates=${result.scanned_candidate_count} scanned_logical_bytes=${result.scanned_logical_bytes}`);
 }
 
-if (process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+// Failing is the default. Only a command that ran to the end clears it, so one that
+// stops early for any reason cannot end as a pass.
+async function runCommand() {
+  process.exitCode = 1;
+  let ended = false;
+  process.once('beforeExit', () => { if (!ended) console.error('private Phase 3C containment stopped before it finished'); });
+  try {
+    await main();
+    process.exitCode = 0;
+  } catch (error) {
+    console.error(error.message);
+  }
+  ended = true;
+}
+
+// Node 24 says whether this file is the command; an older Node on a CI runner does not, so there the real paths are compared.
+const isCommand = import.meta.main ?? Boolean(process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]));
+if (isCommand) runCommand();

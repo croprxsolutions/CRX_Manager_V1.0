@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import UnbilledApplicationsPanel from './UnbilledApplicationsPanel';
 import { Sentry } from '../../lib/sentry';
@@ -83,7 +83,7 @@ const completedJob = {
 
 function queryResult(data: unknown[], error: unknown = null) {
   const chain: Record<string, ReturnType<typeof vi.fn>> = {};
-  for (const method of ['select', 'eq', 'is', 'order']) {
+  for (const method of ['select', 'eq', 'in', 'is', 'order']) {
     chain[method] = vi.fn(() => chain);
   }
   // Resolves within microtasks on purpose: React 19 then merges the loading
@@ -144,7 +144,7 @@ describe('UnbilledApplicationsPanel transfer intent recovery', () => {
         jobReads += 1;
         return queryResult([completedJob]);
       }
-      ticketReads += 1;
+      if (table === 'blend_tickets') ticketReads += 1;
       return queryResult([]);
     });
     let transferAttempts = 0;
@@ -197,7 +197,7 @@ describe('UnbilledApplicationsPanel transfer intent recovery', () => {
         jobReads += 1;
         return queryResult([completedJob]);
       }
-      ticketReads += 1;
+      if (table === 'blend_tickets') ticketReads += 1;
       return queryResult([]);
     });
     let transferAttempts = 0;
@@ -366,7 +366,7 @@ describe('UnbilledApplicationsPanel reads the whole backlog', () => {
     mockFrom.mockImplementation((table: string) => {
       const rows = table === 'jobs' ? jobs : [];
       const chain: Record<string, unknown> = {};
-      for (const method of ['select', 'eq', 'is', 'order']) chain[method] = () => chain;
+      for (const method of ['select', 'eq', 'in', 'is', 'order']) chain[method] = () => chain;
       chain.range = (from: number, to: number) => Promise.resolve({ data: rows.slice(from, to + 1), error: null, count: rows.length });
       return chain;
     });
@@ -400,7 +400,7 @@ describe('UnbilledApplicationsPanel reads the whole backlog', () => {
     render(<UnbilledApplicationsPanel />);
     const headings = (ref: string) => within(screen.getByText(ref).closest('table')!).getAllByRole('columnheader').map((cell) => cell.textContent);
     await screen.findByText('J-TANK');
-    expect(headings('J-TANK')).toEqual(['Job #', 'Customer', 'Date', 'Planned acres', 'Planned $', 'Waiting', 'Action']);
+    expect(headings('J-TANK')).toEqual(['Job #', 'Customer', 'Date', 'Planned acres', 'Sprayed acres', 'Planned products $', 'Waiting', 'Action']);
     expect(headings('BT-1')).toEqual(['Ticket #', 'Customer', 'Date', 'Acres', 'Est. $', 'Waiting']);
   });
 
@@ -487,6 +487,81 @@ describe('UnbilledApplicationsPanel reads the whole backlog', () => {
       confirmCreateInvoice();
       expect(await screen.findByRole('button', { name: 'Bill next (1 left)' })).toBeInTheDocument();
     } finally { denied.value = []; }
+  });
+
+  describe('sprayed acres', () => {
+    const record = (job: string, acres: number[], more: object = {}) => ({
+      id: `${job}-${acres.join('-')}`, source_id: job, job_applied_record_id: null, sprayed_revision: 1, being_corrected: false,
+      application_record_fields: acres.map((a) => ({ acres: a })), ...more });
+    const pass = (job: string, acres: number[], more: object = {}) => record(job, acres, { job_applied_record_id: `pass-${acres[0]}`, sprayed_revision: null, ...more });
+    const withRecords = (jobs: unknown[], records: unknown[], error: unknown = null) => mockFrom.mockImplementation((table: string) => (
+      table === 'application_records' ? queryResult(records, error) : queryResult(table === 'jobs' ? jobs : [])));
+    const cells = async (ref: string) => {
+      const row = (await screen.findByText(ref)).closest('tr')!;
+      await waitFor(() => expect(row).not.toHaveTextContent('…'));
+      return within(row).getAllByRole('cell').slice(3, 5).map((cell) => cell.textContent);
+    };
+    const plain = (id: string) => ({ ...completedJob, id, job_number: `J-${id}` });
+    beforeEach(() => answer({ start_date: null, jobs: [] }));
+
+    it("shows an ordinary job's billing record, and adds up a tank-stock job's passes", async () => {
+      withRecords([plain('ORD'), tank('TANK')], [
+        record('ORD', [99], { sprayed_revision: null }), record('ORD', [40.1, 31.9]), record('ORD', [5]), pass('ORD', [12]),
+        pass('TANK', [0.1]), pass('TANK', [0.2, 30]), record('TANK', [77])]);
+      render(<UnbilledApplicationsPanel />);
+      expect(await cells('J-ORD')).toEqual(['80', '72']);
+      expect(await cells('J-TANK')).toEqual(['80', '30.3']);
+    });
+
+    it('asks for the records oldest first, as the invoice picks the one it bills from', async () => {
+      const records = queryResult([]);
+      mockFrom.mockImplementation((table: string) => (table === 'application_records' ? records : queryResult(table === 'jobs' ? [completedJob] : [])));
+      render(<UnbilledApplicationsPanel />);
+      expect(await cells('J-TRANSFER-4004')).toEqual(['80', '—']);
+      expect(records.order.mock.calls).toEqual([['created_at'], ['id']]);
+    });
+
+    it('lists the jobs, with their buttons, while the spray records are still being read', async () => {
+      const slow = queryResult([]);
+      slow.range = vi.fn(() => new Promise(() => {}));
+      mockFrom.mockImplementation((table: string) => (table === 'application_records' ? slow : queryResult(table === 'jobs' ? [completedJob] : [])));
+      render(<UnbilledApplicationsPanel />);
+      expect((await screen.findByText('J-TRANSFER-4004')).closest('tr')).toHaveTextContent('80…');
+      expect(screen.getByRole('button', { name: 'Create Invoice' })).toBeEnabled();
+    });
+
+    it('keeps the newest answer when an older one comes late', async () => {
+      const answers: Array<(rows: unknown[]) => void> = [];
+      const reads = queryResult([]);
+      reads.range = vi.fn(() => new Promise((resolve) => { answers.push((rows) => resolve({ data: rows, error: null, count: rows.length })); }));
+      mockFrom.mockImplementation((table: string) => (table === 'application_records' ? reads : queryResult(table === 'jobs' ? [completedJob] : [])));
+      render(<UnbilledApplicationsPanel />);
+      await waitFor(() => expect(answers).toHaveLength(1));
+      fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(answers).toHaveLength(2));
+      await act(async () => answers[1]([record('job-transfer', [72])]));
+      expect(await cells('J-TRANSFER-4004')).toEqual(['80', '72']);
+      await act(async () => answers[0]([record('job-transfer', [40])]));
+      expect(await cells('J-TRANSFER-4004')).toEqual(['80', '72']);
+    });
+
+    it('shows 0 for a job recorded at 0 acres, and a dash when the records do not say or are being corrected', async () => {
+      withRecords([plain('ZERO'), plain('NONE'), plain('OLD'), tank('FIXING'), tank('EMPTY')], [
+        record('ZERO', [0]), record('OLD', [60], { sprayed_revision: null }), pass('FIXING', [20]), pass('FIXING', [21], { being_corrected: true }),
+        pass('EMPTY', [10]), pass('EMPTY', [])]);
+      render(<UnbilledApplicationsPanel />);
+      expect(await cells('J-ZERO')).toEqual(['80', '0']);
+      for (const ref of ['J-NONE', 'J-OLD', 'J-FIXING', 'J-EMPTY']) expect(await cells(ref)).toEqual(['80', '—']);
+    });
+
+    it('keeps the list and its buttons when the spray records cannot be read, and reports it', async () => {
+      withRecords([completedJob], [], { message: 'records down' });
+      render(<UnbilledApplicationsPanel />);
+      expect(await cells('J-TRANSFER-4004')).toEqual(['80', '—']);
+      expect(screen.getByRole('button', { name: 'Create Invoice' })).toBeEnabled();
+      expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+      expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('asks for no holds when no tank-stock job is listed', async () => {

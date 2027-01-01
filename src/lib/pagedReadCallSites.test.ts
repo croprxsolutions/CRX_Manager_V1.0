@@ -78,6 +78,7 @@ const COMPONENT_FILES = [
   'field-invoices/FieldInvoicesPostedPanel.tsx',
   'field-invoices/FieldInvoicesUnpostedPanel.tsx',
   'field-invoices/UnbilledApplicationsPanel.tsx',
+  'field-invoices/sprayedAcres.ts',
   'invoices/InvoicePaymentsCard.tsx',
   'fields/BulkFieldImport.tsx',
   'integrity/IntegrityCleanupPanel.tsx',

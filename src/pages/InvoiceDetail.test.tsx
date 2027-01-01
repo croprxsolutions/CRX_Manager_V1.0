@@ -724,6 +724,37 @@ describe('InvoiceDetail', () => {
     expect(totalCostLabel).not.toHaveTextContent('−$9.99');
   });
 
+  it("rounds a field invoice's cost line by line, as the saved bill does", async () => {
+    // Two half gallons at $12.35: the database bills 618 + 618 = 1236 cents, not the 1235 of the unrounded parts.
+    // 4.35 at $0.50 is 217.5 cents and bills 218; in floating point it is 217.4999…, which would round to 217.
+    const invoice = {
+      id: 'field-half-cent-1', invoice_number: 'FI-HALF-CENT', status: 'posted',
+      invoice_type: 'field_application', customer_id: 'cust-1', total_amount_cents: 3000,
+      total_cost_cents: 1454, paid_amount_cents: 0, prepay_applied_cents: 0,
+      credit_applied_cents: 0, balance_cents: 3000, invoice_date: '2026-03-15',
+      due_date: null, created_at: '2026-03-15T00:00:00Z',
+    };
+    const lines = [[0.5, 1235], [0.5, 1235], [4.35, 50]].map(([quantity, cost_cents], n) => ({
+      id: `half-cent-line-${n}`, invoice_id: invoice.id, product_id: `product-${n}`, description: `Half cent ${n}`,
+      quantity, unit_price_cents: 2000, extended_cents: 1000, cost_cents, unit_size: 'Gal',
+      is_application_fee: false,
+    }));
+    let invoiceCalls = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        invoiceCalls += 1;
+        return buildChain({ data: invoiceCalls <= 2 ? invoice : [], error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      return buildChain({ data: [], error: null });
+    });
+
+    renderInvoiceDetail(invoice.id);
+    await waitFor(() => expect(screen.getAllByText('FI-HALF-CENT').length).toBeGreaterThan(0));
+    expect(screen.getByText('Cost')).toHaveTextContent('$14.54');
+    expect(screen.getByText('Margin')).toHaveTextContent('$15.46');
+  });
+
   it('keeps the established zero fallback for a split invoice with no stored cost', async () => {
     const invoice = {
       id: 'split-null-cost-1', invoice_number: 'INV-SPLIT-NULL', status: 'posted',
@@ -2770,6 +2801,19 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     expect(await screen.findByRole('alertdialog', { name: 'Transfer this invoice to scheduling?' })).toBeInTheDocument();
   });
 
+  it.each(['JOB_BILLED_AS_GROUP: job J-1 was invoiced as a multi-owner split', 'Source job J-1 no longer points at this invoice; refusing to reverse'])(
+    'says what works when one farm\'s invoice of a shared job cannot go back on its own: %s', async (refusal) => {
+      load({ ...draft, invoice_type: 'field_application', job_id: 'job-1', order_id: null, invoice_group_id: 'grp-1' });
+      mockRpc.mockImplementation(async (name: string) => (name === 'transfer_invoice_to_job' ? { data: null, error: { code: 'P0001', message: refusal } } : { data: null, error: null }));
+      renderInvoiceDetail();
+      await screen.findByRole('button', { name: 'Post invoice…' });
+      openMore();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Transfer to scheduling…' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Transfer this invoice to scheduling?' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Transfer to scheduling/i }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^This job was billed to more than one farm.*Voiding the last one opens the job again\.$/)));
+    });
+
   describe('what this invoice bills', () => {
     const withCharges = [
       ...lines,
@@ -3818,6 +3862,23 @@ describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
     answerSet(thisSet({}));
     await open();
     expect(offers()).toEqual([true, true]);
+  });
+
+  it('the Post question names the other unposted invoices of the split, which post with it', async () => {
+    const inSet = { invoice_group_id: 'g-1', invoice_post_version: 'v1:loaded', invoice_items: [{ product_id: null }] };
+    const set = [
+      { id: 'inv-2', invoice_number: 'INV-2026-0002', customer_id: 'cust-2', status: 'unposted' },
+      { id: 'inv-3', invoice_number: 'INV-2026-0003', customer_id: 'cust-unlisted', status: 'draft' },
+      { id: 'inv-4', invoice_number: 'INV-2026-0004', customer_id: 'cust-2', status: 'posted' },
+    ].map((one) => ({ ...inSet, ...one }));
+    load({ data: { stock_path: 'batch' }, error: null }, inSet, set);
+    const read = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'customers' ? buildChain({ data: [{ id: 'cust-2', farm_name: 'Olson Farm' }], error: null }) : read(table)));
+    answerSet(thisSet({}));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+    expect(await screen.findByText(/^Post this invoice\? /)).toHaveTextContent('Post this invoice? This will lock amounts and start AR aging. '
+      + 'This also posts INV-2026-0002 (Olson Farm), INV-2026-0003: the invoices of a split are posted together.');
   });
 
   it('a failed read of the set leaves Post to the database', async () => {

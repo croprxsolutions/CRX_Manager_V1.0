@@ -24,6 +24,7 @@ import { LoadFailedState } from '../ui/EmptyState';
 import { formatCents as fmt } from '../../lib/money';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { toSentryError } from '../../lib/sentryError';
+import { readSprayedAcres } from './sprayedAcres';
 import { readTankJobHolds } from './tankJobHold';
 
 // Phase 2 of the As-Applied / Field-Invoice build (read-only reconciliation).
@@ -173,6 +174,8 @@ export default function UnbilledApplicationsPanel() {
   const fetchSeqRef = useRef(0);
   const [jobs, setJobs] = useState<UnbilledRow[]>([]);
   const [tickets, setTickets] = useState<UnbilledRow[]>([]);
+  /** By job id; null while they are being read. */
+  const [sprayedAcres, setSprayedAcres] = useState<Map<string, number> | null>(null);
   const [pendingJobInvoice, setPendingJobInvoice] = useState<PendingJobInvoice | null>(null);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const [lastCreatedMessage, setLastCreatedMessage] = useState<string | null>(null);
@@ -248,6 +251,11 @@ export default function UnbilledApplicationsPanel() {
         if (seq !== fetchSeqRef.current) return false;
         jobRows = jobRows.map((row) => ({ ...row, hold: holds ? holds.get(row.id) : row.billsOnJob ? BILLED_ON_JOBS_PAGE : undefined }));
       }
+      // Never waited for: the list and its buttons work while the sprayed acres are still on their way.
+      setSprayedAcres(null);
+      void readSprayedAcres(jobRows.map((row) => ({ id: row.id, tankStock: row.billsOnJob }))).then((acres) => {
+        if (seq === fetchSeqRef.current) setSprayedAcres(acres);
+      });
       setJobs(jobRows);
       setTickets(mapRows(ticketsRes.data as RawRow[], 'ticket_number', 'ticket_date'));
       setLoadFailed(false);
@@ -364,7 +372,7 @@ export default function UnbilledApplicationsPanel() {
       rows: jobs,
       refLabel: 'Job #',
       acresLabel: 'Planned acres',
-      amountLabel: 'Planned $',
+      amountLabel: 'Planned products $',
       parentPath: '/jobs',
       rowPath: (id: string) => `/jobs/${id}`,
     },
@@ -496,6 +504,7 @@ export default function UnbilledApplicationsPanel() {
                       <th className="py-2 pr-4 font-medium">Customer</th>
                       <th className="py-2 pr-4 font-medium">Date</th>
                       <th className="py-2 pr-4 font-medium text-right">{s.acresLabel}</th>
+                      {s.key === 'jobs' && <th className="py-2 pr-4 font-medium text-right">Sprayed acres</th>}
                       <th className="py-2 pr-4 font-medium text-right">{s.amountLabel}</th>
                       <th className="py-2 pr-4 font-medium text-right">Waiting</th>
                       {s.key === 'jobs' && profile && (
@@ -514,6 +523,7 @@ export default function UnbilledApplicationsPanel() {
                         <td className="py-2 pr-4">{row.customer_name}</td>
                         <td className="py-2 pr-4">{fmtDate(row.date)}</td>
                         <td className="py-2 pr-4 text-right">{row.acres != null ? row.acres : '—'}</td>
+                        {s.key === 'jobs' && <td className="py-2 pr-4 text-right">{sprayedAcres ? sprayedAcres.get(row.id) ?? '—' : '…'}</td>}
                         <td className="py-2 pr-4 text-right">{row.amount_cents != null ? fmt(row.amount_cents) : '—'}</td>
                         <td className="py-2 pr-4 text-right text-secondary">{daysWaiting(row.date)}</td>
                         {s.key === 'jobs' && profile && (

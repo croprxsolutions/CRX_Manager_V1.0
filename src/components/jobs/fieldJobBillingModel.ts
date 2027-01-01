@@ -104,7 +104,7 @@ export async function chooseFieldJobBilling(jobId: string, state: string, pick: 
     p_source: pick.source, p_idempotency_key: key,
   });
   if (error) throw error;
-  return assertRpcResult<{ success: true }>(data, 'choose_field_job_billing');
+  return assertRpcResult<{ success: true; choice_id: string }>(data, 'choose_field_job_billing');
 }
 
 export async function makeFieldJobInvoices(jobId: string, state: string, belowCostReason: string | null, key: string) {
@@ -378,6 +378,66 @@ export function noChargeReason(preview: BillPreview): string {
 /** Job screen prices a sales rep still has to save as this job's price; the server asks nobody else. */
 export const pricesToSave = (preview: BillPreview, isAdmin: boolean) => (isAdmin ? []
   : preview.lines.filter((l) => l.kind === 'product' && l.below_cost === null && l.unit_price_cents !== null));
+
+/** The job screen's price, saved as the price to bill: the same request from Save price and from Save all prices. */
+export const jobPricePick = (line: JobBillLine): BillingPick => ({ kind: 'price', target: line.product_id, value: String(line.unit_price_cents), reason: null, source: 'job' });
+
+/** This reading shows the price a Save price sent as the job's saved one: that product, that figure, from the job screen. */
+export const jobPriceSaved = (preview: BillPreview, sent: BillingPick) => sent.kind === 'price' && preview.prices.some((p) => p.product_id === sent.target
+  && p.pick !== null && p.pick.reason === sent.reason && p.source === sent.source && p.price_cents === Number(sent.value));
+
+const lineFacts = (l: BillLine) => [l.kind, l.product_id, l.name, l.customer_supplied, l.unit, l.quantity, l.billed_as, l.unit_price_cents, l.amount_cents];
+/** Everything on screen that decides the bill. After saves of its own (`saved`: product to choice), what the first read must have become. */
+function billFacts(view: FieldJobInvoicesView, preview: BillPreview, saved: ReadonlyMap<string, string>) {
+  return JSON.stringify([
+    view.set?.invoice_group_id ?? null, view.earlier_sets.length, view.blocked_by, view.start_date, preview.status, preview.complete, preview.total_cents, preview.first_spray_day, preview.invoices_under_name,
+    preview.reasons, preview.lines.map((l) => [...lineFacts(l), l.price_source]),
+    preview.prices.map((p) => [p.product_id, p.status, p.pick_why, p.source_quote_number, saved.get(p.product_id) ?? p.pick?.id ?? null]),
+    preview.service && [preview.service.service_id, preview.service.rate_cents, preview.service.pick?.id],
+    preview.payers.map((p) => [p.customer_id, p.name, p.sales_rep_name, p.total_cents, p.gets_invoice, p.fields, p.lines.map(lineFacts)]),
+    preview.splits.map((s) => [s.field_id, s.using, s.pick?.id, s.using === 'job_split' ? s.job_split.map((j) => [j.customer_id, j.percent])
+      : s.field_setup.map((f) => [f.spray_day, f.customer_id, f.product_percent, f.application_percent])]),
+    pricesToSave(preview, false).map((l) => l.product_id).filter((id) => !saved.has(id ?? '')),
+  ]);
+}
+
+type BillRead = { view: FieldJobInvoicesView; preview: BillPreview | null };
+export interface PricesSaved { success: true; /** Confirmed by the database. */ saved: number; /** Why it stopped before the last one; null when the page was left, with nobody to read it. */ stopped: string | null }
+/**
+ * Saves the prices that were on screen, one after the other, each on the state the one before left. It goes on only while the
+ * bill is the one that was shown, and stops at the first refusal, lost answer or failed read. Never throws.
+ */
+export async function saveShownPrices({ view, preview }: { view: FieldJobInvoicesView; preview: BillPreview }, steps: {
+  save: (state: string, pick: BillingPick) => Promise<Outcome<{ choice_id: string }>>; read: () => Promise<BillRead>;
+  /** False once the page was left: nothing more is sent. */
+  goOn: () => boolean; onStep: (number: number, of: number) => void;
+}): Promise<PricesSaved> {
+  const lines = pricesToSave(preview, false);
+  const saved = new Map<string, string>();
+  // Nothing is said about how many when none is confirmed: after a lost answer the first may well be saved.
+  const stop = (why: string): PricesSaved => ({ success: true, saved: saved.size, stopped: `${saved.size === 0 ? '' : `${saved.size} of ${lines.length} prices saved. `}${why}` });
+  let { state } = preview;
+  for (const [i, line] of lines.entries()) {
+    if (!steps.goOn()) break;
+    if (i > 0) {
+      let now: BillRead;
+      try { now = await steps.read(); } catch (error) { return stop(`Stopped before ${line.name}, because the job could not be read again. ${readProblem(error)}`); }
+      if (!now.preview || billFacts(now.view, now.preview, new Map()) !== billFacts(view, preview, saved)) {
+        return stop(`Stopped before ${line.name}, because something on this job changed. Review it again.`);
+      }
+      ({ state } = now.preview);
+    }
+    if (!steps.goOn()) break;
+    steps.onStep(i + 1, lines.length);
+    const outcome = await steps.save(state, jobPricePick(line));
+    if (!outcome.ok) {
+      return stop(outcome.problem.unanswered ? `No answer came back for ${line.name}, so its price may have been saved${saved.size === 0 ? '' : ' too'}. See what is still on the list.`
+        : `Stopped at ${line.name}: ${outcome.problem.text}`);
+    }
+    saved.set(line.product_id!, outcome.result.choice_id);
+  }
+  return { success: true, saved: saved.size, stopped: null };
+}
 
 // ── Words: after billing ──
 

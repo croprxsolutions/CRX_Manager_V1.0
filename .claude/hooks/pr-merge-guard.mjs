@@ -33,7 +33,6 @@ import {
   createHardGateBudget,
   expandNestedCommands,
   ghApiMergeRequest,
-  sanitizeForMessage,
   mentionsMergePullRequest,
   rawMergeEndpointCount,
   nestedTooDeepDenial,
@@ -133,15 +132,21 @@ const toolInput = payload.tool_input || {};
 // keeps that loop the single, pinned call site codex-bot-review-lib.test.mjs
 // measures the advisory ordering against.
 const requests = [];
-let stepBesideMerge = "";
+let stepBesideMerge = false;
 // The only steps that may share a command with a merge: reading, moving folder, printing. A list of the steps that could
 // change a pull request always missed one (security review and Luna, 2026-12-31), so anything not named here is refused.
 const HARMLESS_STEP_RE = new RegExp([
   "#.*",
   "(?:cd|Set-Location|echo|Write-Output|printf|true|exit|date|head|tail|cat|grep|wc|jq)(?:\\s.*)?",
-  "git(?:\\s+-C\\s+\\S+)?\\s+(?:fetch|status|log|rev-parse)(?:\\s+(?:-q|--quiet|--prune|-sb?|--short|--oneline|-\\d+|\\w[\\w./-]*))*(?:\\s+\\d?>\\S+)*",
+  "git(?:\\s+-C\\s+\\S+)?\\s+(?:fetch|status|log|rev-parse)(?:\\s+(?:-q|--quiet|--prune|-sb?|--short|--oneline|-\\d+|\\w[\\w./-]*))*",
   "gh(?:\\s+(?:-R|--repo)\\s+\\S+)?\\s+pr\\s+(?:view|checks|list|status|diff)(?:\\s.*)?",
 ].map((step) => `^(?:${step})$`).join("|"), "is");
+// Even those steps may not save output to a file (Sol, 2027-01-01); throwing it away is fine.
+const THROWN_AWAY_RE = /(?:\d|&)?>>?\s*(?:&\d|\/dev\/null|\$null|nul)(?=\s|$)/gi;
+const harmlessStep = (step) => {
+  const kept = step.replace(THROWN_AWAY_RE, "").trim();
+  return !kept.includes(">") && HARMLESS_STEP_RE.test(kept);
+};
 const collectedRequestKeys = new Set();
 function addRequest(request) {
   if (!request) return;
@@ -260,7 +265,7 @@ function collectMergeRequests(scanned) {
     }
     // `--disable-auto` is gated like any merge; see ghMergeRequest for why.
     if (found) { addRequest(found); continue; }
-    if (segment.trim() && !HARMLESS_STEP_RE.test(segment.trim())) stepBesideMerge ||= segment.trim();
+    if (segment.trim() && !harmlessStep(segment.trim())) stepBesideMerge = true;
   }
 }
 
@@ -288,10 +293,11 @@ if (requests.some((request) => request?.admin)) {
 // act after this check: a PR checked as going into Dev could land in staging.
 if (stepBesideMerge) {
   deny(
-    `PR MERGE GATE: this command runs something else beside the merge (${sanitizeForMessage(stepBesideMerge, 60)}), and this ` +
+    // The step itself is never printed: it may hold a password or key (Sol, 2027-01-01).
+    "PR MERGE GATE: this command runs something else beside the merge, and this " +
     "check reads the pull request before the command runs, so that step could change it afterwards. Run the other step on its own " +
-    "first, then the merge alone. Only cd, git fetch, echo and reading the pull request may share the command, and text for the " +
-    "merge that holds ; & or | goes in a --body-file."
+    "first, then the merge alone. Only cd, git fetch, echo and reading the pull request may share the command, with no output " +
+    "saved to a file. Text that holds ; & or | is read as more steps: put the merge's in a --body-file."
   );
 }
 

@@ -150,7 +150,7 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
   // signed off some commit, only a code change needs him again.
   const signedOff = (p) => (p?.reviews ?? []).some((r) => isTaha(r.author?.login) && ["APPROVED", "DISMISSED"].includes(r.state));
   const unfinished = (p, n, why) => `PR #${n ?? "?"}: not labelled for Taha yet (${why}, so it could not tell whether it changes Taha's areas). `
-    + `Only if it does${p ? (signedOff(p) ? ` and ${SIGNED_OFF_IF}` : "") : ` and, if Taha signed off an earlier commit, only if ${SIGNED_OFF_IF}`}, run: ${manual(n)}`;
+    + `Only if it does${p ? (signedOff(p) ? ` and ${SIGNED_OFF_IF}` : "") : ` and goes into staging (a PR into Dev never needs Taha) and, if Taha signed off an earlier commit, only if ${SIGNED_OFF_IF}`}, run: ${manual(n)}`;
   // Silent unless a clean Sol proof of one of these commits is on disk: then something may be due, so say so.
   const notYet = (p, n, why, shas) => (shas.map(lower).some((sha) => cleanSolShape(read(sha), now)) ? unfinished(p, n, why) : "");
   const view = () => JSON.parse(call(["pr", "view", ...(target ? [String(target)] : []), "--json", PR_FIELDS]));

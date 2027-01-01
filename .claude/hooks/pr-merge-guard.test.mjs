@@ -1262,12 +1262,15 @@ ok(
     "INVOKE-RESTMETHOD -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/999999 -Body $b",
     "curl https://api.github.com/graphql -d '{\"query\":\"mutation{updatePullRequest{clientMutationId}}\"}'", "curl $URL -d $BODY",
     "node retarget.mjs", "./retarget.sh", "python -c 'import retarget'", "git -c alias.x=!retarget x", "git push origin HEAD", "alias cd=retarget",
-    "hub api repos/o/r/pulls/999999 --input b.json", "gh pr ready 999999", "GH_HOST=x true"]) {
+    "hub api repos/o/r/pulls/999999 --input b.json", "gh pr ready 999999", "GH_HOST=x true",
+    "echo x > .claude/settings.local.json", "echo x >> ~/.gitconfig", "echo x >.git/config", "cat a.json 1>b.json", "git fetch origin >out.txt", "echo x >/dev/nullish"]) {
     for (const command of [`${step} && ${MERGE}`, `${step}; ${MERGE}`, `${MERGE} & ${step}`]) {
       ok(/Run the other step on its own first/.test(run({ files: [LANE] }, command)), `a merge beside another step is refused: ${command.slice(0, 90)}`);
     }
   }
-  for (const command of [`git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`, `cd /c/x && ${MERGE} 2>&1 | tail -5; echo "exit $?"`, `git -C /c/x fetch -q origin Dev; ${MERGE} && gh pr view 999999 --json state`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);
+  const withKey = run({ files: [LANE] }, `curl -H "Authorization: Bearer stand-in-value" https://x.test && ${MERGE}`);
+  ok(/Run the other step on its own first/.test(withKey) && !/stand-in-value|Bearer|curl/.test(withKey), "the refusal never repeats the step, which may hold a key");
+  for (const command of [`git fetch -q origin 2>/dev/null; ${MERGE}`, `gh pr view 999999 >/dev/null 2>&1 && ${MERGE}`, `git fetch origin 2> $null; ${MERGE}`, `git fetch origin && ${MERGE}`, `gh pr view 999999 && ${MERGE}`, `cd /c/x && ${MERGE} 2>&1 | tail -5; echo "exit $?"`, `git -C /c/x fetch -q origin Dev; ${MERGE} && gh pr view 999999 --json state`]) eq(run({ files: [LANE] }, command), null, `a harmless step beside the merge still passes: ${command.slice(0, 40)}`);
   const MONEY = ["src/pages/Quotes.tsx", "src/pages/InvoiceDetail.tsx"];
   for (const files of [MONEY, ["supabase/migrations/20270501000000_drop_invoices.sql"]]) {
     const why = run({ files });

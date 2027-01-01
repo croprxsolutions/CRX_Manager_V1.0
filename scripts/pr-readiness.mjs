@@ -9,7 +9,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { devGuardFileProblem, isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { devGuardFileProblem, devMergeProblem, isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
@@ -271,10 +271,12 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   return `  TAHA LANE: needs Taha's${guardOnly ? " or Max's (kalin-mv)" : ""} GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
-// A PR into Dev: no Taha lane, no hold (Mason, 2026-12-31); only guard files wait for a person, as in the merge gate.
-export function devGuardFileLine(files) {
+// A PR into Dev: no Taha lane, no hold (Mason, 2026-12-31); guard files and Taha's own PRs wait for a person, as in the merge gate.
+export function devGuardFileLine(files, view) {
   const problem = devGuardFileProblem(files);
-  return problem ? `  GUARD FILES: NOT READY for an agent merge - ${problem}` : "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)";
+  const person = devMergeProblem(view);
+  return (problem ? `  GUARD FILES: NOT READY for an agent merge - ${problem}` : "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)")
+    + (person ? `\n  PERSON MERGES: NOT READY for an agent merge - ${person}` : "");
 }
 
 const NO_CHALLENGE = /\bnot (yet )?(run|done)\b|\bskipped\b|\bpending\b|\btbd\b/i;
@@ -486,7 +488,7 @@ if (isCommand) {
       } catch {} // stays null: printed as UNREADABLE, never as 0
       const intoDev = view.baseRefName === "Dev";
       const files = intoDev || view.baseRefName === "staging" ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid, readSql: !intoDev }) : null;
-      const lane = intoDev ? devGuardFileLine(files) : view.baseRefName === "staging" ? tahaLaneLine(n, {
+      const lane = intoDev ? devGuardFileLine(files, view) : view.baseRefName === "staging" ? tahaLaneLine(n, {
         files,
         tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead, guardOnly }),
       }) : null;

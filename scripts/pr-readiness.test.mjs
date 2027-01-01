@@ -173,9 +173,13 @@ for (const [files, expected] of [
 }
 
 // A PR into Dev: no Taha lane or hold; guard files are Mason's to merge (Mason, 2026-12-31).
-assert.equal(devGuardFileLine([migration, { filename: "src/pages/Quotes.tsx" }]), "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)");
-assert.match(devGuardFileLine([{ filename: ".claude/hooks/pr-merge-guard.mjs" }]), /^  GUARD FILES: NOT READY for an agent merge - .*Mason merges it by hand\. It needs no Approve from Taha/);
-assert.match(devGuardFileLine(null), /NOT READY.*fail closed/);
+const ours = { baseRefName: "Dev", headRefName: "claude/x", author: { login: "masonwells1" } };
+assert.equal(devGuardFileLine([migration, { filename: "src/pages/Quotes.tsx" }], ours), "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)");
+assert.match(devGuardFileLine([{ filename: ".claude/hooks/pr-merge-guard.mjs" }], ours), /^  GUARD FILES: NOT READY for an agent merge - .*Mason merges it by hand\. It needs no Approve from Taha/);
+assert.match(devGuardFileLine(null, ours), /NOT READY.*fail closed/);
+for (const his of [{ ...ours, headRefName: "taha/x" }, { ...ours, author: { login: "TahaKhanAbdalli" } }]) {
+  assert.match(devGuardFileLine([migration], his), /GUARD FILES: no .*\n  PERSON MERGES: NOT READY for an agent merge - it is Taha's own pull request/);
+}
 
 // Sol proof: printed only for a Sol-list PR; a found proof never reads as missing.
 assert.equal(solProofLine("NO SOL NEEDED: x", null), null);

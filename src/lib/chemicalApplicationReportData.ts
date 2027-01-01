@@ -63,6 +63,8 @@ export interface ChemicalApplicationReportData {
   fields: ChemicalApplicationReportField[];
   chemicals: ChemicalApplicationReportRow[];
   filedPasses?: ApplicatorSheetData['filedPasses'];
+  /** One farm's part of a job that covers several farms' fields. */
+  oneFarmOfSeveral?: boolean;
 }
 
 /**
@@ -146,5 +148,6 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
     })),
     chemicals,
     ...(data.filedPasses ? { filedPasses: data.filedPasses } : {}),
+    ...(data.oneFarmOfSeveral ? { oneFarmOfSeveral: true } : {}),
   };
 }

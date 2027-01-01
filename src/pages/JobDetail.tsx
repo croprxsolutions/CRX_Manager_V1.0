@@ -44,6 +44,8 @@ import {
   type ApplicatorSheetFormat,
 } from '../lib/applicatorSheetData';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
+import { useReportFarmChoice } from '../hooks/useReportFarmChoice';
+import { farmOfReport } from '../lib/reportFarms';
 import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/billedCustomersResolver';
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
@@ -1258,6 +1260,7 @@ export default function JobDetail() {
   const [generatingSheet, setGeneratingSheet] = useState<ApplicatorSheetFormat | null>(null);
   // #11: Chemical Application Report (per-job chemical-centric PDF) print in progress.
   const [generatingChemReport, setGeneratingChemReport] = useState(false);
+  const reportFarm = useReportFarmChoice();
   // Field-app parity #40: per-job customer pre-notification log + send action.
   // The send stays off until the log was SUCCESSFULLY read: a failed read must never look like "nobody was told yet". Admins and
   // sales reps only, as the log's row security (it carries co-billed customers' emails).
@@ -1761,6 +1764,7 @@ export default function JobDetail() {
       vehicle_name: vehicles.find((v) => v.id === vehicleId)?.vehicle_name || null,
       loader_comment: loaderComment || null,
       filedPasses: sprayed?.batch?.passes,
+      filedAcres: sprayed?.sprayedAcres,
       filedApplication,
       fields: sprayedFields(sprayed, fieldRows
         .filter((f) => f.field_id)
@@ -1906,12 +1910,17 @@ export default function JobDetail() {
         setGeneratingChemReport(false);
         return;
       }
-      await generateChemicalApplicationReportPdf(sheetData);
+      const reportData = await reportFarm.choose(sheetData);
+      if (!reportData) {
+        setGeneratingChemReport(false);
+        return;
+      }
+      await generateChemicalApplicationReportPdf(reportData);
       // Stamp printed status + who (ChemMan "Printed" column). Best-effort.
       if (!isNew && id) {
         try { await stampJobPrinted(id); } catch { /* non-blocking */ }
       }
-      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
+      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}${farmOfReport(reportData)}`, performedBy: profile.id, entityType: 'job', entityId: id });
     } catch (err) {
       const failure = describeApplicatorPrintFailure(err, 'Failed to generate chemical report');
       if (failure.report) Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });
@@ -6544,6 +6553,8 @@ export default function JobDetail() {
           onCreateTask={() => setQuickTaskOpen(true)}
         />
       )}
+
+      {reportFarm.dialog}
 
       {/* Complete Job Modal */}
       {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}

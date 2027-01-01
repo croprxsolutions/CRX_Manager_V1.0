@@ -470,6 +470,48 @@ describe('JobDetail chemical report crop (#3482)', () => {
   });
 });
 
+describe('JobDetail chemical report of a job for two farms (Mason, 2027-01-01)', () => {
+  const open = async (owners: Array<[string, string]>) => {
+    vi.clearAllMocks();
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_job_billed_customers' ? owners.map(([id, farm_name], at) => ({ customer_id: id, farm_name, account_number: null, is_primary: at === 0 })) : null,
+      error: null,
+    }));
+    sourceReadiness.stockPath = { available: true, path: null };
+    const rows = owners.map(([customer_id, farm_name], at) => ({ id: `field-${at + 1}`, field_name: `Field of ${farm_name}`, customer_id, customer: { farm_name, account_number: null }, owner: { farm_name }, billing_defaults: [] }));
+    await mountJob({ ...JOB, job_fields: rows.map((f, at) => ({ id: `jf-${at}`, field_id: f.id, acres_to_treat: at === 0 ? 75 : 25, sort_order: at, field: { field_name: f.field_name } })) }, rows);
+    const button = await screen.findByRole('button', { name: /Chem Report/ });
+    await act(async () => { fireEvent.click(button); });
+  };
+
+  it('asks which farm, prints only that one, and prints nothing when the question is closed', async () => {
+    await open([['cust-1', 'Farm Alpha'], ['cust-2', 'Farm Beta']]);
+    expect(await screen.findByText('Which farm is this report for?')).toBeInTheDocument();
+    expect(mockReportPdf).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); });
+    expect(mockReportPdf).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalledWith('stamp_job_printed', expect.anything());
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chem Report/ })); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Farm Beta' }));
+    await waitFor(() => expect(mockReportPdf).toHaveBeenCalledTimes(1));
+    const part = mockReportPdf.mock.calls[0][0];
+    expect(part).toMatchObject({ customers: [{ customer_name: 'Farm Beta' }], total_acres: 25, products: [{ total_applied: 25 }] });
+    expect(JSON.stringify(part)).not.toContain('Alpha');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chem Report/ })); });
+    fireEvent.click(await screen.findByRole('button', { name: /Whole job/ }));
+    await waitFor(() => expect(mockReportPdf).toHaveBeenCalledTimes(2));
+    expect(mockReportPdf.mock.calls[1][0]).toMatchObject({ customers: [{ customer_name: 'Farm Alpha' }, { customer_name: 'Farm Beta' }], total_acres: 100 });
+  });
+
+  it('does not ask on a job of one farm, whoever pays', async () => {
+    await open([['cust-1', 'Farm Alpha'], ['cust-1', 'Farm Alpha']]);
+    await waitFor(() => expect(mockReportPdf).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('Which farm is this report for?')).not.toBeInTheDocument();
+  });
+});
+
 describe('JobDetail chemical report date and applicator (#3449)', () => {
   const printedHeader = async (records: unknown[]) => {
     vi.clearAllMocks();

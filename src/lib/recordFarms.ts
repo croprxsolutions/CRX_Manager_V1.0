@@ -49,6 +49,29 @@ export function recordFarms(customer: { id: string | null | undefined; name: str
   return { ids, names: [named(customer.name, customer.id), ...others].join(', ') };
 }
 
+/**
+ * How a record reads in a file made for one farm (Mason, 2027-01-01): no other farm's name and, when others own some of its fields, only
+ * this farm's fields and acres. Acres are blank when one of its fields has none on file. A record whose customer is this farm but whose
+ * fields it does not own (any longer) is shown whole, as in the By Customer logbook.
+ *
+ * Null: the record stays out of the file. A job closed pass by pass files one record for each field under the job's customer, also on
+ * the neighbor's field, and nothing on the record tells that from a field sprayed for somebody who does not own it.
+ */
+export function recordForFarm<T extends number | null | undefined>(
+  record: { fields: RecordField[]; total_acres: T; passId?: string | null }, farm: { id: string; name: string },
+): { customer_name: string; field_name: string; total_acres: T | number | null } | null {
+  const own = record.fields.filter((field) => field.customer_id === farm.id);
+  if (record.passId && own.length === 0) return null;
+  const isPart = own.length > 0 && own.length < record.fields.length;
+  const acres = own.some((field) => field.acres == null) ? null
+    : Math.round(own.reduce((sum, field) => sum + Number(field.acres), 0) * 10000) / 10000;
+  return {
+    customer_name: farm.name,
+    field_name: recordFieldNames(isPart ? own : record.fields) || '-',
+    total_acres: isPart ? acres : record.total_acres,
+  };
+}
+
 /** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */
 export async function readRecordFields(recordIds: string[]): Promise<Map<string, RecordField[]>> {
   const { data, error } = await fetchAllRowsForIds(recordIds, (ids, from, to) => pageWithList(supabase

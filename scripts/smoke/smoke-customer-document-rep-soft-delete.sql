@@ -13,6 +13,10 @@
 -- security core, so a later edit to guard_customer_document_update,
 -- customer_documents_rep_select or check_idempotency_intent is caught.
 --
+-- Since 20261013220000 (Mason, 2026-10-13) a rep removes documents of ANY
+-- customer. The prover builds the older schema, where only the assigned rep may;
+-- the chain reads which one is installed and asserts that rule exactly.
+--
 -- Every document row, receipt and lock is inside this single transaction and
 -- the final SMOKE_PASS_ROLLBACK exception guarantees nothing persists.
 
@@ -33,6 +37,10 @@ DECLARE
   v_ctid tid;
   v_replayed_ctid tid;
   v_refusal text;
+  v_driver uuid;
+  -- The trigger 20261013220000 adds: present = reps work any customer.
+  v_any_customer boolean := EXISTS (SELECT 1 FROM pg_trigger t
+    WHERE t.tgrelid = 'public.customers'::regclass AND t.tgname = 'customers_guard_rep_edit_20261013');
 BEGIN
   -- Two DIFFERENT active sales reps, each with an active customer of their own.
   -- Discovered, never created: profiles carry an auth.users FK, and this chain
@@ -127,18 +135,31 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: the replay rewrote the row (ctid moved % -> %)', v_ctid, v_replayed_ctid;
   END IF;
 
-  -- NO NEW ACCESS: another rep's document, and an already-removed document,
-  -- are the same uniform refusal under a fresh key.
+  -- NO NEW ACCESS: a document named under the wrong customer, and an
+  -- already-removed document, are the same uniform refusal under a fresh key.
   BEGIN
-    PERFORM public.soft_delete_customer_document(v_other_doc, v_other_customer, v_key || ':cross');
-    RAISE EXCEPTION 'SMOKE_FAIL: a rep removed a document of a customer assigned to someone else';
+    PERFORM public.soft_delete_customer_document(v_other_doc, v_customer, v_key || ':wrong-customer');
+    RAISE EXCEPTION 'SMOKE_FAIL: a document was removed under a customer it does not belong to';
   EXCEPTION WHEN raise_exception THEN
     v_refusal := SQLERRM;
     IF starts_with(v_refusal, 'SMOKE_FAIL') THEN RAISE; END IF;
     IF strpos(v_refusal, 'CUSTOMER_DOCUMENT_NOT_FOUND') = 0 THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for another rep''s document: %', v_refusal;
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for the wrong customer: %', v_refusal;
     END IF;
   END;
+  -- The older rule: another rep's customer is refused too.
+  IF NOT v_any_customer THEN
+    BEGIN
+      PERFORM public.soft_delete_customer_document(v_other_doc, v_other_customer, v_key || ':cross');
+      RAISE EXCEPTION 'SMOKE_FAIL: a rep removed a document of a customer assigned to someone else';
+    EXCEPTION WHEN raise_exception THEN
+      v_refusal := SQLERRM;
+      IF starts_with(v_refusal, 'SMOKE_FAIL') THEN RAISE; END IF;
+      IF strpos(v_refusal, 'CUSTOMER_DOCUMENT_NOT_FOUND') = 0 THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for another rep''s document: %', v_refusal;
+      END IF;
+    END;
+  END IF;
   IF EXISTS (SELECT 1 FROM public.customer_documents d WHERE d.id = v_other_doc AND d.deleted_at IS NOT NULL) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: the other rep''s document was removed anyway';
   END IF;
@@ -189,6 +210,40 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal with no actor: %', v_refusal;
     END IF;
   END;
+
+  -- ONLY ADMINS AND REPS: an active driver is refused.
+  SELECT p.id INTO v_driver FROM public.profiles p WHERE p.role = 'driver' AND p.is_active = true ORDER BY p.id LIMIT 1;
+  IF v_driver IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: an active driver is required';
+  END IF;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_driver, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_driver::text, true);
+  BEGIN
+    PERFORM public.soft_delete_customer_document(v_other_doc, v_other_customer, v_key || ':driver');
+    RAISE EXCEPTION 'SMOKE_FAIL: a driver removed a customer document';
+  EXCEPTION WHEN raise_exception THEN
+    v_refusal := SQLERRM;
+    IF starts_with(v_refusal, 'SMOKE_FAIL') THEN RAISE; END IF;
+    IF strpos(v_refusal, 'INSUFFICIENT_ROLE') = 0 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for a driver: %', v_refusal;
+    END IF;
+  END;
+
+  -- THE NEWER RULE: a rep removes the document of another rep's customer, under
+  -- their own name.
+  IF v_any_customer THEN
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    v_result := public.soft_delete_customer_document(v_other_doc, v_other_customer, v_key || ':cross');
+    IF v_result->>'document_id' IS DISTINCT FROM v_other_doc::text
+       OR v_result->>'customer_id' IS DISTINCT FROM v_other_customer::text THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the cross-rep removal confirmed a different document: %', v_result::text;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.customer_documents d
+                    WHERE d.id = v_other_doc AND d.deleted_at IS NOT NULL AND d.deleted_by = v_rep) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a rep could not remove a document of a customer assigned to someone else';
+    END IF;
+  END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END

@@ -1,8 +1,9 @@
--- Smoke chain: the vendor link proposal report is admin-only and read-only (REQUIRES 20261104180000).
+-- Smoke chain: the vendor link proposal report is admin-only and read-only (REQUIRES 20261105180000).
 -- One DO block; always ends in SMOKE_PASS_ROLLBACK, and the report itself writes nothing.
 -- Proves, as a real signed-in browser session (role authenticated with each live profile's claims)
 -- and as a signed-out visitor (role anon):
---   * the installed body is exactly 20261104180000's, anon cannot execute it;
+--   * the installed body is exactly 20261105180000's (it rebuilt 20261104180000's report for
+--     vendor-only links), anon cannot execute it;
 --   * an active admin gets one row per active product, each with a known status, a summary that
 --     adds up, and no cost or price key;
 --   * an active sales rep, driver, applicator and commission-recipient profile, and an id with no
@@ -22,8 +23,8 @@ DECLARE
   v_bad bigint;
 BEGIN
   SELECT p.prosrc INTO v_src FROM pg_proc p WHERE p.oid = v_proc;
-  IF md5(replace(v_src, chr(13), '')) <> '2a6cf41f6a12c77c39429c18e684df2a' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: get_vendor_link_proposals is not the body of 20261104180000';
+  IF md5(replace(v_src, chr(13), '')) <> '3cf474732f23863213f5ce79490812b8' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: get_vendor_link_proposals is not the body of 20261105180000';
   END IF;
   IF has_function_privilege('anon', v_proc, 'EXECUTE') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: anon can execute get_vendor_link_proposals';

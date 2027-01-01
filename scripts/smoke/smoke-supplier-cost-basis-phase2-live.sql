@@ -17,6 +17,12 @@ CREATE TEMP TABLE phase2_live_smoke (
 );
 GRANT ALL ON phase2_live_smoke TO authenticated;
 
+-- A database built from the migrations starts without their settings rows. Add the migration's own
+-- default (20260722015019) only when the row is absent; a row that exists is left as it is.
+INSERT INTO public.app_settings (setting_key, setting_value)
+SELECT 'supplier_cost_basis_enabled', 'false'
+WHERE NOT EXISTS (SELECT 1 FROM public.app_settings WHERE setting_key = 'supplier_cost_basis_enabled');
+
 DO $smoke$
 DECLARE
   v_admin_id uuid;

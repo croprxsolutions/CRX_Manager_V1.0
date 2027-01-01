@@ -44,6 +44,11 @@ DECLARE
   v_value jsonb;
   v_target_name text;
 BEGIN
+  -- The prover seeds these three; anywhere else the chain makes them (rolled back with the rest).
+  INSERT INTO auth.users (id,email,raw_user_meta_data)
+  SELECT u.id, 'smoke-batch4d-'||u.n||'@example.invalid', jsonb_build_object('full_name','[SMOKE] batch4d '||u.n,'role',u.role)
+    FROM (VALUES (v_admin,'admin-a','admin'),(v_admin_b,'admin-b','admin'),(v_no_role,'applicator','applicator')) AS u(id,n,role)
+   WHERE NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id=u.id);
   IF (SELECT count(*) FROM public.profiles WHERE id IN (v_admin, v_admin_b) AND role='admin' AND is_active) <> 2 THEN
     RAISE EXCEPTION 'SMOKE_SETUP: two invented active admins missing';
   END IF;

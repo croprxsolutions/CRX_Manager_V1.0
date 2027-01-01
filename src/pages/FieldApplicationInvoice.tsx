@@ -1111,6 +1111,7 @@ export default function FieldApplicationInvoice() {
   }, [id, customerToInvoiceId]);
 
   // A group's locations are every farm's. This invoice's own are the ones its farm pays a share of, and its acres are on its share.
+  // A Split Billing invoice, whose locations carry no payers, never gets here: the load above sends it to its own page.
   const billedCustomerId = customerForThisInvoice ?? pdfSnapshot?.customer_id ?? null;
   // A share that rounds to 0.00 acres is 0, not the group's; only one saved without acres falls back to the group's.
   const ownShare = invoiceGroupId ? shares.find((s) => s.customer_id === billedCustomerId) : undefined;

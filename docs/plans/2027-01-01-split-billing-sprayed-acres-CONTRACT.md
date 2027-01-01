@@ -27,3 +27,7 @@ Moves two finished pieces of the field billing work into `Dev` as one change. No
 **Not part of this:** PR 4472 (canceling a split draft, a lost save reply) stays on hold. This works without it and takes nothing from it.
 
 **Proof:** `scripts/smoke/prove-split-billing-sprayed-fields-and-farm-acres-real-schema.mjs`, its two rolled-back chains, the page tests, and the browser walk `split-billing-sprayed.spec.ts`.
+
+## Settled for Luna
+
+- "Printing a Split Billing invoice from `FieldApplicationInvoice.tsx` lists the whole group's fields, because its locations have no payers": refuted. That page never shows or prints one: its load sends every invoice with a `field_app_billing_set_id` to `/split-billing/<set>`, and `FieldApplicationInvoice.test.tsx` covers it. `InvoiceDetail.tsx` does the same.

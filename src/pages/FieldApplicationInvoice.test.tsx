@@ -2048,6 +2048,18 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
   }
 
+  it('sends a Split Billing invoice to its own page, and never shows or prints it here', async () => {
+    mockFrom.mockImplementation(makeFromMock({
+      invoices: { data: [{ id: 'inv-grp-1', invoice_number: 'INV-2001', invoice_type: 'field_application', invoice_date: '2026-04-29', status: 'draft', invoice_group_id: 'grp-xyz', field_app_billing_set_id: 'set-1', customer_id: 'cust-1', customer: { farm_name: 'Farm 1' } }] },
+    }));
+    mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
+    mockFrom.mockClear();
+    await renderPage();
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/split-billing/set-1', { replace: true }));
+    expect(mockFrom).not.toHaveBeenCalledWith('field_app_locations');
+    expect(screen.queryByText(/INV-2001/)).toBeNull();
+  });
+
   it.each([[8.2, /^8\.2 of 59 acres/, 8.2], [0, /^0 of 59 acres/, null], [null, /^59 acres/, 59]])("prints this farm's own fields, crop and acres, not the whole group's (share of %s acres)", async (shareAcres, heading, printedAcres) => {
     const member = { invoice_number: 'INV-2001', invoice_type: 'field_application', invoice_date: '2026-04-29', status: 'draft', invoice_group_id: 'grp-xyz', total_amount_cents: 2452 };
     const location = (field_id: string, field_name: string, crop_type: string, applied_acres: number, payers: string[]) => ({

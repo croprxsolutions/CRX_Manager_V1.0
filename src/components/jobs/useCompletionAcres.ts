@@ -27,7 +27,7 @@ const readFailure = (err: unknown) =>
 const startedSince = (shown: CompletionReview | null, next: CompletionReview, ownStart: boolean) =>
   ownStart && shown?.status === 'scheduled' && next.status === 'in_progress';
 
-/** The start itself writes who pays (20270507030000), so after this form's own Start only the rest has to be the same. */
+/** The start itself writes who pays (20270507260000), so after this form's own Start only the rest has to be the same. */
 const isSameJob = (shown: CompletionReview | null, next: CompletionReview, ownStart: boolean) =>
   shown?.signature === next.signature && (shown.payers === next.payers || startedSince(shown, next, ownStart));
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for supabase/migrations/20270507030000_field_owner_locks_at_start.sql.
+ * Disposable real-schema proof for supabase/migrations/20270507260000_field_owner_locks_at_start.sql.
  * Contract: docs/plans/2026-12-29-field-owner-locks-at-start-CONTRACT.md.
  *
  *   node scripts/smoke/prove-field-owner-lock-real-schema.mjs
@@ -28,7 +28,7 @@ const { H, CASES, OUT, SQL, HASH, CANDIDATE, REVERSE, say, prepareDatabase } = a
 const { applyAsOneMessage, docker, NAME, psql, removeContainer, replay, ROOT } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
-const MINE = '20270507030000_field_owner_locks_at_start.sql';
+const MINE = '20270507260000_field_owner_locks_at_start.sql';
 const STEM = path.basename(MINE, '.sql');
 const BREAK = process.env.OWNER_LOCK_BREAK;
 const lf = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
@@ -517,7 +517,7 @@ async function cases(x) {
   psql('GRANT EXECUTE ON FUNCTION public._job_field_owner(uuid,uuid) TO authenticated;'); const changed = undo(); psql('REVOKE EXECUTE ON FUNCTION public._job_field_owner(uuid,uuid) FROM authenticated;');
   const dataUndo = data(); const undone = undo();
   same('U1', 'The undo waits for a later migration, refuses a changed function, then puts everything back and changes no other row; it does not run twice',
-    'later migrations are applied: 20990101000000_later. Undo them first, newest first. | not as 20270507030000 wrote it: public._job_field_owner(uuid,uuid). Find out what changed it first. | applied | same same gone | 20270507030000 is not in the ledger, so what came later is unknown',
+    'later migrations are applied: 20990101000000_later. Undo them first, newest first. | not as 20270507260000 wrote it: public._job_field_owner(uuid,uuid). Find out what changed it first. | applied | same same gone | 20270507260000 is not in the ledger, so what came later is unknown',
     `${waits} | ${changed} | ${undone} | ${state() === stateBefore ? 'same' : 'CHANGED'} ${data() === dataUndo ? 'same' : 'ROWS CHANGED'} ${val("SELECT COALESCE(to_regclass('public.job_field_owners')::text,'gone');")} | ${undo()}`);
   same('U2', 'After the undo the splits written at a start stay; a tank job reads the owner of now again, and jobs still save and start', 'Jones 100 Jones | Jones then West | in_progress none',
     `${shares(kept)} ${before(kept)} | ${openBefore} then ${before(open)} | ${(() => { const J = quoted('ordinary', [field(JONES)]); start(J); return `${status(J)} ${shares(J)}`; })()}`);

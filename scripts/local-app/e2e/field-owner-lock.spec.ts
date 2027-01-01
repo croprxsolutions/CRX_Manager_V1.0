@@ -1,7 +1,7 @@
 /**
  * A job stays with the farm that owned the field when it was started (docs/plans/2026-12-29-field-owner-locks-at-start-CONTRACT.md).
  * Invented data on the local test copy. The copy runs no email service and every email request is caught here, so none is sent.
- * Needs 20270507030000. The walk sets the two settings it needs and puts the switch back.
+ * Needs 20270507260000. The walk sets the two settings it needs and puts the switch back.
  * Smith's job on Jones's field, no split anywhere. The job is started, then the field is sold to West. The window before spraying, the
  * window after it and the bill all keep to Jones: once on an ordinary job, once on a tank job. Then West is picked by hand for the
  * whole field on a planned job: the page says what the start does, shows Jones again after the save, the crew's printed notice is

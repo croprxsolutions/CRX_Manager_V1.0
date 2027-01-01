@@ -1,6 +1,6 @@
 ## 2026-12-29 - A job stays with the farm that owned the field when it was started
 
-New migration `20270507030000_field_owner_locks_at_start.sql` (not applied to staging or production). The job page goes in with it, in one step.
+New migration `20270507260000_field_owner_locks_at_start.sql` (not applied to staging or production). The job page goes in with it, in one step.
 
 - **When a job starts, each field bills the farm that owns it that day,** also when another farm was picked by hand for the whole field. To have another farm pay, set that up in Field Setup; its split of that day comes first. A split between farms saved on the job (70/30) stays.
 - **Once a job is started, that owner is locked.** The lock never moves and is never dropped. The bill, Split Billing, both spraying notices, the proof and the job page use it. Before, selling the field after the work began could move the job to the new owner.

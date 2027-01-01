@@ -14,7 +14,7 @@ A sales rep must save each price that comes from the job screen before invoices 
 5. Whatever happened, the job is read again at the end, so the list shows only what is left. A stop says how many are confirmed as saved (nothing, when none is), at which product it stopped, and why, and says so if that last read failed. The message is kept by the panel around Billing, so it outlives the reload.
 6. A lost answer is never counted as saved: "its price may have been saved too". Either button sends the same request again with the same key while the job is unchanged; on a changed job an old state is refused.
 7. One wait holds every button for the whole run, and the button says how far it is. Leaving the page, or another job or person in it, ends the run after the save under way.
-8. On another rep's job the "This is Rep A's job" question is asked once, before the first save. That question comes with `claude/field-rep-job-warning`: the run is one `send`, which is where that branch asks it.
+8. On another rep's job the "This is Rep A's job" question is asked once, before the first save. The run is one `send`, which is where the question is asked. Go back sends nothing and leaves the button ready.
 
 ## Never
 - Save a price that was not on screen when the button was pressed, or a product that joined the list later.

@@ -155,7 +155,6 @@ const creditSavedText = (saved: AppliedCredit | null, cents: number, where: stri
 const CREDIT_START_OVER_WAIT_MS = 60_000;
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
-/** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
 /** What the Post question adds for a split: posting one of its invoices posts them all. */
 function alsoPostsText(others: Array<{ number: string | null; farm: string | undefined }>): string {
   if (others.length === 0) return '';
@@ -165,6 +164,7 @@ function alsoPostsText(others: Array<{ number: string | null; farm: string | und
   return ` This also posts ${names}: the invoices of a split are posted together.`;
 }
 
+/** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
 function dollarsToCents(value: unknown): number | null {
   if (value == null || value === '') return null;
   const n = Number(value);
@@ -1954,7 +1954,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       }
       Sentry.captureException(toSentryError(err), { extra: { context: 'transfer_invoice_to_job' } });
       // One of several farms' invoices from the same job: the server refuses each of them, so say what does work.
-      toast('error', invoice.invoice_group_id && /JOB_BILLED_AS_GROUP|no longer points at this invoice/.test(String((err as Error)?.message))
+      toast('error', invoice.invoice_group_id && (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP) || /no longer points at this invoice/.test(String((err as Error)?.message)))
         ? 'This job was billed to more than one farm, so one invoice cannot go back on its own. Change the amounts here, or have an admin post the invoices and void each one. Voiding the last one opens the job again.'
         : sanitizeError(err));
     }
@@ -2541,7 +2541,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       bill_split_on_load: isBillSplitInvoice(invoice),
       items: groupReturnCreditDisplayItems(invoice.invoice_type, enrichedItems.map(mapInvoicePdfItem)),
       total_amount_cents: printedTotalCents,
-      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : Math.round(i.cost_cents * i.quantity)), 0),
+      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : centsTimesQuantity(i.cost_cents, i.quantity)), 0),
       paid_amount_cents: invoice.paid_amount_cents ?? 0,
       prepay_applied_cents: invoice.prepay_applied_cents ?? 0,
       // Review #1873: the PDF's rows add up to the balance only with the write-off and the credit applied.

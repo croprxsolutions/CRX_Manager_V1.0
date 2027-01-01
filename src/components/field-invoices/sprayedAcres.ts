@@ -24,7 +24,7 @@ function recordAcres({ application_record_fields: fields }: SprayRecord): number
  * its sprayed acres, which is the one its invoice bills from (_job_sprayed_record_20270418). A job is left out when its records do not
  * say, or while they are being corrected. A failed read leaves every job out and is reported; the list works without it.
  */
-export async function readSprayedAcres(jobs: Array<{ id: string; tankStock: boolean }>): Promise<Map<string, number>> {
+export async function readSprayedAcres(jobs: Array<{ id: string; tankStock: boolean }>): Promise<Map<string, number> | 'failed'> {
   const acres = new Map<string, number>();
   if (jobs.length === 0) return acres;
   try {
@@ -56,7 +56,7 @@ export async function readSprayedAcres(jobs: Array<{ id: string; tankStock: bool
     }
   } catch (error) {
     Sentry.captureException(toSentryError(error), { tags: { source: 'fetch', page: 'unbilled-applications' }, extra: { context: 'sprayed acres' } });
-    acres.clear();
+    return 'failed';
   }
   return acres;
 }

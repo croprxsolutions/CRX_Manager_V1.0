@@ -142,7 +142,7 @@ describe('Save all prices', () => {
     expect(products()).toEqual(['P1', 'P2', 'P3']);
   });
 
-  const sentBack = { invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Ada Admin', total_cents: 62250, sent_back_at: '2026-12-01T16:00:00Z',
+  const sentBack = { invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Ada Admin', hidden: false, total_cents: 62250, sent_back_at: '2026-12-01T16:00:00Z',
     sent_back_reason: 'Wrong day', sent_back_by_name: 'Ada Admin', not_billed: [], invoice_numbers: ['INV-1'] };
   const line = (id: string, over: object) => (p: BillPreview) => ({ ...p, lines: p.lines.map((l) => (l.product_id === id ? { ...l, ...over } : l)) });
   const payer = (over: object) => (p: BillPreview) => ({ ...p, payers: p.payers.map((x) => ({ ...x, ...over })) });

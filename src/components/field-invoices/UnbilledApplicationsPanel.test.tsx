@@ -560,6 +560,7 @@ describe('UnbilledApplicationsPanel reads the whole backlog', () => {
       expect(await cells('J-TRANSFER-4004')).toEqual(['80', '—']);
       expect(screen.getByRole('button', { name: 'Create Invoice' })).toBeEnabled();
       expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+      expect(screen.getByText('The sprayed acres could not be read. Refresh to try again.')).toBeInTheDocument();
       expect(Sentry.captureException).toHaveBeenCalledTimes(1);
     });
   });

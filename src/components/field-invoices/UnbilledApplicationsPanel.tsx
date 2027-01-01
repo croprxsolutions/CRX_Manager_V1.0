@@ -175,7 +175,7 @@ export default function UnbilledApplicationsPanel() {
   const [jobs, setJobs] = useState<UnbilledRow[]>([]);
   const [tickets, setTickets] = useState<UnbilledRow[]>([]);
   /** By job id; null while they are being read. */
-  const [sprayedAcres, setSprayedAcres] = useState<Map<string, number> | null>(null);
+  const [sprayedAcres, setSprayedAcres] = useState<Map<string, number> | 'failed' | null>(null);
   const [pendingJobInvoice, setPendingJobInvoice] = useState<PendingJobInvoice | null>(null);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const [lastCreatedMessage, setLastCreatedMessage] = useState<string | null>(null);
@@ -497,6 +497,7 @@ export default function UnbilledApplicationsPanel() {
               <p className="text-sm text-secondary py-6 text-center">Nothing unbilled here — all caught up.</p>
             ) : (
               <div className="max-w-full overflow-x-auto overscroll-x-contain">
+                {s.key === 'jobs' && sprayedAcres === 'failed' && <p className="py-2 text-sm text-secondary">The sprayed acres could not be read. Refresh to try again.</p>}
                 <table className="min-w-[42rem] text-sm">
                   <thead>
                     <tr className="text-left text-xs text-secondary border-b border-gray-100">
@@ -523,7 +524,7 @@ export default function UnbilledApplicationsPanel() {
                         <td className="py-2 pr-4">{row.customer_name}</td>
                         <td className="py-2 pr-4">{fmtDate(row.date)}</td>
                         <td className="py-2 pr-4 text-right">{row.acres != null ? row.acres : '—'}</td>
-                        {s.key === 'jobs' && <td className="py-2 pr-4 text-right">{sprayedAcres ? sprayedAcres.get(row.id) ?? '—' : '…'}</td>}
+                        {s.key === 'jobs' && <td className="py-2 pr-4 text-right">{sprayedAcres === null ? '…' : sprayedAcres === 'failed' ? '—' : sprayedAcres.get(row.id) ?? '—'}</td>}
                         <td className="py-2 pr-4 text-right">{row.amount_cents != null ? fmt(row.amount_cents) : '—'}</td>
                         <td className="py-2 pr-4 text-right text-secondary">{daysWaiting(row.date)}</td>
                         {s.key === 'jobs' && profile && (

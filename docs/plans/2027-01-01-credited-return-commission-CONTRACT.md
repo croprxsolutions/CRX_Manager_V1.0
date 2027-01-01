@@ -183,10 +183,11 @@ Each runs as a real caller through the real functions, in a disposable database 
   open: last month keeps its take-back and this month gives it back.
 - Today's month closed, or closing at that moment: the change is refused and nothing moves.
 - The apply while a month close is under way: no deadlock. A login with default grants gets none of the new objects.
-- The real Fix Delivery, refused on a sale with a credited return; rows an older fix replaced; a hard delete refused.
+- The real Fix Delivery, refused on a delivery whose line has a credited return (Fix Delivery does not
+  refuse an unaffected delivery of the same sale; it settles the sale itself); rows an older fix replaced; a hard delete refused.
 - Two credits at different prices in two months: each takes back its own.
 - 300 random sales, the calendar moving through month changes and closes, compared with a second calculation after every
-  step: no earlier day ever changes, and the total through today and each day ahead is right. It must fail when any of three
+  step: no earlier day ever changes, and the total through today and each day ahead is right, and the report itself is within half a cent per person. It must fail when any of five
   planted mistakes is put in.
 - An amount a hair under a half cent rounds down. A line ordered with more than four decimals is billed in full at four.
 - An admin's direct edit of one row, two rows in one statement, the row's invoice link or its sale: rows, reports and history agree.

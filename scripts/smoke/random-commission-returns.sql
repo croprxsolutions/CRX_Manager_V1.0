@@ -36,8 +36,13 @@ BEGIN
   SELECT * INTO v_ti FROM order_items WHERE order_id = v_to.id LIMIT 1;
   SELECT i.* INTO v_tv FROM invoices i WHERE i.invoice_type = 'chemical_sale' AND i.status = 'posted' AND i.order_id IS NOT NULL LIMIT 1;
   SELECT l.* INTO v_tl FROM invoice_items l WHERE l.invoice_id = v_tv.id AND l.product_id IS NOT NULL AND l.charge_type IS NULL LIMIT 1;
+  CREATE TEMP TABLE other_sales ON COMMIT DROP AS  -- what the report says of the proof's other sales, through each day tried
+    SELECT d::date AS day, (SELECT earned_cents FROM _report_commission_cents_20270203('1900-01-01', d::date)) AS cents
+      FROM generate_series(v_start - 31, v_start + 800, interval '1 day') d;
+  CREATE UNIQUE INDEX ON other_sales (day);
   FOR v_trial IN 1 .. c_trials LOOP
     DELETE FROM accounting_periods;
+    DELETE FROM commission_return_takebacks WHERE order_id = v_order; DELETE FROM commissions WHERE order_id = v_order;  -- the last trial's, so the report below holds one random sale
     v_today := v_start - floor(random() * 31)::int;
     v_m0 := date_trunc('month', v_today)::date;
     v_closed := (v_m0 - interval '2 months')::date;  -- months before this are closed
@@ -136,6 +141,14 @@ BEGIN
         v_want := pg_temp.want(v_order, v_day, v_booked, v_total);
         SELECT COALESCE(sum(cents), 0) INTO v_got FROM commission_return_takebacks WHERE order_id = v_order AND recognized_on <= v_day;
         v_checks := v_checks + 1;
+        -- and the report itself: this sale's billed share less what came back, each rep's row rounded once
+        SELECT COALESCE(sum(l.extended_cents), 0) INTO v_bill FROM invoice_items l JOIN invoices i ON i.id = l.invoice_id AND i.status = 'posted'
+         WHERE i.order_id = v_order AND i.invoice_type = 'chemical_sale' AND i.invoice_date <= v_day;
+        SELECT r.earned_cents - (SELECT cents FROM other_sales WHERE day = v_day) INTO STRICT v_got FROM _report_commission_cents_20270203('1900-01-01', v_day) r;
+        IF v_got IS NULL THEN RAISE EXCEPTION 'FUZZ: no baseline for %', v_day; END IF;
+        IF abs(v_got - (v_total * LEAST(v_bill, v_booked) / v_booked - v_want)) > 0.5001 * v_n THEN
+          RAISE EXCEPTION 'FUZZ: through % the report says %, want %: %', v_day, v_got, round(v_total * LEAST(v_bill, v_booked) / v_booked - v_want, 3), v_msg; END IF;
+        SELECT COALESCE(sum(cents), 0) INTO v_got FROM commission_return_takebacks WHERE order_id = v_order AND recognized_on <= v_day;
         IF abs(v_got - v_want) > 0.5 + v_n * 1.0 THEN
           RAISE EXCEPTION 'FUZZ: through % the reports take back %, want %: %', v_day, v_got, round(v_want, 3), v_msg; END IF;
       END LOOP;

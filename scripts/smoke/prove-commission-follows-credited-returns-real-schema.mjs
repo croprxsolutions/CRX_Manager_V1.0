@@ -684,7 +684,7 @@ function hairUnderHalfCent() {
 
 // 6n. 300 random sales: billed in parts at random prices and days, credited, voided, days passing into later months, months
 // closing, half of them with steps taken before the change was applied. After each step the rows, every earlier day and the
-// running total are compared with a second calculation written from the contract. Then four mistakes are put back, one in
+// running total are compared with a second calculation written from the contract. Then five mistakes are put back, one in
 // each run: the check must fail on each. Every run has its own connection and is rolled back.
 async function randomSales() {
   const body = lf(path.join(SMOKE, 'random-commission-returns.sql'));
@@ -696,6 +696,9 @@ async function randomSales() {
   const early = candidate.slice(sources, candidate.indexOf('$function$;', sources) + 11).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
     .replaceAll('GREATEST(ci.invoice_date, si.invoice_date)', 'ci.invoice_date');
   assert.ok(!early.includes('GREATEST(ci'), 'RANDOM: cannot put in: a credit counts before its invoice');
+  const report = candidate.indexOf('CREATE OR REPLACE FUNCTION public._report_commission_cents_20270203(');
+  const cent = swap(candidate.slice(report, candidate.indexOf('$function$;', report) + 11), 'a cent too much',
+    'sum(x.billed - x.taken)', 'sum(x.billed - x.taken - sign(x.taken))');
   const run = (seed, sql) => new Promise((resolve) => {
     const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { cwd: ROOT });
     let out = '';
@@ -712,8 +715,9 @@ async function randomSales() {
       'an earlier day', "::date > v_day THEN", '::date > v_today THEN')],
     ['billing dated later is counted now or never', 'WHERE x.d > v_today', 'WHERE false'],
     ['a credit counts before the invoice it reverses', null, `${ledger}\n${early}`],
+    ['the reports take a cent too much', null, `${ledger}\n${cent}`],
   ].map(async ([what, a, b]) => assert.match(await run('0.2', a === null ? b : swap(ledger, what, a, b)), /ERROR:\s+(FUZZ: |Date .* falls in closed accounting period)/, `RANDOM: the check does not notice that ${what}`)));
-  console.log('[case] 6n RANDOM: 300 random sales, the calendar moving through month changes and closes, agree with a second calculation after every step (rows, every earlier day, the total through today and ahead); with any of four mistakes put back the check fails');
+  console.log('[case] 6n RANDOM: 300 random sales, the calendar moving through month changes and closes, agree with a second calculation after every step (rows, every earlier day, the total through today and ahead); with any of five mistakes put back the check fails');
 }
 
 // 6i today's month closed: a Cancel Remaining that would change a take-back is refused and nothing moves. 6e's sale, all
@@ -911,8 +915,8 @@ COMMIT;\n` });
     child.on('close', (status) => resolve({ status, out }));
   });
   // (fixture: a login that default privileges hand every new table, sequence and function, as a reporting login can be)
-  psql(`CREATE ROLE crt_reporting NOLOGIN;
-    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO crt_reporting;
+  if (scalar(`SELECT count(*) FROM pg_roles WHERE rolname = 'crt_reporting';`) === '0') psql('CREATE ROLE crt_reporting NOLOGIN;', { user: 'supabase_admin' });  // (a kept container has it)
+  psql(`    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO crt_reporting;
     ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO crt_reporting;
     ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO crt_reporting;`, { user: 'supabase_admin' });
   await pause(800);
@@ -1086,9 +1090,9 @@ COMMIT;\n` });
     const stuck = psqlFile('/tmp/rev.sql', ['-1']);
     assert.match(stuck.stderr, /COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW/, `ROLLBACK: a ${what} row carrying a return must stop the reverse: ${stuck.stderr}`);
     assert.equal(bodies(), afterBodies, `ROLLBACK: a reverse stopped by a ${what} row changed something`);
-    if (what === 'hidden') {
-      // the message's own advice, with every trigger on (rolled back): the amount written again clears the row
-      assert.equal(scalar(`BEGIN; UPDATE public.commissions SET commission_amount = commission_amount ${only}; SELECT returned_cents FROM public.commissions ${only}; ROLLBACK;`), '0', 'ROLLBACK: the advice for a hidden row does not clear it');
+    if (what === 'hidden' || what === 'cancelled') {
+      // the message's own advice, with every trigger on (rolled back): the full amount written back clears the row and loses nothing
+      assert.equal(scalar(`BEGIN; UPDATE public.commissions SET commission_amount = commission_amount + returned_cents / 100.0 ${only}; SELECT commission_amount || '+' || returned_cents FROM public.commissions ${only}; ROLLBACK;`), '240.00+0', `ROLLBACK: the advice for a ${what} row does not put its full amount back`);
     }
     if (what === 'paid') {
       assert.equal(scalar(`BEGIN; UPDATE public.commissions SET commission_amount = commission_amount ${only}; SELECT returned_cents FROM public.commissions ${only}; ROLLBACK;`), '4800', 'GUARD: the same amount written on a paid row lost its return');

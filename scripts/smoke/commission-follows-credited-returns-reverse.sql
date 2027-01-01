@@ -61,7 +61,7 @@ BEGIN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: %', v_bad;
   END IF;
   -- A row paid or batched after a return carries the cents it gave up; dropping them would move the months it was billed
-  -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: writing its amount again, even unchanged, clears it.
+  -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: writing back the amount it had before the return (its amount plus its returned_cents) clears it.
   -- A row tied to an invoice by hand is left alone by the settle, so its cents would be lost: untie it first.
   SELECT string_agg(c.id::text, ', ' ORDER BY c.id) INTO v_bad FROM public.commissions c
               WHERE c.returned_cents <> 0
@@ -71,7 +71,7 @@ BEGIN
                                  WHERE cpi.commission_id = c.id AND cp.status <> 'voided'))
                 AND NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id);
   IF v_bad IS NOT NULL THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; write the amount of a cancelled or hidden row again, unchanged, to clear it; take a row tied to an invoice off that invoice', v_bad;
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; set the amount of a cancelled or hidden row to its amount plus its returned_cents, which clears it; take a row tied to an invoice off that invoice', v_bad;
   END IF;
 END
 $preflight$;

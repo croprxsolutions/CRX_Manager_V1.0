@@ -51,6 +51,16 @@ BEGIN
   -- ---- synthetic fixtures ----
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] CDO Cust ' || v_sfx) RETURNING id INTO v_cust;
   INSERT INTO products  (product_name, product_form, inventory_unit) VALUES ('[SMOKE] CDO Prod ' || v_sfx, 'liquid', 'Gal') RETURNING id INTO v_prod;
+  -- A line needs a cost basis (COST_BASIS_REQUIRED): price the product through the app's preview and apply.
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  v_result := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
+    'product_id', v_prod, 'row_version', (SELECT pricing_version FROM products WHERE id = v_prod),
+    'pricing_mode', 'margin_driven', 'new_cost', '10.00', 'tier1_margin_percent', '50',
+    'tier2_margin_percent', '50', 'tier3_margin_percent', '50', 'change_reason', 'smoke fixture')),
+    v_admin, v_key || '-price-preview');
+  PERFORM apply_product_pricing_change_set((v_result->>'change_set_id')::uuid,
+    v_result->>'request_fingerprint', v_admin, v_key || '-price-apply');
   INSERT INTO inventory (product_id, location, quantity_available, quantity_prebooked, quantity_on_order, unit_size)
     VALUES (v_prod, 'Main Warehouse', 1000, 0, 0, 'Gal');
 

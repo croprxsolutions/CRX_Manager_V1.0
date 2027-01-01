@@ -155,18 +155,14 @@ Add `docs/reference/migrations.d/<migration name>.md`, named exactly like the `.
 that folder's README: the first paragraph holds the status, the backticked filename and a one-line
 description of what it does. Never add a row to the frozen `migration-history.md`.
 
+If the migration creates, changes or drops functions, list them in the same record, after a blank
+line, in the README's **Functions** format. Add nothing to `rpc-functions.md`.
+
 ### database-schema.md (if tables or columns changed)
 Read `docs/reference/database-schema.md` and:
 - New table → add it under the correct domain section with all columns listed
 - New column → add it to the existing table listing
 - Changed column → update the listing
-
-### rpc-functions.md (if functions were created)
-Read `docs/reference/rpc-functions.md` and add the new function with:
-- Function name
-- Parameters
-- Return type
-- One-line description
 
 ## Step 6: Print Summary
 
@@ -182,9 +178,8 @@ SQL validate: PASS / FAIL
 Drift test:   PASS / FAIL
 
 Docs updated:
-  - docs/reference/migrations.d/<migration name>.md
+  - docs/reference/migrations.d/<migration name>.md  (with any functions)
   - docs/reference/database-schema.md  (if applicable)
-  - docs/reference/rpc-functions.md    (if applicable)
 
 ⚠️  Remember: This migration is LOCAL only.
     Applying it to the live database goes through /migration-review →

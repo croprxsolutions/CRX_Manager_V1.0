@@ -231,7 +231,7 @@ async function cases(x) {
   // Sprayed and completed, then the field taken off the plan.
   const oldOff = quoted('ordinary', [field(JONES), field(SMITH)]); START['Start button'](oldOff); finish(oldOff); const offField = oldOff.fields[0]; psql(`DELETE FROM public.job_fields WHERE job_id='${oldOff.job}' AND field_id='${offField}';`);
   // A planned field whose only pass the office removed, and which then came off the plan.
-  const oldRemoved = saved('tank', [field(SMITH), field(JONES)]); START.load(oldRemoved); const [keptField, goneField] = oldRemoved.fields; remove(entry(oldRemoved, goneField, 5, { left: 15 })); pageSave(oldRemoved, null, [keptField]);
+  const oldRemoved = saved('tank', [field(SMITH), field(JONES)]); START.load(oldRemoved); const [keptField, goneField] = oldRemoved.fields; remove(entry(oldRemoved, goneField, 5, { left: 15 })); pageSave(oldRemoved, [whole(oldRemoved, SMITH)], [keptField]);
   // What each reader answers for each job: who is told before and after, the bill, who it is billed to, and each farm's proof.
   psql(`CREATE FUNCTION public._ol_answers() RETURNS TABLE(job uuid, what text, said text) LANGUAGE plpgsql AS $$
     DECLARE x uuid; BEGIN

@@ -170,16 +170,18 @@ DECLARE
   v_key    text;
   v_cached text;
   v_msg    text;
+  v_fix    text;
 BEGIN
   -- KI-81 (Mason, 2026-11-17): a field-application chemical takes a quote price only from an eligible quote
   -- (_field_app_quote_eligible) sent to the grower being billed (callers pass that one grower: "own quote
   -- only"); a section that names no field is for all of that grower's fields, and only a Firm
   -- section sets a price or stops anything (Mason, 2026-12-30). Its prices must pass the sent-price lock. Two such quotes at
-  -- different prices refuse ("Stop, type the price"). Not SECURITY DEFINER: it runs inside the definer-rights
+  -- different prices refuse. No refusal offers typing a price: it would be for every farm on the invoice (Mason, 2027-01-01). Not SECURITY DEFINER: it runs inside the definer-rights
   -- field-app saves, and no API role may execute it.
   IF p_product_id IS NULL OR p_field_ids IS NULL OR p_customer_ids IS NULL THEN
     RETURN NULL;
   END IF;
+  v_fix := format('Fix or resend the quote for %s, then save again.', COALESCE((SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM customers c WHERE c.id = ANY (p_customer_ids)), 'that farm'));
   -- One answer per transaction for the same inputs: the split save asks once per grower, and a quote sent by
   -- another session between those calls must not price one grower and not the other. The first answer is
   -- recorded transaction-locally; every later call recomputes and refuses if it differs, so the record can
@@ -210,10 +212,10 @@ BEGIN
     BEGIN
       PERFORM public._assert_quote_prices_as_sent(v_quote);
     EXCEPTION WHEN raise_exception THEN
-      -- KI-81 (Taha's review): on a field-app invoice staff may also type the price instead of resending.
+      -- The sent-price check's own words, and whose quote it is.
       GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
       IF v_msg LIKE 'QUOTE_RESEND_REQUIRED:%' THEN
-        RAISE EXCEPTION '% Or type the price on this invoice line, then save again.', v_msg USING ERRCODE = 'P0001';
+        RAISE EXCEPTION '% %', v_msg, v_fix USING ERRCODE = 'P0001';
       END IF;
       RAISE;
     END;
@@ -245,7 +247,7 @@ BEGIN
    ORDER BY qi.id
    LIMIT 1;
   IF v_msg IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Or type the price on this invoice line, then save again.', v_msg
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % %', v_msg, v_fix
       USING ERRCODE = 'P0001';
   END IF;
   -- The unit printed beside the price comes to another price per stock unit: the same answer as a job's bill gives.
@@ -261,7 +263,7 @@ BEGIN
    ORDER BY qi.id
    LIMIT 1;
   IF v_msg IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Or type the price on this invoice line, then save again.', v_msg
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % %', v_msg, v_fix
       USING ERRCODE = 'P0001';
   END IF;
   -- KI-81 field (Sol on #1990, HIGH 20270129140000:160; Taha 2026-11-20): a quote line's sent price was for the
@@ -281,7 +283,7 @@ BEGIN
    ORDER BY qi.id
    LIMIT 1;
   IF v_msg IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Or type the price on this invoice line, then save again.', v_msg
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % %', v_msg, v_fix
       USING ERRCODE = 'P0001';
   END IF;
   -- KI-81 field (Sol r1/r2 on this fix): a sent quote that listed this product on one of these fields, but whose line is
@@ -314,7 +316,7 @@ BEGIN
                         AND qs2.field_id::text IS NOT DISTINCT FROM NULLIF(btrim(s.value->>'field_id'), ''))
    LIMIT 1;
   IF v_msg IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Or type the price on this invoice line, then save again.', v_msg
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % %', v_msg, v_fix
       USING ERRCODE = 'P0001';
   END IF;
   -- KI-81 field (Sol r4): a candidate quote whose newest sent version can't be read (no sections list) can't show what
@@ -334,9 +336,10 @@ BEGIN
                                  CROSS JOIN LATERAL jsonb_array_elements(s9.value->'items') i9(value)
                                  WHERE jsonb_typeof(s9.value->'items') = 'array'
                                    AND (jsonb_typeof(i9.value) IS DISTINCT FROM 'object'
-                                        OR NOT (i9.value ? 'product_id') OR NOT (i9.value ? 'quote_item_id'))))) THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: a sent quote for this grower can''t be read, so it can''t show the price that was sent for %. Or type the price on this invoice line, then save again.',
-      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'this product')
+                                        OR NOT (i9.value ? 'product_id')
+                                        OR (i9.value->>'product_id' = p_product_id::text AND NOT (i9.value ? 'quote_item_id')))))) THEN
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: a sent quote for this grower can''t be read, so it can''t show the price that was sent for %. %',
+      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'this product'), v_fix
       USING ERRCODE = 'P0001';
   END IF;
   -- KI-81 field (Sol r1 on this fix): one quote price is billed for the whole line, so every field on it must carry the
@@ -347,8 +350,8 @@ BEGIN
                             JOIN quote_items qi3 ON qi3.section_id = qs3.id AND qi3.quote_id = qs3.quote_id
                            WHERE qs3.quote_id = ANY (v_quotes) AND (qs3.field_id IS NULL OR qs3.field_id = f) AND public._quote_section_sets_price(qs3, p_on)
                              AND qi3.product_id = p_product_id AND qi3.price_per_unit >= 0)) THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % is quoted for some of these fields but not all of them, so one quote price can''t be billed for the whole line. Or type the price on this invoice line, then save again.',
-      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'A product')
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % is quoted for some of these fields but not all of them, so one quote price can''t be billed for the whole line. %',
+      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'A product'), v_fix
       USING ERRCODE = 'P0001';
   END IF;
 
@@ -359,8 +362,8 @@ BEGIN
               WHERE qs7.quote_id = ANY (v_quotes) AND (qs7.field_id IS NULL OR qs7.field_id = ANY (p_field_ids)) AND public._quote_section_sets_price(qs7, p_on)
                 AND qi7.product_id = p_product_id AND qi7.price_per_unit >= 0
                 AND NOT (qi7.price_per_unit < 'Infinity'::numeric AND qi7.price_per_unit = ROUND(qi7.price_per_unit, 2))) THEN
-    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % has a quote price that isn''t a whole-cent amount, so it can''t be billed as is. Or type the price on this invoice line, then save again.',
-      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'A product')
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % has a quote price that isn''t a whole-cent amount, so it can''t be billed as is. %',
+      COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'A product'), v_fix
       USING ERRCODE = 'P0001';
   END IF;
   SELECT array_agg(DISTINCT ROUND(qi.price_per_unit * 100)::bigint)
@@ -373,8 +376,8 @@ BEGIN
      AND qi.price_per_unit >= 0;
   IF cardinality(v_prices) > 1 THEN
     SELECT product_name INTO v_name FROM products WHERE id = p_product_id;
-    RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Type the agreed price on that line, then save again.',
-      COALESCE(v_name, 'A product')
+    RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. %',
+      COALESCE(v_name, 'A product'), v_fix
       USING ERRCODE = 'P0001';
   END IF;
   IF v_cached LIKE 'v:%' THEN
@@ -708,7 +711,7 @@ BEGIN
           -- Where the save refuses that price, the preview does too, and shows none (_farm_quote_prices runs the save's own checks).
           IF (SELECT COALESCE(bool_or(o.unclear), false) OR COALESCE(bool_or(cardinality(o.prices) = 0) AND bool_or(cardinality(o.prices) > 0), false)
                 FROM public._farm_quote_prices((v_chem->>'product_id')::uuid, v_customer_id, v_price_fields, v_quote_price_date) o) THEN
-            RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: the quote price of % for % can''t be billed as it is. The quote may have changed since it was sent, be in another unit, not be in whole cents, or be for only some of these fields. Correct the quote, or type the price on this invoice line; a typed price is for every farm on the invoice.',
+            RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: the quote price of % for % can''t be billed as it is. The quote may have changed since it was sent, be in another unit, not be in whole cents, or be for only some of these fields. Fix or resend the quote, then try again.',
               COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'a product'), COALESCE((SELECT farm_name FROM customers WHERE id = v_customer_id), 'a farm')
               USING ERRCODE = 'P0001';
           END IF;
@@ -723,8 +726,8 @@ BEGIN
              AND qi.product_id = (v_chem->>'product_id')::uuid
              AND qi.price_per_unit >= 0;
           IF cardinality(v_qi_prices) > 1 THEN
-            RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Type the agreed price on that line, then save again.',
-              COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'A product')
+            RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Fix the quotes for %, then try again.',
+              COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'A product'), COALESCE((SELECT farm_name FROM customers WHERE id = v_customer_id), 'that farm')
               USING ERRCODE = 'P0001';
           END IF;
           v_unit_price := v_qi_prices[1];
@@ -1357,7 +1360,7 @@ BEGIN
       IF v_own_msg LIKE 'QUOTE_RESEND_REQUIRED:%' OR v_own_msg LIKE 'FIELD_APP_QUOTE_PRICE_CONFLICT:%' THEN
         -- Taha's re-review: name the grower, so the office knows whose quote to fix.
         RAISE EXCEPTION '%', regexp_replace(v_own_msg,
-          ' (Or type the price on this invoice line|Type the agreed price on that line), then save again[.]$', '')
+          ' Fix or resend the quote for .*, then save again[.]$', '')
           || ' Fix or resend the quote for '
           || COALESCE((SELECT c.farm_name FROM customers c WHERE c.id = v_own_row.customer_id), 'that grower')
           || ', then create this invoice again.' USING ERRCODE = 'P0001';
@@ -3529,9 +3532,10 @@ BEGIN
   ), item AS MATERIALIZED (
     SELECT s.id, s.on_field, it.value FROM section s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.items) = 'array' THEN s.items ELSE '[]'::jsonb END) it(value)
   ), unreadable AS (
-    -- A sent version that cannot be read cannot show what was sent.
+    -- A sent version that cannot be read cannot show what was sent. An old one can lack the line's id: that matters for this product's lines only.
     SELECT EXISTS (SELECT 1 FROM sent t WHERE jsonb_typeof(t.sections) IS DISTINCT FROM 'array') OR EXISTS (SELECT 1 FROM section s WHERE jsonb_typeof(s.items) IS DISTINCT FROM 'array')
-        OR EXISTS (SELECT 1 FROM item i WHERE jsonb_typeof(i.value) IS DISTINCT FROM 'object' OR NOT (i.value ? 'product_id') OR NOT (i.value ? 'quote_item_id')) AS yes
+        OR EXISTS (SELECT 1 FROM item i WHERE jsonb_typeof(i.value) IS DISTINCT FROM 'object' OR NOT (i.value ? 'product_id')
+             OR (i.value->>'product_id' = p_product_id::text AND NOT (i.value ? 'quote_item_id'))) AS yes
   ), lost AS MATERIALIZED (
     -- Sent with this product on a quote that sets a price, but the line was moved, removed or swapped since.
     SELECT i.on_field FROM item i
@@ -5211,17 +5215,17 @@ BEGIN
       ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77', false, 's', '{postgres=X/postgres}'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b76e2ee462e8f1b47b24bafb057a6c60', true, 's', '{postgres=X/postgres}'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '979bbe68c61e96972856daec60f3c8a9', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda', true, 's', '{postgres=X/postgres}'),
       ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124', true, 's', '{postgres=X/postgres}'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771', false, 's', '{postgres=X/postgres}'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '28474a80d2415bea978e6b2930a94b55', false, 'v', '{postgres=X/postgres}'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '8759c2a9a35b8c93d2f71027bfdc4951', false, 'v', '{postgres=X/postgres}'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '09de1a76ab98e9ee5f66cc23673ed842', true, 's', '{postgres=X/postgres}'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '4ee160686e355c49c4bdcf2b54d81f27', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '74cd183e04d89e17708c66f27ccf3f2b', true, 's', '{postgres=X/postgres}'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'cc66225a736b8a415661895e58559851', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '624bc7c433beccc4e477a7e5820d581a', true, 'v', '{postgres=X/postgres}'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),

@@ -174,6 +174,12 @@ describe('a job line priced in dollars', () => {
     expect(screen.queryByText(/¢/)).toBeNull();
   });
 
+  it('still says the price is an estimate once the job is completed and the box is locked', async () => {
+    await openJob({ ...JOB, status: 'completed' });
+    expect(screen.getByLabelText('Price $/Gal')).toBeDisabled();
+    expect(screen.getByText('An estimate. Each farm is billed its own quote or price level.')).toBeInTheDocument();
+  });
+
   it.each([
     ['28', 2800, 56000], ['27.5', 2750, 55000], ['27.51', 2751, 55020], ['.5', 50, 1000], ['$28', 2800, 56000],
     ['1,234.50', 123450, 2469000], ['0', 0, 0],

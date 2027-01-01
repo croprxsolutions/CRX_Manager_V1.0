@@ -176,7 +176,7 @@ function Splits({ preview, names, canPick, waiting, onPick }: {
       {preview.splits.map((split) => {
         const onJob = split.using === 'job_split';
         const now = preview.complete ? totalsText(split.payer_totals) : '';
-        const other = preview.complete && split.payer_totals_other ? totalsText(split.payer_totals_other) : '';
+        const other = totalsText(split.payer_totals_other); // sent only when that split's bill is complete, also while the one in use is not
         const name = names(split.field_id, split.field_name);
         const row = (label: string, text: string, inUse: boolean, dollars: string) => (
           <div><dt className="font-medium text-nav-dark">{label}{inUse && <span className="font-normal text-secondary"> (used now)</span>}</dt>

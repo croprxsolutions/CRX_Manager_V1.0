@@ -256,6 +256,16 @@ describe('what a job would bill', () => {
     await waitFor(() => expect(sent('choose_field_job_billing')[0]).toMatchObject({ p_kind: 'split', p_target_id: 'F1', p_value: 'job_split' }));
   });
 
+  it('shows what each farm would owe under the other split when only that one is settled', async () => {
+    const share = { customer_id: 'C2', name: 'Lake Farm' };
+    preview = billPreview({ ready: false, complete: false, splits: [{ field_id: 'F1', field_name: 'North', using: 'field_setup', differs: true, can_use_job_split: true, pick: null, pick_lapsed: false,
+      job_split: [{ ...share, percent: 100 }], field_setup: [{ ...share, spray_day: '2026-12-01', product_percent: 100, application_percent: 100 }],
+      payer_totals: [{ ...share, total_cents: 30000 }], payer_totals_other: [{ ...share, total_cents: 20000 }] }] });
+    show();
+    expect(await screen.findByText('Job total: Lake Farm $200.00')).toBeInTheDocument();
+    expect(screen.queryByText('Job total: Lake Farm $300.00')).toBeNull();
+  });
+
   it('a failed read says so, and tries again', async () => {
     rpc.mockImplementationOnce(async () => ({ data: null, error: { code: 'P0001', message: 'FIELD_WORK_SCOPE: You do not have access to this job.' } }));
     show();

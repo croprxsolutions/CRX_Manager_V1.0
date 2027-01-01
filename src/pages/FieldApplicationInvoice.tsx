@@ -23,6 +23,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { logActivity } from '../lib/activityLogger';
 import { Sentry } from '../lib/sentry';
 import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { changedPricesMessage, lookedUpPrices, type LookedUpPrices } from '../lib/fieldInvoicePrices';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
@@ -677,6 +678,8 @@ export default function FieldApplicationInvoice() {
     previewReqRef.current += 1;
     setPreviewData(null);
   }, []);
+  // Another invoice, or off this page: an answer still on its way is not about what is on screen now.
+  useEffect(() => () => { previewReqRef.current += 1; }, [id]);
   // #26: source job number for the ChemMan "<jobnumber>-<NNN>" split-ref. Set
   // when this field invoice was transferred from / linked to a job (job_id);
   // null for a pure engine-built invoice (then the split-ref falls back to the
@@ -1553,10 +1556,12 @@ export default function FieldApplicationInvoice() {
     // A split invoice: every farm's lines, since a save looks up every farm's prices and Post sends them all.
     let pricedLines = items as Array<Record<string, unknown>>;
     if (groupFarms.size > 0) {
-      const { data: groupLines, error: groupLinesError } = await supabase
+      const { data: groupLines, error: groupLinesError } = await fetchAllRows<Record<string, unknown>>((from, to) => pageWithList(supabase
         .from('invoice_items')
-        .select('invoice_id, product_id, description, unit_size, unit_price_cents, price_source, is_application_fee')
-        .in('invoice_id', [...groupFarms.keys()]);
+        .select('id, invoice_id, product_id, description, unit_size, unit_price_cents, price_source, is_application_fee', { count: 'exact' })
+        .in('invoice_id', [...groupFarms.keys()])
+        .order('id')
+        .range(from, to)));
       if (!isCurrentLoad()) return;
       if (groupLinesError) throw groupLinesError;
       pricedLines = groupLines ?? [];
@@ -1992,6 +1997,7 @@ export default function FieldApplicationInvoice() {
       setActiveTab('customers');
     } catch (err) {
       Sentry.captureException(err, { tags: { rpc: 'preview_field_app_invoice_split' } });
+      if (previewReqRef.current !== reqVersion) return; // a refusal of a form the person has changed or left
       toast('error', `Preview failed: ${fieldAppError(err).replace(/^Nothing was saved\. /, '')}`);
     } finally {
       setPreviewing(false);

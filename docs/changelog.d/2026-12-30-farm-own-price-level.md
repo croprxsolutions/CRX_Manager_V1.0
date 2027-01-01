@@ -25,6 +25,7 @@ A field job is made with products and rates. Before, everyone who paid for it wa
 
 - **Split Billing**, and a blend ticket without a date of its own, read a job's quotes for the day it was sprayed, not for its planned day, as Create Invoice does.
 - **Page off means off:** a sales rep whose page is switched off cannot make that field invoice straight to the database either: from a job, by hand, by Split Billing or from a blend ticket.
+- **No message offers typing a price** when a farm's quotes stop a field invoice. It names the product and the farm and says to fix or resend the quote, because a typed price is for every farm on the invoice (Mason, 2027-01-01).
 - **A field invoice made by hand:** the preview refuses a quote price that the save would refuse, and after a save the page says which looked-up price changed, for every farm on the invoice.
 
 **On the job page:** the price dialog says that a price set there is for everyone on the job. The bill preview says "By payer" when the farms' prices differ, and each payer's own price is in the payer list, as before.

@@ -320,6 +320,10 @@ try {
   // Quotes whose price the save refuses: changed since it was sent, in another unit, for one of the farm's two fields only. One below cost has its own refusal.
   const hidden34 = [['a price changed since it was sent', { sent: { price: 24 } }], ['quoted in another unit', { unit: 'Qt' }]].map(([name, more]) => { const [p, spot] = [product(), sharedField()]; quote(NORTH, spot, p, 22.5, more); return [name, spot, p]; });
   { const [p, spot] = [product(), sharedField()]; quote(NORTH, spot, p, 22.5); hidden34.push(['quoted for one of two fields', [spot, sharedField()], p]); }
+  // Case 37. North has two Firm quotes at two prices, Home has none.
+  const two37 = [sharedField(), product()]; quote(NORTH, two37[0], two37[1], 22.5); quote(NORTH, two37[0], two37[1], 23);
+  const says37 = (way) => otherBills[way](...two37).replace(/Mix \d+ \S+/, 'Mix');
+  for (const way of ['preview by hand', 'invoice by hand', 'split bill']) { assert.match(says37(way), /Type the agreed price on that line, then save again/); checks += 1; say(`PASS before, case 37 ${way}: says to type a price, which is for every farm on the invoice`); }
   const low34 = [sharedField(), product({ cost: 24 })]; quote(NORTH, low34[0], low34[1], 22.5);
   same('before, case 34 preview by hand: below cost, a price the save refuses', otherBills['preview by hand'](...low34), 'Home 3000, North 2250');
   same('before, case 34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
@@ -414,6 +418,7 @@ try {
   const asked = (J, kind, p) => (kind === 'tank' ? `${asks(preview(J))} | FIELD_BILLING_NOT_READY` : `JOB_FARM_PRICE_NEEDED: No price to bill: ${scalar(`SELECT product_name FROM public.products WHERE id = '${p}';`)} for North Farm ${TAG} (its Firm quotes do not give one price)`);
   /** What a field invoice made by hand would charge this farm for this product on these fields. */
   const byHand = (farm, spots, p, days = 10) => { const raw = attempt(ADMIN, `n := public._field_app_sent_quote_price_cents('${p}', ARRAY['${spots.join("','")}']::uuid[], ARRAY['${farm}']::uuid[], '${ago(days)}'); v := COALESCE(n::text, 'no quote');`); return raw.startsWith('ok|') ? raw.slice(3) : 'refuses'; };
+  const quotesOff = [];
   const states = [
     ['20: Maybe', (_, p) => quote(NORTH, null, p, 22.5, { level: 'maybe' }), OWN],
     ['20: Just quoting', (_, p) => quote(NORTH, null, p, 22.5, { level: null }), OWN],
@@ -471,6 +476,8 @@ try {
     ['one whose price changed since it was sent', (s, p) => quote(NORTH, s, p, 22.5, { sent: { price: 25 } }), 'asks'],
     ['one sent for another field', (s, p) => quote(NORTH, s, p, 22.5, { sent: { spot: randomUUID() } }), 'asks'],
     ['one whose line moved to another field', (s, p) => quote(NORTH, randomUUID(), p, 22.5, { sent: { spot: s } }), 'asks'],
+    ['another product\'s, sent before lines had an id', (s, p) => { const other = product(); quote(NORTH, s, other, 9, { sent: { raw: { quote: { customer_id: NORTH }, sections: [{ section_name: 'S', field_id: s, items: [{ product_id: other, price_per_unit: 9, unit_size: 'Gal' }] }] } } }); quotesOff.push(other); void p; }, OWN],
+    ['this product\'s, sent before lines had an id', (s, p) => quote(NORTH, s, p, 22.5, { sent: { raw: { quote: { customer_id: NORTH }, sections: [{ section_name: 'S', field_id: s, items: [{ product_id: p, price_per_unit: 22.5, unit_size: 'Gal' }] }] } } }), 'asks'],
     ['one that cannot be read', (s, p) => quote(NORTH, s, p, 22.5, { sent: { raw: { quote: { customer_id: NORTH }, sections: 'x' } } }), 'asks'],
   ];
   const unclear = {};
@@ -488,7 +495,7 @@ try {
     });
     unclear[name] = { jobs, p };
     // This farm's unreadable quote would be in the way of every later job of theirs.
-    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE customer_id = '${NORTH}' AND id <> ALL ('{${quotes6.join(',')}}'::uuid[]) AND ${name === 'two at two prices' ? 'false' : 'true'} AND id IN (SELECT quote_id FROM public.quote_items WHERE product_id = '${p}');`);
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE customer_id = '${NORTH}' AND id <> ALL ('{${quotes6.join(',')}}'::uuid[]) AND ${name === 'two at two prices' ? 'false' : 'true'} AND id IN (SELECT quote_id FROM public.quote_items WHERE product_id = ANY ('{${[p, ...quotesOff].join(',')}}'::uuid[]));`);
   }
   // P8: the office settles it on the Billing tab, by clicking one of that farm's quotes or typing; an ordinary job waits for the quote.
   const { jobs: two, p: twoP } = unclear['two at two prices'];
@@ -562,6 +569,10 @@ try {
   same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
   same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
   same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
+  for (const [way, fix] of [['preview by hand', 'Fix the quotes for North, then try again.'], ['invoice by hand', 'Fix or resend the quote for North, then save again.'],
+    ['split bill', 'Fix or resend the quote for North, then save again.'], ['blend ticket', 'Fix or resend the quote for North, then create this invoice again.']]) {
+    same(`37 ${way}: two Firm prices, whose quote to fix`, says37(way).replace(`North Farm ${TAG}`, 'North'), `FIELD_APP_QUOTE_PRICE_CONFLICT: Mix is quoted at more than one price for these fields. ${fix}`); }
+  same('37 nothing in the database says to type a price on an invoice line', scalar("SELECT COALESCE(string_agg(proname, ', '), 'none') FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prosrc ~* 'type the (agreed )?price on';"), 'none');
   // Case 33: a try sent again after the page is switched off answers what it made. Completing a job needs Job Schedule, so its automatic drafts are made.
   { const J = HALVES([line(P33, 3000)])('ordinary'); const key = `fp-again-${randomUUID()}`; const send = () => attempt(REP, `${asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J.id}', '${REP}', '${key}'));`)} v := r::text;`, { commit: true });
     const first = ok(send()); pages(['jobs', 'field-invoices']); same('33 Create Invoice sent again after the page is switched off: the same answer', ok(send()), first);
@@ -573,7 +584,7 @@ try {
     assert.throws(complete, /with Jobs access/); checks += 1; say('PASS 33 a rep with Job Schedule off completes no job');
     pages(['field-invoices', 'split-billing', 'blend-tickets']); const mine = complete(); pages([]);
     seedSql(`UPDATE public.app_settings SET setting_value = '${wasOn || 'false'}' WHERE setting_key = 'auto_draft_invoice_on_job_completion';`);
-    same('33 a job completed by a rep with only Job Schedule on', made33(mine), 'completed, 2 drafts, no line'); }
+    same('33 a job completed by a rep with only Job Schedule on', made33(mine), 'invoiced, 2 drafts, no line'); }
   assert.match(otherBills['preview by hand'](hidden34[0][1], hidden34[0][2]), new RegExp(`for North Farm ${TAG} can't be billed`)); checks += 1; say('PASS 34 the preview names the farm');
   // A line that comes to no cents at anybody's price, and whose cost does too, is on no bill, so nobody is asked for a below-cost reason.
   {

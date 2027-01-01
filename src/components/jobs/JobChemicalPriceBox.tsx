@@ -16,7 +16,7 @@ interface Props {
   unreadable?: string;
   /** Shown in place of an amount, for example "Calculated on save". */
   placeholder?: string;
-  /** A line under the box while it can be typed in. */
+  /** A line under the box. It stays when the box is locked: what the amount means does not change. */
   hint?: string;
   disabled: boolean;
   onType: (text: string) => void;
@@ -37,7 +37,7 @@ export function JobChemicalPriceBox({ id, label, unit, centsText, unreadable, pl
         onBlur={() => setTyped(null)}
         disabled={disabled} aria-invalid={invalid} aria-describedby={invalid ? `${id}-problem` : undefined}
         className={`w-full px-2 py-1.5 text-sm border rounded-lg disabled:bg-gray-50 ${invalid ? 'border-red-400' : 'border-gray-200'}`} />
-      {hint && !disabled && <p className="mt-1 text-xs text-secondary">{hint}</p>}
+      {hint && <p className="mt-1 text-xs text-secondary">{hint}</p>}
       {invalid && <p id={`${id}-problem`} className="mt-1 text-xs text-red-700">{MONEY_PRECISION_MESSAGE}</p>}
     </>
   );

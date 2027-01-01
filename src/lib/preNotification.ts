@@ -207,6 +207,16 @@ export function describePreNotificationSend(alreadySentCount: number): {
   };
 }
 
+/** What a send did, in counts. An email that went out but could not be recorded is not a failed one: saying so gets the farm called or emailed again. */
+export function sendCounts(sent: number, failed: number, notRecorded: number, unclear = 0): string {
+  return `${sent} sent${failed > 0 ? `; ${failed} email(s) failed` : ''}${notRecorded > 0 ? `; ${notRecorded} went out but could not be recorded as sent` : ''}${unclear > 0 ? `; ${unclear} got no clear answer and may have gone out` : ''}.`;
+}
+
+/** What to do next. The same try never emails a farm twice. */
+export const sendAgainWords = (failed: number, unclear = 0) => (failed > 0 ? 'Fix and click Send again to retry.'
+  : unclear > 0 ? 'Click Send again on this page to try those emails again. Nobody is emailed twice.'
+    : 'Click Send again on this page to record it. Nobody is emailed twice.');
+
 /** Minimal HTML escaping so a customer/job value with <, >, & renders safely. */
 function escapeHtml(s: string): string {
   return s

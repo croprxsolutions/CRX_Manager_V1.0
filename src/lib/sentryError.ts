@@ -4,6 +4,11 @@
 const TOKENS = [
   /eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g, // a whole JWT: header, payload and signature
   /\bBearer\s+[^\s"',;]+/gi,
+  // An email address, plain or encoded: an email provider's refusal can name the customer. Before name=value, which would take only
+  // part of one with an = in it. The limits keep a long message fast; before the @ it fits the longest valid name, fully encoded.
+  // It ends at the next parameter, which name=value then takes whole, and has no limit there: a limit would leave the rest of a secret.
+  // Before the @ an apostrophe counts, but not as the first character (there it is a quote mark), and so does a name in double quotes.
+  /(?:"[^"\r\n@]{1,64}"|[^\s<>"'(),;:@][^\s<>"(),;:@]{0,191})(?:@|%40)[^\s<>"'(),;:@&?#]+/gi,
   /\b\w+=[^&#\s"',;]+/g, // any name=value (access_token, code_verifier, ...): no guessing which names are secret
 ];
 // Amounts and invoice numbers: Sentry needs the reason, not the figures.

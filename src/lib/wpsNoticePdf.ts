@@ -46,13 +46,19 @@ export interface WpsNoticeProduct {
   rate_unit: string | null;
 }
 
+/** One farm's copy of the notice. It holds only the fields that farm owns or pays for. */
+export interface WpsNoticeFarm {
+  farm_name: string;
+  fields: WpsNoticeField[];
+}
+
 export interface WpsNoticeData {
   job_number: string;
-  customer_name: string;
+  /** One file each, so a farm's copy never shows another farm's fields, also when somebody forwards it. */
+  farms: WpsNoticeFarm[];
   application_date: string; // YYYY-MM-DD
   scheduled_time: string | null;
   applicator_name: string | null;
-  fields: WpsNoticeField[];
   products: WpsNoticeProduct[];
 }
 
@@ -61,9 +67,33 @@ export async function generateWpsNoticePdf(data: WpsNoticeData, filename?: strin
   const { default: autoTable } = await import('jspdf-autotable');
   const company = await loadCompanyInfoForPdf();
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-  const pageW = doc.internal.pageSize.getWidth();
   const margin = 40;
+  // All of them are drawn before the first one is saved, so a fault never leaves half a set.
+  const copies = data.farms.map((farm, i) => {
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
+    drawCopy({ doc, autoTable, company, margin }, data, farm);
+    // ── Footer on every page ─────────────────────────────────────────────────
+    const pageCount = doc.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      doc.setPage(page);
+      drawFooter(doc, margin, company);
+    }
+    // The number keeps two farms with one name apart.
+    const whose = data.farms.length > 1 ? `-${i + 1}-${farm.farm_name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'farm'}` : '';
+    return { doc, name: filename || `wps-notice-${data.job_number}${whose}.pdf` };
+  });
+  for (const { doc, name } of copies) {
+    // One frame apart, as the invoice batch does, so the browser takes each download.
+    if (name !== copies[0].name) await new Promise((resolve) => { requestAnimationFrame(resolve); });
+    doc.save(name);
+  }
+}
+
+interface WpsSheet { doc: JsPDFWithAutoTable; autoTable: typeof import('jspdf-autotable').default; company: CompanyInfo; margin: number }
+
+/** Draws one farm's copy, from the top of the current page. */
+function drawCopy({ doc, autoTable, company, margin }: WpsSheet, data: WpsNoticeData, farm: WpsNoticeFarm) {
+  const pageW = doc.internal.pageSize.getWidth();
   let y = margin;
 
   // ── Header band ────────────────────────────────────────────────────────────
@@ -82,8 +112,9 @@ export async function generateWpsNoticePdf(data: WpsNoticeData, filename?: strin
   doc.setTextColor(...CHARCOAL);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(`To the agricultural employer / operator: ${data.customer_name}`, margin, y);
-  y += 16;
+  const toLines = doc.splitTextToSize(`To the agricultural employer / operator: ${farm.farm_name}`, pageW - margin * 2);
+  doc.text(toLines, margin, y);
+  y += 14 * toLines.length + 2;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor(...GRAY);
@@ -117,7 +148,7 @@ export async function generateWpsNoticePdf(data: WpsNoticeData, filename?: strin
     startY: y,
     margin: { left: margin, right: margin },
     head: [['Field', 'County', 'State', 'Acres']],
-    body: data.fields.map((f) => [
+    body: farm.fields.map((f) => [
       f.field_name,
       f.county || '—',
       f.state || '—',
@@ -206,13 +237,4 @@ export async function generateWpsNoticePdf(data: WpsNoticeData, filename?: strin
     doc.text(lines, margin, y);
     y += lines.length * 11 + 4;
   }
-
-  // ── Footer on every page ───────────────────────────────────────────────────
-  const pageCount = doc.getNumberOfPages();
-  for (let i = 1; i <= pageCount; i++) {
-    doc.setPage(i);
-    drawFooter(doc, margin, company);
-  }
-
-  doc.save(filename || `wps-notice-${data.job_number}.pdf`);
 }

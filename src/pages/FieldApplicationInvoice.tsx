@@ -63,19 +63,27 @@ import {
   WEATHER_DISCLAIMER,
   type WeatherSetForm,
 } from '../lib/fieldAppWeather';
-import { sendEmail, buildInvoiceEmailPayload, invoiceEmailSnapshot, isInvoiceEmailSuppressed } from '../lib/emailService';
+import { EmailUnconfirmedError, sendEmail, buildInvoiceEmailPayload, invoiceEmailSnapshot, isInvoiceEmailSuppressed } from '../lib/emailService';
 import {
   countSentPostNotifications,
   describePostNotificationSend,
   ZERO_ACRES_LEFT_OUT,
   postNoticeRefusal,
 } from '../lib/postNotification';
+import { sendAgainWords, sendCounts } from '../lib/preNotification';
+import { emailInTime, markSent, NoticeUnread, READ_LIMIT_MS, readNoticeFarms, RECORD_LIMIT_MS, whyStopNow, within } from '../lib/jobPostNotice';
 import { pageRefusal } from '../lib/pageRefusal';
 // §6: "Your Field Was Sprayed" rich proof — assembled from get_job_proof_data and
 // sent through the SAME record/confirm post-notification RPCs (office one-tap, not auto).
 import {
+  assertProofCurrent,
   buildProofDraft,
   buildProofEmailPayload,
+  proofOfFarm,
+  ProofOutdated,
+  proofScope,
+  settleUnrecorded,
+  type UnrecordedProof,
   proofSubject,
   renderProofText,
   type JobProofData,
@@ -605,6 +613,9 @@ export default function FieldApplicationInvoice() {
   // #41: post-application notice send action state (mirrors JobDetail's).
   const [sendingPostNotice, setSendingPostNotice] = useState(false);
   const postNoticeIdem = useIdempotencyKey('record_job_post_notifications', profile?.id || '');
+  /** What the first try with that key would send, once the server answered. */
+  const proofTryRef = useRef<string | null>(null);
+  const unrecordedProofs = useRef<UnrecordedProof[]>([]);
   const alreadySentPostCount = countSentPostNotifications(jobNotifications);
   const postSendCopy = describePostNotificationSend(alreadySentPostCount);
   // §6: the office-reviewable "your field was sprayed" PROOF draft. Built on demand from
@@ -3030,7 +3041,12 @@ export default function FieldApplicationInvoice() {
     }
     setSendingPostNotice(true);
     const key = postNoticeIdem.getKey();
+    const endTry = () => {
+      postNoticeIdem.resetKey();
+      proofTryRef.current = null;
+    };
     try {
+      await settleUnrecorded(unrecordedProofs, profile.id, proofTryRef.current !== null);
       // §6: build the rich "your field was sprayed" PROOF draft from the source job.
       // Reuse the draft the office just previewed if present, else build it now. ABORT
       // on a failed build so a transient error never sends an empty/wrong proof.
@@ -3038,6 +3054,7 @@ export default function FieldApplicationInvoice() {
       if (!draft) throw new Error('Could not build the proof for this job.');
       // Read again before anything is logged or sent: the preview may be older than a correction.
       const sprayDays = await readProofSprayDays(jobId);
+      const farmsNow = await readNoticeFarms(jobId);
 
       // The application date + job number live on the draft (from the source job — the
       // proof tells the customer when the application happened, not the billing date).
@@ -3054,13 +3071,14 @@ export default function FieldApplicationInvoice() {
 
       // 1) Record the per-recipient log (admin/sales only; resolves recipients off the
       // PERSISTED job; returns a DETERMINISTIC per-recipient idempotency key).
-      const rpcRes = await supabase.rpc('record_job_post_notifications', {
+      // No answer in time leaves the key in place: the next press finishes this same try.
+      const rpcRes = await within(RECORD_LIMIT_MS, supabase.rpc('record_job_post_notifications', {
         p_job_id: jobId,
         p_subject: recordedSubject,
         p_message: recordedBody,
         p_performed_by: profile.id,
         p_idempotency_key: key,
-      });
+      }), () => new Error('The server did not answer in time, so nothing was sent. Try again.'));
       if (rpcRes.error) throw rpcRes.error;
       const result = assertRpcResult<{
         success: boolean;
@@ -3073,8 +3091,13 @@ export default function FieldApplicationInvoice() {
           email: string | null;
           has_email: boolean;
           email_idempotency_key: string | null;
+          /** Missing from a database that does not work out each farm's own fields and day yet. */
+          field_ids?: string[] | null;
+          spray_day?: string;
         }>;
       }>(rpcRes.data, 'record_job_post_notifications');
+      assertProofCurrent(result.recipients, farmsNow, proofTryRef.current);
+      proofTryRef.current = proofScope(result.recipients);
 
       // 2) Send the rich proof email to each recipient WITH an email; confirm -> 'sent'
       // only on success. The per-recipient deterministic key (email_idempotency_key) is
@@ -3083,12 +3106,16 @@ export default function FieldApplicationInvoice() {
       //
       // CROSS-CUSTOMER LEAK FIX (Codex P1): a split-billing job has different customers on
       // different fields, so each recipient's proof MUST contain ONLY their own field(s) —
-      // never the whole-job `draft`. We re-fetch get_job_proof_data SCOPED to this
-      // recipient's customer_id and build a per-recipient draft. The whole-job `draft` is
+      // never the whole-job `draft`. We re-fetch get_job_proof_data, keep this
+      // recipient's fields and build a per-recipient draft. The whole-job `draft` is
       // ONLY for the office preview; it never reaches a customer email.
       let emailedOk = 0;
       let emailErr = 0;
+      let notRecorded = 0;
+      let unclear = 0;
+      const noFields: string[] = [];
       let pageOff: string | null = null;
+      let stopped: Awaited<ReturnType<typeof whyStopNow>> = null;
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
         if (!r.email_idempotency_key) {
@@ -3098,20 +3125,23 @@ export default function FieldApplicationInvoice() {
           Sentry.captureMessage('post-notification recipient missing email_idempotency_key', { level: 'warning', extra: { jobId, customerId: r.customer_id } });
           continue;
         }
+        let out: UnrecordedProof | null = null;
+        const recipientName = r.farm_name ?? primaryFarm ?? 'Customer';
         try {
-          const recipientName = r.farm_name ?? primaryFarm ?? 'Customer';
-          // Per-recipient SCOPED proof — only this customer's fields/acres/maps.
-          const scopedRes = await supabase.rpc('get_job_proof_data', { p_job_id: jobId, p_customer_id: r.customer_id });
+          // Per-recipient SCOPED proof — only this customer's fields/acres/maps. The notice list says which fields those are, and
+          // proofOfFarm keeps only them; a read by customer works out the payer in an older way and can miss one of them. Without
+          // that list the read by customer does the scoping.
+          const scopedRes = await within(READ_LIMIT_MS, supabase.rpc('get_job_proof_data', r.field_ids ? { p_job_id: jobId } : { p_job_id: jobId, p_customer_id: r.customer_id }));
           if (scopedRes.error) throw scopedRes.error;
           const scopedProof = assertRpcResult<JobProofData>(scopedRes.data, 'get_job_proof_data');
-          // The filed acres of this customer's own fields, and the last day those were sprayed.
-          const ownFields = fieldsAsFiled(sprayDays, scopedProof.fields);
-          const sprayedFieldIds = ownFields.filter((f) => Number(f.acres) > 0).map((f) => f.field_id);
-          const recipientDraft = buildProofDraft({
-            ...scopedProof,
-            fields: ownFields,
-            application_date: filedDayOfFields(sprayDays, sprayedFieldIds) ?? scopedProof.application_date,
-          });
+          // At the filed acres; of those, only the fields and the day the server gives this customer.
+          const filed = { ...scopedProof, fields: fieldsAsFiled(sprayDays, scopedProof.fields) };
+          const own = proofOfFarm(filed, { field_ids: r.field_ids ?? null, spray_day: r.spray_day! }, (ids) => filedDayOfFields(sprayDays, ids));
+          if (!own) {
+            noFields.push(recipientName);
+            continue;
+          }
+          const recipientDraft = buildProofDraft(own);
           const recipientText = renderProofText({ customerName: recipientName, draft: recipientDraft });
           const recipientInvoiceId = customerToInvoiceId[r.customer_id] ?? (!invoiceGroupId ? id : null);
           if (!recipientInvoiceId) throw new Error('Could not resolve this customer’s invoice send gate.');
@@ -3125,37 +3155,45 @@ export default function FieldApplicationInvoice() {
             emailIdempotencyKey: r.email_idempotency_key,
           });
           await assertInvoiceLifecycleSendable(recipientInvoiceId);
-          await sendEmail(payload);
-          const confirmRes = await supabase.rpc('confirm_job_notification_sent', {
-            p_notification_id: r.notification_id,
-            p_subject: proofSubject(recipientDraft),
-            p_message: recipientText,
-            p_performed_by: profile.id,
-            // Fresh per call: the server is moving to require a key (KI-10); it never replays.
-            // eslint-disable-next-line local-rules/idempotency-key-from-hook -- fresh per call is intended: repeat-safe call that sent no key before (KI-10)
-            p_idempotency_key: crypto.randomUUID(),
-          });
-          if (confirmRes.error) throw confirmRes.error;
-          assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
+          // The last look before each email: a correction can have opened since the list was read.
+          stopped = await whyStopNow(jobId, farmsNow);
+          if (stopped) {
+            pageOff ??= stopped.pageOff;
+            break;
+          }
+          // Sent by an earlier try: its exact text is not known here, so the line keeps the neutral text it was saved with.
+          const wentBefore = (await emailInTime(payload)).deduplicated === true;
+          const text = wentBefore ? null : { subject: proofSubject(recipientDraft), body: recipientText };
+          out = { notificationId: r.notification_id, farm: recipientName, text };
+          await markSent(r.notification_id, text, profile.id);
           emailedOk += 1;
         } catch (sendErr) {
           pageOff ??= pageRefusal(sendErr);
-          emailErr += 1;
+          if (out) {
+            notRecorded += 1;
+            unrecordedProofs.current.push(out);
+          } else if (sendErr instanceof EmailUnconfirmedError) unclear += 1;
+          else emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'invoice_send_post_notification_email', jobId, customerId: r.customer_id } });
         }
       }
 
-      logActivity({ event: 'job_post_notification_sent', description: `Post-application notice for job ${jobNumber ?? jobId}: ${result.recipients_with_email} recipient(s) with email, ${emailedOk} emailed (from invoice ${invoiceNumber})`, performedBy: profile.id, entityType: 'job', entityId: jobId });
+      logActivity({ event: 'job_post_notification_sent', description: `Post-application notice for job ${jobNumber ?? jobId}: ${result.recipients_with_email} recipient(s) with email, ${emailedOk + notRecorded} emailed (from invoice ${invoiceNumber})`, performedBy: profile.id, entityType: 'job', entityId: jobId });
 
       const noEmail = result.recipients_without_email;
-      if (emailErr > 0) {
+      if (noFields.length > 0) toast('error', `No proof was sent to ${noFields.join(', ')}: its sprayed fields cannot all be shown here. Call them.`);
+      if (stopped) {
+        const soFar = sendCounts(emailedOk, emailErr, notRecorded, unclear);
+        if (stopped.why === 'changed') throw new ProofOutdated(`Stopped, because the list changed: ${soFar} Open the proof again and check it before you send.`);
+        toast('error', `Stopped, because the list could not be checked again: ${soFar} ${pageOff ?? 'Click Send again to finish.'}`);
+      } else if (emailErr + notRecorded + unclear > 0) {
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
+        toast('error', `${sendCounts(emailedOk, emailErr, notRecorded, unclear)}${noEmailSuffix} ${pageOff ?? sendAgainWords(emailErr, unclear)}`);
       } else if (emailedOk === 0) {
-        postNoticeIdem.resetKey();
-        toast('error', `No email sent — ${noEmail} billed customer(s) have no email on file. Add an email and try again.`);
+        endTry();
+        if (noEmail > 0 || noFields.length === 0) toast('error', `No email sent — ${noEmail} billed customer(s) have no email on file. Add an email and try again.`);
       } else {
-        postNoticeIdem.resetKey();
+        endTry();
         setShowProofPreview(false);
         if (noEmail > 0) {
           toast('success', `Proof sent to ${emailedOk} customer(s). ${noEmail} had no email on file (logged as failed).`);
@@ -3169,9 +3207,13 @@ export default function FieldApplicationInvoice() {
       let msg = refusal?.message ?? pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
-      if (refusal?.newKey) postNoticeIdem.resetKey();
       toast('error', msg);
-      if (!refusal) Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
+      const fault = err instanceof NoticeUnread ? err.reason : err;
+      if (err instanceof ProofOutdated || refusal?.newKey) {
+        endTry();
+        setShowProofPreview(false); // it shows the old days and fields; the next press builds a new one
+        await loadJobNotifications();
+      } else if (!refusal && fault !== undefined) Sentry.captureException(toSentryError(fault), { extra: { context: 'invoice_send_post_notification', jobId } });
     } finally {
       setSendingPostNotice(false);
     }

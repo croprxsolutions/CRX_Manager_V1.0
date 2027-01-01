@@ -137,14 +137,16 @@ export function fieldsAsFiled<T extends { field_id: string; acres: number | null
   return fields.map((f) => ({ ...f, acres: acresByField.get(f.field_id) ?? 0 })).filter((f) => f.acres > 0);
 }
 
-/** The day a finished job was sprayed, the last one when there were several. Null when it has no filed record. */
-export async function readFiledSprayDay(jobId: string): Promise<string | null> {
-  return (await readFiledSprayDays(jobId)).day;
-}
-
 /** The last day any of these fields was sprayed, else the job's day. */
 export function filedDayOfFields({ day, byField }: FiledSprayDays, fieldIds: string[]): string | null {
   return fieldIds.flatMap((id) => byField.get(id) ?? []).sort().slice(-1)[0] ?? day;
+}
+
+/** Whether the saved job still has the day and customer the page shows. A field-work job's notice names that day. */
+export async function savedJobStillShown(jobId: string, shown: { jobDate: string; customerId: string }): Promise<boolean> {
+  const { data, error } = await supabase.from('jobs').select('job_date, customer_id').eq('id', jobId).maybeSingle();
+  if (error) throw error;
+  return data !== null && data.job_date === shown.jobDate && data.customer_id === shown.customerId;
 }
 
 /** The oldest sprayed job-level record for ordinary jobs, or all filed passes for a closed batch. */

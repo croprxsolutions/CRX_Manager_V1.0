@@ -92,11 +92,10 @@ function makeProduct(overrides: Partial<WpsNoticeProduct> = {}): WpsNoticeProduc
 function makeWpsData(overrides: Partial<WpsNoticeData> = {}): WpsNoticeData {
   return {
     job_number: 'JOB-2026-0010',
-    customer_name: 'Smith Farm',
     application_date: '2026-03-01',
     scheduled_time: '08:00',
     applicator_name: 'Driver Test',
-    fields: [makeField()],
+    farms: [{ farm_name: 'Smith Farm', fields: [makeField()] }],
     products: [makeProduct()],
     ...overrides,
   };
@@ -135,6 +134,24 @@ describe('generateWpsNoticePdf', () => {
     const strings = textStrings();
     expect(strings).toContain('WPS PRE-APPLICATION NOTICE');
     expect(strings.some((s) => s.includes('Worker Protection Standard') && s.includes('40 CFR Part 170'))).toBe(true);
+  });
+
+  it('gives each farm a whole copy in a file of its own, with only its own fields', async () => {
+    await generateWpsNoticePdf(makeWpsData({ farms: [
+      { farm_name: 'Smith Farm', fields: [makeField({ field_name: 'Home' })] }, { farm_name: 'Jones Farm', fields: [makeField({ field_name: 'Creek' })] }] }));
+    const said = textStrings();
+    const second = said.lastIndexOf('WPS PRE-APPLICATION NOTICE');
+    expect(said.indexOf('WPS PRE-APPLICATION NOTICE')).toBeLessThan(second);
+    expect(said.slice(0, second)).toContain('To the agricultural employer / operator: Smith Farm');
+    expect(said.slice(0, second).join(' ')).not.toContain('Jones');
+    expect(said.slice(second)).toContain('To the agricultural employer / operator: Jones Farm');
+    expect(said.slice(second).join(' ')).not.toContain('Smith');
+    // Fields, products, fields, products.
+    expect(autoTableBodies).toHaveLength(4);
+    expect(autoTableBodies[0].map((row) => row[0])).toEqual(['Home']);
+    expect(autoTableBodies[2].map((row) => row[0])).toEqual(['Creek']);
+    expect(autoTableBodies[3]).toEqual(autoTableBodies[1]);
+    expect(mockDoc.save.mock.calls).toEqual([['wps-notice-JOB-2026-0010-1-smith-farm.pdf'], ['wps-notice-JOB-2026-0010-2-jones-farm.pdf']]);
   });
 
   it('renders the required Worker Protection notice language (REI keep-out + posting)', async () => {
@@ -219,10 +236,10 @@ describe('generateWpsNoticePdf', () => {
 
   it('handles multiple products and fields', async () => {
     await generateWpsNoticePdf(makeWpsData({
-      fields: [
+      farms: [{ farm_name: 'Smith Farm', fields: [
         makeField({ field_name: 'North 40' }),
         makeField({ field_name: 'South 80', county: 'Lawrence' }),
-      ],
+      ] }],
       products: [
         makeProduct({ product_name: 'Atrazine 4L', epa_registration: '100-497', signal_word: 'CAUTION' }),
         makeProduct({ product_name: 'Liberty 280 SL', epa_registration: '264-829', signal_word: 'WARNING' }),

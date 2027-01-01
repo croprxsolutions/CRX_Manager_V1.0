@@ -94,10 +94,12 @@ export class EmailUnconfirmedError extends Error {}
 
 // ── sendEmail ──────────────────────────────────────────────────────────
 
-export async function sendEmail(params: SendEmailParams): Promise<SendEmailResult> {
+/** givenUp: the caller stopped waiting. An email that has not left yet then stays here. */
+export async function sendEmail(params: SendEmailParams, givenUp?: AbortSignal): Promise<SendEmailResult> {
   const { data: { session }, error: sessionError } = await supabase.auth.getSession();
   if (sessionError) throw new Error(`Auth session error: ${sessionError.message}`);
   if (!session) throw new Error('Not authenticated');
+  if (givenUp?.aborted) throw new Error('Given up before the email was sent');
 
   // Once the request leaves, the server may send the email even if no answer comes back.
   const resp = await fetch(

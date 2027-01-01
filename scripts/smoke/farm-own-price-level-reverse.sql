@@ -1,6 +1,7 @@
 -- Undo of 20270508160000_farm_own_price_level.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
+-- FIRST put the app from before this change back: the newer app tells staff that each farm pays its own price, which is not so once this has run.
 --
--- Puts back the sixteen bodies it replaced and drops its ten new functions, so a field job is billed the job's price again, a quote prices
+-- Puts back the sixteen bodies it replaced and drops its eleven new functions, so a field job is billed the job's price again, a quote prices
 -- a field bill at any level until its expiry date, and a quote that names no field prices nothing. Split Billing reads quotes for the planned day again, and a switched-off page no longer stops
 -- Create Invoice, a field invoice made by hand, Split Billing or a blend ticket's invoice. Undo this before 20270501220000 or 20270506200000, whose page checks it uses. It changes no row but its own in the migration ledger: invoices and billing records made since stay as
 -- they are. "Usage changed" on a job billed since then compares every payer at one price again, so it can show a difference that nobody made.
@@ -38,7 +39,7 @@ BEGIN
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42'),
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d'),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad'),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '41316bfb88ccc3fe796e5eeb80925e98'),
       ('public._field_job_price_options(uuid)', '3dbf551f240f6330c28e749e9855bebd'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b'),

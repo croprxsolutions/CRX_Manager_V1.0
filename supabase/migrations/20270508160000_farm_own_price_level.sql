@@ -2839,7 +2839,7 @@ BEGIN
         IF v_chem_manual IS NULL AND EXISTS (
           SELECT 1 FROM unnest(v_members) AS m(cust), products p
            WHERE p.id = v_product_id AND (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))) THEN
-          RAISE EXCEPTION 'SPLIT_CHEMICAL_BELOW_COST: The price of % for % is below cost. Correct the quote or price there, or the product''s cost if that is wrong, then save again.',
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_BELOW_COST: The price of % for % is below cost. Correct the farm''s quote or price level, or the product''s cost if that is wrong, then save again.',
             COALESCE((SELECT p.product_name FROM products p WHERE p.id = v_product_id), 'A product'),
             (SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM unnest(v_members) AS m(cust) JOIN customers c ON c.id = m.cust::uuid JOIN products p ON p.id = v_product_id
               WHERE (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
@@ -5273,7 +5273,7 @@ BEGIN
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d', true, 's', '{postgres=X/postgres}'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad', true, 'v', '{postgres=X/postgres}'),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '41316bfb88ccc3fe796e5eeb80925e98', true, 'v', '{postgres=X/postgres}'),
       ('public._field_job_price_options(uuid)', '3dbf551f240f6330c28e749e9855bebd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),

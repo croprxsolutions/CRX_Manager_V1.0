@@ -50,4 +50,20 @@ test('saving a note says which farm\'s price changed', async ({ page }) => {
   await save('Another note');
   await expect(note).toHaveCount(1); // the same one: nothing changed this time
   expect(totals()).toBe(`Home 7500, North 6500`);
+
+  // One typed price is for both farms: the box says so, a typed price below cost is refused without sending anyone to it, and the save names both farms.
+  await page.getByRole('button', { name: /^Chemicals/ }).or(page.getByRole('tab', { name: /^Chemicals/ })).first().click();
+  const price = page.getByTitle(/^(Tier preview|Manual price override)/).first();
+  await price.fill('4');
+  await expect(page.getByText('For every farm on this invoice')).toBeVisible();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText(`The price of Invented Mix ${tag} is below cost. If it was typed, it is for every farm on that line`).first()).toBeVisible();
+  expect(totals()).toBe(`Home 7500, North 6500`);
+  await price.fill('34');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const typed = page.getByText(/a typed price is for every farm on the invoice/);
+  await expect(typed).toContainText(`for Home ${tag} (invented) was $30.00 per Gal and is now $34.00 per Gal`);
+  await expect(typed).toContainText(`for North ${tag} (invented) was $26.00 per Gal and is now $34.00 per Gal`);
+  expect(totals()).toBe(`Home 8500, North 8500`);
+  await page.screenshot({ path: test.info().outputPath('typed-price-note.png'), fullPage: true });
 });

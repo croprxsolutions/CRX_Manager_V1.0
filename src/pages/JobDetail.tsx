@@ -1342,7 +1342,7 @@ export default function JobDetail() {
   /** Asked again after each wait of Send: the person may have left, and the field work on this page may have closed the job. */
   const preNoticeMustStop = (emailed: boolean) => {
     if (!pageOpen.current) toast('error', `Job ${jobNumber}: ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Open the job and check the list before you send it again.`);
-    else if (!['scheduled', 'in_progress'].includes(statusRef.current)) toast('error', PRE_NOTICE_TOO_LATE);
+    else if (!['scheduled', 'in_progress'].includes(standsForRef.current?.status ?? statusRef.current)) toast('error', PRE_NOTICE_TOO_LATE);
     else if (changedElsewhereRef.current) toast('error', `The job was changed somewhere else, so ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Reload the job and check the list.`);
     else return preNoticeNeedsSave();
     return true;

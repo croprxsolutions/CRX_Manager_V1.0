@@ -4768,10 +4768,15 @@ export interface FieldJobBillableLine {
   product_name: string;
   unit: string | null;
   billable: number | null;
-  /** The office confirmed $0 for this quantity (false for a no-cost product, which needs no answer). Absent on a correction from before 20270504080000. */
+  /** This product bills at $0 for this quantity, whoever or whatever makes it free. Absent on a correction from before 20270504080000. */
   zero_price_confirmed?: boolean;
-  /** Sprayed acres per field, with the payer of a field that is not on the job (null: the job's own customer). */
-  field_acres: { field_id: string; extra_payer_id: string | null; acres: number }[];
+}
+
+/** Sprayed acres on one field, with the payer of a field that is not on the job (null: the job's own customer). */
+export interface FieldJobFieldAcres {
+  field_id: string | null;
+  extra_payer_id: string | null;
+  acres: number;
 }
 
 export interface FieldJobPassState {
@@ -4787,9 +4792,11 @@ export interface FieldJobCorrection {
   opened_by: string;
   opened_at: string;
   billable_before: FieldJobBillableLine[];
+  field_acres_before: FieldJobFieldAcres[];
   closed_by: string | null;
   closed_at: string | null;
   billable_after: FieldJobBillableLine[] | null;
+  field_acres_after: FieldJobFieldAcres[] | null;
   ended_unsprayed: boolean;
   start_key: string;
   start_fingerprint: string;

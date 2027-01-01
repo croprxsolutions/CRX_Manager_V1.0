@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { isBatchOnlyAnswer } from './batch-only-answer';
 import { localSql } from './local-db';
 
 // Applicator price-hide step 3 (20270314160000): an applicator's screens load from the crew views, and no response
@@ -78,7 +79,8 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
     // now comes back empty and would silently hide the job.
     expect(crew.filter(b => new RegExp(`/rest/v1/(${BASE})$`).test(b.path)
       || new RegExp(`(^|[,(:])\\s*(${BASE})(!\\w+)?\\s*\\(`).test(b.select)).map(b => `${b.path}?select=${b.select}`)).toEqual([]);
-    expect(crew.filter(b => b.status >= 400).map(b => `${b.status} ${b.path} ${b.text.slice(0, 120)}`)).toEqual([]);
+    // Only the "not a tank job" answer is no failure; its body is still scanned for prices below.
+    expect(crew.filter(b => b.status >= 400 && !isBatchOnlyAnswer(b.path, b.status, b.text)).map(b => `${b.status} ${b.path} ${b.text.slice(0, 120)}`)).toEqual([]);
     expect(unreadable).toEqual([]);
     for (const value of PROTECTED_VALUES) {
       expect(crew.filter(b => hasNumber(b.text, value)).map(b => `${b.path}: value ${value}`)).toEqual([]);
@@ -114,7 +116,8 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
     await signIn(page);
     for (const route of ['/jobs', `/jobs/${job}`, '/field', '/dispatch']) {
       await page.goto(route);
-      await expect(page.getByText(jobNumber).first()).toBeVisible({ timeout: 20_000 });
+      // The dispatch screen also keeps a hidden phone copy of each card, so look for the copy a person can see.
+      await expect(page.getByText(jobNumber).filter({ visible: true }).first()).toBeVisible({ timeout: 20_000 });
       await settle();
     }
     expect(bodies.some(b => b.path.endsWith('/rest/v1/jobs_crew') && b.text.includes(jobNumber))).toBe(true);

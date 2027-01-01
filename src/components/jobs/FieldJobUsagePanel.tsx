@@ -32,7 +32,7 @@ function BillsCell({ product: p, waitingText }: { product: UsageProduct; waiting
       {p.decision?.current && <p className="text-secondary">{decisionText(p.decision)}</p>}
       {p.decision && !p.decision.current && p.flagged && <p className="text-nav-dark">The amounts changed after the last choice. Choose again.</p>}
       {Number(p.billable) > 0 && !p.has_price && (
-        <p className={p.zero_price_confirmed ? 'text-secondary' : 'text-nav-dark'}>{p.zero_price_confirmed ? 'Confirmed free of charge' : 'No price on this job'}</p>
+        <p className={p.zero_price_confirmed ? 'text-secondary' : 'text-nav-dark'}>{p.zero_price_confirmed ? 'No charge' : 'No price on this job'}</p>
       )}
     </div>
   );
@@ -157,7 +157,9 @@ function ReadyToBill({ usage }: { usage: FieldJobUsage }) {
     <div className="rounded-lg border border-gray-200 p-3 text-sm">
       <p className="font-medium text-nav-dark">Not ready to bill</p>
       <ul className="mt-1 list-disc space-y-1 pl-5 text-nav-dark">
-        {usage.ready_reasons.map((reason) => <li key={`${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`}>{readyReasonText(reason)}</li>)}
+        {/* A product can have one question twice, for the customer's own supply and for ours: said once. */}
+        {[...new Map(usage.ready_reasons.map((reason) => [`${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`, readyReasonText(reason)]))]
+          .map(([key, text]) => <li key={key}>{text}</li>)}
       </ul>
     </div>
   );

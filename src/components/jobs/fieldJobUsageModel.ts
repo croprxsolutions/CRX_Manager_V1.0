@@ -136,7 +136,8 @@ export function readyReasonText({ code, product_name, why, service_name, field_n
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
     case 'SERVICE_RATE_NEEDED': return `${service_name ?? 'The application'}: its rate per acre has to be set.`;
     case 'FIELD_PAYER_MISSING': return `${field_name || 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
-    case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown. Check its rate and its tanks.`;
+    case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check the amount chosen for it, its rate and its tanks.`;
+    case 'NOTHING_TO_BILL': return 'Nothing to bill: everything on this job is $0.';
     default: return `Not ready (${code.toLowerCase().replaceAll('_', ' ')}).`;
   }
 }
@@ -215,8 +216,8 @@ export function billableChanges(c: UsageCorrection): string[] {
     const [was, now] = [before.get(id), after.get(id)];
     const name = (now ?? was)?.product_name;
     // Its $0 price can be confirmed, or lapse or be replaced, with or without a new amount. While the amount is not decided the
-    // $0 only waits, so it is not named. Corrections from before this was kept do not say.
-    const free = !now || now.billable === null ? ''
+    // $0 only waits, and at an amount of 0 nothing bills, so it is not named. Corrections from before this was kept do not say.
+    const free = !now || !Number(now.billable) ? ''
       : now.zero_price_confirmed && !(was ? was.zero_price_confirmed ?? true : false) ? ', now no charge'
       : was?.zero_price_confirmed && now.zero_price_confirmed === false ? ', its $0 price no longer applies' : '';
     if (amount(was) !== amount(now)) return [`${name} ${amount(was)} → ${amount(now)}${free}`];

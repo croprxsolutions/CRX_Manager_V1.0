@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270505210000_field_profitability_names_fields.
+ * Disposable real-schema proof for 20270507100000_field_profitability_names_fields.
  * Contract: docs/plans/2026-12-30-field-profitability-names-fields-CONTRACT.md.
  *
  *   node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs
@@ -18,7 +18,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-field-profit-${process.pid}-${Da
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270505210000_field_profitability_names_fields';
+const STEM = '20270507100000_field_profitability_names_fields';
 const TAG = randomUUID().slice(0, 8);
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const say = (text) => console.log(text);

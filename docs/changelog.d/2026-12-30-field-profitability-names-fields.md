@@ -1,6 +1,6 @@
 ## 2026-12-30 - Field Profitability puts each bill on its own fields
 
-New migration `20270505210000_field_profitability_names_fields.sql` (not applied anywhere live).
+New migration `20270507100000_field_profitability_names_fields.sql` (not applied anywhere live).
 
 Bills made with Transfer to Invoice and tank jobs' bills were under "(unassigned field)" with 0 acres, and a Split Billing bill was spread over all the job's fields, also those the farm has no share of. Each bill made from a job is now on the fields and acres its farm was billed for. The report's money total does not change, and neither does any bill.
 

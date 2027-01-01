@@ -5,16 +5,38 @@ import { TANK_JOB_COMPLETION_TEXT } from './errorSanitizer';
 import { loadCrewJobStockPath, loadNewJobStockPath } from './jobSourcedFrom';
 import type { UserRole } from '../types';
 
-/** Every open tank-stock job. get_mixable_jobs answers admins, reps with the Jobs page and any active applicator. */
-export async function readOpenTankJobIds(): Promise<Set<string>> {
+/** The Mixer's list: every open tank-stock job, with its tanks. Only for the office, and for an applicator who may open the Mixer. */
+async function readMixerJobIds(): Promise<Set<string>> {
   const { data, error } = await supabaseUntyped.rpc('get_mixable_jobs');
   if (error) throw error;
   return new Set(assertRpcResult<{ job_id: string }[]>(data, 'get_mixable_jobs').map((job) => job.job_id));
 }
 
-/** Is there tank work: field stock is on for new jobs, or a tank-stock job is open. Crew cannot read the switch, only the jobs. */
-export async function readTankWorkOpen(role: UserRole): Promise<boolean> {
-  if (role === 'applicator') return (await readOpenTankJobIds()).size > 0;
+/**
+ * Which of these open jobs are tank-stock jobs. An applicator is asked about job by job, so nothing of a job they were not sent to
+ * reaches their phone, whoever may open the Mixer.
+ */
+export async function readOpenTankJobIds(role: UserRole | null, jobIds: string[]): Promise<Set<string>> {
+  if (role !== 'applicator') return readMixerJobIds();
+  const ids = [...new Set(jobIds)];
+  const answers = await Promise.all(ids.map((id) => loadCrewJobStockPath(id)));
+  if (answers.some((answer) => !answer.available)) throw new Error('Whether these jobs take stock from a tank could not be read');
+  return new Set(ids.filter((_, n) => answers[n].path === 'batch'));
+}
+
+/** The open jobs an applicator was given or sent to. */
+async function readOwnOpenJobIds(): Promise<string[]> {
+  const { data, error } = await supabaseUntyped.from('jobs_crew').select('id').in('status', ['scheduled', 'in_progress']).order('id').limit(200);
+  if (error) throw error;
+  return (data as { id: string }[]).map((job) => job.id);
+}
+
+/**
+ * Is there tank work: field stock is on for new jobs, or a tank-stock job is open. Crew cannot read the switch, only the jobs: every
+ * open one when they may open the Mixer, as any of them may mix for it, else their own.
+ */
+export async function readTankWorkOpen(role: UserRole, mayMix: boolean): Promise<boolean> {
+  if (role === 'applicator') return (mayMix ? await readMixerJobIds() : await readOpenTankJobIds(role, await readOwnOpenJobIds())).size > 0;
   if (role !== 'admin' && role !== 'sales_rep') return false;
   const newJobs = await loadNewJobStockPath();
   if (newJobs.path === 'batch') return true;

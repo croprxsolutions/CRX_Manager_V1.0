@@ -326,7 +326,7 @@ export default function FieldView() {
   const { queuedJobIds, markQueued } = useQueuedJobCompletions(profile);
 
   // Tank-stock jobs take no Start or Complete: their card opens the applicator's work entry page instead.
-  const tankJobIds = useOpenTankJobs(cards);
+  const tankJobIds = useOpenTankJobs(cards, role);
 
   // Map geometry (best-effort; the list view never depends on it).
   const [mapFields, setMapFields] = useState<Field[]>([]);

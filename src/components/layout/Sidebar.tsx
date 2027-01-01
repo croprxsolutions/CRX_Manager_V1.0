@@ -386,7 +386,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
     return () => { cancelled = true; };
   }, []);
 
-  const tankWorkOpen = useTankWorkOpen(userRole, location.pathname);
+  const tankWorkOpen = useTankWorkOpen(userRole, location.pathname, !!userRole && hasPageAccess(userRole, deniedPages, 'mixer'));
 
   const navigation = useMemo<NavEntry[]>(() => {
     const roleNavigation = getNavigationForRole(userRole);

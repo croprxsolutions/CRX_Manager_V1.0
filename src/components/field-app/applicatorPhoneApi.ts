@@ -5,7 +5,6 @@ import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
-import { readOpenTankJobIds } from '../../lib/tankJobs';
 import type { FieldWorkPassSaveResult, UserRole } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
 import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
@@ -406,14 +405,9 @@ async function loadSentFields(): Promise<Map<string, SentFields>> {
   return sent;
 }
 
-/**
- * Other applicators' tank jobs this person was sent to and can still record on (Mason 2026-12-26). A finished
- * assignment is read-only in the database and an ordinary job takes no work entries, so neither is listed.
- */
-async function loadSentTankJobs(): Promise<Map<string, SentFields>> {
-  const [sent, tankJobIds] = await Promise.all([loadSentFields(), readOpenTankJobIds()]);
-  return new Map([...sent].filter(([jobId, fields]) => tankJobIds.has(jobId) && fields.open.size > 0));
-}
+/** The database takes work entries on tank-stock jobs only, and says so of any other job. */
+const isOrdinaryJob = (result: PromiseSettledResult<unknown>) => result.status === 'rejected'
+  && String((result.reason as { message?: unknown } | null)?.message).startsWith('FIELD_WORK_BATCH_ONLY');
 
 /** The open jobs the signed-in person can record on: their own, plus tank jobs an applicator was sent to. */
 export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRole | null): Promise<ApplicatorPhoneJob[]> {
@@ -437,16 +431,19 @@ export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRo
   const visible = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
   const isOwn = (job: CrewJobRow) => role !== 'applicator' || job.applicator_id === applicatorId;
   // Read only when there is another applicator's job, so a person with only their own jobs depends on nothing new.
-  const sentJobs = visible.every(isOwn) ? new Map<string, SentFields>() : await loadSentTankJobs();
-  const jobs = visible.filter((job) => isOwn(job) || sentJobs.has(job.id));
+  const sentJobs = visible.every(isOwn) ? new Map<string, SentFields>() : await loadSentFields();
+  // A finished assignment is read-only in the database, so a job with nothing open for them is not listed.
+  const jobs = visible.filter((job) => isOwn(job) || (sentJobs.get(job.id)?.open.size ?? 0) > 0);
   const [{ names: namesByJob, growers }, workResults] = await Promise.all([
     loadBilledCustomerNames(jobs.map((job) => job.id)),
     Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
   ]);
   const fieldIds = workResults.flatMap((result) => result.status === 'fulfilled' ? result.value.fields.map((field) => field.fieldId) : []);
   const details = await loadFieldDetails(fieldIds);
-  return jobs.map((job, index) => {
+  return jobs.flatMap((job, index) => {
     const result = workResults[index];
+    // Another applicator's job is listed only when it is a tank job (Mason 2026-12-26); one that could not be read stays.
+    if (!isOwn(job) && isOrdinaryJob(result)) return [];
     const work = result?.status === 'fulfilled' ? result.value : null;
     if (result?.status === 'rejected') {
       Sentry.captureException(result.reason, { tags: { source: 'fetch', action: 'applicator_phone_field_work' } });

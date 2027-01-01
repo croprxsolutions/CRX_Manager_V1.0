@@ -11,7 +11,7 @@ const settle = () => act(async () => { await Promise.resolve(); });
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
 const show = async (role: UserRole | undefined = 'applicator') => {
-  const shown = renderHook((props: { role: UserRole | undefined; page: string }) => useTankWorkOpen(props.role, props.page), { initialProps: { role, page: '/field' } });
+  const shown = renderHook((props: { role: UserRole | undefined; page: string }) => useTankWorkOpen(props.role, props.page, true), { initialProps: { role, page: '/field' } });
   await settle();
   return shown;
 };
@@ -83,7 +83,7 @@ describe('useTankWorkOpen', () => {
     const { result, rerender } = await show('applicator');
     rerender({ role: 'admin', page: '/field' });
     await settle();
-    expect(read).toHaveBeenLastCalledWith('admin');
+    expect(read).toHaveBeenLastCalledWith('admin', true);
     await act(async () => { first(true); });
     expect(result.current).toBe(false);
   });

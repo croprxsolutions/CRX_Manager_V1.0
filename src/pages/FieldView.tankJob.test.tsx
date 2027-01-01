@@ -46,8 +46,10 @@ vi.mock('../components/map/FieldBoundaryLayer', () => ({ default: () => <div /> 
 import FieldView from './FieldView';
 
 /** Job 1 is the tank-stock job, job 2 an ordinary one. */
-const tankJobs = (ids: string[]) => H.untypedRpc.mockImplementation(async (name: string) => (name === 'get_mixable_jobs'
-  ? { data: ids.map((job_id) => ({ job_id })), error: null } : { data: { job_id: 'job-1' }, error: null }));
+const tankJobs = (ids: string[]) => H.untypedRpc.mockImplementation(async (name: string, args?: { p_job_id: string }) => {
+  if (name === 'get_mixable_jobs') return { data: ids.map((job_id) => ({ job_id })), error: null };
+  return ids.includes(args!.p_job_id) ? { data: { job_id: args!.p_job_id }, error: null } : { data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } };
+});
 const card = (n: number) => within(screen.getByRole('button', { name: new RegExp(`J-10${n}`) }).parentElement!);
 const show = async () => { render(<MemoryRouter><FieldView /></MemoryRouter>); await screen.findByText('J-101'); };
 
@@ -114,7 +116,7 @@ describe('My Day: tank-stock jobs', () => {
   });
 
   it('keeps every button when the tank jobs could not be read, and then a refusal says the true reason and mends the card', async () => {
-    H.untypedRpc.mockImplementation(async (name: string) => (name === 'get_mixable_jobs' ? { data: null, error: { message: 'Failed to fetch' } } : { data: { job_id: 'job-1' }, error: null }));
+    H.untypedRpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
     H.completeJob.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'Not authorized to complete this job' }, status: 400 });
     await show();
     fireEvent.click(card(1).getAllByRole('button', { name: 'Complete Job' })[0]);

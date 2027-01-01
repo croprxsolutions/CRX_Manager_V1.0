@@ -172,9 +172,9 @@ describe('applicatorPhoneApi', () => {
       const rows = [jobRow('own', 'applicator-1'), jobRow('shared', 'applicator-2'), jobRow('ordinary', null)];
       jobsCrew = new MockQueryBuilder({ data: rows, error: null, count: rows.length });
       mocks.from.mockImplementation((table: string) => (table === 'fields' ? new MockQueryBuilder({ data: [], error: null, count: 0 }) : jobsCrew));
-      mocks.untypedRpc.mockImplementation((name: string) => {
+      mocks.untypedRpc.mockImplementation((name: string, args?: { p_job_id?: string }) => {
         if (name === 'get_dispatched_list') return new MockQueryBuilder({ data: dispatches, error: null, count: dispatches.length });
-        if (name === 'get_mixable_jobs') return Promise.resolve({ data: [{ job_id: 'own' }, { job_id: 'shared' }], error: null });
+        if (args?.p_job_id === 'ordinary') return Promise.resolve({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
         return Promise.resolve({ data: twoFields, error: null });
       });
     });

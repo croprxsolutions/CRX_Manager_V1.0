@@ -8,7 +8,7 @@ const READ_AGAIN_AFTER_MS = 60_000;
  * Whether the menu shows the tank pages. Read for each role, and again when the person moves to another page or comes back to the
  * window, at most once a minute. Hidden until the first answer; a failed read keeps the last one.
  */
-export function useTankWorkOpen(role: UserRole | undefined, page: string): boolean {
+export function useTankWorkOpen(role: UserRole | undefined, page: string, mayMix: boolean): boolean {
   const [openFor, setOpenFor] = useState<UserRole | null>(null);
   const lastRead = useRef<{ role: UserRole; at: number } | null>(null);
 
@@ -22,8 +22,8 @@ export function useTankWorkOpen(role: UserRole | undefined, page: string): boole
     const read = { role, at: Date.now() };
     lastRead.current = read;
     // Only the newest read may answer.
-    readTankWorkOpen(role).then((open) => { if (lastRead.current === read) setOpenFor(open ? role : null); }, () => undefined);
-  }, [role]);
+    readTankWorkOpen(role, mayMix).then((open) => { if (lastRead.current === read) setOpenFor(open ? role : null); }, () => undefined);
+  }, [role, mayMix]);
 
   useEffect(() => { readIfDue(); }, [readIfDue, page]);
 

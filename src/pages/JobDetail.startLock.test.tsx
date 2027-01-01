@@ -262,14 +262,16 @@ describe('JobDetail — what the field work panel tells the page', () => {
     expect(notice()).not.toBeInTheDocument();
   });
 
-  it.each([['the same', makeJob({ stock_path: 'batch' })], ['another day', makeJob({ stock_path: 'batch', job_date: '2026-08-21' })]])(
+  it.each([['the same', makeJob({ stock_path: 'batch', status: 'completed' })], ['another day', makeJob({ stock_path: 'batch', status: 'completed', job_date: '2026-08-21' })]])(
     'the notice after a Close goes out only while the saved job still has the day on screen (%s)', async (what, saved) => {
       await open('in_progress');
       await act(async () => { panel.props!.onWritten('job-x', 'completed', false); });
       const serve = mockFrom.getMockImplementation()!;
       mockFrom.mockImplementation((table: string) => (table === 'jobs' ? buildChain({ data: saved, error: null })
         : table === 'application_records' || table === 'app_settings' ? buildChain({ data: null, error: null }) : serve(table)));
-      mockRpc.mockResolvedValue({ data: { success: true, recipients_with_email: 0, recipients_without_email: 0, recipients: [] }, error: null });
+      const farm = { customer_id: 'cust-1', farm_name: 'Farm Alpha', account_number: null, spray_day: '2026-08-02', day_source: 'spray_record', has_email: false, field_ids: null };
+      mockRpc.mockImplementation((fn: string) => Promise.resolve({ error: null, data: fn === 'preview_job_post_notice' ? { farms: [farm] }
+        : { success: true, recipients_with_email: 0, recipients_without_email: 1, recipients: [{ ...farm, notification_id: 'n-1', email: null, email_idempotency_key: null }] } }));
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send Post-Notification' })); });
       const confirm = await screen.findByRole('alertdialog');
       await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });

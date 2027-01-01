@@ -152,3 +152,38 @@ export function pickListStock(
   const short = ownRemaining - available > QUANTITY_TOLERANCE ? ownRemaining - available : 0;
   return { available, short };
 }
+
+/** One product's figures for the New Delivery stock warning. */
+export interface LoadStockFacts {
+  /** inventory.quantity_available over every location. */
+  onHand: number;
+  /** inventory.quantity_prebooked over every location. */
+  reserved: number;
+  /** What this order still has to deliver, including what is on its open loads. */
+  ownRemaining: number;
+  /** What every other open order still has to deliver. */
+  othersRemaining: number;
+  /** What this order already has on its other scheduled or in-progress loads. */
+  ownOpenLoads: number;
+}
+
+/**
+ * Stock for a load being scheduled from an order. The order's own reservation is not held against its own load
+ * (the pick list's rule above). What other open orders are owed is always held back, even when one of these orders
+ * never recorded its reservation, so an old order cannot be handed stock reserved for someone else. A reservation no
+ * open order explains is held back too. Loads and the whole order are measured separately: open loads leave from the
+ * same stock, so they count with this load, and both are already inside ownRemaining.
+ */
+export function loadStock(facts: LoadStockFacts, loadQuantity: number): {
+  available: number; unexplainedReserved: number; loadShort: number; orderShort: number;
+} {
+  const over = (need: number, have: number) => (need - have > QUANTITY_TOLERANCE ? need - have : 0);
+  const unexplainedReserved = over(facts.reserved, facts.ownRemaining + facts.othersRemaining);
+  const available = Math.max(0, facts.onHand - facts.othersRemaining - unexplainedReserved);
+  return {
+    available,
+    unexplainedReserved,
+    loadShort: over(loadQuantity + facts.ownOpenLoads, available),
+    orderShort: over(facts.ownRemaining, available),
+  };
+}

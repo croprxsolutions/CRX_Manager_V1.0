@@ -1066,12 +1066,10 @@ export default function NewOrder() {
     salesRep.restore(null, null, null);
   };
 
-  const filteredProducts = productSearch
-    ? products.filter(
-        (p) =>
-          p.product_name.toLowerCase().includes(productSearch.toLowerCase()) ||
-          p.manufacturer?.toLowerCase().includes(productSearch.toLowerCase())
-      )
+  const productQuery = productSearch.trim().toLowerCase();
+  const filteredProducts = productQuery
+    ? products.filter((p) =>
+        [p.product_name, p.sku, p.manufacturer].some((text) => text?.toLowerCase().includes(productQuery)))
     : products;
 
   // Currency formatter

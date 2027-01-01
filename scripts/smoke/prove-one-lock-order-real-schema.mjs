@@ -4,8 +4,8 @@
  *
  * Tests today's behaviour; it applies no candidate migration. It was written for a "one lock order" change that was not
  * built (#2190 closed as not planned). Two of these actions at once can still make PostgreSQL cancel one of them. What
- * this proves is that nothing is damaged when it does: the cancelled one saves nothing, a retry finishes it, and stock
- * ends exactly right.
+ * this proves is that nothing is damaged when it does: the cancelled one saves nothing and stock ends exactly
+ * right. In cases 1 to 3 a retry finishes it; in case 4 only one of the two may ever go through.
  *
  * Builds the production baseline plus every migration on this checkout in a container with no network
  * (scripts/smoke/undo-paths/harness.mjs), seeds invented rows, and forces each order of events with concurrent sessions
@@ -133,7 +133,8 @@ async function blockedOn(label, holder, { mayEnd = false } = {}) {
   let by = '';
   for (const t0 = Date.now(); Date.now() - t0 < 15000; await new Promise((r) => setTimeout(r, 100))) {
     if (ended.has(label)) {
-      if (mayEnd) return 'nothing (refused at once)';
+      // A call that simply finished met nobody, so the collision never happened: that must fail, not pass.
+      if (mayEnd && !ended.get(label).ok && RETRYABLE.test(ended.get(label).out)) return 'nothing (refused at once)';
       throw new Error(`${label} ended before ${holder} blocked it: ${ended.get(label).out}`);
     }
     by = scalar(`SELECT coalesce(string_agg(DISTINCT b.application_name, '+'), '') FROM pg_stat_activity a, unnest(pg_blocking_pids(a.pid)) bp JOIN pg_stat_activity b ON b.pid = bp WHERE a.application_name = '${label}';`);

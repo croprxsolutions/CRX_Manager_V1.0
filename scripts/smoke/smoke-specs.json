@@ -1648,7 +1648,7 @@
     "purchasing_plan_reservations": {
       "chain": "smoke-purchasing-plan-reservations.sql",
       "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",
-      "description": "REQUIRES 20270216110000. Contract cases C1-C19 of docs/plans/2026-11-21-booking-reservations-CONTRACT.md: the booking line is the reservation; shelf then POs by date; Firm, orders, jobs and manual holds choose first, then Maybe; each need takes the latest supply by its date, then the earliest later supply (late cover, never bought); a stock deficit first; draft Planned bookings count like sent ones and their holds are never read; a stale hold takes the shelf only; overdue follow-up from 14 days past the need date; the horizon never changes the allocation; conservation and order independence; the allocator is not client-callable. Read-only; terminal rollback.",
+      "description": "REQUIRES 20270216110000. Contract cases C1-C19 of docs/plans/2026-11-21-booking-reservations-CONTRACT.md, with C11 brought up to date (Likely was removed by 20270407100000, so it checks that Likely is refused and that a line with no level asks for nothing): the booking line is the reservation; shelf then POs by date; Firm, orders, jobs and manual holds choose first, then Maybe; each need takes the latest supply by its date, then the earliest later supply (late cover, never bought); a stock deficit first; draft Planned bookings count like sent ones and their holds are never read; a stale hold takes the shelf only; overdue follow-up from 14 days past the need date; the horizon never changes the allocation; conservation and order independence; the allocator is not client-callable. Read-only; terminal rollback.",
       "covers": [
         "get_purchasing_plan"
       ],

@@ -1,6 +1,6 @@
 ## 2026-12-30 - Each farm on a field job pays its own price
 
-New migration `20270507093000_farm_own_price_level.sql` (not applied anywhere live; goes after `20270507090000`).
+New migration `20270507150000_farm_own_price_level.sql` (not applied anywhere live; goes after `20270507090000`).
 
 A field job is made with products and rates. Before, everyone who paid for it was billed one price per product, normally the one on the job screen. Now, on tank-stock jobs and ordinary jobs, every farm that pays, the job customer included, is billed:
 

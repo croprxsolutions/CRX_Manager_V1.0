@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270507093000_farm_own_price_level: every farm that pays for a field job pays its own price.
+ * Disposable real-schema proof for 20270507150000_farm_own_price_level: every farm that pays for a field job pays its own price.
  * Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md. The numbers in the case names are its proof cases.
  *
  *   node scripts/smoke/prove-farm-own-price-level-real-schema.mjs
@@ -21,7 +21,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-farm-price-${process.pid}-${Date
 const { applyAsOneMessage, asUser, attempt, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270507093000_farm_own_price_level';
+const STEM = '20270507150000_farm_own_price_level';
 const { admin: ADMIN, applicator: APP, rep: REP } = USERS;
 const TAG = randomUUID().slice(0, 8);
 const say = (text) => console.log(text);

@@ -928,7 +928,7 @@ async function rereadJobDetailWhenVersionChanges(args: {
 
 const BELOW_COST_NOTICE = {
   // The job's price sets no bill (docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md, P2).
-  noPrice: <><strong>No price on this job.</strong> None is needed: each farm is billed its own quote or price level.</>,
+  noPrice: <><strong>No price on this job.</strong> The price here sets no bill: each farm is billed its own quote or price level.</>,
   lowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It is an estimate: each farm is billed its own quote or price level.</>,
 };
 

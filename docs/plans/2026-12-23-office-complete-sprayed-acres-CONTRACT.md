@@ -317,7 +317,8 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
 - Invoice: migration `20270504120000_field_invoice_date_sprayed.sql`, one trigger on `invoices`. A draft or unposted
   field-application invoice with a source job stores the completion record's date, for Transfer to Invoice and the split save
   alike. No screen or PDF prints it today. Amounts, due dates, seasons and posted invoices are unchanged, nothing is
-  backfilled, and the split save still decides whether a quote price is valid by the planned day.
+  backfilled. The split save decided whether a quote price is valid by the planned day until `20270507210000`, which reads
+  it for the spray day.
 - The screen works before and after this apply. Proof: `prove-field-invoice-date-sprayed-real-schema.mjs`.
 - The proof email sent from a field invoice states the same day, set on the screen after `get_job_proof_data` answers; each grower
   gets the last day of their own fields (2026-12-26). An ordinary job states its filed acres, without fields filed at 0 (2026-12-31).

@@ -21,6 +21,12 @@ A field job is made with products and rates. Before, everyone who paid for it wa
 - **When its season ends** a Firm price ends too: the last day is the end of the quote's own season, or its expiry date when that is later. Next season's spraying is billed at that season's Firm quote or the farm's level, and last season's quote stops nothing.
 - A tank-stock job no longer waits for a pick because the customer has a quote at another price.
 
+**Also:**
+
+- **Split Billing**, and a blend ticket without a date of its own, read a job's quotes for the day it was sprayed, not for its planned day, as Create Invoice does.
+- **Page off means off:** a sales rep whose page is switched off cannot make that field invoice straight to the database either: from a job, by hand, by Split Billing or from a blend ticket.
+- **A field invoice made by hand:** the preview refuses a quote price that the save would refuse, and after a save the page says which looked-up price changed, for every farm on the invoice.
+
 **On the job page:** the price dialog says that a price set there is for everyone on the job. The bill preview says "By payer" when the farms' prices differ, and each payer's own price is in the payer list, as before.
 
-Contract: `docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md`. Proof: `scripts/smoke/prove-farm-own-price-level-real-schema.mjs`, on a disposable database. Not verified: a browser walk, staging or production.
+Contract: `docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md`. Proof: `scripts/smoke/prove-farm-own-price-level-real-schema.mjs`, on a disposable database. Not verified: staging or production.

@@ -3268,6 +3268,20 @@
         "security"
       ]
     },
+    "field_billing_list_and_double_bill": {
+      "chain": "smoke-field-billing-list-and-double-bill.sql",
+      "container_only": true,
+      "container_prover": "prove-field-billing-list-and-double-bill-real-schema.mjs",
+      "description": "REQUIRES 20270507080000. An unfinished job is not on hold, the answer has only its two parts, a sweep of a job with no invoices flags no double bill, and an applicator is refused. Self-seeding, terminal rollback. The prover sweeps real sets before and after the apply, beside ordinary and blend ticket invoices, and undoes it.",
+      "covers": [
+        "get_field_jobs_on_hold",
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "job_split_one_writer": {
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,

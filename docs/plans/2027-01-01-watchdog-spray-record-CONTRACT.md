@@ -99,7 +99,7 @@ SELECT (SELECT count(*) FROM acres) AS acre_warnings, (SELECT count(*) FROM entr
 
 ## Delivery
 
-After `20270505200000`. The check's body is private since `20270505150000`; only `refresh_watchdog_flags` calls it, and its name, arguments, answer, owner and grants stay. The migration refuses unless the check is exactly the body, owner, settings and grants `20270505200000` left, and the function that finds the record is exactly the reviewed one. The undo locks the migration ledger, and refuses unless the check is exactly what this file wrote, and while any later migration is in the ledger.
+After `20270507130000`. The check's body is private since `20270507090000`; only `refresh_watchdog_flags` calls it, and its name, arguments, answer, owner and grants stay. The migration refuses unless the check is exactly the body, owner, settings and grants `20270507130000` left, and the function that finds the record is exactly the reviewed one. The undo locks the migration ledger, and refuses unless the check is exactly what this file wrote, and while any later migration is in the ledger.
 
 ## Proof cases
 

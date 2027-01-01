@@ -1,7 +1,7 @@
 -- Undo of 20270505220000_watchdog_reads_the_spray_record.sql. One transaction. Newest first: it refuses while any later migration is in
 -- the ledger.
 --
--- Puts back 20270505200000's body of the check. The next check of a job, or of all jobs, writes the warnings the old way again.
+-- Puts back 20270507130000's body of the check. The next check of a job, or of all jobs, writes the warnings the old way again.
 -- Changes no row but its own in the migration ledger.
 -- caller-analysis: _refresh_watchdog_flags_impl_20270503 :: called only by refresh_watchdog_flags; same arguments, answer, owner and grants
 -- actor-binding-check: exempt (no actor argument; the caller is read from auth.uid())
@@ -628,7 +628,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = 'b89ee8c2d641689b5c2d04d1447c008e' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: the check is not as 20270505200000 left it';
+    RAISE EXCEPTION 'WATCHDOG_RECORD_REVERSE: the check is not as 20270507130000 left it';
   END IF;
 END
 $postflight$;

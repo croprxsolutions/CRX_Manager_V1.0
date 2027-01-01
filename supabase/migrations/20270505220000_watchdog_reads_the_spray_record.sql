@@ -13,11 +13,11 @@
 --
 -- A tank job reads as before: its passes are its record. So does every other flag. Flags stay a warning.
 --
--- One function body, the private one 20270505150000 keeps under refresh_watchdog_flags. Its arguments, answer, owner and
+-- One function body, the private one 20270507090000 keeps under refresh_watchdog_flags. Its arguments, answer, owner and
 -- grants stay, and so does the public function every screen calls. The apply changes no row; the next check does, but a
 -- dismissed warning stays dismissed.
 --
--- NEEDS FIRST: 20270505200000. Without it this refuses and changes nothing.
+-- NEEDS FIRST: 20270507130000. Without it this refuses and changes nothing.
 -- caller-analysis: _refresh_watchdog_flags_impl_20270503 :: called only by refresh_watchdog_flags; EXECUTE stays with the owner
 -- ROLLBACK: scripts/smoke/watchdog-reads-the-spray-record-reverse.sql (one transaction).
 -- actor-binding-check: exempt (no actor argument; the caller is read from auth.uid())
@@ -36,7 +36,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = 'b89ee8c2d641689b5c2d04d1447c008e' AND p.prosecdef AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.provolatile = 'v' AND NOT p.proisstrict
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'postgres=X/postgres') THEN
-    RAISE EXCEPTION 'WATCHDOG_RECORD_PREFLIGHT: the check is not the body, setting or grants 20270505200000 left. Apply that first, or find out what changed it.';
+    RAISE EXCEPTION 'WATCHDOG_RECORD_PREFLIGHT: the check is not the body, setting or grants 20270507130000 left. Apply that first, or find out what changed it.';
   END IF;
   -- Called below: it finds the record whose acres the bill uses.
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._job_sprayed_record_20270418(uuid)')
@@ -48,7 +48,7 @@ BEGIN
 END
 $preflight$;
 
--- 20270505200000's body, every line of it; only the two queries on the spray record are added, after FLAG 1's and FLAG 4's.
+-- 20270507130000's body, every line of it; only the two queries on the spray record are added, after FLAG 1's and FLAG 4's.
 CREATE OR REPLACE FUNCTION public._refresh_watchdog_flags_impl_20270503(
   p_job_id                    uuid    DEFAULT NULL,
   p_acre_divergence_threshold numeric DEFAULT 10,

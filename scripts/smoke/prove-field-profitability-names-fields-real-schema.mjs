@@ -109,9 +109,9 @@ try {
   function tankBill(season, payers, returned = false) {
     made += 1;
     const job = randomUUID(), group = randomUUID();
-    const bills = payers.map(([customer, cents, fields]) => ({ id: randomUUID(), customer, cents, fields }));
+    const bills = payers.map(([customer, cents, fields, parts]) => ({ id: randomUUID(), customer, cents, fields, parts }));
     const onInvoice = bills.length > 1 ? `'${group}'` : 'NULL::uuid';
-    const basis = JSON.stringify({ payers: bills.map((b) => ({ customer_id: b.customer, fields: Object.entries(b.fields).map(([field_id, acres]) => ({ field_id, acres, field_name: NAMES[field_id] ?? 'gone' })) })) });
+    const basis = JSON.stringify({ payers: bills.map((b) => ({ customer_id: b.customer, fields: Object.entries(b.fields).map(([field_id, acres]) => ({ field_id, acres, ...b.parts?.[field_id], field_name: NAMES[field_id] ?? 'gone' })) })) });
     seedSql(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, season, invoice_id)
         VALUES ('${job}', 'FPN-${TAG}-${made}', '${payers[0][0]}', ${TODAY}, 'invoiced', '${USERS.admin}', 100, 'batch', ${season}, '${bills[0].id}');
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${SOUTH}', 100, 0);
@@ -129,6 +129,30 @@ try {
 
   tankBill(2115, [[MILLER, 80000, { [EAST]: 62.35 }]]);
   add('a tank job with one payer, on a field added in the cab', 2115, none('Miller'), 'Miller Olson East 62.35');
+
+  // The landlord pays all the chemical, the tenant all the spraying, of one 100-acre field: 100 acres in all, not 200.
+  tankBill(2118, [[OLSON, 600000, { [NORTH]: 100 }, { [NORTH]: { product_acres: 100, application_acres: 0 } }], [MILLER, 100000, { [NORTH]: 100 }, { [NORTH]: { product_acres: 0, application_acres: 100 } }]]);
+  add('a tank job, one farm pays the chemical and another the spraying', 2118, none('Miller', 'Olson'), 'Miller North Eighty 100, Olson North Eighty 0');
+  // The same, with the tenant's bill not posted: the field's acres are on the landlord's bill until it is.
+  const waiting = tankBill(2124, [[OLSON, 600000, { [NORTH]: 100 }, { [NORTH]: { product_acres: 100, application_acres: 0 } }], [MILLER, 100000, { [NORTH]: 100 }, { [NORTH]: { product_acres: 0, application_acres: 100 } }]]);
+  seedSql(`UPDATE public.invoices SET status = 'unposted', posted_at = NULL, posted_by = NULL WHERE job_id = '${waiting}' AND customer_id = '${MILLER}';`);
+  add('a tank job, the bill with the spraying not posted', 2124, none('Olson'), 'Olson North Eighty 100');
+  // Nobody is billed for the spraying: the acres are the chemical's.
+  tankBill(2119, [[MILLER, 90000, { [NORTH]: 100 }, { [NORTH]: { product_acres: 100, application_acres: 0 } }]]);
+  add('a tank job with only chemical on the bill', 2119, none('Miller'), 'Miller North Eighty 100');
+  // Three payers of 33.33 each: Split Billing stretches them to a third.
+  const [A, B, C] = ['Thirds A', 'Thirds B', 'Thirds C'].map(farm);
+  const SECTION = field(A, 'Section', [[A, 33.33], [B, 33.33], [C, 33.33]]);
+  posted(split(sprayedJob(A, { [SECTION]: 600, [EAST]: 40 }, 2121), { [SECTION]: 600, [EAST]: 40 }));
+  add('Split Billing with three payers of 33.33', 2121, `Olson Olson East 2.5, Olson Section 37.5, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Olson East 12.5, Thirds ${n} Section 187.5`).join(', ')}`,
+    `Olson Olson East 40, ${['A', 'B', 'C'].map((n) => `Thirds ${n} Section 199.98`).join(', ')}`);
+  // Of two farms' bills one is not posted, and of another two one is voided: the other keeps its own fields.
+  const half = posted(transfer(sprayedJob(MILLER, ALL, 2122)));
+  seedSql(`UPDATE public.invoices SET status = 'unposted', posted_at = NULL, posted_by = NULL WHERE job_id = '${half}' AND customer_id = '${OLSON}';`);
+  add('one of two bills not posted', 2122, none('Miller'), 'Miller North Eighty 45.06, Miller South Forty 41.2');
+  const voided = posted(transfer(sprayedJob(MILLER, ALL, 2123)));
+  seedSql(`UPDATE public.invoices SET status = 'voided' WHERE job_id = '${voided}' AND customer_id = '${OLSON}';`);
+  add('one of two bills voided', 2123, none('Miller'), 'Miller North Eighty 45.06, Miller South Forty 41.2');
 
   // What is not certain stays as it was.
   const same = (name, season, text) => add(name, season, text, text);
@@ -214,9 +238,9 @@ try {
     INSERT INTO public.field_app_locations (invoice_group_id, job_id, field_id, applied_acres, sort_order) SELECT grp, job, '${SOUTH}'::uuid, 40, 0 FROM big WHERE n % 4 = 2 UNION ALL SELECT grp, job, '${NORTH}'::uuid, 20, 1 FROM big WHERE n % 4 = 2;
     INSERT INTO public.field_job_billings (job_id, invoice_group_id, invoice_ids, first_spray_day, total_cents, basis, billed_by, idempotency_key, request_fingerprint)
       SELECT job, grp, ARRAY[a, b], ${TODAY}, 11541, jsonb_build_object('payers', jsonb_build_array(jsonb_build_object('customer_id', '${MILLER}', 'fields', jsonb_build_array(jsonb_build_object('field_id', '${SOUTH}', 'acres', 40), jsonb_build_object('field_id', '${NORTH}', 'acres', 12))),
-        jsonb_build_object('customer_id', '${OLSON}', 'fields', jsonb_build_array(jsonb_build_object('field_id', '${NORTH}', 'acres', 8)))), 'shared_from', repeat('x', 4000)), '${USERS.admin}'::uuid, 'fpb-' || job, 'x' FROM big WHERE n % 4 = 3;`);
+        jsonb_build_object('customer_id', '${OLSON}', 'fields', jsonb_build_array(jsonb_build_object('field_id', '${NORTH}', 'acres', 8)))), 'shared_from', (SELECT string_agg(md5(n::text || k), '') FROM generate_series(1, 125) k)), '${USERS.admin}'::uuid, 'fpb-' || job, 'x' FROM big WHERE n % 4 = 3;`);
   // Read before the tables are counted (ANALYZE) and after: the plan may differ.
-  const timed = () => { const start = Date.now(); report(2120); const took = Date.now() - start; assert.equal(says(2120), 'Miller North Eighty 48000, Miller South Forty 160000, Olson North Eighty 32000'); assert.equal(money(2120), billed(2120)); return (took / 1000).toFixed(1); };
+  const timed = () => { const start = Date.now(); report(2120); const took = Date.now() - start; assert.ok(took < 5000, `the big season took ${took} ms`); assert.equal(says(2120), 'Miller North Eighty 48000, Miller South Forty 160000, Olson North Eighty 32000'); assert.equal(money(2120), billed(2120)); return (took / 1000).toFixed(1); };
   const cold = timed();
   psql('ANALYZE;');
   say(`[size] 8,000 bills of 4,000 jobs in one season: about ${cold} s, and ${timed()} s once the tables are counted`);

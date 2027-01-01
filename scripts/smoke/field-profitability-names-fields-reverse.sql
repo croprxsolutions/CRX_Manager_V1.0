@@ -22,7 +22,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._get_field_profitability_cost_impl_20261019(text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'd86f0c5e9659fe3c8cfbf8878d1e9d33') THEN
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'b343aed759354504daf1d0514b7f50d1') THEN
     RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: the report is not the body 20270505210000 wrote. Find out what changed it first.';
   END IF;
 END

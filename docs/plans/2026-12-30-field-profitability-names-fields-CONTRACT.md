@@ -14,8 +14,8 @@ The first was a choice when the report was written (2026-07-22): a job's fields 
 1. A tank bill, with one payer or several: the farm's fields and acres saved with that bill, unless the bill was taken back.
 2. Transfer to Invoice with several payers: the acres sprayed on each field times the farm's saved share of it. With one payer: all acres sprayed. A job whose record kept no sprayed acres uses the acres it was billed for, the job's own.
 3. Split Billing of a job: the acres it billed on each field times the farm's saved share.
-4. Checked on every bill: the fields' acres add up to the acres on the bill itself (within 0.01). A bill made on another split, before payers were locked, fails this and stays as it was.
-5. A bill's money and cost are shared over its fields by those acres, to the cent, as the report always did. When a farm pays a different part of the chemical than of the spraying on some fields, or fields got different rates, its money by field is therefore an estimate by acres. The farm's total is exact.
+4. Checked on every bill: the fields' acres add up to the acres on the bill itself (within 0.01, and 0.02% of the acres for a split that adds up to 99.99 or 100.01). A bill made on other acres or another split fails this and stays as it was. A split changed before payers were locked that kept the farm's total would pass; production had no posted bill from a job on 2027-01-01, and none can be made that way now.
+5. A bill's money and cost are shared over its fields by those acres, to the cent, as the report always did. When a farm pays a different part of the chemical than of the spraying on some fields, or fields got different rates, its money by field is therefore an estimate by acres. The farm's total is exact. A tank bill's acres are the acres sprayed, once: where one farm pays only the chemical and another the spraying of the same field, and both bills are posted, the first is shown its money on that field with 0 acres and 0 margin per acre, so the report's total acres and margin per acre are right.
 6. The farm that was billed is the farm shown, as before. The report's money total is what was billed, as before.
 7. What is not certain stays exactly as it was: a job with a billed field without saved payers (when several farms pay), a Split Billing bill without a job, work on a field that is not in the list of fields, one invoice with the shares of several payers, an invoice the job does not point at, a job that is not invoiced now.
 8. Invoices with field rows of their own, and groups with payers' shares on their field rows, read as before.
@@ -23,8 +23,10 @@ The first was a choice when the report was written (2026-07-22): a job's fields 
 
 ## Proof
 
-`node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs` (Docker, network off): each case before and after, each season's and each farm's money against its invoices, who may read it, a season of 8,000 bills, the undo, and the change applied again.
+`node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs` (Docker, network off): each case before and after, each season's and each farm's money against its invoices, who may read it, a season of 8,000 bills within 5 seconds, the undo, and the change applied again.
 
 ## Cold review
 
 An Opus reviewer read the first draft on 2026-12-30. Fixed: a tank bill with one payer has no group on its invoice, so it was read from the job's plan (HIGH); a bill made before payers were locked could be read with a later split (rule 4); the size test had no spray records, Split Billing or tank bills. Accepted: money by field is an estimate by acres (rule 5); a job with a sprayed field without saved payers reads as before (rule 7).
+
+Two Opus reviewers read the version for Dev on 2027-01-01. Fixed: acres counted twice when two farms pay different parts of one field (rule 5), splits of three equal payers (rule 4), the check on the locks. The proof writes its tank bills by hand in the shape `invoice_field_job` saves.

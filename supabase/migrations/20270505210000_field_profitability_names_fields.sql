@@ -4,7 +4,9 @@
 -- Now such a bill is on its own fields, with its own acres: a tank bill's from the fields saved with the bill, an ordinary job's from the
 -- acres sprayed and the payers saved on the job. When the report was written those could still change after billing. Since 20270226150000
 -- a job's fields and payers are locked while it is invoiced, and since 20270505090000 a tank bill keeps its own.
--- The fields' acres must add up to the acres on the bill itself, so a bill made on another split (before those locks) is not read wrongly.
+-- The fields' acres must add up to the acres on the bill itself, so a bill made on other acres or another split is left as it was. A split
+-- changed before those locks without changing the farm's total would pass; production had no posted bill from a job on 2027-01-01.
+-- Where one farm pays the chemical and another the spraying of the same field, the field's acres are the ones sprayed, counted once.
 -- What is not certain stays as it was: that, a job with a field without saved payers, a split bill without a job, a bill on a field that is
 -- not in the list, an invoice with several payers' shares, an invoice the job does not point at.
 -- Contract: docs/plans/2026-12-30-field-profitability-names-fields-CONTRACT.md.
@@ -36,10 +38,13 @@ BEGIN
                                      WHERE g.privilege_type = 'EXECUTE' AND g.grantee <> p.proowner)) THEN
     RAISE EXCEPTION 'FIELD_PROFIT_PREFLIGHT: the report is not the body, owner, mode or grants it is known to have. Find out what changed it first.';
   END IF;
-  IF to_regprocedure('public._job_sprayed_record_20270418(uuid)') IS NULL OR to_regclass('public.field_job_billings') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.job_field_shares'::regclass AND tgname = 'trg_job_field_shares_lock_when_invoiced' AND tgenabled <> 'D')
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.job_fields'::regclass AND tgname = 'trg_job_fields_lock_when_invoiced' AND tgenabled <> 'D') THEN
-    RAISE EXCEPTION 'FIELD_PROFIT_PREFLIGHT: the kept sprayed acres, the tank bills or the locks on an invoiced job''s fields and payers are missing';
+  IF to_regclass('public.field_job_billings') IS NULL
+     OR (SELECT count(*) FROM pg_proc p WHERE (p.oid, md5(replace(p.prosrc, chr(13), ''))) IN (
+           (to_regprocedure('public._job_sprayed_record_20270418(uuid)'), 'b1576877acbff5e2de4d9d14843f0a43'),
+           (to_regprocedure('public._job_lines_lock_when_invoiced_20270207()'), '9b6d4bbfc5dcc61ba058971a9ac062b6'))) <> 2
+     OR (SELECT count(*) FROM pg_trigger t WHERE t.tgenabled IN ('O', 'A') AND t.tgfoid = to_regprocedure('public._job_lines_lock_when_invoiced_20270207()')
+           AND (t.tgrelid, t.tgname::text) IN (('public.job_field_shares'::regclass, 'trg_job_field_shares_lock_when_invoiced'), ('public.job_fields'::regclass, 'trg_job_fields_lock_when_invoiced'))) <> 2 THEN
+    RAISE EXCEPTION 'FIELD_PROFIT_PREFLIGHT: the kept sprayed acres, the tank bills or the locks on an invoiced job''s fields and payers are missing or changed';
   END IF;
 END
 $preflight$;
@@ -105,14 +110,22 @@ BEGIN
   ),
   tank_bill_fields AS (
     -- A tank job's bill keeps each payer's fields and acres with it (field_job_billings.basis, never rewritten).
-    SELECT ei.invoice_id, (f.value ->> 'field_id')::uuid AS field_id, (f.value ->> 'acres')::numeric AS acres
-    FROM eligible_invoices ei
-    JOIN public.field_job_billings b
-      -- By the bill's own list: a tank bill with one payer has no group on its invoice.
-      ON b.job_id = ei.job_id AND ei.invoice_id = ANY (b.invoice_ids) AND b.returned_at IS NULL
-    CROSS JOIN LATERAL jsonb_array_elements(b.basis -> 'payers') p
-    CROSS JOIN LATERAL jsonb_array_elements(p.value -> 'fields') f
-    WHERE (p.value ->> 'customer_id')::uuid = ei.customer_id
+    -- `acres` shares the money. `shown_acres` is what was sprayed for that payer: who pays only the chemical there has none while
+    -- another's posted bill has the spraying, so the field is not counted twice.
+    SELECT payer.invoice_id, payer.field_id, payer.acres,
+           CASE WHEN bool_or(payer.application_acres > 0) OVER (PARTITION BY payer.billing_id, payer.field_id)
+                THEN payer.application_acres ELSE payer.acres END AS shown_acres
+    FROM (
+      SELECT ei.invoice_id, b.id AS billing_id, (f.value ->> 'field_id')::uuid AS field_id, (f.value ->> 'acres')::numeric AS acres,
+             COALESCE((f.value ->> 'application_acres')::numeric, 0) AS application_acres
+      FROM eligible_invoices ei
+      JOIN public.field_job_billings b
+        -- By the bill's own list: a tank bill with one payer has no group on its invoice.
+        ON b.job_id = ei.job_id AND ei.invoice_id = ANY (b.invoice_ids) AND b.returned_at IS NULL
+      CROSS JOIN LATERAL jsonb_array_elements(b.basis -> 'payers') p
+      CROSS JOIN LATERAL jsonb_array_elements(p.value -> 'fields') f
+      WHERE (p.value ->> 'customer_id')::uuid = ei.customer_id
+    ) payer
   ),
   job_bills AS (
     -- The bill an ordinary job points at (or its group). While the job is invoiced its fields and saved payers are locked.
@@ -171,18 +184,19 @@ BEGIN
   bill_fields_found AS (
     SELECT * FROM tank_bill_fields
     UNION ALL
-    SELECT * FROM job_bill_fields
+    SELECT jbf.invoice_id, jbf.field_id, jbf.acres, jbf.acres FROM job_bill_fields jbf
   ),
   bill_fields AS (
-    -- What is known for certain: the fields' acres add up to the acres on the bill (its own row, two decimals), every field is in
-    -- the list of fields, and the bill has no field rows of its own (or shares on its group's), which are read below.
-    SELECT found.invoice_id, found.field_id, SUM(found.acres) AS acres
+    -- What is known for certain: the fields' acres add up to the acres on the bill (its own row, two decimals; Split Billing stretches
+    -- a split of 99.99 or 100.01 to 100), every field is in the list of fields, and the bill has no field rows of its own (or shares on
+    -- its group's), which are read below.
+    SELECT found.invoice_id, found.field_id, SUM(found.acres) AS acres, SUM(found.shown_acres) AS shown_acres
     FROM bill_fields_found found
     JOIN (SELECT one.invoice_id, SUM(one.acres) AS acres FROM bill_fields_found one GROUP BY one.invoice_id) added
       ON added.invoice_id = found.invoice_id
     JOIN eligible_invoices ei ON ei.invoice_id = found.invoice_id
     WHERE found.acres > 0
-      AND abs(added.acres - (SELECT SUM(ish.acres) FROM public.invoice_shares ish WHERE ish.invoice_id = found.invoice_id)) <= 0.01
+      AND abs(added.acres - (SELECT SUM(ish.acres) FROM public.invoice_shares ish WHERE ish.invoice_id = found.invoice_id)) <= 0.01 + 0.0002 * added.acres
       AND NOT EXISTS (SELECT 1 FROM public.field_app_locations fal WHERE fal.invoice_id = found.invoice_id)
       AND NOT EXISTS (
         SELECT 1
@@ -531,7 +545,7 @@ BEGIN
     GROUP BY nlc.invoice_group_id, nlc.customer_id, nlc.invoice_season, fal.field_id
   ),
   acres_by_scope_field AS (
-    SELECT ei.customer_id, ei.invoice_season, bf.field_id, bf.acres AS applied_acres
+    SELECT ei.customer_id, ei.invoice_season, bf.field_id, bf.shown_acres AS applied_acres
     FROM bill_fields bf
     JOIN eligible_invoices ei ON ei.invoice_id = bf.invoice_id
     UNION ALL
@@ -728,7 +742,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._get_field_profitability_cost_impl_20261019(text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'd86f0c5e9659fe3c8cfbf8878d1e9d33'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'b343aed759354504daf1d0514b7f50d1'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

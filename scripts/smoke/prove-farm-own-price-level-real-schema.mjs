@@ -601,7 +601,7 @@ try {
   for (const [name, spot, p] of hidden34) for (const way of ['preview by hand', 'invoice by hand']) same(`34 ${way}: ${name}`, otherBills[way](spot, p).split(':')[0], 'QUOTE_RESEND_REQUIRED');
   same('34 preview by hand: below cost', otherBills['preview by hand'](...low34).replace(/Mix \d+ \S+/, 'Mix'), `QUOTE_RESEND_REQUIRED: the quote price of Mix for North Farm ${TAG} is below cost, so this invoice can't be saved at it. Correct the quote, or the product's cost if that is wrong.`);
   same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
-  same('34 split bill: below cost, the farm named', plain(otherBills['split bill'](...low34)), "SPLIT_CHEMICAL_BELOW_COST: The price of Mix for North is below cost. Correct the quote or price there, or the product's cost if that is wrong, then save again.");
+  same('34 split bill: below cost, the farm named', plain(otherBills['split bill'](...low34)), "SPLIT_CHEMICAL_BELOW_COST: The price of Mix for North is below cost. Correct the farm's quote or price level, or the product's cost if that is wrong, then save again.");
   assert.match(otherBills['invoice by hand'](...sent41), /^QUOTE_RESEND_REQUIRED: Mix .* two units, per Gal and per Qt/); checks += 1; say('PASS 41 invoice by hand: the same quote is refused now');
   same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
   same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');

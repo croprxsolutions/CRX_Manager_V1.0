@@ -25,7 +25,7 @@ import { Sentry } from '../lib/sentry';
 import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { belowCostRefusal } from '../lib/belowCostApproval';
-import { changedPricesMessage, lookedUpPrices, type LookedUpPrices } from '../lib/fieldInvoicePrices';
+import { changedPricesMessage, linePrices, type LinePrices } from '../lib/fieldInvoicePrices';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
 import { RECEIPT_TERMS, dueDateFromTerms } from '../lib/paymentTerms';
@@ -425,8 +425,8 @@ export default function FieldApplicationInvoice() {
   // server refuses when the draft was saved elsewhere since. null = not known (Save asks for a reload).
   const draftLocationIdsRef = useRef<string[] | null>(null);
   // The looked-up prices the last load read, and those to compare the next load with: set by a Save, since every Save looks prices up again.
-  const loadedPricesRef = useRef<{ invoiceId: string; prices: LookedUpPrices } | null>(null);
-  const pricesBeforeSaveRef = useRef<{ invoiceId: string; prices: LookedUpPrices } | null>(null);
+  const loadedPricesRef = useRef<{ invoiceId: string; prices: LinePrices } | null>(null);
+  const pricesBeforeSaveRef = useRef<{ invoiceId: string; prices: LinePrices } | null>(null);
   // Keep receipt ownership scoped by invoice id even though the route wrapper now
   // remounts per record. Reset only after assertRpcResult confirms success.
   const deleteIdem = useIdempotencyKey('delete_invoices', profile?.id || '', id ?? '');
@@ -1567,7 +1567,7 @@ export default function FieldApplicationInvoice() {
       if (groupLinesError) throw groupLinesError;
       pricedLines = groupLines ?? [];
     }
-    const prices = lookedUpPrices(pricedLines, invoice.customer_id as string, groupFarms);
+    const prices = linePrices(pricedLines, invoice.customer_id as string, groupFarms);
     const beforeSave = pricesBeforeSaveRef.current;
     pricesBeforeSaveRef.current = null;
     const priceNote = beforeSave?.invoiceId === id ? changedPricesMessage((invoice.invoice_number as string) || '', beforeSave.prices, prices) : null;

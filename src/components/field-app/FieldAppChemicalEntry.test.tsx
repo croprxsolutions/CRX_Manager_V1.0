@@ -95,6 +95,7 @@ describe('FieldAppChemicalEntry', () => {
       chemicals: [makeLine({ manual_override: false })],
     });
     expect(screen.queryByTitle(/Manual price override/)).not.toBeInTheDocument();
+    expect(screen.queryByText('For every farm on this invoice')).not.toBeInTheDocument();
 
     await act(async () => {
       rerender(
@@ -106,6 +107,8 @@ describe('FieldAppChemicalEntry', () => {
       );
     });
     expect(screen.getByText('M')).toBeInTheDocument();
+    // A typed price takes the place of every farm's own.
+    expect(screen.getByText('For every farm on this invoice')).toBeInTheDocument();
   });
 
   it('Add Chemical button pushes a new blank line through onChemicalsChange', async () => {

@@ -122,12 +122,13 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
   return null;
 }
 
-/** In words, a save that no below-cost approval is offered for: a field invoice made by hand, or Split Billing. Null for any other error. */
+/** In words, a save that no below-cost approval is offered for: a field invoice made by hand, or Split Billing. Null for any other error.
+ *  A typed price bills every farm on the line, so this never sends people to the price box to set one farm right. */
 export function belowCostRefusal(error: unknown): string | null {
   const refusal = parseBelowCostApprovalError(error);
   if (refusal?.kind !== 'context') return null;
   const product = refusal.detail?.product_name?.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim() || 'a product';
-  return `Nothing was saved. The price of ${product} is below cost. Correct the farm's quote or price, or the product's cost if that is wrong, then save again.`;
+  return `Nothing was saved. The price of ${product} is below cost. If it was typed, it is for every farm on that line: check it for all of them. If it was looked up, correct the farm's quote or price level, or the product's cost if that is wrong. Then save again.`;
 }
 
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';

@@ -465,7 +465,8 @@ export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRo
       billedCustomerNames: namesByJob.get(job.id) ?? [],
       fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
-      othersMarkDone: sent !== undefined && !fields?.every((field) => sent.all.has(field.fieldId)),
+      // As the database decides it: every planned field. An extra field somebody recorded does not count.
+      othersMarkDone: sent !== undefined && fields !== null && !fields.every((field) => !field.plannedAcres || sent.all.has(field.fieldId)),
     };
   });
 }

@@ -15,7 +15,7 @@ export interface JobSearchResult {
   job_number: string;
   job_date?: string | null;
   status: JobStatus;
-  /** 'batch' is a tank-stock job, billed on its own page. */
+  /** 'batch' is a tank-stock job, which Split Billing and Create Invoice do not take. */
   stock_path?: string;
   customer_id?: string;
   customer?: { farm_name?: string | null } | null;

@@ -5,7 +5,7 @@ import { hasPageAccess } from '../../lib/pagePermissions';
 import { jobSearchLabel } from '../../lib/recordLabels';
 import JobSearchPicker, { type JobSearchResult } from '../jobs/JobSearchPicker';
 
-/** Split Billing's source job. A tank-stock job is not taken: it is billed on its own page, and this says so when it is picked. */
+/** Split Billing's source job. A tank-stock job is not taken: it is never billed here, and this says so when it is picked. */
 export default function SplitSourceJobPicker({ value, selectedLabel, onPick }: {
   value: string;
   selectedLabel: string;
@@ -35,7 +35,7 @@ export default function SplitSourceJobPicker({ value, selectedLabel, onPick }: {
       />
       {tankJob && (
         <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Job {tankJob.job_number} is billed on its own page, so it was not picked here.
+          Job {tankJob.job_number} takes its stock from the tank, so it is not billed here and was not picked.
           {role && hasPageAccess(role, deniedPages, 'jobs') && <> <Link to={`/jobs/${tankJob.id}?tab=billing`} className="font-medium underline">Open job {tankJob.job_number}</Link></>}
         </p>
       )}

@@ -4,9 +4,9 @@ Screens only. No migration, and no money, stock or permission rule changed. Ordi
 
 - **My Day:** a tank-stock job has Record Field Work, which opens it on My Field Work, instead of Start Job and Complete Job. A refused
   completion, here and on the job page, says the true reason.
-- **Menu:** My Field Work and Mixer Tablet show while field stock is on or a tank-stock job is open. The menu asks again when the person
+- **Menu:** My Field Work and Mixer Tablet show while a tank-stock job is open, and for the office also while field stock is on. The menu asks again when the person
   moves to another page or comes back to the window, at most once a minute.
-- **Split Billing:** picking a tank-stock job says it is billed on its own page, with a link. The refused save reads in plain words, and the
+- **Split Billing:** picking a tank-stock job says it is not billed there, with a link to the job. The refused save reads in plain words, and the
   "turned off" note no longer names a switch that does not exist.
 - **Close job** says "1 pass".
 

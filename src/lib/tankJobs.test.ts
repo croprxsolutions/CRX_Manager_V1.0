@@ -67,6 +67,13 @@ describe('readTankWorkOpen: when the menu shows the tank pages', () => {
     expect(H.openTankJobs).toHaveBeenCalledWith(['jobs', ['select', 'id'], ['eq', 'stock_path', 'batch'], ['in', 'status', ['scheduled', 'in_progress']], ['is', 'deleted_at', null]]);
   });
 
+  it('office: a setting that could not be read is never taken for "no", but an open tank-stock job still answers', async () => {
+    H.rpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    await expect(readTankWorkOpen('admin')).rejects.toThrow(/could not be read/);
+    H.openTankJobs.mockResolvedValue({ data: [{ id: 'J1' }], error: null });
+    expect(await readTankWorkOpen('admin')).toBe(true);
+  });
+
   it.each([[[], false], [[{ job_id: 'J1' }], true]])('crew: only while a tank-stock job is open (%j)', async (data, open) => {
     H.rpc.mockResolvedValue({ data, error: null });
     expect(await readTankWorkOpen('applicator')).toBe(open);

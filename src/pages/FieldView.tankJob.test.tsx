@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({
-  toast: vi.fn(), completeJob: vi.fn(), untypedRpc: vi.fn(), role: 'applicator', denied: [] as string[], status: 'in_progress', mine: true, dispatch: 'dispatched',
+  toast: vi.fn(), completeJob: vi.fn(), untypedRpc: vi.fn(), role: 'applicator', denied: [] as string[], status: 'in_progress', mine: true, dispatch: 'dispatched', online: true, startError: null as unknown,
 }));
 
 const reply = (rows: unknown[] = []) => {
@@ -25,14 +25,14 @@ vi.mock('../lib/db', async () => ({
   ...(await vi.importActual<typeof import('../lib/db')>('../lib/db')),
   supabase: {
     from: (table: string) => reply(/^jobs/.test(table) && H.mine ? [{ id: 'job-1' }, { id: 'job-2' }] : []),
-    rpc: (name: string, params: unknown) => name === 'complete_job' ? H.completeJob(params) : reply(name === 'get_dispatched_list' ? [row(1), row(2)] : []),
+    rpc: (name: string, params: unknown) => name === 'complete_job' ? H.completeJob(params) : name === 'start_job' ? Promise.resolve({ data: null, error: H.startError }) : reply(name === 'get_dispatched_list' ? [row(1), row(2)] : []),
   },
   supabaseUntyped: { rpc: H.untypedRpc },
 }));
 vi.mock('../lib/offlineQueue', async () => ({
   ...(await vi.importActual<typeof import('../lib/offlineQueue')>('../lib/offlineQueue')), getQueuedJobCompletionIds: async () => new Set(),
 }));
-vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
+vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => H.online }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: vi.fn() }));
 vi.mock('../contexts/AuthContext', () => {
@@ -51,7 +51,7 @@ const tankJobs = (ids: string[]) => H.untypedRpc.mockImplementation(async (name:
 const card = (n: number) => within(screen.getByRole('button', { name: new RegExp(`J-10${n}`) }).parentElement!);
 const show = async () => { render(<MemoryRouter><FieldView /></MemoryRouter>); await screen.findByText('J-101'); };
 
-beforeEach(() => { vi.clearAllMocks(); Object.assign(H, { role: 'applicator', denied: [], status: 'in_progress', mine: true, dispatch: 'dispatched' }); tankJobs(['job-1']); });
+beforeEach(() => { vi.clearAllMocks(); Object.assign(H, { role: 'applicator', denied: [], status: 'in_progress', mine: true, dispatch: 'dispatched', online: true }); tankJobs(['job-1']); });
 afterEach(cleanup);
 
 describe('My Day: tank-stock jobs', () => {
@@ -73,7 +73,7 @@ describe('My Day: tank-stock jobs', () => {
   it('gives no button that leads nowhere once their assignment is finished, to the office, or to someone who may not open the page', async () => {
     Object.assign(H, { mine: false, dispatch: 'completed' });
     await show();
-    expect(await card(1).findByText(/The applicator records the spraying/)).toBeInTheDocument();
+    expect(await card(1).findByText(/Your part of this job is finished/)).toBeInTheDocument();
     expect(card(1).queryByRole('link')).not.toBeInTheDocument();
     cleanup();
     Object.assign(H, { mine: false, role: 'admin', dispatch: 'dispatched' });
@@ -81,10 +81,36 @@ describe('My Day: tank-stock jobs', () => {
     expect(await card(1).findByText(/The applicator records the spraying/)).toBeInTheDocument();
     expect(card(1).queryByRole('link', { name: 'Record Field Work' })).not.toBeInTheDocument();
     cleanup();
+    // An admin may be a job's applicator, but the database files a work entry only under an applicator's name.
+    Object.assign(H, { mine: true });
+    await show();
+    expect(await card(1).findByRole('link', { name: 'Open the job' })).toHaveAttribute('href', '/jobs/job-1');
+    expect(card(1).queryByRole('link', { name: 'Record Field Work' })).not.toBeInTheDocument();
+    cleanup();
     Object.assign(H, { mine: true, role: 'sales_rep' });
     await show();
     expect(await card(1).findByRole('link', { name: 'Open the job' })).toHaveAttribute('href', '/jobs/job-1');
     expect(card(1).queryByRole('link', { name: 'Record Field Work' })).not.toBeInTheDocument();
+  });
+
+  it('says to connect first without signal, as the work entry page keeps no copy on the phone', async () => {
+    H.online = false;
+    await show();
+    expect(await card(1).findByText('Connect to the internet to record field work.')).toBeInTheDocument();
+    expect(card(1).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('a refused Start closes its question and mends the card', async () => {
+    Object.assign(H, { status: 'scheduled', startError: { code: 'P0001', message: 'BATCH_JOB_START_FORBIDDEN: This job takes stock in batches' } });
+    tankJobs([]);
+    await show();
+    fireEvent.click(card(1).getByRole('button', { name: 'Start Job' }));
+    const confirm = await screen.findByRole('alertdialog');
+    tankJobs(['job-1']);
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: /Start/ })); });
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/it is not started here/)));
+    expect(await screen.findByRole('link', { name: 'Record Field Work' })).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it('keeps every button when the tank jobs could not be read, and then a refusal says the true reason and mends the card', async () => {

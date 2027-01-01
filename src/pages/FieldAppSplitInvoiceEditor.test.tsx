@@ -110,14 +110,14 @@ describe('FieldAppSplitInvoiceEditor picker loading', () => {
     found('batch', 'JOB-T1');
     render(<MemoryRouter><FieldAppSplitInvoiceEditor /></MemoryRouter>);
     await searchAndPick('Source job', 'JOB', /JOB-T1/);
-    expect(screen.getByRole('status')).toHaveTextContent('Job JOB-T1 is billed on its own page');
+    expect(screen.getByRole('status')).toHaveTextContent('Job JOB-T1 takes its stock from the tank, so it is not billed here');
     expect(screen.getByRole('link', { name: 'Open job JOB-T1' })).toHaveAttribute('href', '/jobs/id-JOB-T1?tab=billing');
     expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('');
     for (const columns of selectArgs.jobs) expect(columns).toContain('stock_path');
     found('at_completion', 'JOB-A1');
     await searchAndPick('Source job', 'JOB-A', /JOB-A1/);
     expect(screen.getByRole('combobox', { name: 'Source job' })).toHaveValue('JOB-A1 (2026-12-01) - Tank Farm');
-    expect(screen.queryByText(/billed on its own page/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/so it is not billed here/)).not.toBeInTheDocument();
   });
 
   it('does not send anyone to a switch in Settings, because there is none', async () => {
@@ -129,7 +129,7 @@ describe('FieldAppSplitInvoiceEditor picker loading', () => {
 
   it('puts the tank-stock billing refusal in plain words', () => {
     const text = splitBackendError({ code: 'P0001', message: 'BATCH_JOB_BILLING_FORBIDDEN: Batch jobs move to invoiced through the field billing engine.' });
-    expect(text).toMatch(/Nothing was saved.*billed on its own page/);
+    expect(text).toMatch(/Nothing was saved.*not billed here/);
     expect(text).not.toMatch(/BATCH/);
   });
 

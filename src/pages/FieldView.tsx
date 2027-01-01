@@ -754,6 +754,11 @@ export default function FieldView() {
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'critical_action', action: 'field_view_start_job' } });
       toast('error', sanitizeError(err));
+      if (/BATCH_JOB_START_FORBIDDEN/.test(String((err as { message?: unknown })?.message))) {
+        // The list was loaded before the job was known to be a tank-stock job: reload it for the right button.
+        setStartConfirmFor(null);
+        void fetchCards();
+      }
     }
     setStarting(false);
   };
@@ -965,7 +970,7 @@ export default function FieldView() {
         {/* Quick actions — visible on the card face, no expand required for Start. Off on a saved copy. */}
         {!isTerminal && !savedCopyAt && (
           <div className="px-4 pb-3 flex gap-2">
-            {isTankJob && <TankJobAction jobId={card.job_id} canRecord={!!card.is_my_job || (role === 'applicator' && !!card.sent_open)} className={ROW_ACTION} />}
+            {isTankJob && <TankJobAction jobId={card.job_id} canRecord={role === 'applicator' && (!!card.is_my_job || !!card.sent_open)} className={ROW_ACTION} />}
             {!isTankJob && card.job_status === 'scheduled' && (
               <button
                 type="button"

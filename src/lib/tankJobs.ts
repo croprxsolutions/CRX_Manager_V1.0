@@ -1,5 +1,5 @@
 // Tank-stock jobs (jobs.stock_path 'batch'): stock leaves when a tank is mixed, spraying is recorded as work entries on
-// /applicator-phone, and the office closes and bills the job on its own page. Complete Job and Split Billing refuse them.
+// /applicator-phone, and the office closes the job on its page. Complete Job and Split Billing refuse them.
 import { assertRpcResult, supabase, supabaseUntyped } from './db';
 import { TANK_JOB_COMPLETION_TEXT } from './errorSanitizer';
 import { loadCrewJobStockPath, loadNewJobStockPath } from './jobSourcedFrom';
@@ -16,11 +16,15 @@ export async function readOpenTankJobIds(): Promise<Set<string>> {
 export async function readTankWorkOpen(role: UserRole): Promise<boolean> {
   if (role === 'applicator') return (await readOpenTankJobIds()).size > 0;
   if (role !== 'admin' && role !== 'sales_rep') return false;
-  if ((await loadNewJobStockPath()).path === 'batch') return true;
+  const newJobs = await loadNewJobStockPath();
+  if (newJobs.path === 'batch') return true;
   const { data, error } = await supabase.from('jobs').select('id')
     .eq('stock_path', 'batch').in('status', ['scheduled', 'in_progress']).is('deleted_at', null).limit(1);
   if (error) throw error;
-  return data.length > 0;
+  if (data.length > 0) return true;
+  // "No" needs both answers: the caller keeps the last one when a read failed.
+  if (!newJobs.available) throw new Error('The stock setting for new jobs could not be read');
+  return false;
 }
 
 const SPLIT_JOB_COMPLETION_TEXT = 'This job is split with another applicator or crew — the office will complete and close it.';

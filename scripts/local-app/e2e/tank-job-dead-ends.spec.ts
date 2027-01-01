@@ -100,7 +100,7 @@ test('a tank-stock job leads crew and office to where it is worked and billed', 
     setRole('admin');
     await page.goto('/split-billing/new');
     await pick(page, 'Source job', number.closedTank);
-    await expect(page.getByText(`Job ${number.closedTank} is billed on its own page`)).toBeVisible();
+    await expect(page.getByText(`Job ${number.closedTank} takes its stock from the tank, so it is not billed here`)).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'Source job' })).toHaveValue('');
     await shot('05-split-billing');
     await page.getByRole('link', { name: `Open job ${number.closedTank}` }).click();
@@ -122,7 +122,7 @@ test('a tank-stock job leads crew and office to where it is worked and billed', 
     await page.getByLabel('Description', { exact: true }).fill('Invented fee');
     await page.getByLabel('Amount ($)').fill('10.00');
     await page.getByRole('button', { name: /^Save/ }).first().click();
-    await expect(page.getByText(/billed on its own page/).first()).toBeVisible();
+    await expect(page.getByText(/so it is not billed here/).first()).toBeVisible();
     await expect(page.getByText(/BATCH_JOB/)).toHaveCount(0);
     await shot('06-split-billing-refused');
     expect(localSql(`SELECT count(*) FROM public.invoices WHERE customer_id = '${id.customer}';`)).toBe('0');
@@ -131,7 +131,7 @@ test('a tank-stock job leads crew and office to where it is worked and billed', 
     await page.goto('/split-billing/new');
     await pick(page, 'Source job', number.closedPlain);
     await expect(page.getByRole('combobox', { name: 'Source job' })).toHaveValue(new RegExp(number.closedPlain));
-    await expect(page.getByText(/billed on its own page/)).toHaveCount(0);
+    await expect(page.getByText(/so it is not billed here/)).toHaveCount(0);
 
     set('per_line_split_billing_enabled', `'false'`);
     await page.goto('/split-billing/new');

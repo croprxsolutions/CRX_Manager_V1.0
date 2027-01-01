@@ -4393,13 +4393,13 @@ export default function JobDetail() {
     return { alreadyStarted: result.already_started === true };
   };
 
-  const reportCompletionFailure = async (err: unknown, jobId: string, attempt: CompletionAttempt, stillHere: boolean, unanswered: boolean) => {
-    // Someone who moved on is still told, with the job named.
+  const reportCompletionFailure = async (err: unknown, jobId: string, attempt: CompletionAttempt, stillOnThisJob: () => boolean, unanswered: boolean) => {
     const progress = attempt.startedHere === 'maybe' ? 'The job was not completed, but it may have been started. '
       : attempt.startedHere ? `The job was started${unanswered ? '' : ' but not completed'}. ` : '';
-    const started = `${stillHere ? '' : `Job ${jobNumber}: `}${progress}`;
+    // Someone who moved on is still told, with the job named.
+    const jobNamed = () => (stillOnThisJob() ? '' : `Job ${jobNumber}: `);
     if (err instanceof CompletionReviewChangedError) {
-      toast('warning', started + err.message);
+      toast('warning', jobNamed() + progress + err.message);
       return;
     }
     Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
@@ -4407,7 +4407,7 @@ export default function JobDetail() {
     // PostgREST's plain error objects too, and maps the replay-binding refusal codes to plain English.
     const completeMsg = sanitizeError(err);
     const { text } = await completionRefusal(completeMsg, jobId);
-    toast('error', `${started}${text}${unanswered && !stillHere ? ' It may already be completed. Open the job to check.' : ''}`);
+    toast('error', `${jobNamed()}${progress}${text}${unanswered && !stillOnThisJob() ? ' It may already be completed. Open the job to check.' : ''}`);
   };
 
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
@@ -4495,7 +4495,7 @@ export default function JobDetail() {
         setUnansweredCompletion(refused ? null : sent);
         reload = showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
-      await reportCompletionFailure(err, completeScope, attempt, stillOnThisJob(), sent !== null && !refused);
+      await reportCompletionFailure(err, completeScope, attempt, stillOnThisJob, sent !== null && !refused);
       // The page's buttons stay off until the reload lands, so none of them acts on the job it is about to replace.
       await reload;
     } finally {

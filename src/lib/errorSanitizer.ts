@@ -26,9 +26,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // 20270429110000 (v0.5.0 apply review 4): a check number only with a check; Start never moves a batch job.
   [/^PAYMENT_CHECK_NUMBER_NOT_CHECK\b/, 'Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number'],
   [/^BATCH_JOB_START_FORBIDDEN\b/, 'This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done'],
-  // Tank-stock jobs: the office closes and bills them on the job page (src/lib/tankJobs.ts uses the first text too).
+  // Tank-stock jobs: the office closes them on the job page (src/lib/tankJobs.ts uses the first text too).
   [/^BATCH_JOB_COMPLETION_FORBIDDEN\b/, TANK_JOB_COMPLETION_TEXT],
-  [/^BATCH_JOB_BILLING_FORBIDDEN\b/, 'Nothing was saved. This job takes its stock from the tank, so it is billed on its own page. Open the job and use Billing there'],
+  [/^BATCH_JOB_BILLING_FORBIDDEN\b/, 'Nothing was saved. This job takes its stock from the tank, so it is not billed here. Open the job instead'],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
   // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.
   [/^PREPAY_BALANCE_DRIFT\b/, "A customer's stored prepayment balance doesn't match their prepayment credits, so statements can't be produced. Ask an admin to check prepayments"],

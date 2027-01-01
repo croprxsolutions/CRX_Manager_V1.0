@@ -129,6 +129,7 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
       const caller = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
       const { p_pages: pages } = await req.json() as { p_pages: string[] };
       world.pageChecks.push({ caller, pages });
+      if (world.pageCheckDrops) throw new TypeError("connection reset");
       if (world.pageCheckFails) return json({ code: "PGRST202", message: "Could not find the function" }, 404);
       return json(caller === ADMIN || pages.some((page) => !world.pagesOff.includes(page)));
     }
@@ -178,7 +179,7 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
   const world = {
     tables, resendCalls, resend, fakeFetch,
     // The pages switched off for the sales rep, and every page check the function made.
-    pagesOff: [] as string[], pageChecks: [] as { caller: string; pages: string[] }[], pageCheckFails: false,
+    pagesOff: [] as string[], pageChecks: [] as { caller: string; pages: string[] }[], pageCheckFails: false, pageCheckDrops: false,
   };
   return world;
 }
@@ -299,6 +300,15 @@ Deno.test("a job notice is not sent when the page check gives no answer, and the
   const world = noticeWorld([]);
   world.pageCheckFails = true;
   const res = await send(world, REP, noticeEmail("pre"));
+  assertEquals([res.status, res.body.success], [503, false]);
+  assertEquals(world.resendCalls.length, 0, "Resend calls");
+  assertEquals(world.tables.email_log.length, 0, "email_log rows");
+});
+
+Deno.test("a page check whose connection drops sends nothing and says so, for certain", async () => {
+  const world = noticeWorld([]);
+  world.pageCheckDrops = true;
+  const res = await send(world, REP, noticeEmail("post"));
   assertEquals([res.status, res.body.success], [503, false]);
   assertEquals(world.resendCalls.length, 0, "Resend calls");
   assertEquals(world.tables.email_log.length, 0, "email_log rows");

@@ -213,6 +213,11 @@ try {
   ashJoins(old);
   // Elm was billed 40 x 8.00 and 4 gallons: 44000. Half goes to Ash, at the one rate that bill was made at.
   same('S6: an older bill has one rate for whoever joins', usage(old), 'true Ash 0 to 22000, Elm 44000 to 22000');
+  {
+    // Billed at 9.00 for everyone by the office: Elm 36000 and 4 gallons, 48000. Half goes to Ash, at that rate and not at Ash's own.
+    const K = job(S, HALVES); setOffice(K, '900'); bill(K, { keep: true }); ashJoins(K);
+    same('S6: a bill at the office\'s rate has that rate for whoever joins', usage(K), 'true Ash 0 to 24000, Elm 48000 to 24000');
+  }
   bill(J, { keep: true }); seedSql(setRate(S, ELM, 990));
   same('S6: billed at their own rates, then a rate changed', usage(J), 'false'); ashJoins(J);
   // Elm was billed 38000 + 12000. Ash pays 20 acres at the standard 11.00 and 2 gallons: 22000 + 6000.

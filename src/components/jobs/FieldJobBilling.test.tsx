@@ -123,7 +123,7 @@ describe('what a job would bill', () => {
     preview = billPreview({ service: ground, lines: [billLine(), spraying({ unit_price_cents: null, amount_cents: 33500, price_source: null, one_price: false })],
       payers: [{ ...hill, lines: [...hill.lines, spraying({ quantity: 30, unit_price_cents: 800, amount_cents: 24000 })] }, { ...lake, lines: [...lake.lines, spraying({ quantity: 10, unit_price_cents: 950, amount_cents: 9500 })] }] });
     show();
-    expect((await screen.findAllByText("Each payer's own rate, shown below.")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Each payer's own rate, or the standard one, shown below.")).length).toBeGreaterThan(0);
     const payers = screen.getByText('Each payer').parentElement!;
     expect(within(payers).getByText('30 ac · $8.00 per acre')).toBeInTheDocument();
     expect(within(payers).getByText('10 ac · $9.50 per acre')).toBeInTheDocument();
@@ -136,7 +136,7 @@ describe('what a job would bill', () => {
     const [hill, lake] = billPreview().payers; const alone = spraying({ unit_price_cents: 950, amount_cents: 38000, price_source: null, one_price: true });
     preview = billPreview({ service: ground, lines: [alone], payers: [{ ...hill, lines: [] }, { ...lake, lines: [alone] }] });
     show();
-    expect((await screen.findAllByText("The payer's own rate")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("The payer's own or the standard rate")).length).toBeGreaterThan(0);
     expect(screen.queryByText('Rate on the first spray day')).not.toBeInTheDocument();
   });
 

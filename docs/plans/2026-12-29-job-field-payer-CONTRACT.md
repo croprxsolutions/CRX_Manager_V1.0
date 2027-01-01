@@ -214,7 +214,7 @@ Two independent reviews of `242a27ab90`, 2026-12-29: `gpt-6.3-astra` (A, 11 find
 - **A4:** the button is off while completing and cancelling reload the job.
 - **A5:** a replaced field keeps its place and its payers' order.
 - **A6:** a batch job gets a sentence that is true for it.
-- **A7, A8:** browser walk: the customer is picked from the open list, and the rate exists for every season the dates can fall in. Its first run also showed a wrong expected amount for the tank job (one spray rate, the job customer's); corrected.
+- **A7, A8:** browser walk: the customer is picked from the open list, and the rate exists for every season the dates can fall in. Its first run also showed a wrong expected amount for the tank job (one spray rate, the job customer's); corrected. Since 2026-12-31 each farm pays its own rate, and the walk expects that.
 - **A9:** the real-schema proof checks the read's names and percentages for both roles.
 - **A10:** the billing-hazard test fails the office's own read and checks that this is the error reported.
 - **A11:** what Field Setup accepts, corrected above.

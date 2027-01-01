@@ -246,6 +246,12 @@ const pickWhyText = (why: string[] | undefined, payers: string[] | undefined) =>
   .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price`
     : code === 'payer_no_price' ? `there is no price for ${payers?.join(' and ') || 'a farm on this job'}` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
 
+/** A missing rate per acre: whose, when it is not the job customer's. */
+function rateNeededText(reason: BillReason): string {
+  return reason.payers?.length
+    ? `${reason.service_name ?? 'The application'}: no rate per acre for ${reason.payers.join(' and ')}. Set one rate for everyone on the job, or have an admin set theirs on the application service for the job's season, then refresh.`
+    : `${reason.service_name ?? 'The application'}: set the rate per acre. It is for everyone on the job.`;
+}
 export function reasonText(reason: BillReason): string {
   const product = reason.product_name ?? 'A line on this job';
   switch (reason.code) {
@@ -258,9 +264,7 @@ export function reasonText(reason: BillReason): string {
     case 'PRICE_PICK_NEEDED': return `${product}: ${reason.why?.includes('payer_quotes') ? 'fix or resend the quote, or choose' : 'choose'} one price for everyone on the job, because ${pickWhyText(reason.why, reason.payers)}.`;
     case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
-    case 'SERVICE_RATE_NEEDED': return reason.payers?.length
-      ? `${reason.service_name ?? 'The application'}: no rate per acre for ${reason.payers.join(' and ')}. Set one rate for everyone on the job, or have an admin set theirs on the application service, then refresh.`
-      : `${reason.service_name ?? 'The application'}: set the rate per acre. It is for everyone on the job.`;
+    case 'SERVICE_RATE_NEEDED': return rateNeededText(reason);
     case 'FIELD_PAYER_MISSING': return `${reason.field_name ?? 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
     case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check its rate and its tanks.`;
     case 'NOTHING_TO_BILL': return 'Nothing to bill: everything on this job is $0.';
@@ -335,7 +339,7 @@ export function pickChanges(seen: PickFacts, now: PickFacts): string {
   ].filter(Boolean).join(', and ');
   if (changed) return `The job changed while this was open: ${changed}.`;
   return `Something else on the job changed while this was open. ${now.price === EACH_OWN
-    ? 'The amount is the same. Each payer still has their own price, and one of those may be what changed.' : 'The amount and the price are the same.'}`;
+    ? 'The amount is the same. Each payer still has their own price or rate, and one of those may be what changed.' : 'The amount and the price are the same.'}`;
 }
 
 /** A product marked as given at $0 has no price source and no choice of the office. Only a price above $0 is refused, so there is nothing to change. */

@@ -7,10 +7,10 @@
 --
 -- Rules under test (Mason, 2026-11-17; contract docs/plans/2026-11-17-ki81-sent-price-invoices-CONTRACT.md):
 --   F1  a field-app chemical on the billed grower's sent quote bills the sent price (source quoted);
---   F2  a price changed after sending, not re-sent and not recorded, refuses QUOTE_RESEND_REQUIRED, saying the price can be typed;
+--   F2  a price changed after sending, not re-sent and not recorded, refuses QUOTE_RESEND_REQUIRED, saying to fix or resend the quote (20270508160000);
 --   F3  a price change save_quote recorded since the send bills the new price;
---   F4  a draft, declined, cancelled or deleted quote, another grower's quote, a quote expired before the invoice
---       date, or one written after it, bills the tier price; an "expired" quote still valid that date counts, and so
+--   F4  a draft, declined, cancelled or deleted quote, another grower's quote, or one written after the invoice
+--       date, bills the tier price; a quote Firm by its expiry date counts after it too (20270508160000), and so
 --       does one whose expiry is in a later season (Mason, 2026-11-17, "Valid + written before");
 --   F5  two eligible quotes at different prices refuse FIELD_APP_QUOTE_PRICE_CONFLICT; a typed price saves;
 --   F6  a planted transaction-local price record refuses FIELD_APP_QUOTE_PRICE_CHANGED, never prices;
@@ -22,8 +22,8 @@
 --   X1-X3 the split-bill save: grower B's sent quote prices only B's share; an unsent change refuses;
 --       a quote of a grower not on the bill does not count; X4 a member's quote on a field they have no share of does not count;
 --   B1-B7 the blend-ticket invoice (Mason, 2026-11-18 "Yes, same rules"): the sent price bills (B1); an unsent
---       change refuses before any invoice (B2); a never-sent (B3), declined (B4), expired (B5) or later-written (B6)
---       job quote bills the tier price; on a shared field the job quote prices only its own grower, the other
+--       change refuses before any invoice (B2); a never-sent (B3), declined (B4) or later-written (B6)
+--       job quote bills the tier price, one Firm by its expiry date still bills after it (B5); on a shared field the job quote prices only its own grower, the other
 --       grower bills their tier price (B7).
 --   B8-B11 (Mason, 2026-11-18 "Yes, use B's quote"): on the shared field, grower B's own sent quote prices B's blend
 --       share (B8); an unsent change to it refuses before any invoice (B9); a $0 on it asks for the below-cost
@@ -68,7 +68,9 @@ BEGIN
   INSERT INTO quotes (id, quote_number, customer_id, created_by, status, expires_at)
   VALUES (v_q, 'K81-' || left(v_q::text, 8), p_customer, 'a81a81a8-0000-4000-8000-0000000000a1', p_status,
           p_expires);  -- quotes.expires_at is a calendar date
-  INSERT INTO quote_sections (id, quote_id, section_name, sort_order, field_id) VALUES (v_s, v_q, 'K81', 0, p_field);
+  -- Firm, since only a Firm section prices a field bill (20270508160000).
+  INSERT INTO quote_sections (id, quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_s, v_q, 'K81', 0, p_field, 'firm');
   INSERT INTO quote_items (id, quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, unit_size, acres, actual_rate, rate_unit)
   VALUES (v_i, v_q, v_s, p_product, 0, p_price, 20, 'Gal', 10, 2, 'gal/ac');
   IF p_sent THEN
@@ -235,7 +237,7 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL(F2): an unsent price was billed: % %', v_cents, v_src;
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-      IF SQLERRM NOT LIKE 'QUOTE_RESEND_REQUIRED:%Or type the price on this invoice line%' THEN RAISE EXCEPTION 'SMOKE_FAIL(F2): wrong refusal: %', SQLERRM; END IF;
+      IF SQLERRM NOT LIKE 'QUOTE_RESEND_REQUIRED:%Fix or resend the quote%' THEN RAISE EXCEPTION 'SMOKE_FAIL(F2): wrong refusal: %', SQLERRM; END IF;
     END;
     RAISE EXCEPTION 'K81_UNDO';
   EXCEPTION WHEN OTHERS THEN IF SQLERRM <> 'K81_UNDO' THEN RAISE; END IF;
@@ -264,7 +266,7 @@ BEGIN
       IF v_case = 'deleted' THEN PERFORM k81.soft_delete(v_q); END IF;
       IF v_case = 'written_after' THEN PERFORM k81.set_created(v_q, now() + interval '2 days'); END IF;
       SELECT * INTO v_cents, v_src FROM k81.save_single(c_admin, c_g, c_p, NULL);
-      IF v_case IN ('expired_valid', 'crosses_season') THEN
+      IF v_case IN ('expired_valid', 'crosses_season', 'expired_before') THEN
         IF v_cents IS DISTINCT FROM 3000 OR v_src IS DISTINCT FROM 'quoted' THEN
           RAISE EXCEPTION 'SMOKE_FAIL(F4 %): a quote still valid today was not billed: % %', v_case, v_cents, v_src;
         END IF;
@@ -428,8 +430,8 @@ BEGIN
         END IF;
         SELECT count(*) INTO v_n FROM public.invoice_items WHERE product_id = c_bp;
         IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL(B2): a refused blend invoice left % line(s)', v_n; END IF;
-      ELSIF (v_case IN ('B1', 'B7') AND (v_cents IS DISTINCT FROM 2000 OR v_src IS DISTINCT FROM 'quoted'))
-         OR (v_case IN ('B3', 'B4', 'B5', 'B6') AND (v_cents IS DISTINCT FROM 1000 OR v_src IS DISTINCT FROM 'tier')) THEN
+      ELSIF (v_case IN ('B1', 'B5', 'B7') AND (v_cents IS DISTINCT FROM 2000 OR v_src IS DISTINCT FROM 'quoted'))
+         OR (v_case IN ('B3', 'B4', 'B6') AND (v_cents IS DISTINCT FROM 1000 OR v_src IS DISTINCT FROM 'tier')) THEN
         RAISE EXCEPTION 'SMOKE_FAIL(%): grower A''s blend line billed % %', v_case, v_cents, v_src;
       END IF;
       IF v_case = 'B7' THEN

@@ -147,12 +147,13 @@ BEGIN
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BTP Field C ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_c;
 
+  -- Each quote section is Firm: since each farm pays its own price (20270508160000) only a Firm section prices a field bill.
   -- The job's quote: the full product twice at different prices, the tier-1-only product twice at
   -- the same price.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
   VALUES ('[E2E] BTP-Q-' || v_suffix, v_customer, v_admin, 'draft', true) RETURNING id INTO v_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
-  VALUES (v_quote, '[E2E] BTP Section', 0, v_field_job) RETURNING id INTO v_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_quote, '[E2E] BTP Section', 0, v_field_job, 'firm') RETURNING id INTO v_section;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
   VALUES (v_quote, v_section, v_p_full, 0, 7.00, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_700;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
@@ -169,8 +170,8 @@ BEGIN
   -- admin approval. On live a new $0 quote line needs that approval when the quote is saved
   -- (save_quote); this recreates the rows directly as the table owner with the quote_items
   -- triggers off for this one statement (container only; rolled back).
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
-  VALUES (v_quote, '[E2E] BTP Section B', 1, v_field_job) RETURNING id INTO v_section_b;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_quote, '[E2E] BTP Section B', 1, v_field_job, 'firm') RETURNING id INTO v_section_b;
   -- Run the lines' commit-time checks now: ALTER TABLE refuses while they are still waiting.
   SET CONSTRAINTS public.trigger_c_quote_item_price_required_at_commit IMMEDIATE;
   SET CONSTRAINTS public.trigger_c_quote_item_price_required_at_commit DEFERRED;
@@ -185,8 +186,8 @@ BEGIN
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J3-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section_b, 10) RETURNING id INTO v_job3;
   -- A third section that does not list the full product at all.
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
-  VALUES (v_quote, '[E2E] BTP Section C', 2, v_field_c) RETURNING id INTO v_section_c;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_quote, '[E2E] BTP Section C', 2, v_field_c, 'firm') RETURNING id INTO v_section_c;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
   VALUES (v_quote, v_section_c, v_p_t1only, 0, 6.00, 20, 10, 2, 'gal', 'Gal');
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
@@ -200,8 +201,8 @@ BEGIN
   VALUES ('[E2E] BTP Other Farm ' || v_suffix, 1) RETURNING id INTO v_other_customer;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
   VALUES ('[E2E] BTP-Q2-' || v_suffix, v_other_customer, v_admin, 'draft', true) RETURNING id INTO v_other_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
-  VALUES (v_other_quote, '[E2E] BTP Other Section', 0, v_field_job) RETURNING id INTO v_other_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_other_quote, '[E2E] BTP Other Section', 0, v_field_job, 'firm') RETURNING id INTO v_other_section;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
   VALUES (v_other_quote, v_other_section, v_p_full, 0, 6.50, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_other;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
@@ -741,6 +742,8 @@ BEGIN
   -- units it showed: here the default rate unit is changed (as the table owner, product triggers off
   -- for the one statement, container only) and then restored.
   BEGIN
+    -- The Firm quote holds this product, which has a refusal of its own that comes first; let go of it to reach this one.
+    UPDATE public.inventory_holds SET is_active = false WHERE product_id = v_p_full;
     UPDATE public.products SET unit_size = 'OZ', inventory_unit = 'OZ' WHERE id = v_p_full;
     RAISE EXCEPTION 'SMOKE_FAIL: a saved product''s stock unit was changed';
   EXCEPTION WHEN invalid_parameter_value THEN
@@ -823,8 +826,9 @@ BEGIN
   -- The ticket's own field, which no quote section names, so no quote prices it as the grower's own.
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BTP Field D ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_d;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_old_quote, '[E2E] BTP Old Section', 0) RETURNING id INTO v_section_d;
+  -- It names another field: a Firm section that names none is for every field of the grower (20270508160000).
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_old_quote, '[E2E] BTP Old Section', 0, v_field_c, 'firm') RETURNING id INTO v_section_d;
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
   VALUES (v_old_quote, v_section_d, v_p_full, 0, 5.50, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_d;
   EXECUTE 'ALTER TABLE public.quote_versions DISABLE TRIGGER USER';

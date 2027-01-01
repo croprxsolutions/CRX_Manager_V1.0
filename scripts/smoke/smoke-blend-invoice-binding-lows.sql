@@ -98,6 +98,7 @@ BEGIN
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BIL Job Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_job;
 
+  -- Each quote section is Firm: since each farm pays its own price (20270508160000) only a Firm section prices a field bill.
   -- The job's quote: the expensive product at $0 (a free sample), the ordinary one at 6.00. On
   -- live a new $0 quote line needs the below-cost approval when the quote is saved (save_quote);
   -- this recreates the $0 row directly as the table owner with the quote_items triggers off for
@@ -106,8 +107,8 @@ BEGIN
   -- first-send price check (20270427160400) is off for that, as these are not today's list prices.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
   VALUES ('[E2E] BIL-Q-' || v_suffix, v_customer, v_admin, 'draft', true) RETURNING id INTO v_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
-  VALUES (v_quote, '[E2E] BIL Section', 0, v_field_job) RETURNING id INTO v_section;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id, confidence)
+  VALUES (v_quote, '[E2E] BIL Section', 0, v_field_job, 'firm') RETURNING id INTO v_section;
   EXECUTE 'ALTER TABLE public.quote_items DISABLE TRIGGER USER';
   INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
   VALUES (v_quote, v_section, v_p_big, 0, 0, 20, 10, 2, 'gal', 'Gal');

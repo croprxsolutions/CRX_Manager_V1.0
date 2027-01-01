@@ -566,12 +566,31 @@ function requireFinishedBuild() {
 }
 
 // Starts the shared Vite if it is down, then proves whatever answers is this test app.
-async function ensureFrontend(state) {
+async function ensureFrontend(state, onStart = () => {}) {
   if (!(await portIsOpen(APP_PORT))) {
-    spawn(process.execPath, vite(APP_PORT), { cwd: ROOT, env: frontendEnv(state), detached: true, stdio: 'ignore' }).unref();
+    const server = spawn(process.execPath, vite(APP_PORT), { cwd: ROOT, env: frontendEnv(state), detached: true, stdio: 'ignore' });
+    server.unref();
+    onStart(server);
     await waitFor('test app', () => portIsOpen(APP_PORT));
   }
   await assertFrontendIsOurs(state.LOCAL_ANON_KEY, { expectedMapboxToken: mapSwapFakeMapboxToken() });
+}
+
+async function closeTestFrontend(server) {
+  if (server.exitCode === null && server.signalCode === null) run('taskkill', ['/pid', String(server.pid), '/t', '/f'], { allowFailure: true });
+  await waitForWalkthroughFrontendStop();
+}
+
+// Runs a browser test against the app server, then closes the server process only if this run started it. Left up, it makes the next rebuild refuse.
+export async function withTestFrontend(open, work, { close = closeTestFrontend } = {}) {
+  let server = null;
+  try {
+    await open((started) => { server = started; });
+    return await work();
+  } finally {
+    // A server that will not close must not hide the test's own result.
+    if (server) await close(server).catch((error) => console.error(`The test's app server was not closed: ${error.message}`));
+  }
 }
 
 async function start() {
@@ -639,18 +658,17 @@ async function runBrowserTest(spec) {
   const runId = `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`;
   await startDatabase(state);
   await startServices(state);
-  // Playwright then finds Vite already running and never launches its own.
-  if (IS_SCREEN_WALK) await ensureFrontend(state);
   if (IS_SALES_GAUNTLET) run(process.execPath, ['scripts/local-app/sales-checks.mjs'], { stdio: 'inherit' });
   const args = ['node_modules/@playwright/test/cli.js', 'test', '--config', 'scripts/local-app/playwright.config.ts', ...(spec ? [`scripts/local-app/e2e/${spec}`] : [])];
   if (!IS_SCREEN_WALK) {
     run(process.execPath, args, { stdio: 'inherit' });
     return;
   }
-  await runWalkthroughBrowser(args, childEnv({
+  // Playwright then finds Vite already running and never launches its own.
+  await withTestFrontend((onStart) => ensureFrontend(state, onStart), () => runWalkthroughBrowser(args, childEnv({
     CRX_LOCAL_APP_TEST_RUN: runId,
     ...(mapSwapFakeMapboxToken() ? { CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN: mapSwapFakeMapboxToken() } : {}),
-  }));
+  })));
   const artifacts = path.join(testResultsDir(ROOT), runId);
   const report = JSON.parse(readFileSync(path.join(artifacts, 'playwright.json'), 'utf8'));
   if (!hasPassingBrowserTest(report.suites)) throw new Refused('No browser test passed. A skipped or expected-failure run is not walkthrough proof.');

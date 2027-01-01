@@ -19,7 +19,7 @@ import { BEFORE_SIGN_OUT_EVENT, useUnsavedChanges } from '../hooks/useUnsavedCha
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
-import { AR_AGING_LABELS, isPricedAgingRow } from '../lib/arAging';
+import { AR_AGING_LABELS, agingCents, isPricedAgingRow } from '../lib/arAging';
 import CustomerPrepayCards from '../components/prepay/CustomerPrepayCards';
 import OpeningBalanceDialog from '../components/customers/OpeningBalanceDialog';
 import OpeningBalanceLines from '../components/customers/OpeningBalanceLines';
@@ -2510,6 +2510,18 @@ export default function CustomerDetail() {
                     <p className="text-lg font-semibold text-nav-dark">{customer.payment_terms || 'N/A'}</p>
                   </div>
                 </div>
+                {/* What is on file against the open invoices, from the one aging row. Nothing here is applied. */}
+                {aging && !agingHidden && ((aging.open_credit_cents ?? 0) > 0 || (aging.prepay_balance_cents ?? 0) > 0) && (() => {
+                  const netCents = agingCents(aging.total_outstanding) - (aging.open_credit_cents ?? 0) - (aging.prepay_balance_cents ?? 0);
+                  return (
+                    <p className="mt-3 text-sm text-nav-dark">
+                      Net account balance: <span className="font-semibold">{netCents < 0 ? `${fmt(-netCents / 100)} in the customer's favor` : fmt(netCents / 100)}</span>
+                      <span className="text-secondary">
+                        {' '}({fmt(aging.total_outstanding)} open invoices, less {fmt((aging.open_credit_cents ?? 0) / 100)} open credit memos and {fmt((aging.prepay_balance_cents ?? 0) / 100)} unapplied prepay)
+                      </span>
+                    </p>
+                  );
+                })()}
                 {/* Credit utilization bar */}
                 {(customer.credit_limit_cents || 0) > 0 && !agingUnavailable && !agingHidden && (() => {
                   const limitDollars = (customer.credit_limit_cents || 0) / 100;

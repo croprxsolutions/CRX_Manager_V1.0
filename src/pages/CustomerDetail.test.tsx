@@ -628,6 +628,17 @@ describe('CustomerDetail stale whole-record save', () => {
       expect(mockRpc).not.toHaveBeenCalledWith('get_ar_aging', expect.anything());
     });
 
+    it.each([
+      ['what is owed after both', 1978, 1620, '$11.10'],
+      ["a larger credit in the customer's favor", 6000, 0, "$12.92 in the customer's favor"],
+    ])('takes credit memos and prepay off the open invoices, showing %s', async (_name, credit, prepay, net) => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 47.08, days_30: 0, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 47.08, prepay_balance_cents: prepay, open_credit_cents: credit, unavailable_reason: null }], error: null });
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText(/^Net account balance:/)).toHaveTextContent(`Net account balance: ${net} ($47.08 open invoices, less`);
+    });
+
     it("on another rep's customer says the balance is not shown, not the load error and not $0", async () => {
       repFinancials({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' } });
 

@@ -79,6 +79,7 @@ import InvoiceActionsBar from '../components/invoices/InvoiceActionsBar';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
 import InvoicePrintDialog from '../components/invoices/InvoicePrintDialog';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import { groupPostList, postConfirmText, type GroupPostInvoice, type GroupPostRow } from '../lib/groupPostConfirm';
 import TransactionThread from '../components/ui/TransactionThread';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
@@ -514,6 +515,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [rupPostWarning, setRupPostWarning] = useState<string | null>(null);
   // Brand PR B-3: brand warnings on the same confirm ("Post anyway"); never a gate.
   const [brandPostWarning, setBrandPostWarning] = useState<string | null>(null);
+  // A chemical sale split across payers posts as one: every invoice Post will bill, named on the confirm. Empty when it posts alone.
+  const [groupPostInvoices, setGroupPostInvoices] = useState<GroupPostInvoice[]>([]);
 
   // ── Post binds the saved, reviewed invoice (Goal 3, migration 20261022022000) ──────────────
   // post_invoice / post_invoice_group post what is SAVED, and refuse if the saved invoice (or a
@@ -597,6 +600,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const checkedFor = activeInvoiceIdRef.current;
     postIdem.resetKey();
     let warning: string | null = null;
+    let postsWith: GroupPostInvoice[] = [];
     // Brand PR B-3: the saved lines' delivered brands. With no unsaved edits (checked above) `items` is the saved copy.
     let brandLines: BrandWarningLine[] = items.map((it) => ({
       label: it.product_name || it.description || 'line',
@@ -621,7 +625,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         // this screen loaded, the post would be refused, so reload now and show what would post.
         const { data: grp, error: grpError } = await supabase
           .from(INVOICES_POSTABLE)
-          .select(`id, invoice_number, customer_id, delivery_id, ${INVOICE_POST_VERSION_COLUMNS}, invoice_items(product_id, order_item_id, description, quantity, brand_lines)`)
+          .select(`id, invoice_number, customer_id, delivery_id, total_amount_cents, ${INVOICE_POST_VERSION_COLUMNS}, customer:customers!invoices_customer_id_fkey(farm_name), invoice_items(product_id, order_item_id, description, quantity, brand_lines)`)
           .eq('invoice_group_id', invoice.invoice_group_id)
           .is('deleted_at', null);
         if (grpError || !Array.isArray(grp)) {
@@ -637,6 +641,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
+        if (invoice.invoice_type === 'chemical_sale') postsWith = groupPostList(grp as GroupPostRow[], billSplitPayers);
         const parts: string[] = [];
         for (const inv of grp as GroupMemberRupInput[]) {
           // Missing lines, products with no customer, or a failed read: the check did not run.
@@ -701,6 +706,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (activeInvoiceIdRef.current !== checkedFor) return;
     setRupPostWarning(warning);
     setBrandPostWarning(brandWarning);
+    setGroupPostInvoices(postsWith);
     setShowPostConfirm(true);
   };
 
@@ -3862,11 +3868,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         open={showPostConfirm}
         onClose={() => setShowPostConfirm(false)}
         onConfirm={() => { setShowPostConfirm(false); handlePost(); }}
-        title="Post this invoice?"
-        message={rupPostWarning || brandPostWarning
-          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.`
-          : 'Post this invoice? This will lock amounts and start AR aging.'}
-        confirmLabel={rupPostWarning || brandPostWarning ? 'Post anyway' : 'Post Invoice'}
+        {...postConfirmText(groupPostInvoices, [rupPostWarning, brandPostWarning].filter((w): w is string => Boolean(w)))}
         variant={rupPostWarning || brandPostWarning ? 'danger' : 'warning'}
         icon={AlertTriangle}
         loading={posting}

@@ -27,6 +27,8 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
     'order', 'limit', 'offset', 'single', 'maybeSingle', 'csv',
     'rollback', 'returns', 'textSearch', 'overlaps', 'abortSignal'];
   for (const m of methods) self[m] = method;
+  // The open credit memo read is its own list: none here.
+  self.eq = (column: unknown, value: unknown) => (column === 'invoice_type' && value === 'credit_memo' ? buildChain({ data: [], error: null, count: 0 } as { data: unknown; error: unknown }) : self);
   const promise = Promise.resolve(result);
   self.then = promise.then.bind(promise);
   self.catch = promise.catch.bind(promise);

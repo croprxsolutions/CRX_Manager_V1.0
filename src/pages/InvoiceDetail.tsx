@@ -511,13 +511,14 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const postFlowBusy = posting || postChecking;
   // The sale the post confirm was opened for, as it was loaded then. It shows, and posts, only while that is still what is loaded.
   const [postConfirmFor, setPostConfirmFor] = useState<{ id: string; saved: unknown } | null>(null);
+  // A chemical sale split across payers posts as one: every invoice Post will bill, named on the confirm. Empty when it posts alone.
+  const [groupPostInvoices, setGroupPostInvoices] = useState<GroupPostInvoice[]>([]);
+  const [showPostConfirm, setShowPostConfirm] = useState(false);
   // B1 (deep-dive H1): RUP warning surfaced in the post-confirm when the buyer
   // has no valid applicator license — posting is the legal point of sale.
   const [rupPostWarning, setRupPostWarning] = useState<string | null>(null);
   // Brand PR B-3: brand warnings on the same confirm ("Post anyway"); never a gate.
   const [brandPostWarning, setBrandPostWarning] = useState<string | null>(null);
-  // A chemical sale split across payers posts as one: every invoice Post will bill, named on the confirm. Empty when it posts alone.
-  const [groupPostInvoices, setGroupPostInvoices] = useState<GroupPostInvoice[]>([]);
 
   // ── Post binds the saved, reviewed invoice (Goal 3, migration 20261022022000) ──────────────
   // post_invoice / post_invoice_group post what is SAVED, and refuse if the saved invoice (or a
@@ -599,9 +600,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       return;
     }
     const checkedFor = activeInvoiceIdRef.current;
+    let postsWith: GroupPostInvoice[] = [];
     postIdem.resetKey();
     let warning: string | null = null;
-    let postsWith: GroupPostInvoice[] = [];
     // Brand PR B-3: the saved lines' delivered brands. With no unsaved edits (checked above) `items` is the saved copy.
     let brandLines: BrandWarningLine[] = items.map((it) => ({
       label: it.product_name || it.description || 'line',
@@ -642,8 +643,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
-        if (invoice.invoice_type !== 'field_application') postsWith = groupPostList(grp as GroupPostRow[], billSplitPayers);
         const parts: string[] = [];
+        if (invoice.invoice_type !== 'field_application') postsWith = groupPostList(grp as GroupPostRow[], billSplitPayers);
         for (const inv of grp as GroupMemberRupInput[]) {
           // Missing lines, products with no customer, or a failed read: the check did not run.
           const finding = await groupMemberRupFinding(inv);
@@ -705,15 +706,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
     // The page moved to another invoice while this one was checked: its warnings are not that invoice's.
     if (activeInvoiceIdRef.current !== checkedFor) return;
-    setRupPostWarning(warning);
-    setBrandPostWarning(brandWarning);
-    setGroupPostInvoices(postsWith);
-    // Loaded again while it was checked: the words above may describe the earlier copy.
+    // Loaded again while it was checked: what was checked may describe the earlier copy.
     if (savedPostRef.current !== saved) {
       toast('info', 'This invoice was loaded again while it was being checked. Check it, then post again.');
       return;
     }
+    setGroupPostInvoices(postsWith);
     setPostConfirmFor({ id: checkedFor!, saved });
+    setRupPostWarning(warning);
+    setBrandPostWarning(brandWarning);
+    setShowPostConfirm(true);
   };
 
   // Fetch reference data
@@ -1167,7 +1169,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   useEffect(() => {
     activeInvoiceIdRef.current = id;
     // A confirm left open by Back must not come back with its old words on the way forward.
-    setPostConfirmFor(null);
+    setShowPostConfirm(false);
     if (!isNew && id) fetchInvoice(id);
   }, [id, isNew, fetchInvoice]);
 
@@ -3873,18 +3875,23 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
       {/* Post Invoice Confirm */}
       <ConfirmModal
-        open={postConfirmFor !== null && postConfirmFor.id === id}
-        onClose={() => setPostConfirmFor(null)}
+        open={showPostConfirm && postConfirmFor?.id === id}
+        onClose={() => setShowPostConfirm(false)}
         onConfirm={() => {
-          const asked = postConfirmFor;
-          setPostConfirmFor(null);
-          if (!asked || savedPostRef.current !== asked.saved) {
+          setShowPostConfirm(false);
+          if (!postConfirmFor || savedPostRef.current !== postConfirmFor.saved) {
             toast('info', 'This invoice was loaded again since you opened Post. Check it, then post again.');
             return;
           }
           handlePost();
         }}
-        {...postConfirmText(groupPostInvoices, [rupPostWarning, brandPostWarning].filter((w): w is string => Boolean(w)))}
+        title="Post this invoice?"
+        message={rupPostWarning || brandPostWarning
+          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.`
+          : 'Post this invoice? This will lock amounts and start AR aging.'}
+        confirmLabel={rupPostWarning || brandPostWarning ? 'Post anyway' : 'Post Invoice'}
+        // A chemical sale's split asks about every payer and total instead.
+        {...(groupPostInvoices.length > 1 && postConfirmText(groupPostInvoices, [rupPostWarning, brandPostWarning].filter((w): w is string => Boolean(w))))}
         variant={rupPostWarning || brandPostWarning ? 'danger' : 'warning'}
         icon={AlertTriangle}
         loading={posting}

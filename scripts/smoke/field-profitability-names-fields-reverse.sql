@@ -1,4 +1,4 @@
--- Undo of 20270507100000_field_profitability_names_fields.sql. One transaction. Newest first: it refuses while any later migration is
+-- Undo of 20270507180000_field_profitability_names_fields.sql. One transaction. Newest first: it refuses while any later migration is
 -- in the ledger.
 --
 -- Puts back the report's body from 20260722092928. Changes no stored row. Takes its own row out of the migration ledger.
@@ -12,20 +12,20 @@ DECLARE v_names text;
 BEGIN
   -- No apply can write its ledger row between this check and the end. Run it while no apply is in progress.
   LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507100000_field_profitability_names_fields') THEN
-    RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: 20270507100000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507180000_field_profitability_names_fields') THEN
+    RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: 20270507180000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270507100000_field_profitability_names_fields' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507180000_field_profitability_names_fields' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._get_field_profitability_cost_impl_20261019(text)')
                     AND md5(replace(p.prosrc, chr(13), '')) = '75fa4b5870c007d1831cab97e26f0d00') THEN
-    RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: the report is not the body 20270507100000 wrote. Find out what changed it first.';
+    RAISE EXCEPTION 'FIELD_PROFIT_REVERSE: the report is not the body 20270507180000 wrote. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -607,5 +607,5 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507100000_field_profitability_names_fields';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507180000_field_profitability_names_fields';
 COMMIT;

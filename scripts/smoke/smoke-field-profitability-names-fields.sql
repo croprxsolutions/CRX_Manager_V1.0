@@ -1,4 +1,4 @@
--- 20270507100000 (Field Profitability names each bill's own fields). An invented invoiced job on two fields: A pays all of Own (40 ac), A and B pay
+-- 20270507180000 (Field Profitability names each bill's own fields). An invented invoiced job on two fields: A pays all of Own (40 ac), A and B pay
 -- 60/40 of Shared (20 ac), billed as one posted invoice each. A's 52 acres are 40 + 12 and B's 8 are all on Shared. Before the
 -- migration both bills are "(unassigned field)" with 0 acres. Terminal rollback.
 DO $smoke$

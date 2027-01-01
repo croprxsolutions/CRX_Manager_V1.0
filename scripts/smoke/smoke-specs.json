@@ -3278,7 +3278,7 @@
       "chain": "smoke-field-profitability-names-fields.sql",
       "container_only": true,
       "container_prover": "prove-field-profitability-names-fields-real-schema.mjs",
-      "description": "REQUIRES 20270507100000. A job billed to two farms is in Field Profitability on each farm's own fields and acres, to the cent, not under (unassigned field). Self-seeding, terminal rollback. The prover adds the app's own billing functions, tank bills, Split Billing, every case that stays as it was, access, 8,000 bills in one season, and the undo.",
+      "description": "REQUIRES 20270507180000. A job billed to two farms is in Field Profitability on each farm's own fields and acres, to the cent, not under (unassigned field). Self-seeding, terminal rollback. The prover adds the app's own billing functions, tank bills, Split Billing, every case that stays as it was, access, 8,000 bills in one season, and the undo.",
       "covers": [
         "get_field_profitability"
       ],

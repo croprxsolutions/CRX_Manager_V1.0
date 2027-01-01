@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270507100000_field_profitability_names_fields.
+ * Disposable real-schema proof for 20270507180000_field_profitability_names_fields.
  * Contract: docs/plans/2026-12-30-field-profitability-names-fields-CONTRACT.md.
  *
  *   node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs
@@ -21,7 +21,7 @@ const { H, CASES: TOOL_CASES, SQL, HASH, CANDIDATE, REVERSE, prepareDatabase } =
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 const { applyAsOneMessage, asUser, attempt, docker, psql, removeContainer, replay, scalar, NAME, ROOT, USERS } = H;
 
-const STEM = '20270507100000_field_profitability_names_fields';
+const STEM = '20270507180000_field_profitability_names_fields';
 const TAG = randomUUID().slice(0, 8);
 const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const say = (text) => console.log(text);

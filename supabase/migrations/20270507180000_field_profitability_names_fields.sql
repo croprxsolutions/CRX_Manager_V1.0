@@ -1,4 +1,4 @@
--- 20270507100000_field_profitability_names_fields
+-- 20270507180000_field_profitability_names_fields
 -- The Field Profitability report put every bill made with Transfer to Invoice and every tank job's bill under "(unassigned field)" with 0
 -- acres, and spread a Split Billing bill over all the job's fields, also those the farm has no share of.
 -- Now such a bill is on its own fields, with its own acres: a tank bill's from the fields saved with the bill, an ordinary job's from the

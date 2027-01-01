@@ -1,4 +1,4 @@
-# Field Profitability puts each bill on its own fields (`20270507100000`)
+# Field Profitability puts each bill on its own fields (`20270507180000`)
 
 Found by the field full test of 2026-12-30. Mason asked for the fix the same day. A read-only report: no bill, price, stock, stored row or permission changes.
 

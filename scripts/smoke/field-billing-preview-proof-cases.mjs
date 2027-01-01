@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 // afterApply, extra and beforeReverse let a later migration's prover (prove-field-billing-before-invoices-real-schema.mjs) run these
-// cases with that migration on top, and add its own cases before the reverse. Without them nothing changes.
-export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply, extra, beforeReverse }) {
+// cases with that migration on top, and add its own cases before the reverse. extra may answer 'stop' to end there. fixturesOnly
+// skips this file's own cases and goes straight to extra. Without them nothing changes.
+export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply, extra, beforeReverse, fixturesOnly, ownServiceAcres = false }) {
   const { attempt, applyAsOneMessage, docker, id, NAME, psql, scalar, USERS } = H;
   const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
   let seq = 0x7000;
@@ -241,8 +242,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const YLINE = { product: Y, rate: 24, rateUnit: 'fl oz', price: 2319 };
   const std = ({ a = 51, b = 110, c = 71, splitB = HALF, splitC = THIRDS, recipe = [XLINE], service = SVC, shares = [] } = {}) =>
     mkJob({ fields: [{ acres: a, split: SOLE }, { acres: b, split: splitB }, { acres: c, split: splitC }], recipe, service, shares });
+  const tools = { H, say, same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, THIRDS, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, decide,
+    usage, usageLine, preview, previewExpr, choose, chooseExpr, codes, totals, table, priceOf, X, Y, SVC, XLINE, YLINE, std, ADMIN, REP, REP2, APP, DENIED_REP, INACTIVE_ADMIN, revision, saveExpr, raceInOrder,
+    attemptAnon, V, TUE, WED, THU };
+  if (fixturesOnly) { await extra(tools); return; }
   const xIn = (J, amount) => ({ inputs: [{ product: X, amount, line: J.lines[0] }] });
-  const SVC_STD = '228=199500: 111127(127.0002)/68249(77.9999)/20124(22.9999)';
+  // With 20270505090000 on top a payer's service quantity is their own application acres, not the acres the cent rounding moved.
+  const svc = (text) => (ownServiceAcres ? text.replace(/(^|\| )(228|227\.7|218|289)=[^|]*/g, (line) => line.replace(/\(([\d.]+)\)/g, (_, acres) => `(${Math.round(Number(acres) * 1000) / 1000})`)) : text);
+  const SVC_STD = svc('228=199500: 111127(127.0002)/68249(77.9999)/20124(22.9999)');
   const X_STD = '57=235809: 131351(31.7502)/80671(19.4999)/23787(5.7499)';
   const S1_TABLE = `${X_STD} | ${SVC_STD} | 435309: 242478/148920/43911`;
 
@@ -256,7 +263,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
 
   const J2 = std();
   spray(J2, [49, 110, 68.7], xIn(J2, 58));
-  same('S2', 'Decimal acres (68.7)', '56.925=235499: 131247(31.7252)/80568(19.4749)/23684(5.7249) | 227.7=199238: 111039(126.9002)/68162(77.8999)/20037(22.8999) | 434737: 242286/148730/43721',
+  same('S2', 'Decimal acres (68.7)', svc('56.925=235499: 131247(31.7252)/80568(19.4749)/23684(5.7249) | 227.7=199238: 111039(126.9002)/68162(77.8999)/20037(22.8999) | 434737: 242286/148730/43721'),
     table(preview(J2), X, 'service'));
 
   const J3 = std({ splitB: [{ from: '2026-01-01', shares: { [P1]: [50, 100], [P2]: [50, 0] } }],
@@ -300,7 +307,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
 
   const J6 = std({ splitB: SOLE });
   spray(J6, [49, 110, 69], xIn(J6, 58));
-  same('S6', 'Field B all P1', '57=235809: 188235(45.5002)/23787(5.7499)/23787(5.7499) | 228=199500: 159252(182.0002)/20124(22.9999)/20124(22.9999) | 435309: 347487/43911/43911',
+  same('S6', 'Field B all P1', svc('57=235809: 188235(45.5002)/23787(5.7499)/23787(5.7499) | 228=199500: 159252(182.0002)/20124(22.9999)/20124(22.9999) | 435309: 347487/43911/43911'),
     table(preview(J6), X, 'service'));
 
   const J7 = std({ splitB: [...HALF, { from: THU, shares: { [P1]: 100 } }] });
@@ -308,7 +315,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J7, J7.fields[0], [[L7, 49]]); pass(J7, J7.fields[1], [[L7, 60]]); pass(J7, J7.fields[1], [[L7, 50]], { day: THU }); pass(J7, J7.fields[2], [[L7, 69]]);
   close(J7);
   same('S7', 'The split changed mid-job: each pass uses its own day\'s split',
-    '57=235809: 157207(38.0002)/54815(13.2499)/23787(5.7499) | 228=199500: 133002(152.0002)/46374(52.9999)/20124(22.9999) | 435309: 290209/101189/43911',
+    svc('57=235809: 157207(38.0002)/54815(13.2499)/23787(5.7499) | 228=199500: 133002(152.0002)/46374(52.9999)/20124(22.9999) | 435309: 290209/101189/43911'),
     table(preview(J7), X, 'service'));
 
   const J9 = std({ splitC: HALF });
@@ -321,13 +328,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   decide(J24, X, 'actual'); const p24actual = lineText(preview(J24), X).split(':')[0];
   decide(J24, X, 'planned');
   same('S24', 'Field B 100 ac: 6.42% over; actual 58 gal, planned 54.5; P3 the same as S1',
-    '58=239946 | 54.5=225467: 126180(30.5002)/75500(18.2499)/23787(5.7499) | 218=190750: 106752(122.0002)/63874(72.9999)/20124(22.9999) | 416217: 232932/139374/43911',
+    svc('58=239946 | 54.5=225467: 126180(30.5002)/75500(18.2499)/23787(5.7499) | 218=190750: 106752(122.0002)/63874(72.9999)/20124(22.9999) | 416217: 232932/139374/43911'),
     `${p24actual} | ${table(preview(J24), X, 'service')}`);
 
   const J26 = std();
   spray(J26, [110, 110, 69], xIn(J26, 58));
   decide(J26, X, 'planned');
-  same('S26', 'Field A 110 ac', '72.25=298898: 194440(47.0002)/80671(19.4999)/23787(5.7499) | 289=252875: 164502(188.0002)/68249(77.9999)/20124(22.9999) | 551773: 358942/148920/43911',
+  same('S26', 'Field A 110 ac', svc('72.25=298898: 194440(47.0002)/80671(19.4999)/23787(5.7499) | 289=252875: 164502(188.0002)/68249(77.9999)/20124(22.9999) | 551773: 358942/148920/43911'),
     table(preview(J26), X, 'service'));
 
   const S32_TABLE = `${X_STD} | 42.75=99137: 55222(23.8127)/33915(14.6249)/10000(4.3124) | no line | 334946: 186573/114586/33787`;
@@ -1151,8 +1158,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('P8b', 'The same job with a different split saved for all 30 fields previews within five seconds (the server stops a call at 8)', '7200000 true 30 splits', `${pSplits.total_cents} ${msSplits < 5000} ${pSplits.splits.filter((x) => x.differs).length} splits`);
   same('P7', 'Every complete preview adds up: payer lines to the line, lines and payers to the total', 'none wrong', badSums.length ? `${badSums.length} wrong of ${summed}: ${badSums.slice(0, 5).join('; ')}` : 'none wrong');
   say(`previews checked for sums: ${summed}`);
-  if (extra) await extra({ H, say, same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, decide,
-    usage, usageLine, preview, previewExpr, choose, chooseExpr, codes, totals, priceOf, big, X, SVC, ADMIN, REP, APP, DENIED_REP });
+  if (extra && await extra({ ...tools, big }) === 'stop') return;
 
   // ---------------------------------------------------------------------------------------------------------------
   // Reverse: the 2.5 bodies return (md5 checked inside), the picks stay, a $0 price is asked again.

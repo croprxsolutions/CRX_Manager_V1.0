@@ -234,6 +234,14 @@ export default function InvoiceDetailPage(props: InvoiceDetailProps) {
   return <InvoiceDetail key={profile?.id ?? ''} {...props} />;
 }
 
+// A tank-stock job's invoice takes no new date after today, in the server's words; a later date saved before may stay.
+function invoiceDateProblem(typed: string | null | undefined, saved: { invoiceDate: string | null } | null, tankJobInvoice: boolean): string | null {
+  if (tankJobInvoice && typed && typed !== saved?.invoiceDate && typed > todayInBusinessTz()) {
+    return 'The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.';
+  }
+  return invoiceDateTooFarProblem(typed);
+}
+
 function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -319,14 +327,20 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const takesCharges = isFromScratch || (routeArea !== 'field' && invoice.invoice_type === 'chemical_sale'
     && !!(invoice.order_id || invoice.delivery_id) && !invoice.blend_ticket_id);
   const [items, setItems] = useState<LineItem[]>([]);
+  // Field job billing (20270505090000): a tank-stock job's invoice. Its lines are locked and its save carries the loaded version.
+  const [tankJobInvoice, setTankJobInvoice] = useState(false);
+  // Whose name a tank-stock job's invoice is under, as loaded: the server lets a rep save only their own, and post only a set that is all theirs.
+  const [tankJobOwn, setTankJobOwn] = useState({ save: true, post: true });
   // Split-billing invoices are managed only from the Split Billing editor; keep this
   // generic page strictly read-only for them so a save can't cascade away their line
   // shares (Codex P1 #6). Paired with the hard guard in handleSave.
   const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
-  const canEdit = isAdminOrRep || isOffice;
-  const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  // The server refuses office a field invoice's save and post.
+  const canEdit = isAdminOrRep || (isOffice && invoice.invoice_type !== 'field_application');
+  const editable = canEdit && tankJobOwn.save && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  const linesEditable = editable && !tankJobInvoice;
   // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
-  const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
+  const rowEditable = (item: LineItem) => linesEditable && !isComputedChargeLine(item.charge_type);
   // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and stays while it holds text.
   const showsWhy = (item: LineItem) => rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
     && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
@@ -522,9 +536,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     version: string | null;
     customerId: string | null;
     totalCents: number;
+    invoiceDate: string | null;
     productIds: string[];
     groupVersions: Record<string, string | null>;
   } | null>(null);
+
 
   // Unsaved edits: a snapshot of every editable field is taken after each load (and each save,
   // which reloads); any difference from it is an unsaved edit. Post is blocked until they are
@@ -823,6 +839,18 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       }
     }
 
+    let tankJob = false;
+    if (data.invoice_type === 'field_application' && data.job_id) {
+      const { data: job, error: jobError } = await supabase.from('jobs').select('stock_path').eq('id', data.job_id).maybeSingle();
+      if (isStale()) return;
+      if (jobError) throw jobError;
+      // A job this person cannot read counts as one: its lines stay closed.
+      tankJob = !job || job.stock_path === 'batch';
+    }
+    setTankJobInvoice(tankJob);
+    const ownTankJob = !tankJob || isAdmin || isUnderOwnName(data, profile?.id);
+    let ownSet = ownTankJob;
+
     let salesman: { full_name: string } | null = null;
     const salesmanId = (data as { salesman_id?: string | null }).salesman_id;
     if (salesmanId) {
@@ -964,7 +992,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (data.invoice_group_id) {
       const { data: members, error } = await supabase
         .from(INVOICES_POSTABLE)
-        .select(`id, status, ${INVOICE_POST_VERSION_COLUMNS}`)
+        .select(`id, status, salesman_id, created_by, ${INVOICE_POST_VERSION_COLUMNS}`)
         .eq('invoice_group_id', data.invoice_group_id)
         .is('deleted_at', null);
       if (isStale()) return;
@@ -975,9 +1003,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       for (const m of members) {
         if (m.id && m.id !== invoiceId) groupVersions[m.id] = m.invoice_post_version ?? null;
         if (m.id && m.status) statuses[m.id] = m.status;
+        if (tankJob && !isAdmin && !isUnderOwnName(m, profile?.id)) ownSet = false;
       }
     }
     setGroupStatuses(statuses);
+    setTankJobOwn({ save: ownTankJob, post: ownSet });
 
     // Fetch items
     const { data: rawItemData, error: itemError } = await supabase
@@ -1117,6 +1147,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       version: data.invoice_post_version ?? null,
       customerId: data.customer_id ?? null,
       totalCents: Number(data.total_amount_cents ?? 0),
+      invoiceDate: data.invoice_date ?? null,
       productIds: (rawItemData as Array<{ product_id: string | null }>)
         .map((it) => it.product_id)
         .filter((p): p is string => Boolean(p)),
@@ -1125,7 +1156,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setLoading(false);
     // The screen now matches the saved invoice: take a new unsaved-edit baseline.
     setLoadVersion((v) => v + 1);
-  }, [toast, navigate, routeArea, isAdmin]);
+  }, [toast, navigate, routeArea, isAdmin, profile?.id]);
 
   // Any failed read (or a reply with no list) shows "could not be loaded" with Try again in place
   // of the editor, instead of "Invoice not found", an endless spinner, or a form whose Save could
@@ -1258,10 +1289,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setAddingProduct(false);
   }, []);
 
-  // A lookup started on the previous invoice must not keep this one's Add Product and Save locked.
-  useEffect(() => {
+  const closeProductPicker = useCallback(() => {
     cancelPendingAddProduct();
-  }, [id, cancelPendingAddProduct]);
+    setShowProductModal(false);
+    clearProductSearch();
+  }, [cancelPendingAddProduct, clearProductSearch]);
+
+  // A picker, or a lookup, opened on the previous invoice must not add to this one or keep its Save locked.
+  useEffect(() => {
+    closeProductPicker();
+  }, [id, closeProductPicker]);
 
   // Add product as line item
   const addProduct = async (product: Product) => {
@@ -1464,7 +1501,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       toast('error', 'Please select a customer');
       return;
     }
-    const dateProblem = invoiceDateTooFarProblem(invoice.invoice_date);
+    const dateProblem = invoiceDateProblem(invoice.invoice_date, savedPostRef.current, tankJobInvoice);
     if (dateProblem) {
       toast('error', dateProblem);
       return;
@@ -1511,6 +1548,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           purchase_order_ref: invoice.purchase_order_ref || null,
           header_notes: invoice.header_notes || null,
           footer_notes: invoice.footer_notes || null,
+          // The invoice as this screen loaded it: the server refuses the save if it changed since.
+          ...(tankJobInvoice ? { expected_version: savedPostRef.current?.version ?? null } : {}),
         };
 
         // The discount and tax lines are the database's (rebuilt at commit, dropped if the type changes): never sent back.
@@ -1618,7 +1657,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           }
           // Sol r4: a refusal for an invoice no longer on screen says nothing on the one that is.
           if (!stillHere() && (isPriceStale(error) || priceReasonRefusal(error)
-            || /^(INVOICE_SCREEN_OUT_OF_DATE|PRODUCT_ALREADY_ON_ORDER)/.test(errorMessage(error)))) return 'blocked';
+            || /^(INVOICE_SCREEN_OUT_OF_DATE|PRODUCT_ALREADY_ON_ORDER|FIELD_BILLING_)/.test(errorMessage(error)))) return 'blocked';
           if (isPriceStale(error)) {
             toast('error', PRICE_STALE_TOAST);
             return 'blocked';
@@ -2781,7 +2820,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         {/* Every action keeps today's condition and handler; the bar only groups them. */}
         <InvoiceActionsBar
           save={editable ? { onClick: handleSave, loading: saving, disabled: addingProduct || postFlowBusy } : undefined}
-          post={!isNew && editable && (isAdminOrRep || isOffice)
+          post={!isNew && editable && tankJobOwn.post && (isAdminOrRep || isOffice)
             ? { onClick: () => void openPostConfirm(), loading: postFlowBusy, dirty: hasUnsavedChanges }
             : undefined}
           // #27: reverse Transfer to Scheduling — only for an editable (draft/unposted) field invoice that came
@@ -3020,7 +3059,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                   type="date"
                   value={invoice.invoice_date?.split('T')[0] || ''}
                   onChange={(e) => setInvoice((prev) => ({ ...prev, invoice_date: e.target.value }))}
-                  max={latestInvoiceDate()}
+                  max={tankJobInvoice ? todayInBusinessTz() : latestInvoiceDate()}
                   className={fieldInput}
                 />
               ) : (
@@ -3185,6 +3224,18 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               Read-only: this per-line split invoice is managed from the Split Billing editor.
             </p>
           )}
+          {tankJobInvoice && canEdit && ['draft', 'unposted'].includes(invoice.status || '') && !tankJobOwn.post && (
+            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {tankJobOwn.save
+                ? 'Another invoice of this job is under another sales rep’s name, so an admin posts the set.'
+                : 'This invoice is under another sales rep’s name, so only they or an admin can change or post it.'}
+            </p>
+          )}
+          {editable && tankJobInvoice && (
+            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              These lines are billed from a field job and can&apos;t be changed here: to fix one, send the set back, fix the job and bill again.
+            </p>
+          )}
           {editable && isFromScratch && (
             <p className="px-5 pb-3 text-xs text-secondary">
               This invoice has no order or delivery, so it takes charges only (freight, application fee, service or other). Sell product through an order or a quick delivery.
@@ -3345,7 +3396,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               </table>
             )
           )}
-          {editable && !isFromScratch && (
+          {linesEditable && !isFromScratch && (
             <div className="px-5 pt-3 pb-4">
               <Button variant="secondary" className="min-h-11 md:min-h-0" icon={<Plus className="w-4 h-4" />} showChevron={false} onClick={() => setShowProductModal(true)}>
                 Add product
@@ -3353,11 +3404,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             </div>
           )}
 
-          {(chargeRows.length > 0 || (editable && takesCharges)) && (
+          {(chargeRows.length > 0 || (linesEditable && takesCharges)) && (
             <div className="border-t border-gray-100 px-5 py-4">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-secondary">Charges</h3>
-                {editable && takesCharges && (
+                {linesEditable && takesCharges && (
                   <Button variant="ghost" size="sm" className="min-h-11 text-crx-green md:min-h-0" icon={<Plus className="w-4 h-4" />} showChevron={false} onClick={addChargeLine}>
                     Add charge
                   </Button>
@@ -3546,7 +3597,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
       {/* Product Search Modal */}
       {/* Closing the picker cancels a pending add, so a late tier answer cannot add the product. */}
-      <Modal open={showProductModal} onClose={() => { cancelPendingAddProduct(); setShowProductModal(false); clearProductSearch(); }} title="Add Product" size="large">
+      <Modal open={showProductModal} onClose={closeProductPicker} title="Add Product" size="large">
         <div className="space-y-4">
           <div className="relative">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />

@@ -3641,3 +3641,194 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     })));
   });
 });
+
+// Field job billing (20270505090000): a tank-stock job's billed lines are locked, and its save says which copy it opened.
+describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
+  const fieldInvoice = {
+    id: 'inv-123', invoice_number: 'FI-0100', status: 'unposted', invoice_type: 'field_application',
+    customer_id: 'cust-1', order_id: null, job_id: 'job-1', total_amount_cents: 7500, balance_cents: 7500,
+    paid_amount_cents: 0, prepay_applied_cents: 0, invoice_date: '2026-12-20', due_date: null, salesman_id: null,
+    created_at: '2026-12-20T00:00:00Z', invoice_group_id: null, invoice_post_version: 'v1:loaded',
+  };
+  const lines = [
+    { id: 'it-1', order_item_id: null, product_id: 'p-1', product: { product_name: 'Herbicide' }, description: 'Herbicide', quantity: 5, unit_price_cents: 1000, extended_cents: 5000, sort_order: 0, charge_type: null },
+    { id: 'it-2', order_item_id: null, product_id: null, description: 'Ground spray', quantity: 5, unit_price_cents: 500, extended_cents: 2500, sort_order: 1, charge_type: null, is_application_fee: true },
+  ];
+  const WHY = /billed from a field job and can't be changed here/;
+
+  // set: the other invoices of its set. That read asks for salesman_id beside each version, and answers a list.
+  function load(job: { data: unknown; error: unknown }, header: Record<string, unknown> = {}, set: Record<string, unknown>[] = []) {
+    const loaded = { ...fieldInvoice, ...header };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        const chain = buildChain({ data: loaded, error: null });
+        chain.eq = vi.fn((column: string) => (column === 'invoice_group_id' ? buildChain({ data: [loaded, ...set], error: null }) : chain));
+        return chain;
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      if (table === 'jobs') return buildChain(job);
+      return buildChain({ data: [], error: null });
+    });
+  }
+  const answerSave = (answer: { data: unknown; error: unknown }) => mockRpc.mockImplementation((name: string) =>
+    Promise.resolve(name === 'save_invoice' ? answer : { data: null, error: null }));
+  const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_invoice').map(([, args]) => args);
+  const open = async () => {
+    renderInvoiceDetail();
+    return within(await screen.findByRole('region', { name: 'What this invoice bills' }));
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    intentKeys.clear();
+    nextIntentKey.value = 0;
+    authRole.value = 'admin';
+    answerSave({ data: 'inv-123', error: null });
+  });
+  afterEach(() => { authRole.value = 'admin'; });
+
+  for (const role of ['admin', 'sales_rep']) {
+    it(`${role}: the lines are read-only and say why; the header still saves, with the version that was loaded`, async () => {
+      authRole.value = role;
+      load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: role === 'sales_rep' ? 'user-1' : null });
+      const bills = await open();
+      expect(bills.getByText(WHY)).toHaveTextContent('to fix one, send the set back, fix the job and bill again');
+      expect(bills.getByText('Herbicide')).toBeInTheDocument();
+      expect(bills.getByText('Ground spray')).toBeInTheDocument();
+      for (const box of ['spinbutton', 'textbox', 'combobox', 'button']) expect(bills.queryAllByRole(box)).toHaveLength(0);
+
+      for (const label of ['Invoice date', 'Payment terms', 'Salesperson', 'Customer PO #', 'Notes on the invoice']) expect(screen.getByLabelText(label)).toBeEnabled();
+      fireEvent.change(screen.getByLabelText('Customer PO #'), { target: { value: 'PO-77' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'));
+      expect(saves()).toHaveLength(1);
+      expect(saves()[0].p_invoice).toMatchObject({ id: 'inv-123', purchase_order_ref: 'PO-77', expected_version: 'v1:loaded' });
+      expect(saves()[0].p_items.map((l: Record<string, unknown>) => [l.id, l.quantity, l.unit_price_cents])).toEqual([['it-1', 5, 1000], ['it-2', 5, 500]]);
+    });
+  }
+
+  for (const [code, said] of [
+    ['FIELD_BILLING_INVOICE_CHANGED', 'This invoice changed since you opened it. Reload and try again.'],
+    ['FIELD_BILLING_LINES_LOCKED', 'This invoice bills a field job, so its lines cannot be changed here. Nothing was saved. To fix a line, send the set back, fix the job and bill again.'],
+  ]) {
+    it(`shows ${code} in plain words, saves nothing and keeps what was typed`, async () => {
+      load({ data: { stock_path: 'batch' }, error: null });
+      answerSave({ data: null, error: { code: 'P0001', message: `${code}: ${said}` } });
+      await open();
+      fireEvent.change(screen.getByLabelText('Customer PO #'), { target: { value: 'PO-77' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', said));
+      expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+      expect(screen.getByLabelText('Customer PO #')).toHaveValue('PO-77');
+    });
+  }
+
+  // Today is 2026-09-30 in these tests.
+  it('the date box stops at today, and a later day typed into it is not sent', async () => {
+    load({ data: { stock_path: 'batch' }, error: null });
+    await open();
+    const date = screen.getByLabelText('Invoice date');
+    expect(date).toHaveAttribute('max', '2026-09-30');
+    fireEvent.change(date, { target: { value: '2026-10-01' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.'));
+    expect(saves()).toHaveLength(0);
+    fireEvent.change(date, { target: { value: '2026-09-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+  });
+
+  it('a product picker left open on another invoice is closed when a locked one opens', async () => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'jobs') return buildChain({ data: { stock_path: 'batch' }, error: null });
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      if (table !== 'invoices') return buildChain({ data: [], error: null });
+      const chain = buildChain({ data: fieldInvoice, error: null });
+      chain.eq = vi.fn((column: string, value: string) => (column === 'id' && value === 'inv-older'
+        ? buildChain({ data: { ...fieldInvoice, id: 'inv-older', invoice_number: 'FI-0001', job_id: null }, error: null }) : chain));
+      return chain;
+    });
+    render(
+      <MemoryRouter initialEntries={['/invoices/inv-older']}>
+        <Link to="/invoices/inv-123">the locked one</Link>
+        <Routes><Route path="/invoices/:id" element={<InvoiceDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Add product' }));
+    expect(screen.getByPlaceholderText(/Search products/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('the locked one'));
+    expect(await screen.findByText(WHY)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Search products/)).not.toBeInTheDocument();
+  });
+
+  it("another field job's invoice keeps its editable lines and sends no version", async () => {
+    load({ data: { stock_path: 'at_completion' }, error: null });
+    const bills = await open();
+    expect(bills.queryByText(WHY)).not.toBeInTheDocument();
+    expect(bills.getByRole('button', { name: 'Remove Herbicide' })).toBeEnabled();
+    expect(bills.getByRole('button', { name: 'Add product' })).toBeEnabled();
+    fireEvent.change(bills.getByLabelText('Quantity for Herbicide'), { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect(saves()[0].p_items[0]).toMatchObject({ id: 'it-1', quantity: 6, extended_cents: 6000 });
+    expect(saves()[0].p_invoice).not.toHaveProperty('expected_version');
+  });
+
+  // The server's rule (INVOICE_SCOPE_DENIED): a rep saves and posts an invoice under their name, or one they made that has no rep.
+  const OTHERS = /only they or an admin can change or post it/;
+  const offers = () => ['Save changes', 'Post invoice…'].map((name) => Boolean(screen.queryByRole('button', { name })));
+  for (const [who, role, header, offered] of [
+    ['a rep, their own', 'sales_rep', { salesman_id: 'user-1' }, true],
+    ['a rep, one they made with no rep on it', 'sales_rep', { salesman_id: null, created_by: 'user-1' }, true],
+    ['a rep, one they made that is under another rep', 'sales_rep', { salesman_id: 'user-2', created_by: 'user-1' }, false],
+    ['a rep, one another person made with no rep on it', 'sales_rep', { salesman_id: null, created_by: 'user-2' }, false],
+    ["an admin, another rep's", 'admin', { salesman_id: 'user-2', created_by: 'user-2' }, true],
+  ] as const) {
+    it(`${who}: Save and Post ${offered ? 'are offered' : 'are not offered, and it says why'}`, async () => {
+      authRole.value = role;
+      load({ data: { stock_path: 'batch' }, error: null }, header);
+      const bills = await open();
+      expect(offers()).toEqual([offered, offered]);
+      expect(bills.queryAllByText(OTHERS)).toHaveLength(offered ? 0 : 1);
+    });
+  }
+
+  it("a rep whose invoice's set has another rep's in it can save it, and is told an admin posts the set", async () => {
+    authRole.value = 'sales_rep';
+    load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-1', invoice_group_id: 'g-1' }, [{ id: 'inv-2', status: 'unposted', salesman_id: 'user-2', created_by: 'user-1', invoice_post_version: 'v2' }]);
+    const bills = await open();
+    expect(offers()).toEqual([true, false]);
+    expect(bills.getByText(/an admin posts the set/)).toBeInTheDocument();
+  });
+
+  it("another field job's invoice under another rep keeps the buttons it had", async () => {
+    authRole.value = 'sales_rep';
+    load({ data: { stock_path: 'at_completion' }, error: null }, { salesman_id: 'user-2', created_by: 'user-2' });
+    await open();
+    expect(offers()).toEqual([true, true]);
+  });
+
+  // Office cannot reach a field invoice by its address (pagePermissions.test.ts). Were the page to open, nothing in it could be edited.
+  it('office, who cannot read the job: no line, header field, Save or Post is offered', async () => {
+    authRole.value = 'office';
+    load({ data: null, error: null });
+    const bills = await open();
+    expect(bills.getByText('Herbicide')).toBeInTheDocument();
+    for (const box of ['spinbutton', 'textbox', 'combobox', 'button']) expect(bills.queryAllByRole(box)).toHaveLength(0);
+    for (const label of ['Customer PO #', 'Notes on the invoice']) expect(screen.queryByRole('textbox', { name: label })).not.toBeInTheDocument();
+    for (const name of ['Save changes', 'Post invoice…']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+  });
+
+  it('an admin whose read of the job finds no row gets closed lines, never open ones', async () => {
+    load({ data: null, error: null });
+    const bills = await open();
+    for (const box of ['spinbutton', 'textbox', 'combobox', 'button']) expect(bills.queryAllByRole(box)).toHaveLength(0);
+  });
+
+  it('opens no editor when the job cannot be read', async () => {
+    load({ data: null, error: { message: 'connection reset' } });
+    renderInvoiceDetail();
+    expect(await screen.findByText(/could not be loaded/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+  });
+});

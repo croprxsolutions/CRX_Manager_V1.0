@@ -380,6 +380,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // orphan existing receipts.
   _manual_inventory_add_replay_impl_20261015: ['manual_inventory_add'],
   _complete_job_replay_impl_20261015: ['complete_job'],
+  // 20261102180000 renamed transfer_invoice_to_job's body to this private name behind the public wrapper; 20270505090000 re-emits it
+  // under that name (tank-stock jobs go back through Send back) with its own operation key unchanged.
+  _transfer_invoice_to_job_replay_impl_20261015: ['transfer_invoice_to_job'],
   // Same rename for create_application_record_from_blend_ticket (20261016140000), which kept its documented
   // alias literal. 20270410150000 (count once) re-emits the body only to count a job's stock once.
   _create_app_record_from_bt_replay_impl_20261015: ['create_app_record_from_bt'],
@@ -424,6 +427,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // 20261120100000 (KI-14) re-creates it with one more trailing argument (per-invoice terms); changing
   // the literal would orphan every existing receipt.
   _update_field_app_invoice_billing_replay_impl_20261015: ['update_field_app_invoice_billing'],
+  // Same rename for update_field_app_applied_info (batch 4e, 20261123110000); 20270505090000 re-emits it only to refuse a
+  // tank-stock job's invoice. Changing the literal would orphan existing receipts.
+  _update_field_app_applied_info_replay_impl_20261015: ['update_field_app_applied_info'],
   // Direct EXECUTE is revoked (postgres-only). 20260914100800 renamed the live transfer_job_to_invoice
   // body to this name behind its public wrapper, so it kept the public literal the wrapper binds.
   // 20261104190000 re-emits it only to label invoice lines with the job line's unit.

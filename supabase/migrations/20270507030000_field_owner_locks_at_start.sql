@@ -257,8 +257,10 @@ BEGIN
      WHERE auth.uid() IS NOT NULL;
 
     DELETE FROM public.job_field_shares s WHERE s.job_id = NEW.id AND s.field_id = ANY (v_write);
+    -- Field Setup takes a split up to 0.01% off (3 x 33.33); a job's must be 100%, so the main payer takes the rest.
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
-    SELECT NEW.id, (e->>'field_id')::uuid, (p->>'c')::uuid, (p->>'pct')::numeric, (p->>'pri')::boolean
+    SELECT NEW.id, (e->>'field_id')::uuid, (p->>'c')::uuid, (p->>'pct')::numeric + CASE WHEN (p->>'pri')::boolean
+             THEN 100 - (SELECT sum((a->>'pct')::numeric) FROM jsonb_array_elements(e->'payers') a) ELSE 0 END, (p->>'pri')::boolean
       FROM jsonb_array_elements(v_fields) e, jsonb_array_elements(e->'payers') p
      WHERE (e->>'field_id')::uuid = ANY (v_write);
   END IF;
@@ -899,7 +901,7 @@ BEGIN
       ('_job_post_notice_farms', 'public._job_post_notice_farms(uuid)', 'b252484dfb317c2c7883aedf451b6c0f', 's', 'public', 'postgres=X/postgres'),
       ('preview_job_pre_notice', 'public.preview_job_pre_notice(uuid)', '7264607bfdcb772117a0beb2cb891a7d', 's', 'public', 'authenticated=X/postgres postgres=X/postgres'),
       ('_lock_joining_field_owner', 'public._lock_joining_field_owner()', '7bdd647eca2e50a15dd432ea4c9a776b', 'v', 'public', 'postgres=X/postgres'),
-      ('_lock_job_field_owners', 'public._lock_job_field_owners()', '14c5af070d018d059f196d55ac6a37fb', 'v', 'public', 'postgres=X/postgres'),
+      ('_lock_job_field_owners', 'public._lock_job_field_owners()', '2b3fd61da170644d7a32fc93d4ab0b79', 'v', 'public', 'postgres=X/postgres'),
       ('_field_job_setup_payers', 'public._field_job_setup_payers(uuid)', '7d787742fecfd5a1f6a2a3dc128d4cd2', 's', 'public', 'postgres=X/postgres'),
       ('_field_work_extra_payer', 'public._field_work_extra_payer(uuid,uuid,date)', 'e76a2e16d00aaeecede2a8972f82856b', 's', 'public', 'postgres=X/postgres'),
       ('_job_pre_notice_farms', 'public._job_pre_notice_farms(uuid)', '60e533d396d5277c58f6c77aa7ff497e', 's', 'public', 'postgres=X/postgres'),

@@ -328,6 +328,8 @@ async function cases(x) {
     [(J) => [whole(J, SMITH)], (J) => [{ ...whole(J, JONES), split_pct: 70 }, { ...whole(J, SMITH), split_pct: 30, is_primary: false }], () => []].map(middle).join(' | '));
   const nearly = quoted('ordinary', [field(JONES)]); pageSave(nearly, [{ ...whole(nearly, JONES), split_pct: 99.996 }]); startSold(nearly);
   same('S10', 'A saved 99.996% counts as all, as the save itself counts it', 'West 100', shares(nearly));
+  const thirds = saved('ordinary', [field(JONES)]); addSplit(thirds.fields[0], { [JONES]: 33.33, [SMITH]: 33.33, [WEST]: 33.33 }, "'2026-11-01'"); start(thirds); const thirdsWritten = shares(thirds); pageSave(thirds);
+  same('S13', 'Field Setup holds three times 33.33%: the start writes a whole 100%, the main payer with the rest, and the page can save the job', 'Jones 33.34+Smith 33.33+West 33.33 | Jones 33.34+Smith 33.33+West 33.33', `${thirdsWritten} | ${shares(thirds)}`);
 
   // --- A page left open ---------------------------------------------------------------------------------------------------------------
   const tryTo = (work) => { try { work(); return 'saved'; } catch (e) { return String(e.message).match(/JOB_CHANGED_SINCE_LOADED|job_payer_program_links_saved_split_fk/)?.[0] ?? `OTHER ${String(e.message).slice(0, 200)}`; } };

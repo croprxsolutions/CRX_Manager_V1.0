@@ -393,6 +393,28 @@ describe('a job field with no saved split', () => {
     expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
   });
 
+  it.each(['in_progress', 'completed'])('on a %s job the crew\'s page cannot tell who pays when no split is saved: it prints nothing and sends them to the office', async (status) => {
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows([]) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    await openJob({ status });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    expect(errors()).toContain('The WPS notice was not printed: this page cannot tell who pays for North 40. Ask the office to print it.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+  });
+
+  it('the office prints for the farm that owned the field at the start and pays, and for the farm that owns it now', async () => {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers'
+      ? { data: { started: true, fields: [{ field_id: 'north', customer_id: 'smith', customer: { farm_name: 'Smith Farm', is_active: true } }] }, error: null } : other(name, args)));
+    await openJob({ status: 'in_progress', job_chemicals: [WEEDOUT_LINE] });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name).sort()).toEqual(['Jones Farm', 'Smith Farm']);
+  });
+
   it('while a WPS notice is being made, the job can be neither started nor completed', async () => {
     answer = () => north();
     let finish = () => {};

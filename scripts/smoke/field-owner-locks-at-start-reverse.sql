@@ -41,7 +41,7 @@ BEGIN
       ('public._job_post_notice_farms(uuid)', 'b252484dfb317c2c7883aedf451b6c0f', 'postgres=X/postgres'),
       ('public.preview_job_pre_notice(uuid)', '7264607bfdcb772117a0beb2cb891a7d', 'authenticated=X/postgres postgres=X/postgres'),
       ('public._lock_joining_field_owner()', '7bdd647eca2e50a15dd432ea4c9a776b', 'postgres=X/postgres'),
-      ('public._lock_job_field_owners()', '14c5af070d018d059f196d55ac6a37fb', 'postgres=X/postgres'),
+      ('public._lock_job_field_owners()', '2b3fd61da170644d7a32fc93d4ab0b79', 'postgres=X/postgres'),
       ('public._field_job_setup_payers(uuid)', '7d787742fecfd5a1f6a2a3dc128d4cd2', 'postgres=X/postgres'),
       ('public._field_work_extra_payer(uuid,uuid,date)', 'e76a2e16d00aaeecede2a8972f82856b', 'postgres=X/postgres'),
       ('public._job_pre_notice_farms(uuid)', '60e533d396d5277c58f6c77aa7ff497e', 'postgres=X/postgres'),

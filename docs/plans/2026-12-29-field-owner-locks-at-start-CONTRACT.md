@@ -160,3 +160,13 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **MED, fixed:** weather that was looked up, kept over such a start, is still emptied when the day sprayed is changed.
 - **MED, put off, as today:** the WPS notice of a started job goes to the field's owner of now and to who pays; the field sheet, the loader worksheet and the chemical report of a planned job can still name the farm saved; the page goes back to the list when a reload after the Complete form fails.
 - **LOW:** two are gone with the fixes, and two are as today: a tank job with no split anywhere is under the job's customer in the season acres report, and an office report can prefer the job's split.
+
+**Sol, round 7 (approved by Mason), read at `6ccf5812d3`: 0 BLOCKER, 1 HIGH, 5 MED, 1 LOW, 3 older.**
+
+- **HIGH, fixed by a rule of Mason (2027-01-01, "Yes office prints"; `docs/manual/decision-log.d/2027-01-01-crew-page-sends-unclear-wps-notice-to-the-office.md`):** a tank job with no split anywhere, started and then sold: the crew's page printed the WPS notice for the new owner only, and the farm that pays had no copy. The crew's page cannot read the locked owner, so on a started job it no longer guesses: it prints nothing and says to ask the office. The office's page reads the locked owner, so its copies go to both farms.
+- **MED, fixed (second time raised):** a Field Setup split of 99.99% becomes a whole 100% on the job at the start, the main payer taking the rest. Proof case S13.
+- **MED, no change needed (second time raised):** the undo script refuses while later migrations are in. This file gets the newest number before it lands, and its proof runs the undo.
+- **MED, no change needed:** Split Billing's resolver can name the locked owner to a sales rep who has the Jobs page turned off. Every active rep may bill and see any customer (Mason, 2026-10-13), and the function is for active reps and admins only, as before.
+- **MED, put off:** a crew's WPS notice for a farm that pays only for the application. Field Setup does not let anybody save two different splits.
+- **MED, put off:** an unsaved program pick at Start, see round 5. Nothing saved changes.
+- **LOW and the 3 older:** see round 3 and round 6. Who may send a notice on another rep's job is Mason's rule: warn, never block.

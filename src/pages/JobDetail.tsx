@@ -1611,6 +1611,12 @@ export default function JobDetail() {
       toast('error', `The billing split for ${notRead.join(', ')} is not loaded, so the WPS notice could miss a farm. Try again when it is.`);
       return;
     }
+    // Started, and only the office's page can read who was locked as its payer: the crew's page would be guessing (Mason, 2027-01-01).
+    const notKnown = isCrew && status !== 'scheduled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : [];
+    if (notKnown.length > 0) {
+      toast('error', `The WPS notice was not printed: this page cannot tell who pays for ${notKnown.join(', ')}. Ask the office to print it.`);
+      return;
+    }
     setPrintingWps(true);
     try {
       // Pull label fields for EVERY product on the job, INCLUDING any since-

@@ -166,7 +166,6 @@ import QuickTaskModal from '../components/team/QuickTaskModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import OtherRepNotice from '../components/jobs/OtherRepNotice';
 import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRepWarning';
-import { JobChangedBar } from '../components/jobs/ReloadJob';
 import type { JobRead, JobWritten } from '../components/jobs/useFieldWork';
 import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';

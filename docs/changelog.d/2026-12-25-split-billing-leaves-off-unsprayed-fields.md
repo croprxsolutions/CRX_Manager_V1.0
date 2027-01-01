@@ -4,7 +4,7 @@ When a job's spray record has 0 acres for a field, Split Billing now leaves that
 
 Leaving a field off divides the bill among the growers who remain. An amount per acre covers only their fields; a chemical total or a fixed fee is shared among them in full. A split that leaves nobody off gets the same amounts as before.
 
-Split Billing also makes the check Transfer to Invoice makes: a job whose fields or chemicals no longer match its spray record is refused in plain words.
+Split Billing also makes the check Transfer to Invoice makes: a job whose fields or chemicals no longer match its spray record is refused in plain words. So is a job that was deleted, also from a page opened before that.
 
 On the page, for every split, with or without a job:
 - Picking another source job, or none, and any change to the fields or their acres puts the default split out of date, also when the old number is typed back. The page asks to press Resolve default split again before saving. Only the answer to the last press counts, and Save waits for it.

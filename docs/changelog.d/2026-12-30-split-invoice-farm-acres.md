@@ -6,4 +6,5 @@ Split Billing put the whole job's acres on every farm's invoice. A farm with 8.2
 
 - Invoices saved before this, drafts and posted, keep their acres and field list. Do not save one again only to correct this: a save prices its lines again.
 - The Unposted and Posted field invoice lists, what they print, and the emailed invoice now read the invoice's own acres, fields and crop for a Split Billing invoice. The emailed one needs the `send-email` Edge Function deployed.
+- A share so small that it rounds to 0.00 acres prints no acres, not the whole job's.
 - Each farm's acres are rounded to the hundredth, so the invoices of one job can add up to about 0.01 more or less than the job.

@@ -70,6 +70,17 @@ export interface RecipeItemPayload {
 }
 
 /**
+ * The unit a fixed total's rate is worked out in. A seed or each product is only ever rated in its stock unit;
+ * a total in some other unit keeps the usual one, because the stock unit could not be worked out from it.
+ */
+function workedOutRateUnit(unit: string, product: Product | undefined): string {
+  const stockUnit = productStockUnit(product);
+  const ratedInStockUnit = (product?.product_form === 'seed' || product?.product_form === 'each')
+    && chemUnitSizes(stockUnit, unit, product.product_form) != null;
+  return ratedInStockUnit ? stockUnit : product?.rate_unit || '';
+}
+
+/**
  * Map a saved recipe item (+ its current product, + the customer's tier) into a
  * chem-row seed for the job editor.
  *
@@ -106,7 +117,8 @@ export function recipeItemToChemRowSeed(
   }
   // A recipe stores its rate WITHOUT the rate's unit, and the product's usual unit may not be the one
   // it was written in, so a rate loads with its unit blank and the save asks for it. A recipe with
-  // only a total has nothing to misread: its rate is worked out from the total, in the usual unit.
+  // only a total has nothing to misread: its rate is worked out from the total, in the usual unit, or
+  // the stock unit when the product is rated in no other.
   const hasRate = item.rate_per_acre != null;
 
   return {
@@ -115,7 +127,7 @@ export function recipeItemToChemRowSeed(
     quantity: item.quantity != null ? item.quantity.toString() : '0',
     unit,
     rate_per_acre: item.rate_per_acre != null ? item.rate_per_acre.toString() : '',
-    rate_unit: hasRate ? '' : product?.rate_unit || '',
+    rate_unit: hasRate ? '' : workedOutRateUnit(unit, product),
     cost_per_unit_cents: cost,
     price_per_unit_cents: price,
     ...(recipePrice <= 0 && price !== '' ? { price_from_catalog: true as const } : {}),

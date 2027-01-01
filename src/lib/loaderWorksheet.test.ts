@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { previewAmountText } from './loaderWeights';
 import {
   computeLoaderWorksheet,
+  isOverOnePercent,
   loaderProductTotals,
   isGallonCapacityUnit,
   MAX_LOADS,
@@ -431,6 +432,28 @@ describe('small amounts totalled in gallons', () => {
       expect(previewAmountText(split, 0, split.loads[0])).toMatch(/^0\.005/);
     }
     expect(uneven.loads[4].products[0].amount).toBe(0);
+  });
+  it('STOCK: refuses a tiny total only when no split of it keeps every load within 1%', () => {
+    // Two full loads and a partial one, for every size of the last load.
+    const splits = (total: number, exact: number[]) => {
+      const parts = Math.round(total * 10000);
+      const fits = (count: number, load: number) => !isOverOnePercent(count / 10000, exact[load]);
+      const allowed = (load: number) => Array.from({ length: parts + 1 }, (_, count) => count).filter((count) => fits(count, load));
+      const [first, second] = [allowed(0), allowed(1)];
+      return first.some((a) => second.some((b) => a + b <= parts && fits(parts - a - b, 2)));
+    };
+    for (const total of [0.0725, 0.0157, 0.0303]) {
+      let printed = 0;
+      for (let lastAcres = 0.5; lastAcres < 100; lastAcres += 0.5) {
+        const plan = computeLoaderWorksheet({ total_acres: 200 + lastAcres, carrier_rate_gpa: 10, tank_capacity: 1000,
+          products: [{ product_name: 'Tiny', total_quantity: total, unit: 'Gal' }] });
+        const exact = plan.loads.map((load) => total * (load.volume / plan.spray_volume));
+        const refused = previewAmountText(plan, 0, plan.loads[0]) === 'Too small per load';
+        expect({ total, lastAcres, refused }).toEqual({ total, lastAcres, refused: !splits(total, exact) });
+        if (!refused) printed += 1;
+      }
+      expect(printed).toBeGreaterThan(50);
+    }
   });
   it('leaves an ordinary split alone', () => {
     expect(amounts(101)).toEqual([50, 50, 1]);

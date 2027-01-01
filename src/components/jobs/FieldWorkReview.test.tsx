@@ -83,10 +83,10 @@ const usage = (over: Partial<FieldJobUsage> = {}): FieldJobUsage => ({
 });
 const onJobClosed = vi.fn();
 const onPassesRead = vi.fn();
-const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean }> = {}) => render(
+const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean; chemicalsLoading: boolean }> = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
     vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} isAdmin={props.isAdmin ?? true}
-    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} onPassesRead={onPassesRead} /></MemoryRouter>,
+    hasUnsavedEdits={props.hasUnsavedEdits ?? false} chemicalsLoading={props.chemicalsLoading ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} onPassesRead={onPassesRead} /></MemoryRouter>,
 );
 
 describe('fieldWorkReviewModel', () => {
@@ -678,12 +678,96 @@ describe('FieldWorkReview', () => {
     const view = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     await screen.findByText('Close this job?');
-    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits chemicalsLoading={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
     await waitFor(() => expect(screen.queryByText('Close this job?')).not.toBeInTheDocument());
     // Saving the edit must not bring the old confirmation back.
-    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} chemicalsLoading={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
     await screen.findByRole('button', { name: 'Close job' });
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+    expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
+  });
+
+  it('products still loading into the job hold Close and End unsprayed, and say so', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    show({ chemicalsLoading: true });
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'End unsprayed' })).toBeDisabled();
+    expect(screen.getByText(/Products are still loading into this job/)).toBeInTheDocument();
+    expect(screen.queryByText(/Save or discard your job edits/)).not.toBeInTheDocument();
+  });
+
+  const view = (chemicalsLoading: boolean, hasUnsavedEdits = false) => (
+    <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={hasUnsavedEdits}
+      chemicalsLoading={chemicalsLoading} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>
+  );
+
+  it('products that start loading while Close re-reads the work keep the confirmation from opening', async () => {
+    let answer: (value: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: work(), error: null }).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = render(view(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    page.rerender(view(true));
+    await act(async () => { answer({ data: work(), error: null }); });
+    // The load ends without changing the job: the old press must not open a confirmation by itself.
+    page.rerender(view(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+  });
+
+  it('a load that starts and is cancelled while Close re-reads the work also ends that Close', async () => {
+    let answer: (value: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: work(), error: null }).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = render(view(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    page.rerender(view(true));
+    page.rerender(view(false));
+    await act(async () => { answer({ data: work(), error: null }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
+    expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/Save or discard any changes, then press Close job again/));
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+  });
+
+  it('a Close pressed just as the products land ends once the page counts them as unsaved', async () => {
+    let answer: (value: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: work(), error: null }).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = render(view(true));
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeDisabled();
+    page.rerender(view(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Close job' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    page.rerender(view(false, true));
+    await act(async () => { answer({ data: work(), error: null }); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/Save or discard any changes, then press Close job again/)));
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close job' })).toBeDisabled();
+  });
+
+  it('products that start loading withdraw an open End unsprayed for good', async () => {
+    rpc.mockResolvedValueOnce({ data: work({ applied_acres: 0, passes: [] }), error: null });
+    const page = render(view(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'End unsprayed' }));
+    await screen.findByText('End this job unsprayed?');
+    page.rerender(view(true));
+    await waitFor(() => expect(screen.queryByText('End this job unsprayed?')).not.toBeInTheDocument());
+    page.rerender(view(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
+    expect(screen.queryByText('End this job unsprayed?')).not.toBeInTheDocument();
+  });
+
+  it('products that start loading while a confirmed Close re-checks stop the close', async () => {
+    let answer: (value: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: work(), error: null }).mockResolvedValueOnce({ data: work(), error: null })
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = render(view(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
+    await screen.findByText('Close this job?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+    page.rerender(view(true));
+    await act(async () => { answer({ data: work(), error: null }); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/The job was not closed/)));
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
   });
 

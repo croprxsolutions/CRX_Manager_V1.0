@@ -41,20 +41,21 @@ let failNext = false;
 const onJobClosed = vi.fn();
 const pageSave = vi.fn();
 
-function JobPage() {
+function JobPage({ loading = false }: { loading?: boolean }) {
   const warning = useOtherRepWarning(['J1']);
   return (
     <OtherRepWarningContext value={warning}>
       <OtherRepNotice warning={warning} />
       <button onClick={() => warning.ask(pageSave)}>Save Changes</button>
-      <FieldWorkReview jobId="J1" actorId="rep-b" applicators={[]} vehicles={[]} isAdmin={false} hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={onJobClosed} />
+      <FieldWorkReview jobId="J1" actorId="rep-b" applicators={[]} vehicles={[]} isAdmin={false} hasUnsavedEdits={false} chemicalsLoading={loading} shownCustomerId="C1" onJobClosed={onJobClosed} />
     </OtherRepWarningContext>
   );
 }
 async function openJob(strip = true) {
-  render(<MemoryRouter><JobPage /></MemoryRouter>);
+  const page = render(<MemoryRouter><JobPage /></MemoryRouter>);
   await screen.findByText('Planned and actual product');
   if (strip) await screen.findByText("This is Rep A's job.");
+  return page;
 }
 const READS = ['get_field_job_work', 'get_field_job_usage'];
 const sent = () => rpc.mock.calls.filter(([name]) => !READS.includes(name as string)) as [string, Record<string, unknown>][];
@@ -197,6 +198,21 @@ it('Close job asks before its first reading, and not between its last check and 
   await press('Close job');
   await waitFor(() => expect(sent().map(([name]) => name)).toEqual(['close_field_job']));
   expect(question()).toBeNull();
+});
+
+it('products that load while the question is up end that Close, also after Go ahead (#4717)', async () => {
+  work = { ...work, status: 'in_progress' };
+  usage = { ...usage, status: 'in_progress' };
+  const page = await openJob();
+  await press('Close job');
+  expect(question()).not.toBeNull();
+  page.rerender(<MemoryRouter><JobPage loading /></MemoryRouter>);
+  page.rerender(<MemoryRouter><JobPage /></MemoryRouter>);
+  await press('Go ahead');
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/then press Close job again/)));
+  expect(screen.queryByText('Close this job?')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled();
+  expect(sent()).toHaveLength(0);
 });
 
 it('Close job let through before the owner is known asks the next time it is opened', async () => {

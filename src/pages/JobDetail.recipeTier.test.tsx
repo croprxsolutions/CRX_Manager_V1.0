@@ -1030,6 +1030,17 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(screen.queryByText('Rate/ac')).toBeNull();
   });
 
+  it('STOCK: a seed recipe kept as a fixed total loads ready to save when the product has no usual rate unit', async () => {
+    const SEED = { ...OUNCES, id: 'prod-1', product_form: 'seed', unit_size: 'Unit', inventory_unit: 'Unit', rate_unit: null, rate_per_acre: null };
+    serveTables(TIER_1, SEED, [], JOB_80);
+    serveRecipe({ unit: 'Unit', quantity: 40, rate_per_acre: null });
+    await loadRecipe();
+    await waitFor(() => expect(box('Total Applied').value).toBe('40'));
+    expect(rateUnit().value).toMatch(/^unit$/i);
+    expect(box('Rate/ac').value).toBe('0.5');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+  });
+
   it('STOCK: a discontinued seed product still offers its own unit as the Rate Unit', async () => {
     const SEED = { ...OUNCES, id: 'prod-1', is_active: false, product_form: 'seed', inventory_unit: 'Bag', rate_unit: 'Bag', rate_per_acre: null };
     serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
@@ -1265,6 +1276,19 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     };
     expect(await costAfterOunces(2000)).toBe('Calculated on save');
     expect(await costAfterOunces(1900)).toBe(''); // someone's own cost: typed again, never guessed
+  });
+
+  it('MONEY: a rep who changes the Unit is told about the price only, never the cost', async () => {
+    const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: 2000, driver: 'rate' };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    openJob();
+    await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    await pageSettled();
+    const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+    await waitFor(() => expect(unit).toBeEnabled());
+    fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/price was entered per Gal/));
+    expect(mockToast).not.toHaveBeenCalledWith('info', expect.stringMatching(/cost/));
   });
 
   it('STOCK: a dropped recipe load never replaces what a newer load found for the same product', async () => {

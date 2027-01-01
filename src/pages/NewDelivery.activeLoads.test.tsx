@@ -39,7 +39,7 @@ function query(table: string): Record<string, unknown> {
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
-  return { ...actual, supabase: { from: query, rpc: H.rpc } };
+  return { ...actual, supabase: { from: query, rpc: (...args: unknown[]) => Object.assign(Promise.resolve(H.rpc(...args)), { abortSignal() { return this; } }) } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), captureMessage: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -50,7 +50,6 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Admin' }, role: 'admin', deniedPages: [] }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
-vi.mock('../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }) }));
 
 import NewDelivery from './NewDelivery';
 

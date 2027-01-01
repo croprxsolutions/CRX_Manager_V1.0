@@ -5,7 +5,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { localSql as sql } from './local-db';
 
 // Issue 4516 (docs/plans/2026-12-22-spray-job-line-pricing-CONTRACT.md, "Dollars (PR B)"): a chemical price typed in
-// dollars reaches the job, the stock and the invoice as whole cents, from a picked product and from a recipe.
+// dollars reaches the job as whole cents, from a picked product and from a recipe. It is an estimate: the invoice is at the farm's own price.
 const email = process.env.LOCAL_TEST_EMAIL!;
 const [customer, farmField, product] = [randomUUID(), randomUUID(), randomUUID()];
 const run = product.slice(0, 8);
@@ -76,7 +76,7 @@ async function saveJob(page: Page): Promise<string> {
   return page.url().split('/').at(-1)!;
 }
 
-/** Reopens the job, completes and bills it, and checks every figure against 20 gallons at $27.00. */
+/** Reopens the job and checks it against 20 gallons at $27.00, then completes and bills it at the farm's own $30.00. */
 async function completeAndBill(page: Page, job: string, shot: string) {
   await page.reload();
   await expect(price(page)).toHaveValue('27.00');
@@ -100,10 +100,10 @@ async function completeAndBill(page: Page, job: string, shot: string) {
   await page.getByRole('alertdialog', transfer).getByRole('button', transfer).click();
   await expect(page).toHaveURL(/\/field-invoices\/[0-9a-f-]{36}$/);
   const invoice = page.url().split('/').at(-1)!;
-  // By hand: 32 fl oz x 80 acres = 2,560 fl oz = 20 gallons; 20 x $27.00 = $540.00.
+  // By hand: 32 fl oz x 80 acres = 2,560 fl oz = 20 gallons; 20 x $30.00 = $600.00.
   expect(sql(`SELECT concat_ws('|', l.quantity::float8, l.unit_size, l.unit_price_cents, l.extended_cents, i.total_amount_cents)
-    FROM public.invoice_items l JOIN public.invoices i ON i.id = l.invoice_id WHERE i.id = '${invoice}';`)).toBe('20|Gal|2700|54000|54000');
-  await expect(page.getByText('$540.00').first()).toBeVisible();
+    FROM public.invoice_items l JOIN public.invoices i ON i.id = l.invoice_id WHERE i.id = '${invoice}';`)).toBe('20|Gal|3000|60000|60000');
+  await expect(page.getByText('$600.00').first()).toBeVisible();
   await page.screenshot({ path: test.info().outputPath(`${shot}-invoice.png`), fullPage: true });
 }
 
@@ -116,7 +116,7 @@ test.beforeAll(() => {
   startRole = sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   // These jobs take their stock at completion: the batch switch stays as the test copy has it.
   expect(sql(`SELECT setting_value FROM public.app_settings WHERE setting_key = 'field_batch_stock_enabled';`)).toBe('false');
-  // The catalog says $30.00, so a $27.00 invoice can only have come from the typed or recipe price.
+  // The catalog says $30.00, so $27.00 on the job can only be the typed or recipe price, and $30.00 on the invoice only the farm's own.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers (id, farm_name, assigned_tier, assigned_sales_rep) VALUES ('${customer}', 'Invented Dollar Farm ${run}', 1, '${actor}');
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${farmField}', '${customer}', '${fieldName}', 80);
@@ -152,7 +152,7 @@ test.afterAll(() => {
     COMMIT;`);
 });
 
-test('admin: $27.00 typed on a gallon product is saved, reopened, stocked and billed as $540.00, then kept as a recipe', async ({ page }) => {
+test('admin: $27.00 typed on a gallon product is saved, reopened and stocked, billed at the catalog $30.00, then kept as a recipe', async ({ page }) => {
   setRole('admin');
   await newJob(page);
   await page.getByRole('button', { name: 'Add Chemical' }).click();
@@ -204,7 +204,7 @@ test('admin: $27.00 typed on a gallon product is saved, reopened, stocked and bi
 });
 
 for (const role of ['admin', 'sales_rep']) {
-  test(`${role}: the same line loaded from the recipe bills the same $540.00`, async ({ page }) => {
+  test(`${role}: the same line loaded from the recipe is the same $540.00 on the job, and bills the same`, async ({ page }) => {
     setRole(role);
     await newJob(page);
     await page.getByRole('button', { name: 'Select Recipe' }).click();

@@ -53,7 +53,7 @@ The server stays the authority. The screen sends a key and content; the server d
 - One press sends one request. The lock is taken before anything is awaited.
 - A key belongs to one operation, person, record and exact content (a digest of the exact arguments sent).
 - If the server says a key belongs to other content, that is never reported as saved, and the lookup is not asked.
-- A reply that arrives after the person left, changed record or signed in as someone else changes no form and opens no page. A delivery saved that way still gets its activity line, once however many tries are answered. A refusal is still reported to Sentry and shown in a note that stays until dismissed and names the order or recipe, because the person may believe it saved; not if they came back and sent the same save again, because that try may have saved it. Once that person has signed out, nothing is logged or shown. A change of person while a save is being prepared sends nothing.
+- A reply that arrives after the person left, changed record or signed in as someone else changes no form and opens no page. A delivery saved that way still gets its activity line, once however many tries are answered. A refusal is still reported to Sentry and shown in a note that stays until dismissed and names the order or recipe, because the person may believe it saved; when an earlier try of it may have saved, the note says so; no note if they came back and sent the same save again, because that later try has the last word. Once that person has signed out, nothing is logged or shown. A change of person while a save is being prepared sends nothing.
 
 **Leaving and coming back.** The hook keeps the key, the digest and the time in this tab's `sessionStorage`, under operation, person and record (the recipe id, or `new`; the order id for a delivery). No name, amount or content is stored. On return the hook runs the lookup and shows a notice; it never resends, closes or overwrites the form:
 - `saved`: the notice says so. New Delivery offers "Open it"; Blend Recipes reloads the list. For a new record the key stays for its 10 minutes, so the same content makes no second one. For an existing recipe it is dropped, because the recipe may have changed since.
@@ -69,6 +69,7 @@ The server stays the authority. The screen sends a key and content; the server d
 - The same goes for a delivery cancelled within the 10 minutes: exactly the same one again in that tab returns the cancelled delivery. The screen opens it, so its status shows.
 - Closing the recipe editor while a save is unclear asks nothing, as today; opening it again says what became of the save. New Delivery warns from the moment Schedule is pressed, and says the delivery may or may not be saved.
 - This tab remembers one unconfirmed save per form. If "Save anyway" is itself left unconfirmed, the save before it is no longer remembered.
+- Someone who signs out mid-save and back in as the same person in the same tab before the answer lands still gets its activity line or its refusal note. Both are true and are theirs; a different person gets neither.
 - Someone who leaves mid-save and is already back on the form when the answer lands keeps seeing "may have gone through" until they save or reopen it. That errs on the safe side.
 
 **Existing rows** are not touched. The app already deployed never calls the lookup.

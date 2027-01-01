@@ -51,7 +51,7 @@ function query(table: string): Record<string, unknown> {
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
-  return { ...actual, supabase: { from: query, rpc: H.rpc } };
+  return { ...actual, supabase: { from: query, rpc: (...args: unknown[]) => Object.assign(Promise.resolve(H.rpc(...args)), { abortSignal() { return this; } }) } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), captureMessage: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -60,7 +60,6 @@ vi.mock('../hooks/useGuardrails', () => ({ useOverloadedDriverCheck: () => ({ wa
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => H.auth }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => H.toast }));
-vi.mock('../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }) }));
 
 vi.mock('../components/orders/OrderSearchPicker', () => ({
   default: ({ onSelect }: { onSelect: (order: unknown) => void }) => (
@@ -69,6 +68,7 @@ vi.mock('../components/orders/OrderSearchPicker', () => ({
 }));
 
 import NewDelivery from './NewDelivery';
+import { rememberedSaves } from '../hooks/useSafeSave';
 
 let nextId = 0;
 const id = () => `row-${nextId += 1}`;
@@ -83,6 +83,8 @@ const openLoad = (lineId: string, quantity: number): Row =>
   ({ id: id(), order_item_id: lineId, quantity, delivery: { order_id: 'o1', status: 'scheduled' } });
 
 beforeEach(() => {
+  window.sessionStorage.clear();
+  rememberedSaves.clear();
   vi.clearAllMocks();
   H.failing = new Map(); H.held = new Map(); H.reads = [];
   H.rpc.mockResolvedValue({ data: { delivery_id: 'd1', delivery_number: 'DEL-1' }, error: null });

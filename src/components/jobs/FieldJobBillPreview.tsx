@@ -88,6 +88,9 @@ const lineUnit = (line: { kind: string; unit: string | null }) => (line.kind ===
 const linePrice = (line: { kind: string; unit: string | null; unit_price_cents: number | null; customer_supplied: boolean }) =>
   (line.customer_supplied ? 'No charge' : line.unit_price_cents === 0 ? 'No charge' : priceText(line.unit_price_cents, lineUnit(line)));
 
+/** The job's line: with payers at prices of their own, no one price times the amount is its total. */
+const jobLinePrice = (line: JobBillLine) => (line.one_price === false && line.amount_cents !== null ? 'By payer' : linePrice(line));
+
 function LineName({ line, belowCost }: { line: { name: string; customer_supplied: boolean }; belowCost?: boolean }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -104,6 +107,7 @@ function PriceFrom({ line, preview }: { line: JobBillLine; preview: BillPreview 
   const source = sourceText(line.price_source, 'source_quote_number' in priced ? priced.source_quote_number : null, line.kind === 'service');
   return (
     <span className="text-sm text-secondary">
+      {line.one_price === false && line.amount_cents !== null && <span className="block text-nav-dark">Each payer&apos;s own price, shown below.</span>}
       {source}
       {priced.pick && <>{source && '. '}Chosen by {priced.pick.by_name ?? 'the office'}, {when(priced.pick.at)}{priced.pick.reason ? `: ${priced.pick.reason}` : ''}</>}
       {priced.pick_lapsed && <span className="block text-nav-dark">An earlier choice no longer applies, because the job changed after it.</span>}
@@ -127,7 +131,7 @@ function JobLines({ preview, canPick, waiting, onAsk }: { preview: BillPreview; 
   const columns: Column<JobBillLine>[] = [
     { key: 'name', header: 'Line', render: name },
     { key: 'quantity', header: 'Amount', className: 'text-right whitespace-nowrap tabular-nums', render: (l) => quantity(l.quantity, l.unit) },
-    { key: 'price', header: 'Price', className: 'text-right whitespace-nowrap tabular-nums', render: linePrice },
+    { key: 'price', header: 'Price', className: 'text-right whitespace-nowrap tabular-nums', render: jobLinePrice },
     { key: 'from', header: 'Price from', render: (l) => <PriceFrom line={l} preview={preview} /> },
     { key: 'total', header: 'Total', className: 'text-right whitespace-nowrap tabular-nums', render: amountText },
     ...(canPick ? [{ key: 'actions', header: <span className="sr-only">Actions</span>, render: action }] : []),
@@ -139,7 +143,7 @@ function JobLines({ preview, canPick, waiting, onAsk }: { preview: BillPreview; 
         mobileRow={(l) => (
           <div className="space-y-1 p-3 text-sm">
             <div className="flex items-start justify-between gap-3">{name(l)}<span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-nav-dark">{amountText(l)}</span></div>
-            <p className="tabular-nums text-nav-dark">{quantity(l.quantity, l.unit)} · {linePrice(l)}</p>
+            <p className="tabular-nums text-nav-dark">{quantity(l.quantity, l.unit)} · {jobLinePrice(l)}</p>
             <PriceFrom line={l} preview={preview} />
             <div>{action(l)}</div>
           </div>
@@ -172,7 +176,7 @@ function Splits({ preview, names, canPick, waiting, onPick }: {
       {preview.splits.map((split) => {
         const onJob = split.using === 'job_split';
         const now = preview.complete ? totalsText(split.payer_totals) : '';
-        const other = preview.complete && split.payer_totals_other ? totalsText(split.payer_totals_other) : '';
+        const other = totalsText(split.payer_totals_other); // sent only when that split's bill is complete, also while the one in use is not
         const name = names(split.field_id, split.field_name);
         const row = (label: string, text: string, inUse: boolean, dollars: string) => (
           <div><dt className="font-medium text-nav-dark">{label}{inUse && <span className="font-normal text-secondary"> (used now)</span>}</dt>
@@ -234,10 +238,12 @@ function AskedDialog({ asked, preview, usage, usageWaiting, names, waiting, send
   const now = factsOf(preview, what);
   if (!seen || !now) return null;
   const shared = { seen, now, ...keptFor(asked, now, refusal), onLooked, busy: waiting, onClose };
+  // A price or rate set here is one for the whole job, also for a payer with one of their own.
+  const shareJob = preview.payers.length > 1;
   if (what.kind === 'price') {
     const price = preview.prices.find((p) => p.product_id === what.productId);
     return price ? (
-      <FieldJobPickDialog {...shared} title={`Price: ${price.product_name}`} unit={price.unit} {...priceOptions(price)} canGoBack={price.pick !== null}
+      <FieldJobPickDialog {...shared} title={`Price${shareJob ? ' for everyone on the job' : ''}: ${price.product_name}`} unit={price.unit} {...priceOptions(price)} canGoBack={price.pick !== null}
         onSave={(answer, draft) => onPick({ kind: 'price', target: price.product_id }, answer, draft)} />
     ) : null;
   }

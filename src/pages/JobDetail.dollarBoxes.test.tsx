@@ -169,8 +169,21 @@ describe('a job line priced in dollars', () => {
   it('shows a saved price in dollars per its unit', async () => {
     await openJob();
     expect(screen.getByLabelText('Price $/Gal')).toHaveValue('27.00');
+    expect(screen.getByText('An estimate. Each farm is billed its own Firm quote or price level.')).toBeInTheDocument();
     expect(screen.getByText('Total Price: $540.00')).toBeInTheDocument();
     expect(screen.queryByText(/¢/)).toBeNull();
+  });
+
+  it('still says the price is an estimate once the job is completed and the box is locked', async () => {
+    await openJob({ ...JOB, status: 'completed' });
+    expect(screen.getByLabelText('Price $/Gal')).toBeDisabled();
+    expect(screen.getByText('An estimate. Each farm is billed its own Firm quote or price level.')).toBeInTheDocument();
+  });
+
+  it.each(['invoiced', 'cancelled'])('does not call the price an estimate on a job that is %s', async (status) => {
+    await openJob({ ...JOB, status });
+    expect(screen.getByLabelText('Price $/Gal')).toBeDisabled();
+    expect(screen.queryByText(/^An estimate\./)).toBeNull();
   });
 
   it.each([
@@ -509,7 +522,7 @@ describe('the notice for a price far from the catalog', () => {
   });
 });
 
-describe('a $0 price on a tank-stock job', () => {
+describe('a $0 price, when each farm is billed its own', () => {
   const tank = { ...JOB, stock_path: 'batch' };
   const ordinary = { ...JOB, stock_path: 'at_completion' };
   const note = (text: string) => screen.getByText(text).closest('[role="status"]');
@@ -536,12 +549,12 @@ describe('a $0 price on a tank-stock job', () => {
     expect(screen.getByText('Check this price.')).toBeInTheDocument();
   });
 
-  it('leaves an ordinary job as it was', async () => {
+  it('says the same on an ordinary job', async () => {
     authRole.current = 'admin';
     sourcing.ready = true;
     await openJob(ordinary);
     type(priceBox(), '0');
-    expect(note('Priced below cost.')).toBeNull();
-    expect(note('Check this price.')).not.toBeNull();
+    expect(note('No price on this job.')).not.toBeNull();
+    expect(screen.queryByText('Check this price.')).toBeNull();
   });
 });

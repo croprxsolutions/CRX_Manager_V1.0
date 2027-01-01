@@ -410,7 +410,7 @@ function setupCases() {
     INSERT INTO public.invoice_line_allocations (allocation_set_id, invoice_id, split_invoice_id, bill_to_customer_id, split_percentage, amount_cents) VALUES ('${id('95')}', '${memoHolder.inv.id}', '${legacySplit.inv.id}', '${CUST}', 100, 500);`);
   // An active write-off record on the draft, header money zero.
   const legacyWriteOff = quick(); legacyWriteOff.inv = invoice(legacyWriteOff, { cents: 2450 });
-  raw(`INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, kind, reason, created_by) VALUES ('${legacyWriteOff.inv.id}', '${CUST}', 500, 'info', 'proof', '${ADMIN}');`);
+  raw(`INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, kind, reason, created_by) VALUES ('${legacyWriteOff.inv.id}', '${CUST}', 500, 'write_off', 'proof', '${ADMIN}');`);
   // A paid draft on an order that stays open.
   const openMoney = quick(REPA); openMoney.inv = invoice(openMoney, { cents: 2600, paid: 100, by: REPB });
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)

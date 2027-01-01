@@ -18,7 +18,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { localToday } from '../lib/dateUtils';
-import { sumNeedByProduct } from '../lib/inventoryShortage';
+import { deliveryStockWarnings, fetchDeliveryStock, type DeliveryStockFacts } from '../lib/deliveryStockCheck';
 import { fetchOpenLoadsByOrderLine, unitsLeft } from '../lib/deliveryLineRemaining';
 import { ORDER_COLUMNS, ORDER_ITEM_COLUMNS } from '../lib/costFields';
 import OrderSearchPicker, { type OrderSearchResult } from '../components/orders/OrderSearchPicker';
@@ -118,7 +118,7 @@ export default function NewDelivery() {
   const [saving, setSaving] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
-  const [inventoryWarnings, setInventoryWarnings] = useState<string[]>([]);
+  const [stockCheck, setStockCheck] = useState<Record<string, DeliveryStockFacts> | 'checking' | 'failed'>('checking');
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
 
   // Track dirty state for unsaved changes warning
@@ -325,60 +325,22 @@ export default function NewDelivery() {
     }
   }, [selectedDriverId, scheduledDate, drivers, checkDriverLoad]);
 
-  // Inventory availability check — warn (don't block) if stock is low
+  // Stock check: warns, never blocks. Read once per order load; quantity edits recalculate from it below.
   useEffect(() => {
-    if (!deliveryItems.length) { setInventoryWarnings([]); return; }
-    const productIds = [...new Set(deliveryItems.map((i) => i.product_id).filter(Boolean))];
-    if (!productIds.length) { setInventoryWarnings([]); return; }
+    setStockCheck('checking');
+    if (!selectedOrder) return;
     let cancelled = false;
-
-    (async () => {
-      const { data: invData, error: invErr } = await supabase
-        .from('inventory')
-        .select('product_id, location, quantity_available, quantity_prebooked')
-        .in('product_id', productIds);
-
-      if (cancelled || invErr) return;
-
-      // Group by product, then by location, so warnings can show where stock physically sits.
-      // This is informational only — the operator decides if stock at another warehouse is usable.
-      const invMap: Record<string, Record<string, { available: number; prebooked: number }>> = {};
-      for (const row of (invData || []) as Array<{ product_id: string; location: string | null; quantity_available: number; quantity_prebooked: number }>) {
-        const pid = row.product_id;
-        const loc = row.location || 'Unknown';
-        if (!invMap[pid]) invMap[pid] = {};
-        if (!invMap[pid][loc]) invMap[pid][loc] = { available: 0, prebooked: 0 };
-        invMap[pid][loc].available += Number(row.quantity_available);
-        invMap[pid][loc].prebooked += Number(row.quantity_prebooked);
-      }
-
-      // Sum the need per PRODUCT before comparing — a tier-split booking puts
-      // the same product on several lines. See src/lib/inventoryShortage.ts.
-      const warnings: string[] = [];
-      for (const need of sumNeedByProduct(
-        deliveryItems.map((item) => ({
-          productId: item.product_id,
-          label: item.product_name,
-          quantity: item.quantity,
-        }))
-      )) {
-        const byLocation = invMap[need.productId] || {};
-        const locations = Object.entries(byLocation);
-        const totalNet = locations.reduce((sum, [, v]) => sum + (v.available - v.prebooked), 0);
-        if (totalNet < need.quantity) {
-          const breakdown = locations.length
-            ? locations.map(([loc, v]) => `${loc}: ${v.available - v.prebooked}`).join(', ')
-            : 'no inventory records';
-          warnings.push(
-            `${need.label}: need ${need.quantity}, only ${totalNet} net available (${breakdown})`
-          );
-        }
-      }
-      if (!cancelled) setInventoryWarnings(warnings);
-    })();
-
+    fetchDeliveryStock(selectedOrder.id, orderItems)
+      .catch((err) => { Sentry.captureException(err, { tags: { source: 'fetch', action: 'load_delivery_stock' } }); return null; })
+      .then((facts) => { if (!cancelled) setStockCheck(facts ?? 'failed'); });
     return () => { cancelled = true; };
-  }, [deliveryItems]);
+  }, [selectedOrder, orderItems]);
+
+  const hasLoad = !!selectedOrder && deliveryItems.some((item) => item.quantity > 0);
+  const inventoryWarnings = typeof stockCheck === 'string' ? [] : deliveryStockWarnings(
+    deliveryItems.map((item) => ({ productId: item.product_id, label: item.product_name, quantity: item.quantity })),
+    stockCheck,
+  );
 
   const updateItemQty = (orderItemId: string, qty: number) => {
     setIsDirty(true);
@@ -649,6 +611,11 @@ export default function NewDelivery() {
             </div>
           </div>
         </div>
+      )}
+
+      {hasLoad && stockCheck === 'checking' && <p role="status" className="text-sm text-secondary">Checking stock…</p>}
+      {hasLoad && stockCheck === 'failed' && (
+        <p role="status" className="text-sm text-amber-800">Stock could not be checked. Delivery can still be scheduled — verify physical stock.</p>
       )}
 
       {inventoryWarnings.length > 0 && (

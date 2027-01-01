@@ -186,12 +186,17 @@ function acresNotes(form: PassForm, pass: FieldWorkPass | null, start: string | 
   const room = Math.max(0, field.planned_acres - field.closed_acres - others.reduce((sum, p) => sum + Number(p.applied_acres ?? 0), 0));
   // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
   const over = field.planned_acres > 0 && formAcres(form) > room + 0.1;
-  // Finish goes by the field's last pass: of two that start together, the one that finished later. Whether an earlier closure still
-  // counts after this save is the database's rule, so the note says "may".
+  // Finish goes by the field's last pass: of two that start together, the one that finished later. The list is in the database's order, so
+  // while this pass keeps its times its place there decides. With new times, or for a new pass, only the times are known: where a finish
+  // is missing or the same, the database goes by when each was first saved, and this guesses by id. Whether an earlier closure still counts
+  // after this save is the database's rule too, so the note says "may".
   const end = form.endTime.trim() ? momentOf(form, pass, 'end') : null;
+  const place = pass && start === pass.start_at && end === pass.end_at ? passes.findIndex((p) => p.record_id === pass.record_id) : -1;
   const after = (theirs: string | null, ours: string | null, unknown: number) => (theirs && ours ? new Date(theirs).getTime() - new Date(ours).getTime() : unknown);
   const later = (p: FieldWorkPass) => {
-    const gap = after(p.start_at, start, -1) || after(p.end_at, end, 0);
+    const startGap = after(p.start_at, start, -1);
+    if (startGap === 0 && place >= 0) return passes.indexOf(p) > place;
+    const gap = startGap || after(p.end_at, end, 0);
     return gap > 0 || (gap === 0 && pass !== null && p.record_id > pass.record_id);
   };
   const last = !others.some(later);

@@ -8,7 +8,7 @@
 --
 -- Six functions, the ORDER BY only: the five that ask for a field's latest pass (_field_job_close_checks, close_field_remaining_acres,
 -- get_field_job_work, get_mixable_jobs, _job_pre_notice_fields), and the lists of passes in get_field_job_work and
--- get_field_spray_record. _field_job_file_records keeps its order: there it decides only which of two spray
+-- get_field_spray_record (an open job's; a finished job's filed records stay listed by date). _field_job_file_records keeps its order: there it decides only which of two spray
 -- records gets the lower number. No argument, answer, owner, grant or setting changes, and no row.
 --
 -- NEEDS FIRST: 20270505240000 (get_mixable_jobs) and 20270506020000 (_job_pre_notice_fields). A function that is not the body known here stops this file, and nothing changes.
@@ -35,11 +35,11 @@ BEGIN
         ('public._field_job_close_checks(uuid)', '73daf6a49d9206ad5991a5feaecdecee', 'v', 'postgres=X/postgres'),
         ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', '1ef0a73c165468ccf5547664fee7c125', 'v', 'authenticated=X/postgres postgres=X/postgres'),
         ('public.get_field_job_work(uuid)', '2efcbc7f749c4343b38a845316079a6e', 's', 'authenticated=X/postgres postgres=X/postgres'),
-        ('public.get_mixable_jobs()', 'b0e06efb830be42c51a5aa78b05326b4', 's', 'authenticated=X/postgres postgres=X/postgres'),
+        ('public.get_mixable_jobs()', '324d7e47cd2afc759246d979a7746b7a', 's', 'authenticated=X/postgres postgres=X/postgres'),
         ('public._job_pre_notice_fields(uuid)', '0a999ed2995d40100b880873c22c5923', 's', 'postgres=X/postgres'),
         ('public.get_field_spray_record(uuid,uuid)', 'f8afa5811b3bf35c1a47dde4adf2e36b', 's', 'authenticated=X/postgres postgres=X/postgres')) AS pin(sig, body_md5, volatility, acl)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.acl) <> 6 THEN
     RAISE EXCEPTION 'PASS_ORDER_PREFLIGHT: a function is not the body, mode, owner, setting or grants it is known to have. Find out what changed it first.';
@@ -395,7 +395,7 @@ BEGIN
         WHERE lj.job_id=j.id ORDER BY fl.confirmed_at DESC,fl.id DESC LIMIT 1) latest
         JOIN public.field_load_inputs i ON i.revision_id=latest.current_revision_id
           -- With what was added at the tank, as in get_job_field_loads.
-          AND (i.originating_job_id=j.id OR (i.originating_job_id IS NULL AND i.input_amount>0))),'[]'::jsonb),
+          AND NOT i.is_carried_in AND (i.originating_job_id=j.id OR (i.originating_job_id IS NULL AND i.input_amount>0))),'[]'::jsonb),
     (SELECT public._field_load_public_json(ll.id) FROM public.field_loads ll JOIN public.field_load_jobs lj ON lj.load_id=ll.id
       WHERE lj.job_id=j.id AND NOT EXISTS(SELECT 1 FROM public.field_load_jobs ended_lj JOIN public.jobs ended_j ON ended_j.id=ended_lj.job_id
            WHERE ended_lj.load_id=ll.id AND (ended_j.invoice_id IS NOT NULL OR ended_j.status='invoiced'))
@@ -517,11 +517,11 @@ BEGIN
         ('public._field_job_close_checks(uuid)', 'cce8218fdb96f5d92911c2f2f061bc11', 'v', 'postgres=X/postgres'),
         ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', 'babc05cd6b1bd27470e78f6384d8a639', 'v', 'authenticated=X/postgres postgres=X/postgres'),
         ('public.get_field_job_work(uuid)', '8e62a6167c3ad27d4e60e85830f235b0', 's', 'authenticated=X/postgres postgres=X/postgres'),
-        ('public.get_mixable_jobs()', 'e0381e8b0b560ff496372997538e26d5', 's', 'authenticated=X/postgres postgres=X/postgres'),
+        ('public.get_mixable_jobs()', '2bc9619d8b6b3002f72cd4fa392efd2d', 's', 'authenticated=X/postgres postgres=X/postgres'),
         ('public._job_pre_notice_fields(uuid)', '82c0ee52146cd752b520dc238aca40aa', 's', 'postgres=X/postgres'),
         ('public.get_field_spray_record(uuid,uuid)', 'ac3ca7793a5a38cc783cd52bbfc882b8', 's', 'authenticated=X/postgres postgres=X/postgres')) AS pin(sig, body_md5, volatility, acl)
       JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
-     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
+     WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.acl) <> 6 THEN
     RAISE EXCEPTION 'PASS_ORDER_POSTFLIGHT: a function has another body, mode, owner, setting or grant';

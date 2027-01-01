@@ -229,6 +229,9 @@ try {
   assert.match(undo(), /later migrations are applied: 29990101000000_later/);
   psql("DELETE FROM supabase_migrations.schema_migrations WHERE version = '29990101000000';");
   const refused = refusesEach(scalar(`SELECT encode(convert_to(pg_get_functiondef('${PRIVATE}'::regprocedure), 'UTF8'), 'hex');`), undo, /the check is not the body, setting or grants/);
+  // The undo up to its first check, with what it then holds: no migration can be recorded beside it.
+  const head = readFileSync(path.join(ROOT, 'scripts', 'smoke', 'double-bill-counts-a-split-once-reverse.sql'), 'utf8').replaceAll('\r\n', '\n').split('DO $reverse_preflight$')[0];
+  assert.match(psql(`${head}\nSELECT 'holds ' || mode FROM pg_locks WHERE relation = 'supabase_migrations.schema_migrations'::regclass AND pid = pg_backend_pid() AND granted;\nROLLBACK;`).stdout, /holds ShareRowExclusiveLock/);
   assert.equal(undo(), 'undone');
   assert.equal(functions(), wasFunctions);
   assert.equal(ledger(), wasLedger);

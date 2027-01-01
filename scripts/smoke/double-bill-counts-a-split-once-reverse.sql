@@ -7,6 +7,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = public, pg_temp;
+-- No migration can be recorded between the checks below and the commit.
+LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
 
 DO $reverse_preflight$
 DECLARE v_names text;

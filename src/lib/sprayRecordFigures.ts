@@ -279,10 +279,10 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
       filedExtra: savedField.extra_field, date: pass.application_date });
     if (!Array.isArray(pass.product_data)) throw incompleteBatch();
     const lines = pass.product_data.map(filedSourceLine);
-    for (const product of combinePassProducts(lines)) addFiledQuantity(products, product);
-    filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
+    for (const product of combinePassProducts(lines.map((line) => line.product))) addFiledQuantity(products, product);
+    filedPasses.push({ recordNumber: pass.record_number, fieldId: field.field_id, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
-      products: lines.map(({ product, source, split, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
+      products: lines.map(({ product, source, split, vendor }) => ({ productId: product.product_id ?? null, name: product.product_name, registration: product.epa_registration,
         quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source,
         ...(split ? { split } : {}), vendor })) });
   }
@@ -296,9 +296,20 @@ function filedProductKey(product: FiledProduct): unknown[] {
   return [product.product_id, product.epa_registration, product.unit, product.rate_unit];
 }
 
-function combinePassProducts(lines: FiledSourceLine[]): FiledProduct[] {
+/** The product totals of these filed passes, added up as the whole job's are. */
+export function filedPassProducts(passes: FiledBatchPass[]): FiledProduct[] {
+  const totals = new Map<string, FiledProduct>();
+  for (const pass of passes) {
+    const lines = pass.products.map((line): FiledProduct => ({ product_id: line.productId, product_name: line.name, unit: line.unit,
+      rate_unit: line.rateUnit, epa_registration: line.registration, total_quantity: line.quantity, rate_per_acre: line.rate }));
+    for (const product of combinePassProducts(lines)) addFiledQuantity(totals, product);
+  }
+  return [...totals.values()];
+}
+
+function combinePassProducts(lines: FiledProduct[]): FiledProduct[] {
   const products = new Map<string, FiledProduct>();
-  for (const { product } of lines) {
+  for (const product of lines) {
     const key = JSON.stringify(filedProductKey(product));
     const previous = products.get(key);
     // Several sources of the same chemical on one pass contribute to its full dose.
@@ -365,8 +376,10 @@ export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetFi
   for (const pass of passes) {
     if (!pass.filedExtra) extraOnlyIds.delete(pass.fieldId);
   }
-  const planned = fields.map((f) => ({ ...f, crop: extraOnlyIds.has(f.field_id) ? null : f.crop,
-    acres: sprayedAcres(figures, f.field_id, f.acres) }));
+  const planned = fields.map((f) => {
+    const acres = sprayedAcres(figures, f.field_id, f.acres);
+    return { ...f, crop: extraOnlyIds.has(f.field_id) ? null : f.crop, acres, ...(acres === 0 && f.acres > 0 && figures.fieldAcres.has(f.field_id) ? { notSprayed: true } : {}) };
+  });
   const plannedIds = new Set(fields.map((f) => f.field_id));
   const extra = [...(figures.batch?.fields.values() ?? [])].filter((f) => !plannedIds.has(f.field_id));
   return [...planned, ...extra.sort((a, b) => a.field_name.localeCompare(b.field_name)).map((f) => ({

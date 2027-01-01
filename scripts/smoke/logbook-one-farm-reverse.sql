@@ -3,6 +3,8 @@
 -- Puts back 20270506100000's body of the By Customer logbook, so a shared record again names every farm, field and invoice on it beside
 -- the whole record's acres and amounts. Changes no spray record. Takes its own row out of the migration ledger. It refuses when the
 -- logbook's body, mode, owner, setting or grants changed since.
+-- GOES WITH IT: the screen from before this migration, src/components/reports/LogbookReport.tsx, goes back first. Over this body the
+-- note and the "(part, if shared)" headings of the By Customer tab, its CSV and its PDF are not true.
 -- caller-analysis: get_logbook_by_customer :: LogbookReport.tsx calls it signed in; same arguments and columns, grants untouched
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -24,7 +26,7 @@ BEGIN
     RAISE EXCEPTION 'LOGBOOK_ONE_FARM_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_logbook_by_customer(uuid,date,date)')
-       AND md5(replace(p.prosrc, chr(13), '')) = 'db170d97f4611d35c250f1212e55fe36'
+       AND md5(replace(p.prosrc, chr(13), '')) = '794ae77b332ee6b1550c09c138d2fd22'
        AND NOT p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN

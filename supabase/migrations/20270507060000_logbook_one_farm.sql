@@ -11,7 +11,8 @@
 --      over the record's filed acres.
 --   3. Such a part is NULL, never the whole record's, when it cannot be worked out: nobody entered acres for a field of the blend
 --      ticket, the field acres do not add up to the record's total, or the farm's own acres are 0 (not sprayed, or left blank).
---      planned_quantity is always NULL there: the record does not keep the plan of each field.
+--      planned_quantity is always NULL there: the record does not keep the plan of each field. total_acres is NULL when nobody
+--      entered acres for one of the farm's ticket fields, and that field is named without acres, also when 0 was filed for it.
 --   4. invoice_number of a shared record: this farm's invoices only. None of its own, no number.
 --   5. A record that is not shared keeps everything but the other farm's name, its invoice numbers too, whoever pays: a record of one
 --      farm, one with no field rows, and one whose customer owns none of its fields now (sold), which keeps every field.
@@ -64,14 +65,15 @@ BEGIN
     ar.total_volume_unit,
     v.vehicle_name, v.vehicle_type, registration.registration,
     ar.weather_conditions,
-    CASE WHEN sprayed.shared THEN COALESCE((
+    CASE WHEN sprayed.shared IS NOT TRUE THEN ar.product_data
+         WHEN jsonb_typeof(ar.product_data) = 'array' THEN COALESCE((
       SELECT jsonb_agg(line.product || (
                SELECT COALESCE(jsonb_object_agg(amount, CASE WHEN amount <> 'planned_quantity' AND jsonb_typeof(line.product -> amount) = 'number'
                         THEN trim_scale((line.product ->> amount)::numeric * sprayed.part_acres / sprayed.filed_acres) END), '{}'::jsonb)
                  FROM unnest(ARRAY['quantity', 'planned_quantity', 'crx_quantity', 'customer_quantity']) amount
                 WHERE line.product ? amount) ORDER BY line.place)
-        FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY line(product, place)), ar.product_data)
-      ELSE ar.product_data END,
+        FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY line(product, place)), '[]'::jsonb)
+         ELSE '[]'::jsonb END, -- not a list, so it cannot be split
     COALESCE(billed.numbers, CASE WHEN inv.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE THEN inv.invoice_number END),
     ar.season, ar.source_type, ar.created_at, ar.being_corrected
   FROM public.application_records ar
@@ -84,14 +86,15 @@ BEGIN
     SELECT count(*) AS field_count, bool_or(r.owns_some AND r.others_own_some) AS shared,
            CASE WHEN count(*) = 1 THEN min(r.field_name)
                 ELSE string_agg(r.field_name || CASE
-                  -- No acres were entered for this field on the ticket: its whole size was filed, so name it without acres.
-                  WHEN r.acres > 0 AND r.not_entered THEN ''
+                  -- No acres were entered for this field on the ticket: its whole size was filed, or 0 when that is not on file, so
+                  -- name it without acres. A record that is not shared keeps its "(0 ac)", as before.
+                  WHEN r.not_entered AND (r.acres > 0 OR (r.owns_some AND r.others_own_some)) THEN ''
                   ELSE ' (' || trim_scale(round(r.acres, 4)) || ' ac)' END, ', ' ORDER BY r.sort_order, r.field_name, r.id)
            END AS names,
            CASE WHEN count(*) = 1 THEN min(r.legal_description)
                 ELSE string_agg(r.field_name || ': ' || NULLIF(btrim(r.legal_description), ''), '; ' ORDER BY r.sort_order, r.field_name, r.id)
            END AS legal_descriptions,
-           CASE WHEN NOT bool_or(r.acres > 0 AND r.not_entered) THEN sum(r.acres) END AS acres,
+           CASE WHEN NOT bool_or(r.not_entered) THEN sum(r.acres) END AS acres,
            -- The farm's part of the amounts is part_acres / filed_acres. NULL when that is not known, so no amount is made up.
            CASE WHEN bool_and(r.adds_up) THEN NULLIF(sum(r.acres), 0) END AS part_acres,
            min(r.filed_acres) AS filed_acres
@@ -137,7 +140,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_logbook_by_customer(uuid,date,date)')
-       AND md5(replace(p.prosrc, chr(13), '')) = 'db170d97f4611d35c250f1212e55fe36'
+       AND md5(replace(p.prosrc, chr(13), '')) = '794ae77b332ee6b1550c09c138d2fd22'
        AND NOT p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN

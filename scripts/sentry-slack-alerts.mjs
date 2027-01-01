@@ -39,6 +39,16 @@ export function issueQuery({ since, until }) {
   return `is:unresolved issue.priority:high firstSeen:>=${since} firstSeen:<${until}`;
 }
 
+// Live-app errors only; the Dev site reports as "dev" (Mason, 2027-01-01). This must stay
+// the environment parameter: with it, firstSeen means first seen on the live app, so an
+// error that showed up on Dev first still posts when it goes live. "environment:production"
+// inside the query text keeps the overall firstSeen and would miss that error.
+export function issuesUrl(window) {
+  return `https://us.sentry.io/api/0/organizations/${ORG}/issues/?${new URLSearchParams({
+    project: PROJECT_ID, environment: "production", query: issueQuery(window), limit: String(PAGE_SIZE),
+  })}`;
+}
+
 // Sentry's next-page link, from its Link header. It always sends one; results="true" says it leads somewhere.
 export function nextPage(link) {
   return /<([^>]+)>; rel="next"; results="true"/.exec(link ?? "")?.[1] ?? null;
@@ -74,9 +84,7 @@ async function main() {
   // Failing here keeps the last good run as the starting point, so no errors are skipped.
   if (!token || !webhook) throw new Error("SENTRY_ALERTS_TOKEN and SLACK_ALERTS_WEBHOOK_URL must both be set");
   const window = issueWindow({ ...runTimes(repo), lookbackHours: readLookback(hours) });
-  let url = `https://us.sentry.io/api/0/organizations/${ORG}/issues/?${new URLSearchParams({
-    project: PROJECT_ID, query: issueQuery(window), limit: String(PAGE_SIZE),
-  })}`;
+  let url = issuesUrl(window);
   const issues = [];
   while (url) {
     const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });

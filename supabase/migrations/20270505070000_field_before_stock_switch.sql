@@ -555,7 +555,7 @@ AS $function$
            GROUP BY 1, 2) a
 $function$;
 
--- Body of 20270505030000; billed_from is compared only when both lists carry it, so a correction opened before this file compares
+-- Body of 20270504080000; billed_from is compared only when both lists carry it, so a correction opened before this file compares
 -- as it did.
 CREATE OR REPLACE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb, p_acres_before jsonb, p_acres_after jsonb)
 RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -1116,6 +1116,27 @@ $function$;
 -- ---------------------------------------------------------------------------------------------------------------
 -- Checks. CREATE OR REPLACE keeps owner and grants; this proves it, and that no helper can be run by an API role.
 -- ---------------------------------------------------------------------------------------------------------------
+DO $new_function_grants$
+DECLARE
+  v_private CONSTANT text[] := ARRAY['_field_job_billed_plan','_field_trace_name'];
+  v_open CONSTANT text[] := '{}';
+  v_grant record;
+BEGIN
+  -- Default privileges can give a new function to a login the lines above do not name (a reporting login): it loses it here.
+  FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS login
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+     WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_open) AND a.grantee NOT IN (0, p.proowner)
+       AND NOT (p.proname = ANY (v_open) AND a.grantee = 'authenticated'::regrole) LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', v_grant.fn, v_grant.login);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+       WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_open) AND a.grantee <> p.proowner
+         AND NOT (p.proname = ANY (v_open) AND a.grantee <> 0 AND a.grantee = 'authenticated'::regrole)) THEN
+    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_POSTFLIGHT: a new function can be run by a login it was not meant for';
+  END IF;
+END
+$new_function_grants$;
+
 DO $postflight$
 DECLARE v_names text;
 BEGIN

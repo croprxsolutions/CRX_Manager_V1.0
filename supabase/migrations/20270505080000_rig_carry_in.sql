@@ -142,6 +142,27 @@ COMMENT ON FUNCTION public.get_rig_carry_in(uuid) IS
 REVOKE ALL ON FUNCTION public.get_rig_carry_in(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_rig_carry_in(uuid) TO authenticated;
 
+DO $new_function_grants$
+DECLARE
+  v_private CONSTANT text[] := '{}';
+  v_open CONSTANT text[] := ARRAY['get_rig_carry_in'];
+  v_grant record;
+BEGIN
+  -- Default privileges can give a new function to a login the lines above do not name (a reporting login): it loses it here.
+  FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS login
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+     WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_open) AND a.grantee NOT IN (0, p.proowner)
+       AND NOT (p.proname = ANY (v_open) AND a.grantee = 'authenticated'::regrole) LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', v_grant.fn, v_grant.login);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+       WHERE p.pronamespace='public'::regnamespace AND p.proname = ANY (v_private||v_open) AND a.grantee <> p.proowner
+         AND NOT (p.proname = ANY (v_open) AND a.grantee <> 0 AND a.grantee = 'authenticated'::regrole)) THEN
+    RAISE EXCEPTION 'RIG_CARRY_IN_POSTFLIGHT: a new function can be run by a login it was not meant for';
+  END IF;
+END
+$new_function_grants$;
+
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_rig_carry_in(uuid)')

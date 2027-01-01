@@ -577,6 +577,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   runRules('before', 0);
   const ordinaryBefore = ordinary(); const rolesBefore = roles();
 
+  // A login that new functions are given to by default, as a reporting login is.
+  psql('CREATE ROLE proof_reporting NOLOGIN; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO proof_reporting;');
   const applied = applyAsOneMessage(file, { allowFailure: true });
   assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${createHash('sha256').update(lf(file)).digest('hex')} ${checkout(ROOT)}`);
@@ -594,6 +596,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('ROLES.ok', 'and who is let through, by function', EXPECT_ROLES, rolesAfter.split(' ; ').map((x) => `${x.split(':')[0]}: ${[...x.matchAll(/([a-z][a-z ]*) ok(?=,|$)/g)].map((m) => m[1].trim()).join(', ')}`).join('; '));
   same('HELPERS', 'No API role can run a helper', 'authenticated 0, service_role 0, anon 0', ['authenticated', 'service_role', 'anon'].map((r) => `${r} ${val(`SELECT count(*) FROM pg_proc p WHERE p.proname IN
     ('_field_job_billed_plan','_field_trace_name','_field_job_field_acres','_field_job_billable_changed','_field_job_label_check') AND has_function_privilege('${r}',p.oid,'EXECUTE');`)}`).join(', '));
+
+  same('HELPERS.default', 'nor can a login that gets every new function by default', '2 functions, extra logins: none', val("SELECT count(*)||' functions, extra logins: '||COALESCE(string_agg(DISTINCT x.login,', ') FILTER (WHERE x.login IS NOT NULL),'none') FROM pg_proc p LEFT JOIN LATERAL (SELECT a.grantee::regrole::text AS login FROM aclexplode(p.proacl) a WHERE a.grantee NOT IN (p.proowner,'authenticated'::regrole)) x ON true WHERE p.proname IN ('_field_job_billed_plan','_field_trace_name');"));
 
   const smoke = container(lf(path.join(ROOT, 'scripts', 'smoke', 'smoke-field-before-stock-switch.sql')));
   same('SMOKE', 'The smoke chain', 'SMOKE_PASS_ROLLBACK', smoke.stderr.match(/SMOKE_PASS_ROLLBACK/)?.[0] ?? smoke.stderr.slice(0, 400).replaceAll('\n', ' '));

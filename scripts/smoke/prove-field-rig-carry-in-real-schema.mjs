@@ -413,7 +413,10 @@ async function prove() {
   check('M6', 'and when either has another owner, runs as its caller, or has another search path', Array(3).fill('_field_load_carried_mix, confirm_field_load').join(', '),
     ['OWNER TO service_role', 'SECURITY INVOKER', "SET search_path = public"].flatMap((setting) => [helper, confirm].map((sig) => refusedAfter(
       `${setting.startsWith('OWNER') ? 'GRANT CREATE ON SCHEMA public TO service_role; ' : ''}ALTER FUNCTION ${sig} ${setting};`))).join(', '));
+  // A login that new functions are given to by default, as a reporting login is.
+  psql('CREATE ROLE proof_reporting NOLOGIN; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO proof_reporting;');
   applyAsOneMessage(FILE);
+  check('M0', 'a login that gets every new function by default cannot run it', '1 functions, extra logins: none', val("SELECT count(*)||' functions, extra logins: '||COALESCE(string_agg(DISTINCT x.login,', ') FILTER (WHERE x.login IS NOT NULL),'none') FROM pg_proc p LEFT JOIN LATERAL (SELECT a.grantee::regrole::text AS login FROM aclexplode(p.proacl) a WHERE a.grantee NOT IN (p.proowner,'authenticated'::regrole)) x ON true WHERE p.proname IN ('get_rig_carry_in');"));
   const made = present();
   check('M4', 'applying it changes no other function and no row of the nine tank and job tables', 'same, same', `${functionState() === functions ? 'same' : 'CHANGED'}, ${dataState() === data ? 'same' : 'CHANGED'}`);
   check('M5', 'applying it twice is refused', 'RIG_CARRY_IN_PREFLIGHT', (/RIG_CARRY_IN_PREFLIGHT/.exec(applyAsOneMessage(FILE, { allowFailure: true }).stderr) ?? ['ran'])[0]);

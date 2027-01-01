@@ -1,5 +1,5 @@
 // Mixer tablet data layer: reads and writes only through the field-load database functions
-// (20270413210000_field_loads_and_stock, get_mixable_jobs re-emitted by 20270417120000_field_work_entries, get_rig_carry_in by
+// (20270413210000_field_loads_and_stock, get_mixable_jobs re-emitted by 20270505070000_field_before_stock_switch, get_rig_carry_in by
 // 20270505080000_rig_carry_in).
 // shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.

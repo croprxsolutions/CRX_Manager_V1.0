@@ -40,3 +40,10 @@ On a real-schema database, each before (shows the gap) and after:
 6. When a lot save is repeated after a correction cleared the lots, then it is refused as changed. Repeated before one, it returns its result. When its receipt is cleared while it is answered, or the clock ran backwards, then it never says saved after such a correction.
 7. When a field is renamed, or shares its name, even with every detail the same, after one or both were sold, or after both records moved to other fields, then the lot search tells which field it was.
 8. An ordinary job's save, completion, invoice and edit give the same rows and cents before and after. Every role, a waiting second writer, retries, the undo, and a correction started while the undo begins behave as above.
+
+## Settled for Luna
+
+- `_field_job_bill_basis` is read but not pinned by md5: later billing migrations replace it on purpose (Make invoices), and a pin here would make this file fail on a database that already has them. The proof's case B3b fails if a key it reads is renamed.
+- "Usage changed" may show when two passes or tanks are the same but one number is stored as 10.0 and the other as 10: kept, B3 allows a flag that moves no cents, and the screen sends plain numbers.
+- A repeated lot save may answer "record changed" while a second correction is only open, not finished: kept, the editor loads the record again and nothing is lost.
+- The undo of this file does not check the ledger for later migrations: kept, it refuses on any changed body or any later function that uses its helpers.

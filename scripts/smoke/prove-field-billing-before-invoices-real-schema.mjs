@@ -16,6 +16,9 @@
  *
  * The container and its template database are the preview proof's (see there). The container is kept. FIELDBILL_PASS=1 or 2
  * runs one pass. Invented data only.
+ *
+ * FIELDBILL_ON_TOP=1 runs both passes with 20270507023000_field_job_invoices.sql applied right after this migration, and its undo
+ * run before this one's: the later file must change none of these answers but one: whose acres a service line carries (ownServiceAcres).
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -52,18 +55,37 @@ function runFile(file) {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
     { input: readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
 }
+const TOP = '20270507023000_field_job_invoices.sql';
+const ON_TOP = process.env.FIELDBILL_ON_TOP === '1';
+function applyTop() {
+  if (!ON_TOP) return;
+  // Its preflight refuses a job already marked invoiced (these cases mark some by hand), so those are set aside meanwhile.
+  const marked = scalar("SELECT COALESCE(string_agg(quote_literal(id::text),','),'') FROM public.jobs WHERE stock_path='batch' AND status='invoiced';");
+  const mark = (status) => marked && psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.jobs SET status='${status}' WHERE id IN (${marked}); COMMIT;`);
+  mark('completed'); const r = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', TOP), { allowFailure: true }); mark('invoiced');
+  assert.equal(r.status, 0, `on-top apply failed:\n${r.stdout}\n${r.stderr}`);
+  say(`ON_TOP_APPLY_OK ${TOP} sha256=${createHash('sha256').update(readFileSync(path.join(ROOT, 'supabase', 'migrations', TOP), 'utf8').replaceAll('\r\n', '\n'), 'utf8').digest('hex')}`);
+}
+function undoTop() {
+  if (!ON_TOP) return;
+  const r = runFile(path.join(ROOT, 'scripts', 'smoke', 'field-job-invoices-reverse.sql'));
+  assert.equal(r.status, 0, `on-top reverse failed:\n${r.stderr}`);
+  say('ON_TOP_REVERSE_OK field-job-invoices-reverse.sql');
+}
 const tag = (from, label) => { for (const c of CASES.slice(from)) c.number = `${label}${c.number}`; };
 
 async function passOne() {
   const from = CASES.length;
-  await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn,
+  await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, ownServiceAcres: ON_TOP,
     afterApply: () => {
       applyBetween();
       const r = applyMine();
       assert.equal(r.status, 0, `apply failed:\n${r.stdout}\n${r.stderr}`);
       say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
+      applyTop();
     },
     beforeReverse: () => {
+      undoTop();
       const r = runFile(MINE_REVERSE);
       assert.equal(r.status, 0, `reverse failed:\n${r.stderr}`);
       say('REVERSE_OK field-billing-before-invoices-reverse.sql');
@@ -312,6 +334,7 @@ async function newCases(x) {
   assert.equal(applied.status, 0, `apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
   same('B2', 'A second apply is refused', 'FIELD_BILLING_2_PREFLIGHT: this migration was already applied', errorOf(applyMine()));
+  applyTop();
 
   // ---- Same bill, same state ----
   store('proof_after');
@@ -320,8 +343,16 @@ async function newCases(x) {
   const offers = `COALESCE((SELECT jsonb_agg(e.s || jsonb_build_object('can_use_job_split',(e.s->>'can_use_job_split')::boolean AND (e.s->>'differs')::boolean AND j.status='completed' AND j.invoice_id IS NULL) ORDER BY e.n)
     FROM jsonb_array_elements(b.answer->'splits') WITH ORDINALITY e(s,n)),'[]'::jsonb)`;
   const offered = `b.id IN ('${before.stale.J.job}','${matched.job}','${before.stale.W.job}')`; const huge = `b.id IN ('${before.huge.J.job}','${before.unit.J.job}')`; const free = `b.id='${before.cost.J.job}'`;
-  const bill = (t) => `(${t}.answer - 'state' - 'splits' - 'reasons')`;
-  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (a.answer IS DISTINCT FROM b.answer AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
+  // With 20270507023000 on top a payer's fields are only those they are billed for (its cases R7, R7b and R7c), and a priced line that comes
+  // to no cents, and whose cost does too, is not below cost (its case P9), so the answers from before are read that way too.
+  const notAsked = (list) => `'${list}',COALESCE((SELECT jsonb_agg(CASE WHEN EXISTS (SELECT 1 FROM jsonb_array_elements(b.answer->'lines') l WHERE l->>'kind'=e.v->>'kind' AND l->>'product_id' IS NOT DISTINCT FROM e.v->>'product_id'
+      AND (l->>'unit_price_cents')::bigint>0 AND (l->>'amount_cents')::bigint=0)
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.answer->'costs') c WHERE c->>'kind'=e.v->>'kind' AND c->>'product_id' IS NOT DISTINCT FROM e.v->>'product_id' AND COALESCE((c->>'cost_cents')::bigint,CASE WHEN (c->>'no_cost_item')::boolean THEN 0 END)=0) THEN e.v||'{"below_cost": false}' ELSE e.v END ORDER BY e.n) FROM jsonb_array_elements(b.answer->'${list}') WITH ORDINALITY e(v,n)),'[]'::jsonb)`;
+  const answer = (t) => (ON_TOP && t === 'b' ? `(CASE WHEN (b.answer->>'complete')::boolean THEN public._field_job_billed_fields(b.answer, public._field_job_bill_basis(b.id))||jsonb_build_object(${notAsked('lines')},${notAsked('costs')}) ELSE b.answer END)` : `${t}.answer`);
+  const bill = (t) => `(${answer(t)} - 'state' - 'splits' - 'reasons')`;
+  // With 20270507023000 on top every state is new (its own case I3), so there the rest of the preview is compared.
+  const whole = (t) => (ON_TOP ? `(${answer(t)} - 'state')` : `${t}.answer`);
+  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (${whole('a')} IS DISTINCT FROM ${whole('b')} AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
       ||count(*) FILTER (WHERE a.answer->'splits' IS DISTINCT FROM ${offers})||' offers wrong, '
       ||count(*) FILTER (WHERE ${bill('a')} IS DISTINCT FROM ${bill('b')})||' bills differ, '||count(*) FILTER (WHERE a.other_answers IS DISTINCT FROM b.other_answers)||' other-split answers differ, '
       ||count(*) FILTER (WHERE a.ready IS DISTINCT FROM a.answer->'reasons')||' ready lists differ from the preview | offer changed '
@@ -392,6 +423,7 @@ async function newCases(x) {
 
   // ---- Undo ----
   return (reversePreview) => {
+    undoTop();
     const early = reversePreview();
     // Newest first: the undo waits for any later migration, by its name or by the time it was applied, and for a changed body.
     const undoRefusal = (change, back) => { asFixture(change); const u = runFile(MINE_REVERSE); asFixture(back); return errorOf(u); };

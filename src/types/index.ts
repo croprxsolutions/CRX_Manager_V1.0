@@ -4748,6 +4748,143 @@ export interface FieldJobBillingChoice {
   updated_at: string;
 }
 
+// Field job billing, 20270507023000. No API role reads the table; get_field_job_invoices does.
+export interface FieldJobBilling {
+  id: string;
+  job_id: string;
+  invoice_group_id: string;
+  invoice_ids: string[];
+  first_spray_day: string;
+  total_cents: number;
+  basis: Record<string, unknown>;
+  below_cost_reason: string | null;
+  billed_by: string;
+  billed_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  returned_by: string | null;
+  returned_at: string | null;
+  return_reason: string | null;
+  return_key: string | null;
+  return_fingerprint: string | null;
+  return_result: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Why a set cannot be posted now. Best effort: posting decides. MEMBER_VOIDED: it refuses a set with a voided invoice in it; send the rest back. */
+export type FieldJobPostBlocker = 'NOTHING_LIVE' | 'NOT_YOURS' | 'POSTED' | 'MEMBER_VOIDED' | 'PERIOD_CLOSED' | 'PAYER_INACTIVE';
+
+/** invoice_field_job: the set as first made; each invoice's status and whether it can be posted are live (also on a retry). */
+export interface FieldJobInvoicesMade {
+  success: true;
+  job_id: string;
+  billing_id: string;
+  invoice_group_id: string;
+  total_cents: number;
+  /** False when a reason was typed but nothing was below cost. */
+  reason_saved: boolean;
+  sent_back: boolean;
+  /** Whose name the set is under: whoever made it. */
+  under_name: string | null;
+  can_post: boolean;
+  post_blocked_by: FieldJobPostBlocker | null;
+  invoices: { invoice_id: string; invoice_number: string; customer_id: string; name: string; total_cents: number; status: InvoiceStatus | 'deleted' }[];
+}
+
+/** return_field_job_invoices. */
+export interface FieldJobInvoicesSentBack {
+  success: true;
+  job_id: string;
+  invoice_group_id: string;
+  cancelled_invoice_ids: string[];
+  commissions_cancelled: number;
+}
+
+/** "Usage changed": only what differs. The invoices never change by themselves. */
+export interface FieldJobUsageChange {
+  changed: boolean;
+  first_spray_day_billed: string;
+  first_spray_day_now: string | null;
+  payers: {
+    customer_id: string;
+    name: string;
+    billed_cents: number;
+    now_cents: number;
+    difference_cents: number;
+    lines: {
+      kind: 'product' | 'service';
+      product_id: string | null;
+      name: string;
+      customer_supplied: boolean;
+      unit: string;
+      quantity_billed: number;
+      quantity_now: number;
+      amount_billed_cents: number;
+      amount_now_cents: number;
+    }[];
+    fields: { field_id: string; field_name: string; product_acres_billed: number; product_acres_now: number; application_acres_billed: number; application_acres_now: number }[];
+  }[];
+  /** Products now over 5% off plan with no current pick; the job needs one to bill again. */
+  needs_pick: { product_id: string; name: string }[];
+  /** Cannot be compared: no known amount, a new product with no price, a line too large to work out, a stock unit changed since it was billed, or a typed amount not shared (by tank or by acres) as when billed. Named, with no dollar guess. The service has no product_id. */
+  unknown: { product_id: string | null; name: string; customer_supplied: boolean; why: 'amount' | 'price' | 'too_large' | 'unit' | 'shared_differently' }[];
+}
+
+/** get_field_job_invoices. set is null when the job has no live invoices from here. */
+export interface FieldJobInvoicesView {
+  job_id: string;
+  status: JobStatus;
+  start_date: string | null;
+  /** Only for a job that is otherwise ready; what it still needs is in the preview. */
+  blocked_by: 'NO_START_DATE' | 'BEFORE_START_DATE' | 'BLEND_TICKET_BILLED' | null;
+  /** hidden: this rep may not read every invoice of the set, so only who billed it and when is said. */
+  set: { hidden: true; billed_at: string; billed_by_name: string | null; can_post: false; can_send_back: false } | {
+    hidden: false;
+    invoice_group_id: string;
+    group_state: string;
+    billed_at: string;
+    billed_by_name: string | null;
+    billed_total_cents: number;
+    can_post: boolean;
+    post_blocked_by: FieldJobPostBlocker | null;
+    /** Payers no longer billed because their invoice was voided or deleted since, with its last amount. */
+    not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
+    can_send_back: boolean;
+    /** POSTED_MEMBER_VOIDED: posted, and one invoice was voided, so the set cannot be unposted; an admin voids the others too. */
+    send_back_blocked_by: 'NOTHING_LIVE' | 'OTHER_SET' | 'NOT_YOURS' | 'POSTED' | 'POSTED_MEMBER_VOIDED' | 'HAS_MONEY' | 'COMMISSION_BATCHED' | null;
+    invoices: {
+      invoice_id: string;
+      invoice_number: string;
+      customer_id: string;
+      name: string;
+      total_cents: number;
+      /** Whose name it is under for posting: its rep, else who made it. */
+      under_name: string | null;
+      billed_cents: number;
+      live: boolean;
+      status: InvoiceStatus | 'deleted';
+      edited: boolean;
+    }[];
+    usage: FieldJobUsageChange;
+  } | null;
+  earlier_sets: {
+    /** null on a hidden one. */
+    invoice_group_id: string | null;
+    billed_at: string;
+    billed_by_name: string | null;
+    /** As on set: then no total, and not_billed and invoice_numbers are empty. */
+    hidden: boolean;
+    total_cents: number | null;
+    sent_back_at: string | null;
+    sent_back_reason: string | null;
+    sent_back_by_name: string | null;
+    /** As in set: kept when none of its invoices is left. Not the ones its own send-back cancelled. */
+    not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
+    invoice_numbers: string[];
+  }[];
+}
+
 export interface FieldJobLabelNote {
   id: string;
   job_id: string;

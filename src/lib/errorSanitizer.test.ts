@@ -2,6 +2,30 @@ import { describe, it, expect } from 'vitest';
 import { isCommissionPayoutsOff, sanitizeError } from './errorSanitizer';
 
 describe('sanitizeError', () => {
+  it('says a save that crossed another one can be tried again', () => {
+    expect(sanitizeError({ code: '40P01', message: 'deadlock detected' }))
+      .toBe('Someone else was changing the same records at that moment, so this was not saved. Try again');
+  });
+
+  it('shows field billing refusals as the sentence alone, without the code in front', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_JOB_USE_SEND_BACK: Job J-12 takes its stock from tanks. Use Send back on the job instead.' }))
+      .toBe('Job J-12 takes its stock from tanks. Use Send back on the job instead.');
+    expect(sanitizeError({ code: 'P0001', message: "FIELD_BILLING_BUSY: Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment." }))
+      .toBe("Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment.");
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_COMMISSION_SPLIT: The commission on the invoice for Two\u202E Rivers\n Farm is too small to share.' }))
+      .toBe('The commission on the invoice for Two Rivers Farm is too small to share.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_DATE_IN_FUTURE: The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.' }))
+      .toBe('The invoice date cannot be after today. Nothing was saved. Pick today or an earlier date.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_INVOICE_DELETED: This invoice was deleted after you opened it. Nothing was saved. Go back to the job to see its invoices.' }))
+      .toBe('This invoice was deleted after you opened it. Nothing was saved. Go back to the job to see its invoices.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_INVOICE_CHANGED: This invoice changed since you opened it. Reload and try again.' }))
+      .toBe('This invoice changed since you opened it. Reload and try again.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_LINES_LOCKED: This invoice bills a field job, so its lines cannot be changed here. Nothing was saved. To fix a line, send the set back, fix the job and bill again.' }))
+      .toBe('This invoice bills a field job, so its lines cannot be changed here. Nothing was saved. To fix a line, send the set back, fix the job and bill again.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_OWN_PAGE: This invoice bills a field job, so it is changed on its own page. Nothing was saved. Open it from the job to change its notes, terms or PO number. Its spray details come from the job.' }))
+      .toBe('This invoice bills a field job, so it is changed on its own page. Nothing was saved. Open it from the job to change its notes, terms or PO number. Its spray details come from the job.');
+  });
+
   it('turns a no-cost item price refusal into plain words without the product id', () => {
     const text = sanitizeError({ code: 'P0001', message: 'PRICE_FIXED_AT_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
     expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');

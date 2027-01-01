@@ -2060,6 +2060,17 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // Credited returns take back commission (local candidate 20270508150000): the settle and its two helpers, never RPCs.
+  _settle_order_commission_20270306:
+    'private settle the keyed posting, credit, void and cancel RPCs end in; writes only commission rows that differ from the answer, so a replay writes nothing; every API-role EXECUTE is revoked (20270308140000, kept by 20270508150000)',
+  _commission_return_ledger_20270420:
+    'helper of _settle_order_commission_20270306: appends a take-back row only for a difference from what is already recorded, so a replay writes nothing; every API-role EXECUTE is revoked',
+  _commission_returned_cents_follows_writer_20270420:
+    'BEFORE row trigger on commissions: only adjusts returned_cents on the row being written and names the settle just to check who owns it; writes no table, so a replay writes nothing; every API-role EXECUTE is revoked',
+  _commission_direct_edit_settles_20270420:
+    'AFTER statement triggers (insert, update) for an admin\'s direct edit of a commission row on a sale with a return: calls _settle_order_commission_20270306, which writes only differences; RETURNS trigger, and every API-role EXECUTE is revoked',
+  _credit_settles_source_sales_20270420:
+    'trigger function on return credits and their lines: calls _settle_order_commission_20270306 for the sales they reverse, inside the keyed credit or void RPC; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _end_no_cost_eligibility:
     'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
   // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.

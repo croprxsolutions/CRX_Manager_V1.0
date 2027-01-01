@@ -20,7 +20,7 @@ export default function ApplicatorPhone() {
   const [jobs, setJobs] = useState<ApplicatorPhoneJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  // My Day opens this page on one job (?job=). The first list that loads settles whether that job is here.
+  // A link can open this page on one job (?job=). The first list that loads settles whether that job is here.
   const [searchParams] = useSearchParams();
   const [selectedJobId, setSelectedJobId] = useState<string | null>(() => searchParams.get('job'));
   const askedJobId = useRef(selectedJobId);

@@ -257,10 +257,6 @@ export interface FieldViewJobCard {
   job_applied_acres: number | null;
   job_total_acres: number | null;
   job_updated_at: string | null;
-  /** The signed-in person is the whole job's applicator, not only sent to some of its locations. */
-  is_my_job?: boolean;
-  /** At least one listed location is still open. For an applicator the listed locations are the ones sent to them. */
-  sent_open?: boolean;
   /** Every location dispatched to the caller on this job (for the card + the map). */
   locations: {
     job_field_id: string;
@@ -304,7 +300,6 @@ export function groupDispatchedByJob(
       // A job can span pages read on either side of an office edit.
       card.job_updated_at = null;
     }
-    if (r.dispatch_status === 'dispatched') card.sent_open = true;
     // De-dupe locations by job_field_id (a defensive guard — the RPC returns one row
     // per current dispatch, but a re-dispatch generation could surface a duplicate).
     if (!card.locations.some((l) => l.job_field_id === r.job_field_id)) {

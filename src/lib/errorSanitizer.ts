@@ -6,8 +6,6 @@
 
 import { productRefusalMessage } from './productRefusalMessage';
 
-export const TANK_JOB_COMPLETION_TEXT = 'This job takes its stock from the tank, so it is not completed here. The applicator records the spraying in My Field Work, and the office closes the job';
-
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
@@ -26,8 +24,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // 20270429110000 (v0.5.0 apply review 4): a check number only with a check; Start never moves a batch job.
   [/^PAYMENT_CHECK_NUMBER_NOT_CHECK\b/, 'Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number'],
   [/^BATCH_JOB_START_FORBIDDEN\b/, 'This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done'],
-  // Tank-stock jobs: the office closes them on the job page (src/lib/tankJobs.ts uses the first text too).
-  [/^BATCH_JOB_COMPLETION_FORBIDDEN\b/, TANK_JOB_COMPLETION_TEXT],
+  // Tank-stock jobs: the office closes them on the job page, and they are never billed in Split Billing.
+  [/^BATCH_JOB_COMPLETION_FORBIDDEN\b/, 'This job takes its stock from the tank, so it is not completed here. The applicator records the spraying in My Field Work, and the office closes the job'],
   [/^BATCH_JOB_BILLING_FORBIDDEN\b/, 'Nothing was saved. This job takes its stock from the tank, so it is not billed here. Open the job instead'],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
   // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.

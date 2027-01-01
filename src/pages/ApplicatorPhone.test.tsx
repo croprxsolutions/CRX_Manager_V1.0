@@ -126,7 +126,7 @@ describe('ApplicatorPhone', () => {
     vi.clearAllMocks();
   });
 
-  it('opens the job My Day asked for, and says so when it is not one of your jobs', async () => {
+  it('opens the job in the link (?job=), and says so when it is not one of your jobs', async () => {
     mocks.loadApplicatorPhoneJobs.mockResolvedValue([job, { ...job, id: 'job-2', jobNumber: 'J-102' }]);
     const { unmount } = renderPhone('/applicator-phone?job=job-2');
     expect(await screen.findByRole('heading', { name: 'J-102' })).toBeInTheDocument();

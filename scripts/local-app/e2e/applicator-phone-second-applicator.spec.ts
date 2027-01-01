@@ -103,9 +103,10 @@ test('a second applicator sent to one field records it under their own name', as
     await office.context().close();
     setRole('applicator');
 
-    // The second: My Day opens the job, only their field takes an entry, and it is filed under them.
-    await secondPhone.goto('/field');
-    await secondPhone.getByRole('button', { name: new RegExp(shared) }).locator('..').getByRole('link', { name: 'Record Field Work' }).click();
+    // The second: the job is on their list, a link opens it, only their field takes an entry, and it is filed under them.
+    await secondPhone.goto('/applicator-phone');
+    await expect(secondPhone.getByRole('button', { name: new RegExp(shared) })).toBeVisible();
+    await secondPhone.goto(`/applicator-phone?job=${id.shared}`);
     await expect(secondPhone.getByRole('heading', { name: shared })).toBeVisible();
     await expect(secondPhone.getByText('Not sent to you, so you cannot record here. Ask the office if you sprayed it.')).toBeVisible();
     await expect(secondPhone.getByRole('button', { name: new RegExp(firstField) })).toHaveCount(0);

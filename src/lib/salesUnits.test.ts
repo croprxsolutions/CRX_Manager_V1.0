@@ -37,7 +37,7 @@ describe('quantities per unit', () => {
     expect(text('North Farm', 'c1', 'customer')).toBe('88 gal · 50 lb');
     expect(text('2027-03', null, 'month')).toBe('88 gal · 50 lb');
     expect(text('Rep One', 'r1', 'sales_rep')).toBe('88 gal · 50 lb');
-    expect(unitsByGroup([group('Product A', 'p1', 88, 720.72), group('Product B', 'p2', 50, 100)], lines, 'product').map(formatUnitTotals))
+    expect(unitsByGroup([group('Product A', 'p1', 88, 720.72), group('Product B', 'p2', 50, 100)], lines, 'product').map((u) => formatUnitTotals(u)))
       .toEqual(['88 gal', '50 lb']);
   });
 

@@ -161,10 +161,9 @@ describe('units are never added together', () => {
     expect(screen.getByRole('cell', { name: '88 gal · 50 lb' })).toBeVisible();
     expect(screen.getByText('Total Ordered Revenue').parentElement).toHaveTextContent('$820.72');
     const { pdfText } = await downloads();
-    for (const output of [document.body.textContent, csv, pdfText]) {
-      expect(output).toContain('88 gal · 50 lb');
-      expect(output).not.toContain('138');
-    }
+    expect(csv).toContain('"88 gal; 50 lb"');
+    expect(pdfText).toContain('88 gal · 50 lb');
+    for (const output of [document.body.textContent, csv, pdfText]) expect(output).not.toContain('138');
   });
 
   it('follows the search box on Sales Detail', async () => {

@@ -33,9 +33,9 @@ export function addByUnit(rows: readonly { unit: string | null | undefined; quan
 const fmtUnits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 
 /** "88 gal · 50 lb" */
-export function formatUnitTotals(totals: UnitTotals | null): string {
+export function formatUnitTotals(totals: UnitTotals | null, separator = ' · '): string {
   if (!totals) return UNITS_UNAVAILABLE;
-  return totals.length ? totals.map((t) => `${fmtUnits.format(t.quantity)} ${t.unit}`).join(' · ') : '0';
+  return totals.length ? totals.map((t) => `${fmtUnits.format(t.quantity)} ${t.unit}`).join(separator) : '0';
 }
 
 /** The detail line's side of a group: the same key the grouped report uses. Sales reps have only a name on a line. */

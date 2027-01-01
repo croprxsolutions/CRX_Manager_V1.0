@@ -144,10 +144,11 @@ test('88 gal and 50 lb stay apart on the customer, month and rep tabs and in dow
   await expect(row).toContainText('$820.72');
   await page.getByPlaceholder('Search...', { exact: true }).fill(MIXED.name);
   await expect(units(page)).toContainText('88 gal · 50 lb');
-  for (const text of [await saved(page, 'CSV'), await saved(page, 'PDF')]) {
-    expect(text).toContain('88 gal · 50 lb');
-    expect(text).not.toContain('138');
-  }
+  const csv = await saved(page, 'CSV');
+  const pdf = await saved(page, 'PDF');
+  expect(csv).toContain('"88 gal; 50 lb"');
+  expect(pdf).toContain('88 gal · 50 lb');
+  for (const text of [csv, pdf]) expect(text).not.toContain('138');
   await shot(page, 'by-customer-mixed');
   for (const tab of ['By Product', 'By Month', 'By Sales Rep']) {
     await page.getByRole('button', { name: tab, exact: true }).click();

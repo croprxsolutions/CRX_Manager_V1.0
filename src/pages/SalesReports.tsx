@@ -240,32 +240,36 @@ export default function SalesReports() {
   const fetchData = useCallback(async (signal: AbortSignal) => {
     const forAdmin = isAdmin;
     setLoading(true);
-    const readDetail = () => fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
-      .rpc('get_sales_detail_report', params, { count: 'exact' })
-      // Pages are separate calls: the report's own order (newest date, farm, product), then
-      // every other column, so the rows come back in one fixed sequence and none repeats or
-      // goes missing at a page seam (rows equal in every column are interchangeable).
-      .order('order_date', { ascending: false })
-      .order('customer_name')
-      .order('product_name')
-      .order('order_number')
-      .order('customer_id')
-      .order('product_id')
-      .order('sku')
-      .order('category')
-      .order('quantity')
-      .order('unit')
-      .order('unit_price')
-      .order('total_price')
-      .order('cost')
-      .order('profit')
-      .order('margin_pct')
-      .order('sales_rep_name')
-      .order('invoice_number')
-      .order('season')
-      .range(from, to)
-      // Leaving or changing the report cancels the read, so no further pages are fetched.
-      .abortSignal(signal)));
+    const readDetail = async () => {
+      const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
+        .rpc('get_sales_detail_report', params, { count: 'exact' })
+        // Pages are separate calls: the report's own order (newest date, farm, product), then
+        // every other column, so the rows come back in one fixed sequence and none repeats or
+        // goes missing at a page seam (rows equal in every column are interchangeable).
+        .order('order_date', { ascending: false })
+        .order('customer_name')
+        .order('product_name')
+        .order('order_number')
+        .order('customer_id')
+        .order('product_id')
+        .order('sku')
+        .order('category')
+        .order('quantity')
+        .order('unit')
+        .order('unit_price')
+        .order('total_price')
+        .order('cost')
+        .order('profit')
+        .order('margin_pct')
+        .order('sales_rep_name')
+        .order('invoice_number')
+        .order('season')
+        .range(from, to)
+        // Leaving or changing the report cancels the read, so no further pages are fetched.
+        .abortSignal(signal)));
+      if (error) throw new Error(error.message);
+      return assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
+    };
 
     // Sales Detail returns one row per line and the server cuts a function's rows off at its row
     // cap, so it is read page by page. A failed, thrown or list-less read clears the report and
@@ -274,9 +278,7 @@ export default function SalesReports() {
       let rows: SalesDetailRow[] | null = null;
       let failure = '';
       try {
-        const { data, error } = await readDetail();
-        if (error) failure = error.message;
-        else rows = assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
+        rows = await readDetail();
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e);
       }
@@ -303,15 +305,12 @@ export default function SalesReports() {
       let units: (UnitTotals | null)[] = [];
       let failure = '';
       try {
-        const reportReply = Promise.resolve(supabase.rpc('get_sales_report_with_total', {
+        // The groups carry no units, so those come from the same report's lines, read alongside. Losing
+        // them only leaves the units Unavailable: the groups and their money are still complete.
+        const linesReply = Promise.resolve().then(readDetail).catch(() => null);
+        const { data, error } = await supabase.rpc('get_sales_report_with_total', {
           ...params, p_group_by: groupByMap[tab],
-        }));
-        // The groups carry no units, so those come from the same report's lines. Losing them only
-        // leaves the units Unavailable: the groups and their money are still complete.
-        const linesReply = Promise.resolve().then(readDetail)
-          .then((reply) => (reply.error ? null : assertRpcResult<SalesDetailRow[]>(reply.data, 'get_sales_detail_report')))
-          .catch(() => null);
-        const { data, error } = await reportReply;
+        });
         if (error) failure = error.message;
         else report = parseSalesReportWithTotal(
           assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab], forAdmin,
@@ -470,7 +469,8 @@ export default function SalesReports() {
     } else {
       const cols = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group' },
-        { key: 'units', header: 'Units Ordered', format: (v: unknown) => formatUnitTotals(v as UnitTotals | null) },
+        // A plain separator: Excel can garble a middle dot in a CSV.
+        { key: 'units', header: 'Units Ordered', format: (v: unknown) => formatUnitTotals(v as UnitTotals | null, '; ') },
         { key: 'total_revenue', header: 'Ordered Revenue', format: (v: unknown) => fmtCSV(v) },
         ...(showCost ? [
           { key: 'total_cost', header: 'Cost', format: (v: unknown) => fmtCSV(v) },

@@ -249,11 +249,16 @@ try {
   refused(readsSql.replace('DO $postflight$', 'GRANT EXECUTE ON FUNCTION public.get_invoice_early_pay(uuid[]) TO anon;\nDO $postflight$'), '', /POSTFLIGHT_FAIL: public.get_invoice_early_pay/);
   refused(readsSql, `INSERT INTO public.idempotency_keys (idempotency_key, operation, result) VALUES ('irr-unbound', 'complete_delivery', '{"auto_invoice":{"total_cents":1}}'::jsonb);`, /PREFLIGHT_FAIL: a saved completion reply has no recorded caller/);
   // A completion still running: the file gives up after 2 seconds and changes nothing.
-  // An invoice save that holds its invoice first and then wants the delivery is never the one to lose.
-  const saving = background(`BEGIN; SELECT 1 FROM public.invoices WHERE id = ${fixture('inv', 'rep-created')} FOR UPDATE; SET application_name = 'irr-saving'; SELECT pg_sleep(4); SELECT 'saved' FROM public.deliveries WHERE id = '${del('nowPlain')}' FOR UPDATE; ROLLBACK;`);
-  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-saving' AND query LIKE '%pg_sleep%');`, 'the save is open');
+  // An invoice save that holds its invoice first and then wants the delivery gets it while the file is still trying, so the
+  // file holds neither table between tries. The save then keeps both, so the file must give up.
+  const trying = `EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE 'DO $preflight$%' AND state = 'active' AND pid <> pg_backend_pid())`;
+  const saving = background(`BEGIN; SELECT 1 FROM public.invoices WHERE id = ${fixture('inv', 'rep-created')} FOR UPDATE; SET application_name = 'irr-saving';
+    DO $w$ BEGIN FOR i IN 1..400 LOOP PERFORM pg_stat_clear_snapshot(); IF ${trying} THEN RETURN; END IF; PERFORM pg_sleep(0.025); END LOOP; RAISE EXCEPTION 'the file never started'; END $w$;
+    SELECT 'saved' FROM public.deliveries WHERE id = '${del('nowPlain')}' FOR UPDATE; SELECT pg_stat_clear_snapshot();
+    SELECT 'still trying: ' || ${trying}; SELECT pg_sleep(3); ROLLBACK;`);
+  await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-saving' AND query LIKE '%$w$%');`, 'the save is open');
   assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: deliveries or invoices stayed in use/);
-  const save = await saving; assert.equal(save.status, 0, save.err); assert.match(save.out, /saved/);
+  const save = await saving; assert.equal(save.status, 0, save.err); assert.match(save.out, /saved[\s\S]*still trying: true/);
   const running = background(`BEGIN; ${claims(DRIVER)} ${upload('nowPlain', 'irr-running')} SELECT 'done' FROM (SELECT ${complete('nowPlain', 'irr-running')}) x; SET application_name = 'irr-running'; SELECT pg_sleep(4); ROLLBACK;`);
   await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'irr-running' AND query LIKE '%pg_sleep%');`, 'the completion is open');
   assert.match(run(readsSql).stderr, /PREFLIGHT_FAIL: deliveries or invoices stayed in use/);
@@ -361,7 +366,7 @@ try {
   assert.equal(numbers(keptReply).length, 1); assert.equal(amounts([keptReply, saved()['key complete_delivery irr-kept'].result]), 0);
   assert.equal(scalar(`SELECT count(*) || ':' || (SELECT status FROM public.deliveries WHERE id = '${del('nowPlain')}') FROM public.invoices WHERE delivery_id = '${del('nowPlain')}' AND total_amount_cents = 4000;`), '1:completed');
   assert.equal(rowCount(readsOf(DRIVER).invoices), 0);
-  console.log('AT THE SAME TIME: with a completion or an invoice save open the file stops and changes nothing, and the save goes through; a completion that starts during the file waits, then saves its delivery and priced draft invoice and replies without amounts');
+  console.log('AT THE SAME TIME: with a completion or an invoice save open the file stops and changes nothing, and the save gets its rows while the file is still trying; a completion that starts during the file waits, then saves its delivery and priced draft invoice and replies without amounts');
   console.log('INVOICE_READS_RECIPE_SAVES_PROOF_PASS');
 } catch (e) { console.error(e.stack); code = 1; } finally { if (!REUSE) removeContainer(); }
 process.exit(code);

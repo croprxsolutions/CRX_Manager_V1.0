@@ -14,3 +14,13 @@ export function JobChangedBar() {
     </div>
   );
 }
+
+/** Billing works from the saved job, and a closed job's form has no Save. */
+export function UnsavedJobEdits() {
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-sm text-nav-dark">
+      <span>You typed changes on this job that are not saved. Copy anything you typed, then reload.</span>
+      <ReloadJobButton />
+    </div>
+  );
+}

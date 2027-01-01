@@ -59,10 +59,7 @@ export interface TankRate {
   over_only_if_whole: boolean;
 }
 
-export interface ReadyReason {
-  code: string; product_id?: string | null; product_name?: string | null; why?: string[];
-  service_name?: string | null; field_id?: string | null; field_name?: string | null;
-}
+interface ReadyReason { code: string; product_id?: string | null; product_name?: string | null }
 
 export interface FieldJobUsage {
   job_id: string; status: string; invoiced: boolean;
@@ -113,34 +110,6 @@ export function differenceText(p: UsageProduct): string {
 const CHOICE_TEXT: Record<DecisionChoice, string> = { planned: 'Planned amount', actual: 'Amount from the tanks', typed: 'Typed amount' };
 export const decisionText = (d: NonNullable<UsageProduct['decision']>) =>
   `${CHOICE_TEXT[d.choice]}, ${d.decided_by_name ?? 'office'}, ${when(d.decided_at)}${d.reason ? `: ${d.reason}` : ''}`;
-
-const PRICE_WHY: Record<string, string> = {
-  job_unit: "the job's price cannot be turned into whole cents in the unit it is stocked in",
-  two_job_prices: 'the job lists it at two prices',
-  customer_changed: "the job's customer was changed after it was priced",
-  quote: 'the customer was quoted a different price',
-  free_lapsed: 'its $0 was given for a different amount, and it has a price',
-};
-
-export function readyReasonText({ code, product_name, why, service_name, field_name }: ReadyReason): string {
-  const product = product_name ?? 'A product';
-  switch (code) {
-    case 'ALREADY_INVOICED': return 'This job is already on an invoice.';
-    case 'NOT_CLOSED': return 'The job is not closed yet.';
-    case 'ENDED_UNSPRAYED': return 'Nothing was sprayed, so there is nothing to bill.';
-    case 'CORRECTION_OPEN': return 'A correction is open. Finish it first.';
-    case 'DECISION_NEEDED': return `${product}: choose the amount to bill.`;
-    case 'ZERO_PRICE': return `${product}: no price. Confirm that it is free of charge.`;
-    case 'PRICE_PICK_NEEDED': return `${product}: its price has to be chosen, because ${(why ?? []).map((w) => PRICE_WHY[w]).filter(Boolean).join('; ') || 'it is not settled'}.`;
-    case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
-    case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
-    case 'SERVICE_RATE_NEEDED': return `${service_name ?? 'The application'}: its rate per acre has to be set.`;
-    case 'FIELD_PAYER_MISSING': return `${field_name || 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
-    case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check the amount chosen for it, its rate and its tanks.`;
-    case 'NOTHING_TO_BILL': return 'Nothing to bill: everything on this job is $0.';
-    default: return `Not ready (${code.toLowerCase().replaceAll('_', ' ')}).`;
-  }
-}
 
 /** One tank flag as a sentence. None of these stops the job from closing or billing. */
 export function tankFlagText({ code, percent }: UsageFlag): string {

@@ -10,7 +10,7 @@ import FieldJobTankLog from './FieldJobTankLog';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import { CorrectionHistory, StartCorrection } from './FieldJobCorrection';
 import {
-  billableChanges, differenceText, labelIfWholeText, overOnlyIfWhole, quantity, readyReasonText, tankRateText, typedQuantityProblem, usageRights,
+  billableChanges, differenceText, labelIfWholeText, overOnlyIfWhole, quantity, tankRateText, typedQuantityProblem, usageRights,
   type FieldJobUsage, type TankRate, type UsageCorrection, type UsageProduct,
 } from './fieldJobUsageModel';
 import type { Send } from './useFieldWork';
@@ -60,39 +60,6 @@ describe('fieldJobUsageModel', () => {
     expect(differenceText(product({ actual: null, difference_percent: null }))).toBe('Tank amount unknown');
     expect(differenceText(product({ planned: 0, difference_percent: null }))).toBe('Not on the plan');
     expect(differenceText(product({ planned: 0, actual: 0, difference_percent: null }))).toBe('None');
-  });
-
-  it('says in words, by name, what each billing question is', () => {
-    const named = { product_id: 'P1', product_name: 'Weedout' };
-    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['quote', 'two_job_prices'] }))
-      .toBe('Weedout: its price has to be chosen, because the customer was quoted a different price; the job lists it at two prices.');
-    expect(readyReasonText({ code: 'PRICE_PICK_NEEDED', ...named, why: ['something_new'] })).toBe('Weedout: its price has to be chosen, because it is not settled.');
-    for (const code of ['UNIT_CHANGED', 'COST_MISSING', 'AMOUNT_NOT_SETTLED']) expect(readyReasonText({ code, ...named })).toMatch(/^Weedout: its /);
-    expect(readyReasonText({ code: 'SERVICE_RATE_NEEDED', service_name: 'Ground spray' })).toBe('Ground spray: its rate per acre has to be set.');
-    expect(readyReasonText({ code: 'FIELD_PAYER_MISSING', field_id: 'F1', field_name: 'North 40' })).toBe('North 40: nobody is set to pay for it. Set who pays on the field.');
-  });
-
-  it('says when a job has nothing to bill', () => {
-    expect(readyReasonText({ code: 'NOTHING_TO_BILL' })).toBe('Nothing to bill: everything on this job is $0.');
-  });
-
-  it('says a question once when a product has it for the customer\'s supply and for ours', () => {
-    const twice = { code: 'AMOUNT_NOT_SETTLED', product_id: 'P1', product_name: 'Weedout' };
-    const field = (field_id: string) => ({ code: 'FIELD_PAYER_MISSING', field_id, field_name: 'North 40' });
-    panel(usage({ ready_reasons: [twice, twice, field('F1'), field('F2')] }));
-    expect(screen.getAllByText(/^Weedout: its amount is unknown/)).toHaveLength(1);
-    expect(screen.getAllByText(/^North 40: nobody is set to pay/)).toHaveLength(2);
-  });
-
-  it('takes the amounts the database takes', () => {
-    for (const good of ['0', '12', '12.5', '.25', '0.1234', ' 7 ']) expect(typedQuantityProblem(good)).toBeNull();
-    for (const bad of ['', '-1', '1.23456', '1,000', '1e3', 'abc', '.', '5.']) expect(typedQuantityProblem(bad)).not.toBeNull();
-  });
-
-  it('says no charge for a product that bills at $0, whoever made it free', () => {
-    panel(usage({ products: [product({ flagged: false, billable: 10, has_price: false, zero_price_confirmed: true })] }));
-    expect(screen.getAllByText('No charge').length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: /free of charge/ })).toBeNull();
   });
 
   it('lists only the products a correction moved', () => {
@@ -220,13 +187,12 @@ describe('FieldJobUsagePanel', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('confirms a free product with a reason, and says why the job is not ready to bill', async () => {
+  it('confirms a free product with a reason', async () => {
     panel(usage({
       products: [product({ flagged: false, billable: 10, has_price: false })],
-      ready_reasons: [{ code: 'ZERO_PRICE', product_id: 'P1', product_name: 'Weedout' }],
     }));
-    expect(screen.getByText('Weedout: no price. Confirm that it is free of charge.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Weedout is free of charge' }));
+    expect(screen.getByText('No price on this job')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm no charge: Weedout' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Sample' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm no charge' }));
@@ -241,7 +207,12 @@ describe('FieldJobUsagePanel', () => {
     panel(usage({ products: [product({ customer_supplied: true, flagged: false, billable: 0, has_price: false })] }));
     expect(screen.getByText("Not billed: customer's own product")).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    expect(screen.getByText('Ready to bill')).toBeInTheDocument();
+  });
+
+  it('says No charge once a $0 is confirmed', () => {
+    panel(usage({ products: [product({ flagged: false, billable: 10, has_price: false, zero_price_confirmed: true })] }));
+    expect(screen.getByText('No charge')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });
 

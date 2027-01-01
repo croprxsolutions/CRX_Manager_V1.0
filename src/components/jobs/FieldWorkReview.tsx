@@ -23,10 +23,12 @@ import { usageRights, type FieldJobUsage } from './fieldJobUsageModel';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import FieldJobTankLog from './FieldJobTankLog';
 import FieldPassEditor from './FieldPassEditor';
+import FieldJobBilling from './FieldJobBilling';
+import { BillingRefusal } from './FieldJobWriteDialog';
 import FieldJobLabelRates from './FieldJobLabelRates';
 import { CorrectionHistory, OpenCorrection, StartCorrection } from './FieldJobCorrection';
 import { useAskedFieldWork } from './useAskedFieldWork';
-import { replyOf, useFieldWork, type Ok, type Send, type UsageReading } from './useFieldWork';
+import { replyOf, useFieldWork, type JobRead, type JobWritten, type Ok, type Send, type UsageReading } from './useFieldWork';
 
 interface Person { id: string; full_name?: string | null; role?: string | null }
 interface Rig { id: string; vehicle_name?: string | null }
@@ -44,8 +46,12 @@ interface FieldWorkReviewProps {
   chemicalsLoading: boolean;
   /** The customer the page shows; close files the legal records under the saved customer, so they must match. */
   shownCustomerId: string;
-  /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
-  onJobClosed: () => void;
+  /** What this person's own write made of the job: close, end unsprayed, finish a correction, make invoices, send back. The page takes it over. */
+  onWritten: JobWritten;
+  /** What every read here found. Anything the page does not have only tells it to ask for a reload. */
+  onRead: JobRead;
+  /** Times the page's Billing button was pressed: the Billing part comes into view, once it is there. */
+  goToBilling?: number;
   /** Called each time the job's passes were read, also after a correction. */
   onPassesRead?: () => void;
   /** Called after a pass is changed or added, so the page reads its tank flags again. */
@@ -405,8 +411,8 @@ function closedLabel(work: FieldJobWork): string {
 }
 
 /** Planned vs actual, tanks and label rates. Their read is separate, so a failure here leaves the pass review working. */
-function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, hasUnsavedEdits, busy, send }: {
-  reading: UsageReading | null; error: string | null; work: FieldJobWork; rights: ReturnType<typeof usageRights>; isAdmin: boolean;
+function UsageSections({ reading, error, work, rights, neverBilled, isAdmin, names, rigName, hasUnsavedEdits, busy, send }: {
+  reading: UsageReading | null; error: string | null; work: FieldJobWork; rights: ReturnType<typeof usageRights>; neverBilled: boolean; isAdmin: boolean;
   names: Names; rigName: (id: string | null) => string | null; hasUnsavedEdits: boolean; busy: boolean; send: Send;
 }) {
   if (error) return <p role="alert" className="text-sm text-red-700">Planned and actual product could not load: {error} Press Refresh to try again.</p>;
@@ -415,7 +421,7 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   const passNumber = (id: string) => work.passes.findIndex((p) => p.record_id === id) + 1;
   return (
     <>
-      <FieldJobUsagePanel usage={usage} names={names} closed={rights.closed} canDecide={rights.decide} busy={busy} send={send} />
+      <FieldJobUsagePanel usage={usage} names={names} closed={rights.closed} canDecide={rights.decide && !neverBilled} busy={busy} send={send} />
       {/* Once work is linked to a tank only an admin may correct it. */}
       <FieldJobTankLog reading={reading} rigName={rigName} passNumber={passNumber} canCorrect={isAdmin && rights.editPasses} />
       <FieldJobLabelRates usage={usage} passNumber={passNumber} canNote={rights.note} busy={busy} send={send} />
@@ -444,10 +450,11 @@ function PassForm({ pending, work, ...rest }: Omit<ComponentProps<typeof FieldPa
   return work && pending?.kind === 'pass' ? <FieldPassEditor pass={pending.pass} correctionId={pending.correctionId} work={work} {...rest} /> : null;
 }
 
-export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, chemicalsLoading, shownCustomerId, onJobClosed, onPassesRead, onPassSaved }: FieldWorkReviewProps) {
+export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, chemicalsLoading, shownCustomerId, onWritten, onRead, onPassesRead, onPassSaved, goToBilling }: FieldWorkReviewProps) {
   const { toast } = useToast();
-  const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send, askFirst } = useAskedFieldWork(useFieldWork(jobId, actorId));
+  const { work, details, reading, usageError, usageBusy, usageRead, refusal, setRefusal, createdBy, loadError, busy, setBusy, load, refresh, send, askFirst } = useAskedFieldWork(useFieldWork(jobId, actorId, onRead));
   const [pending, setPending] = useState<Pending | null>(null);
+  const [neverBilled, setNeverBilled] = useState(false);
   const done = () => setPending(null);
   useEffect(() => { if (work) onPassesRead?.(); }, [work, onPassesRead]);
   const { closeHeld, holds } = useCloseHold(hasUnsavedEdits, chemicalsLoading, setPending);
@@ -495,8 +502,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       done();
       toast('error', saved.error
         ? 'The job could not be re-checked before closing. Try again.'
-        : "This job's customer was changed by someone else. The page is reloading; review it and press Close job again.");
-      if (!saved.error) onJobClosed();
+        : "This job's customer was changed by someone else. Reload the page, review it and press Close job again.");
       return;
     }
     if (holds.current !== holdsBefore) {
@@ -512,8 +518,8 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     await askFirst('finish_field_job_correction');
     setBusy(true);
     const fresh = await load();
+    const usage = await usageRead.current;
     setBusy(false);
-    const usage = currentUsage.current;
     return fresh && usage && fresh.close_blockers.length === 0 ? workSeen(fresh) + usageSeen(usage) : null;
   };
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
@@ -522,12 +528,12 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       // A refused Remove keeps its dialog and the typed reason.
       ['review_field_work_pass', pass.record_id, pass.entry_version, decision, reason], message).then((ok) => { if (ok || decision !== 'removed') done(); });
   const finish = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], message: string) =>
-    // A lost reply on a write that did commit still leaves the job closed: tell the page whenever the re-read says so.
-    send(rpc, call, scope, message).then((ok) => {
-      done();
-      const now = current.current;
-      if (ok || (now && now.status !== 'scheduled' && now.status !== 'in_progress')) onJobClosed();
-    });
+    send(rpc, async (key) => {
+      const answer = await call(key);
+      // Close needs sprayed acres, so only End unsprayed leaves nobody to tell.
+      if (answer.success) onWritten(jobId, 'completed', rpc === 'end_field_job_unsprayed');
+      return answer;
+    }, scope, message).then(done);
 
   const usage = reading?.usage ?? null;
   const fieldLabels = fieldLabelsFor(work, details);
@@ -542,9 +548,12 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   if (loadError) {
     return (
       <>
-        <div role="alert" className="text-sm text-red-700 py-2">
-          Field work could not load: {loadError}{' '}
-          <button type="button" className="underline" onClick={() => { void load(); }}>Try again</button>
+        <div className="space-y-2 py-2">
+          <div role="alert" className="text-sm text-red-700">
+            Field work could not load: {loadError}{' '}
+            <button type="button" className="underline" onClick={() => { void load(); }}>Try again</button>
+          </div>
+          <BillingRefusal refusal={refusal} />
         </div>
         {passForm}
       </>
@@ -554,7 +563,9 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
 
   const rights = usageRights(usage, work.status, isAdmin);
   const { open } = rights;
-  const canRemoveAny = isAdmin || (createdBy !== null && createdBy === actorId);
+  // What usage decides waits until it was read with this work; on a closed job that includes the passes.
+  const passesBusy = open ? busy : usageBusy;
+  const canRemoveAny = isAdmin || createdBy === actorId;
   const personName = (id: string | null) => applicators.find((a) => a.id === id)?.full_name ?? 'Applicator not on the active list';
   const rigName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? null;
   return (
@@ -562,18 +573,21 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     <section aria-labelledby="field-work-review-heading" className="phone-touch space-y-4">
       <PanelHeader work={work} open={open} correcting={rights.correcting} busy={busy} onRefresh={() => { void refresh(); }} />
 
-      <OpenCorrection work={work} usage={rights.correcting ? usage : null} isAdmin={isAdmin} canFinish={rights.finishCorrection} hasUnsavedEdits={hasUnsavedEdits} busy={busy} onRecheck={recheckCorrection} send={send} />
+      <OpenCorrection work={work} usage={rights.correcting ? usage : null} isAdmin={isAdmin} canFinish={rights.finishCorrection} hasUnsavedEdits={hasUnsavedEdits} busy={usageBusy} onRecheck={recheckCorrection} onWritten={onWritten} send={send} />
 
-      <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
+      <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} busy={passesBusy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 
-      <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} closed={!open} busy={busy}
+      <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} closed={!open} busy={passesBusy}
         correctionId={rights.passCorrectionId}
         canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
         who={(pass) => personName(pass.applicator_id)} rig={(pass) => rigName(pass.vehicle_id)}
         onReview={(pass, decision, message) => { void review(pass, decision, null, message); }}
         onPending={setPending} />
 
-      <UsageSections reading={reading} error={usageError} work={work} rights={rights} isAdmin={isAdmin} names={names} rigName={rigName} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />
+      <UsageSections reading={reading} error={usageError} work={work} rights={rights} neverBilled={neverBilled} isAdmin={isAdmin} names={names} rigName={rigName} hasUnsavedEdits={hasUnsavedEdits} busy={usageBusy} send={send} />
+
+      <FieldJobBilling jobId={jobId} actorId={actorId} work={work} usage={usage} names={names} isAdmin={isAdmin} hasUnsavedEdits={hasUnsavedEdits}
+        usageWaiting={usageBusy} busy={busy} setBusy={setBusy} load={load} refusal={refusal} setRefusal={setRefusal} setNeverBilled={setNeverBilled} onWritten={onWritten} sendWork={send} goTo={goToBilling} />
 
       {open && (
         <CloseActions work={work} busy={busy} hasUnsavedEdits={hasUnsavedEdits} chemicalsLoading={chemicalsLoading} jobHasLoad={details?.jobHasLoad ?? false}

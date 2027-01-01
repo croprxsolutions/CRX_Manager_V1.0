@@ -2,7 +2,7 @@
  * InvoiceDetail.test.tsx — Tests for the invoice detail/edit page
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
@@ -93,9 +93,9 @@ vi.mock('../lib/db', () => ({
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockCaptureException } }));
 
 // Admin unless a test says otherwise (the action parity tests also run as a sales rep).
-const { authRole, signedInAs } = vi.hoisted(() => ({ authRole: { value: 'admin' }, signedInAs: vi.fn((id: string) => id === 'user-1') }));
+const { authRole, signedInAs, denied } = vi.hoisted(() => ({ denied: { value: [] as string[] }, authRole: { value: 'admin' }, signedInAs: vi.fn((id: string) => id === 'user-1') }));
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authRole.value, full_name: 'Test Admin' }, role: authRole.value, isSignedInAs: signedInAs }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authRole.value, full_name: 'Test Admin' }, role: authRole.value, deniedPages: denied.value, isSignedInAs: signedInAs }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -3656,7 +3656,7 @@ describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
   ];
   const WHY = /billed from a field job and can't be changed here/;
 
-  // set: the other invoices of its set. That read asks for salesman_id beside each version, and answers a list.
+  // set: the other invoices of its set.
   function load(job: { data: unknown; error: unknown }, header: Record<string, unknown> = {}, set: Record<string, unknown>[] = []) {
     const loaded = { ...fieldInvoice, ...header };
     mockFrom.mockImplementation((table: string) => {
@@ -3775,7 +3775,7 @@ describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
   });
 
   // The server's rule (INVOICE_SCOPE_DENIED): a rep saves and posts an invoice under their name, or one they made that has no rep.
-  const OTHERS = /only they or an admin can change or post it/;
+  const OTHERS = /so you cannot change or post it/;
   const offers = () => ['Save changes', 'Post invoice…'].map((name) => Boolean(screen.queryByRole('button', { name })));
   for (const [who, role, header, offered] of [
     ['a rep, their own', 'sales_rep', { salesman_id: 'user-1' }, true],
@@ -3793,12 +3793,77 @@ describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
     });
   }
 
-  it("a rep whose invoice's set has another rep's in it can save it, and is told an admin posts the set", async () => {
+  // Posting follows the database, which looks at every invoice of the set, also ones this login cannot open.
+  const answerSet = (set: Record<string, unknown> | null | Error, refused = false) => mockRpc.mockImplementation((name: string) => {
+    if (name !== 'get_field_job_invoices') return Promise.resolve({ data: name === 'save_invoice' ? 'inv-123' : null, error: null });
+    if (refused) return Promise.resolve({ data: null, error: set });
+    return set instanceof Error ? Promise.reject(set) : Promise.resolve({ data: { set }, error: null });
+  });
+  const thisSet = (over: Record<string, unknown>) => ({ can_post: true, post_blocked_by: null, invoices: [{ invoice_id: 'inv-123' }, { invoice_id: 'inv-2' }], ...over });
+
+  for (const role of ['admin', 'sales_rep']) {
+    it(`${role}: a set the database will not post offers Save and not Post, and says why`, async () => {
+      authRole.value = role;
+      load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-1' });
+      answerSet(thisSet({ can_post: false, post_blocked_by: role === 'admin' ? 'MEMBER_VOIDED' : 'NOT_YOURS' }));
+      const bills = await open();
+      expect(offers()).toEqual([true, false]);
+      expect(bills.getByText(role === 'admin' ? /One invoice of this job was voided/ : /an admin posts them/)).toBeInTheDocument();
+    });
+  }
+
+  it('does not decide from the invoices this login sees: only the database answer holds Post', async () => {
     authRole.value = 'sales_rep';
-    load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-1', invoice_group_id: 'g-1' }, [{ id: 'inv-2', status: 'unposted', salesman_id: 'user-2', created_by: 'user-1', invoice_post_version: 'v2' }]);
+    load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-1', invoice_group_id: 'g-1' }, [{ id: 'inv-2', status: 'unposted', invoice_post_version: 'v2' }]);
+    answerSet(thisSet({}));
+    await open();
+    expect(offers()).toEqual([true, true]);
+  });
+
+  it('a failed read of the set leaves Post to the database', async () => {
+    load({ data: { stock_path: 'batch' }, error: null });
+    answerSet(new TypeError('Failed to fetch'));
+    await open();
+    expect(offers()).toEqual([true, true]);
+  });
+
+  it("another rep's invoice in a set nobody but an admin can post says so, not that its own rep can", async () => {
+    authRole.value = 'sales_rep';
+    load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-2', created_by: 'user-2' });
+    answerSet(thisSet({ can_post: false, post_blocked_by: 'NOT_YOURS' }));
     const bills = await open();
-    expect(offers()).toEqual([true, false]);
-    expect(bills.getByText(/an admin posts the set/)).toBeInTheDocument();
+    expect(bills.getByText(OTHERS)).toBeInTheDocument();
+    expect(bills.getByText(/so an admin posts them/)).toBeInTheDocument();
+    expect(bills.queryByText(/only they/)).not.toBeInTheDocument();
+  });
+
+  it('a rep without the Jobs page still posts, gets plain words instead of a link, and nothing is reported', async () => {
+    authRole.value = 'sales_rep';
+    denied.value = ['jobs'];
+    try {
+      load({ data: { stock_path: 'batch' }, error: null }, { salesman_id: 'user-1' });
+      answerSet({ code: 'P0001', message: 'FIELD_WORK_OFFICE_ONLY: Only the office can view this.' } as never, true);
+      const bills = await open();
+      expect(offers()).toEqual([true, true]);
+      expect(bills.getByText(/Jobs page, which is turned off for you/)).toBeInTheDocument();
+      expect(bills.queryByRole('link')).not.toBeInTheDocument();
+      expect(mockCaptureException.mock.calls.filter(([, context]) => /field/i.test(context?.tags?.source ?? ''))).toEqual([]);
+    } finally { denied.value = []; }
+  });
+
+  it('has no Transfer to Scheduling, and links to Send back on the job, posted or not', async () => {
+    for (const status of ['unposted', 'posted']) {
+      load({ data: { stock_path: 'batch' }, error: null }, { status });
+      answerSet(thisSet({}));
+      const bills = await open();
+      expect(bills.getByRole('link', { name: "Open the job's billing" })).toHaveAttribute('href', '/jobs/job-1?tab=billing');
+      // Unposted, Transfer was the only thing under More, so the menu is gone with it.
+      const more = screen.queryByRole('button', { name: 'More actions' });
+      expect(Boolean(more)).toBe(status === 'posted');
+      if (more) fireEvent.click(more);
+      expect(screen.queryByText(/^Transfer to scheduling/i)).not.toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("another field job's invoice under another rep keeps the buttons it had", async () => {

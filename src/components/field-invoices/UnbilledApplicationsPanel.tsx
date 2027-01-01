@@ -16,6 +16,7 @@ import {
   TRANSFER_INVOICE_UNVERIFIED_MESSAGE,
   transferInvoiceErrorMessage,
 } from '../../lib/db';
+import { useHasPage } from '../../hooks/useHasPage';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { Sentry } from '../../lib/sentry';
 import { SkeletonCard } from '../ui/Skeleton';
@@ -23,6 +24,7 @@ import { LoadFailedState } from '../ui/EmptyState';
 import { formatCents as fmt } from '../../lib/money';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { toSentryError } from '../../lib/sentryError';
+import { readTankJobHolds } from './tankJobHold';
 
 // Phase 2 of the As-Applied / Field-Invoice build (read-only reconciliation).
 // Surfaces the TWO reliable, actionable "applied but not yet billed" backlogs so
@@ -39,7 +41,7 @@ import { toSentryError } from '../../lib/sentryError';
 // application_records.invoice_id, so billed/no-charge work could still show as
 // "unbilled". The two source-of-truth backlogs above are the correct view.
 //
-// Job rows can be billed here through the same guarded RPC as JobDetail. Blend-ticket
+// Job rows can be billed here through the same guarded RPC as JobDetail, except tank-stock jobs, which open their Billing part. Blend-ticket
 // rows remain navigate-only because that billing path has a parked commission follow-up.
 // (Lives under /field-invoices/* so it inherits the Field Invoices permission.)
 
@@ -47,10 +49,19 @@ interface UnbilledRow {
   id: string;
   ref: string;        // job_number / ticket_number
   date: string | null;
-  acres: number | null;
-  amount_cents: number | null;   // estimated bill value (jobs only; blend tickets aren't priced until billed)
+  acres: number | null;          // a job's planned acres, tank-stock or not; a blend ticket's own total
+  amount_cents: number | null;   // the job's planned price, not what it will bill (blend tickets aren't priced until billed)
   customer_name: string;
+  /** A tank-stock job: billed on the job itself, where its questions are answered. */
+  billsOnJob: boolean;
+  /** A tank-stock job that is not going to be billed, and why: nothing here offers to bill it. */
+  hold?: { text: string; detail: string | null };
 }
+
+/** For someone without the Jobs page: nothing to open, and Bill next passes it by. */
+const BILLED_ON_JOBS_PAGE = { text: 'Billed on the Jobs page', detail: 'Turned off for you' };
+/** The job's Billing part. */
+const jobBillingPath = (jobId: string) => `/jobs/${jobId}?tab=billing`;
 
 interface Section {
   key: string;
@@ -59,6 +70,8 @@ interface Section {
   icon: React.ReactNode;
   rows: UnbilledRow[];
   refLabel: string;
+  acresLabel: string;
+  amountLabel: string;
   parentPath: string;   // where "View all" goes (the list)
   rowPath: (id: string) => string;   // where a row click goes (the specific record)
 }
@@ -91,6 +104,7 @@ function mapRows(data: RawRow[] | null, refKey: string, dateKey: string, amountK
     acres: (r.total_acres as number | null) ?? null,
     amount_cents: amountKey ? ((r[amountKey] as number | null) ?? null) : null,
     customer_name: r.customer?.farm_name || 'Unknown',
+    billsOnJob: r.stock_path === 'batch',
   }));
 }
 
@@ -129,10 +143,28 @@ function CreateJobInvoiceButton({
   );
 }
 
+function TankJobAction({ row, onOpen }: { row: UnbilledRow; onOpen: () => void }) {
+  if (row.hold) {
+    return (
+      <>
+        <span className="block text-nav-dark">{row.hold.text}</span>
+        {row.hold.detail && <span className="block text-xs text-secondary">{row.hold.detail}</span>}
+      </>
+    );
+  }
+  return (
+    <Button size="sm" showChevron={false} aria-label={`Open billing: ${row.ref}`} onClick={(event) => { event.stopPropagation(); onOpen(); }}>
+      Open billing
+    </Button>
+  );
+}
+
 export default function UnbilledApplicationsPanel() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { profile } = useAuth();
+  const hasPage = useHasPage();
+  const hasJobsPage = hasPage('/jobs');
   const [loading, setLoading] = useState(true);
   // The last read failed: "could not be loaded" shows in place of the backlogs, never
   // "all caught up" or an older list whose Create Invoice buttons still work (To-Do 10.5).
@@ -184,7 +216,7 @@ export default function UnbilledApplicationsPanel() {
       const [jobsRes, ticketsRes] = await Promise.all([
         fetchAllRows((from, to) => pageWithList(supabase
           .from('jobs')
-          .select('id, job_number, job_date, total_acres, total_price_cents, customer:customers(farm_name)', { count: 'exact' })
+          .select('id, job_number, job_date, total_acres, total_price_cents, stock_path, customer:customers(farm_name)', { count: 'exact' })
           .eq('status', 'completed')
           .is('invoice_id', null)
           .is('deleted_at', null)
@@ -210,7 +242,13 @@ export default function UnbilledApplicationsPanel() {
         return fail(new Error('The unbilled applications read returned no list'));
       }
 
-      setJobs(mapRows(jobsRes.data as RawRow[], 'job_number', 'job_date', 'total_price_cents'));
+      let jobRows = mapRows(jobsRes.data as RawRow[], 'job_number', 'job_date', 'total_price_cents');
+      if (jobRows.some((row) => row.billsOnJob)) {
+        const holds = hasJobsPage ? await readTankJobHolds() : null;
+        if (seq !== fetchSeqRef.current) return false;
+        jobRows = jobRows.map((row) => ({ ...row, hold: holds ? holds.get(row.id) : row.billsOnJob ? BILLED_ON_JOBS_PAGE : undefined }));
+      }
+      setJobs(jobRows);
       setTickets(mapRows(ticketsRes.data as RawRow[], 'ticket_number', 'ticket_date'));
       setLoadFailed(false);
       setLoading(false);
@@ -218,7 +256,7 @@ export default function UnbilledApplicationsPanel() {
     } catch (err: unknown) {
       return fail(err);
     }
-  }, [toast]);
+  }, [toast, hasJobsPage]);
 
   const refreshAndReconcile = useCallback(async () => {
     if (!await fetchAll()) return false;
@@ -267,7 +305,7 @@ export default function UnbilledApplicationsPanel() {
       setJobs(remainingJobs);
       setPendingJobInvoice(null);
       setLastCreatedMessage(successMessage);
-      setBillNextReady(remainingJobs.length > 0);
+      setBillNextReady(remainingJobs.some((job) => !job.hold));
       toast('success', successMessage);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), {
@@ -292,10 +330,15 @@ export default function UnbilledApplicationsPanel() {
     }
   };
 
+  const billable = jobs.filter((job) => !job.hold);
   const handleBillNext = () => {
-    const nextJob = jobs[0];
+    const nextJob = billable[0];
     if (!nextJob) {
       setBillNextReady(false);
+      return;
+    }
+    if (nextJob.billsOnJob) {
+      navigate(jobBillingPath(nextJob.id));
       return;
     }
     if (reconciliationPendingJobIds.has(nextJob.id)) {
@@ -320,6 +363,8 @@ export default function UnbilledApplicationsPanel() {
       icon: <Tractor className="w-5 h-5 text-crx-green" />,
       rows: jobs,
       refLabel: 'Job #',
+      acresLabel: 'Planned acres',
+      amountLabel: 'Planned $',
       parentPath: '/jobs',
       rowPath: (id: string) => `/jobs/${id}`,
     },
@@ -330,6 +375,8 @@ export default function UnbilledApplicationsPanel() {
       icon: <ClipboardCheck className="w-5 h-5 text-crx-green" />,
       rows: tickets,
       refLabel: 'Ticket #',
+      acresLabel: 'Acres',
+      amountLabel: 'Est. $',
       parentPath: '/blend-tickets',
       rowPath: (id: string) => `/blend-tickets/${id}`,
     },
@@ -384,14 +431,14 @@ export default function UnbilledApplicationsPanel() {
             <CheckCircle2 className="w-5 h-5 text-crx-green shrink-0" />
             <span>{lastCreatedMessage}</span>
           </div>
-          {billNextReady && jobs.length > 0 && (
+          {billNextReady && billable.length > 0 && (
             <Button
               size="sm"
               showChevron={false}
-              disabled={reconciliationPendingJobIds.has(jobs[0].id)}
+              disabled={reconciliationPendingJobIds.has(billable[0].id)}
               onClick={handleBillNext}
             >
-              Bill next ({jobs.length} left)
+              Bill next ({billable.length} left)
             </Button>
           )}
         </div>
@@ -428,12 +475,14 @@ export default function UnbilledApplicationsPanel() {
                 <h3 className="text-sm font-semibold text-nav-dark">{s.title}</h3>
                 <p className="text-xs text-secondary">{s.subtitle}</p>
               </div>
-              <button
-                onClick={() => navigate(s.parentPath)}
-                className="flex min-h-[44px] shrink-0 items-center gap-1 text-xs text-crx-green hover:underline"
-              >
-                View all <ArrowRight className="w-3 h-3" />
-              </button>
+              {hasPage(s.parentPath) && (
+                <button
+                  onClick={() => navigate(s.parentPath)}
+                  className="flex min-h-[44px] shrink-0 items-center gap-1 text-xs text-crx-green hover:underline"
+                >
+                  View all <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
             </div>
 
             {s.rows.length === 0 ? (
@@ -446,8 +495,8 @@ export default function UnbilledApplicationsPanel() {
                       <th className="py-2 pr-4 font-medium">{s.refLabel}</th>
                       <th className="py-2 pr-4 font-medium">Customer</th>
                       <th className="py-2 pr-4 font-medium">Date</th>
-                      <th className="py-2 pr-4 font-medium text-right">Acres</th>
-                      <th className="py-2 pr-4 font-medium text-right">Est. $</th>
+                      <th className="py-2 pr-4 font-medium text-right">{s.acresLabel}</th>
+                      <th className="py-2 pr-4 font-medium text-right">{s.amountLabel}</th>
                       <th className="py-2 pr-4 font-medium text-right">Waiting</th>
                       {s.key === 'jobs' && profile && (
                         <th className="py-2 font-medium text-right">Action</th>
@@ -458,8 +507,8 @@ export default function UnbilledApplicationsPanel() {
                     {s.rows.map((row) => (
                       <tr
                         key={row.id}
-                        onClick={() => navigate(s.rowPath(row.id))}
-                        className="border-b border-gray-50 hover:bg-gray-50 cursor-pointer"
+                        onClick={hasPage(s.parentPath) ? () => navigate(s.rowPath(row.id)) : undefined}
+                        className={`border-b border-gray-50 ${hasPage(s.parentPath) ? 'hover:bg-gray-50 cursor-pointer' : ''}`}
                       >
                         <td className="py-2 pr-4 font-medium text-nav-dark">{row.ref}</td>
                         <td className="py-2 pr-4">{row.customer_name}</td>
@@ -469,14 +518,18 @@ export default function UnbilledApplicationsPanel() {
                         <td className="py-2 pr-4 text-right text-secondary">{daysWaiting(row.date)}</td>
                         {s.key === 'jobs' && profile && (
                           <td className="py-2 text-right">
-                            <CreateJobInvoiceButton
-                              key={`${row.id}:${rowActionGeneration}`}
-                              row={row}
-                              profileId={profile.id}
-                              disabled={creatingInvoice || reconciliationPendingJobIds.has(row.id)}
-                              onRequest={setPendingJobInvoice}
-                              onRegister={registerJobInvoiceKeys}
-                            />
+                            {row.billsOnJob ? (
+                              <TankJobAction row={row} onOpen={() => navigate(jobBillingPath(row.id))} />
+                            ) : (
+                              <CreateJobInvoiceButton
+                                key={`${row.id}:${rowActionGeneration}`}
+                                row={row}
+                                profileId={profile.id}
+                                disabled={creatingInvoice || reconciliationPendingJobIds.has(row.id)}
+                                onRequest={setPendingJobInvoice}
+                                onRegister={registerJobInvoiceKeys}
+                              />
+                            )}
                           </td>
                         )}
                       </tr>

@@ -22,6 +22,8 @@ vi.mock('../../lib/jobOwners', () => ({ readOtherRepJobs: read }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
+// Its own tests: FieldJobBilling.test.tsx.
+vi.mock('./FieldJobBilling', () => ({ default: () => null }));
 
 import { OtherRepWarningContext, useOtherRepWarning } from '../../hooks/useOtherRepWarning';
 import type { FieldJobUsage, UsageProduct } from './fieldJobUsageModel';
@@ -38,7 +40,7 @@ const correction = { id: 'C1', reason: 'Wrong acres', had_invoice: false, opened
 let work: FieldJobWork;
 let usage: FieldJobUsage;
 let failNext = false;
-const onJobClosed = vi.fn();
+const onWritten = vi.fn();
 const pageSave = vi.fn();
 
 function JobPage({ loading = false }: { loading?: boolean }) {
@@ -47,7 +49,7 @@ function JobPage({ loading = false }: { loading?: boolean }) {
     <OtherRepWarningContext value={warning}>
       <OtherRepNotice warning={warning} />
       <button onClick={() => warning.ask(pageSave)}>Save Changes</button>
-      <FieldWorkReview jobId="J1" actorId="rep-b" applicators={[]} vehicles={[]} isAdmin={false} hasUnsavedEdits={false} chemicalsLoading={loading} shownCustomerId="C1" onJobClosed={onJobClosed} />
+      <FieldWorkReview jobId="J1" actorId="rep-b" applicators={[]} vehicles={[]} isAdmin={false} hasUnsavedEdits={false} chemicalsLoading={loading} shownCustomerId="C1" onWritten={onWritten} onRead={vi.fn()} />
     </OtherRepWarningContext>
   );
 }
@@ -135,7 +137,7 @@ describe("another rep's closed job", () => {
 
   it('Choose an amount and Confirm no charge ask, and Go back keeps the dialog', async () => {
     await openJob();
-    await press('Confirm Wetter is free of charge');
+    await press('Confirm no charge: Wetter');
     type('Sample');
     await press('Confirm no charge');
     expect(question()).not.toBeNull();

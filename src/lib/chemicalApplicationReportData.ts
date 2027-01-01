@@ -125,12 +125,14 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
     };
   });
 
+  // A filed record replaces the whole plan: a detail it lacks is left off or marked, never filled from the plan (#3449).
+  const filed = data.filedApplication;
   return {
     job_number: data.job_number,
     customers: data.customers,
-    application_date: data.scheduled_date,
-    scheduled_time: data.scheduled_time,
-    applicator_name: data.applicator_name,
+    application_date: filed ? filed.date : data.scheduled_date,
+    scheduled_time: filed ? filed.time : data.scheduled_time,
+    applicator_name: filed ? filed.applicatorName ?? 'Not recorded' : data.applicator_name,
     total_acres: data.total_acres,
     crops_summary: distinctJoin(data.fields, (f) => f.crop),
     pests_summary: distinctJoin(data.fields, (f) => f.pest),

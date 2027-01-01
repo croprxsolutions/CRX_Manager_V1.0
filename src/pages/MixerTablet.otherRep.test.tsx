@@ -13,6 +13,7 @@ const { toast, read, rpc, auth } = vi.hoisted(() => ({
 vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...api,
+  loadRigCarryIn: async () => ({ reason: 'NO_EARLIER_LOAD', gallons: 0, leftover_is_current: null, products: [] }),
   loadRigs: async () => [{ id: 'r1', name: 'Rig 1' }],
   loadWarehouses: async () => [{ id: 'w-main', name: 'Main Warehouse' }],
   loadProducts: async () => [],

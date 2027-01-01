@@ -34,6 +34,7 @@ const {
   mockUseUnsavedChanges,
   mockBlockerReset,
   mockBlockerProceed,
+  mockDownloadInvoicePdf,
 } = vi.hoisted(() => {
   const mockRpc = vi.fn();
   const mockFrom = vi.fn();
@@ -43,8 +44,14 @@ const {
   const mockUseUnsavedChanges = vi.fn();
   const mockBlockerReset = vi.fn();
   const mockBlockerProceed = vi.fn();
-  return { mockFrom, mockRpc, mockToast, mockNavigate, mockUseParams, mockUseUnsavedChanges, mockBlockerReset, mockBlockerProceed };
+  const mockDownloadInvoicePdf = vi.fn();
+  return { mockFrom, mockRpc, mockToast, mockNavigate, mockUseParams, mockUseUnsavedChanges, mockBlockerReset, mockBlockerProceed, mockDownloadInvoicePdf };
 });
+
+vi.mock('../lib/invoicePdf', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/invoicePdf')>()),
+  downloadInvoicePdf: mockDownloadInvoicePdf,
+}));
 
 // Fixtures already carry cost; the admin cost read (get_admin_cost_fields) passes rows through.
 vi.mock('../lib/costFields', async (importOriginal) => ({
@@ -2040,6 +2047,39 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     );
     mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
   }
+
+  it('sends a Split Billing invoice to its own page, and never shows or prints it here', async () => {
+    mockFrom.mockImplementation(makeFromMock({
+      invoices: { data: [{ id: 'inv-grp-1', invoice_number: 'INV-2001', invoice_type: 'field_application', invoice_date: '2026-04-29', status: 'draft', invoice_group_id: 'grp-xyz', field_app_billing_set_id: 'set-1', customer_id: 'cust-1', customer: { farm_name: 'Farm 1' } }] },
+    }));
+    mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
+    mockFrom.mockClear();
+    await renderPage();
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/split-billing/set-1', { replace: true }));
+    for (const table of ['invoice_shares', 'invoice_items']) expect(mockFrom).not.toHaveBeenCalledWith(table); // the row ids it compares on save are all it read
+    expect(screen.queryByText(/INV-2001/)).toBeNull();
+  });
+
+  it.each([[8.2, /^8\.2 of 59 acres/, 8.2], [0, /^0 of 59 acres/, null], [null, /^59 acres/, 59]])("prints this farm's own fields, crop and acres, not the whole group's (share of %s acres)", async (shareAcres, heading, printedAcres) => {
+    const member = { invoice_number: 'INV-2001', invoice_type: 'field_application', invoice_date: '2026-04-29', status: 'draft', invoice_group_id: 'grp-xyz', total_amount_cents: 2452 };
+    const location = (field_id: string, field_name: string, crop_type: string, applied_acres: number, payers: string[]) => ({
+      id: `loc-${field_id}`, field_id, applied_acres, crop_type, sort_order: 0, shares: payers.map((customer_id) => ({ customer_id })), field: { field_name, crop_type, total_acres: applied_acres, measured_acres: null, override_acres: null, customer: null },
+    });
+    mockFrom.mockImplementation(makeFromMock({
+      invoices: { data: [{ ...member, id: 'inv-grp-1', customer_id: 'cust-1', customer: { farm_name: 'Farm 1' } }, { ...member, id: 'inv-grp-2', customer_id: 'cust-2', customer: { farm_name: 'Farm 2' } }] },
+      field_app_locations: { data: [location('f1', 'South Forty', 'Corn', 38.5, ['cust-2']), location('f2', 'North Eighty', 'Milo', 20.5, ['cust-1', 'cust-2'])] },
+      invoice_items: { data: [{ id: 'line-1', description: 'Example', quantity: 1, unit_price_cents: 2452, extended_cents: 2452 }] },
+      customers: { data: [{ billing_address: null }] },
+      invoice_shares: { data: [{ customer_id: 'cust-1', customer_name: 'Farm 1', split_percentage: 100, acres: shareAcres, amount_cents: 2452, is_primary: true }] },
+    }));
+    mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
+    await renderPage();
+    expect(await screen.findByText(heading)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Print$/ }));
+    await waitFor(() => expect(mockDownloadInvoicePdf).toHaveBeenCalled());
+    expect(mockDownloadInvoicePdf.mock.calls[0][0]).toMatchObject({ field_names: ['North Eighty'], crop_type: 'Milo', total_amount_cents: 2452 });
+    expect(mockDownloadInvoicePdf.mock.calls[0][0].total_acres ?? null).toBe(printedAcres);
+  });
 
   it('KI-14: each owner of the split shows its own terms and due date', async () => {
     mockFrom.mockImplementation(

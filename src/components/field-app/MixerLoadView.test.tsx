@@ -83,3 +83,10 @@ describe('MixerLoadView correction plan read', () => {
     expect(screen.getByRole('combobox', { name: 'Product' })).toBeEnabled();
   });
 });
+
+it('the carried-in estimate of a saved tank: a trace is not 0, a missing amount says so, a product corrected to zero is gone', () => {
+  const mix = (product_name: string, amount: number | null, customer_supplied = false) => ({ ...input, product_name, amount, unit: 'Gal', customer_supplied });
+  open({ ...load, carried_in_gallons: 60, carried_in_mix: [mix('Atrazine', 1.5), mix('Dicamba', 0.004), mix('Glyphosate', 2, true), mix('Oil', null), mix('Dye', 0)] });
+  expect(screen.getByText(/^Carried-in mix/)).toHaveTextContent(
+    "Carried-in mix (estimate): Atrazine: 1.5 Gal, Dicamba: less than 0.01 Gal, Glyphosate (customer's own): 2 Gal, Oil: amount not known");
+});

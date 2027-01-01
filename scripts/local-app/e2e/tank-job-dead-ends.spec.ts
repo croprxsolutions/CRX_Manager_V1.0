@@ -66,12 +66,12 @@ test('a tank-stock job leads crew and office to where it is worked and billed', 
     await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 61_000; window.dispatchEvent(new Event('focus')); });
     await expect(menu.getByRole('link', { name: 'My Field Work' })).toBeVisible();
     // Without the answer that marks it as a tank job: the refusal then gives the true reason and mends the card.
-    await page.route('**/rest/v1/rpc/get_mixable_jobs', (route) => route.abort());
+    await page.route('**/rest/v1/rpc/get_field_job_work', (route) => route.abort());
     await page.reload();
     await card(number.tank).getByRole('button', { name: 'Complete Job' }).first().click();
     await card(number.tank).getByRole('spinbutton').first().waitFor();
     await card(number.tank).getByRole('button', { name: 'Complete Job' }).last().click();
-    await page.unroute('**/rest/v1/rpc/get_mixable_jobs');
+    await page.unroute('**/rest/v1/rpc/get_field_job_work');
     await page.getByRole('alertdialog').getByRole('button', { name: 'Complete', exact: true }).click();
     await expect(page.getByText(/This job takes its stock from the tank, so it is not completed here/).first()).toBeVisible();
     await expect(page.getByText(/split with another/)).toHaveCount(0);

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
-import { LEFTOVER_LABELS, currentInputs, readable } from './mixerLoadDraft';
+import { LEFTOVER_LABELS, carriedInText, currentInputs } from './mixerLoadDraft';
 import { loadFieldLoad, type FieldLoad, type JobLoadSummary, type MixableJob } from './mixerTabletApi';
 import { tankCode } from './tankCode';
 
@@ -16,14 +16,13 @@ interface MixerJobLoadsModalProps {
 /** What went in the tank and what was left, so nobody has to open each load to find one. */
 function LoadFacts({ load }: { load: FieldLoad }) {
   const added = currentInputs(load).filter((input) => Number(input.amount) > 0);
-  const carried = load.carried_in_mix.filter((input) => Number(input.amount) > 0);
   // What was recorded reads as it was saved; only the carried-in estimate is rounded.
-  const list = (mix: typeof added, amount: (value: number) => string) => mix.map((input) => `${input.product_name} ${amount(Number(input.amount))} ${input.unit}`).join(', ');
+  const carried = carriedInText(load.carried_in_mix);
   return (
     <div className="space-y-1 text-sm">
       <p>{load.vehicle_name} · mixed by {load.mixed_by_name} · {load.finished_gallons} gal{load.carried_in_gallons > 0 ? ` + ${load.carried_in_gallons} gal carried in` : ''}</p>
-      <p>{added.length > 0 ? list(added, String) : 'No product added'}</p>
-      {carried.length > 0 && <p>Carried-in mix (estimate): {list(carried, readable)}</p>}
+      <p>{added.length > 0 ? added.map((input) => `${input.product_name} ${Number(input.amount)} ${input.unit}`).join(', ') : 'No product added'}</p>
+      {carried && <p className="break-words">{carried}</p>}
       {load.leftover_disposition
         ? <p>Leftover: {LEFTOVER_LABELS[load.leftover_disposition]}{load.leftover_gallons ? `, ${load.leftover_gallons} gal` : ''}</p>
         : <Badge variant="warning" normalCase>Leftover not recorded</Badge>}

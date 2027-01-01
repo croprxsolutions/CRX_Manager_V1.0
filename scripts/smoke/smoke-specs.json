@@ -2004,6 +2004,30 @@
         "regression"
       ]
     },
+    "split_billing_leaves_off_unsprayed_fields": {
+      "chain": "smoke-split-billing-leaves-off-unsprayed-fields.sql",
+      "container_prover": "prove-split-billing-sprayed-fields-and-farm-acres-real-schema.mjs",
+      "container_only": true,
+      "description": "Migration 20270505100000 (#3269): jobs completed through complete_job, then billed through save_field_app_split_invoice (saved twice): a field the spray record has at 0 acres may be left off and is refused by name when it is in the split; a sprayed field left off is still refused; two growers above 0 acres and a job whose record kept no acres are billed to the cent as before; a refusal saves nothing. The container prover adds the red run, the same amounts before and after, a phone job filed with no planned and no sprayed acres, jobs changed after completion or deleted, drafts saved before the apply, which refusal comes first, deleting the draft, the repeated save, a farm that leaves a saved split, posting and the reverse script. Terminal rollback.",
+      "covers": ["save_field_app_split_invoice"],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
+    "split_invoice_carries_its_farms_acres": {
+      "chain": "smoke-split-invoice-carries-its-farms-acres.sql",
+      "container_only": true,
+      "container_prover": "prove-split-billing-sprayed-fields-and-farm-acres-real-schema.mjs",
+      "description": "REQUIRES 20270505100000. A split of 59 acres between two farms, saved twice, puts 50.8 and 8.2 acres on the invoices and shares the fee to the cent. Self-seeding, terminal rollback; uses invoice numbers. The prover adds jobs, chemical lines, thirds, the same amounts, items, shares and vectors before and after, each invoice's own fields and crop, and the undo.",
+      "covers": [
+        "save_field_app_split_invoice"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "complete_job_takes_the_day_sprayed": {
       "chain": "smoke-complete-job-takes-the-day-sprayed.sql",
       "container_prover": "prove-complete-job-takes-the-day-sprayed-real-schema.mjs",
@@ -3034,6 +3058,17 @@
         "security"
       ]
     },
+    "rig_carry_in": {
+      "chain": "smoke-rig-carry-in.sql",
+      "description": "REQUIRES 20270505080000. Each active rig answers the gallons Confirm would take from its newest field tank, or the right reason for none, with every product and amount the saved tank would show and only a name, owner, amount and unit on each; only a signed-in login can call it, and one role and the Mixer Tablet page switched off are refused. Every case beside the Confirm that follows it, who may ask, a lost reply, two tablets at once and the undo run in scripts/smoke/prove-field-rig-carry-in-real-schema.mjs. Switches one person's page off inside the run. Terminal rollback.",
+      "covers": [
+        "get_rig_carry_in"
+      ],
+      "area": [
+        "inventory",
+        "regression"
+      ]
+    },
     "get_mixable_job_recipe": {
       "chain": "smoke-mixable-job-recipe-no-cost.sql",
       "description": "v0.4.0: mixable job recipe returns no cost fields. Sets field_batch_stock_enabled only inside the rolled-back transaction.",
@@ -3193,6 +3228,30 @@
       "area": [
         "billing",
         "security",
+        "regression"
+      ]
+    },
+    "field_before_stock_switch": {
+      "chain": "smoke-field-before-stock-switch.sql",
+      "container_only": true,
+      "container_prover": "prove-field-before-stock-switch-real-schema.mjs",
+      "description": "REQUIRES 20270505070000. One batch job, sprayed and closed: acres the office closed count until the pass is saved again, a completed job's price is refused and its notes save, and its sprayed tank cannot be corrected to no product, with no stock moved. Self-seeding, terminal rollback. The prover adds every rule before and after, an ordinary job's rows and cents, all roles, retries, two waiting sessions and the undo.",
+      "covers": [
+        "save_job",
+        "correct_field_load",
+        "finish_field_job_correction",
+        "close_field_remaining_acres",
+        "close_field_job",
+        "get_field_job_work",
+        "get_mixable_jobs",
+        "get_field_job_usage",
+        "set_application_record_lots",
+        "get_lot_application_trace",
+        "field_job_acre_closures"
+      ],
+      "area": [
+        "inventory",
+        "billing",
         "regression"
       ]
     }

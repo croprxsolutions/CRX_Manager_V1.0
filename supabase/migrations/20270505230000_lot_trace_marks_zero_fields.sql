@@ -3,9 +3,10 @@
 --   A field filed at 0 acres beside other fields read like a sprayed one. It stays named, now with " (0 ac)" after it: the stored 0 can
 --   mean "not sprayed" or "left blank", nothing on the record tells which, and a recall must not miss a field. The Application Logbooks
 --   go by the same rule (20270503140000).
---   On an ordinary job two fields of one name read the same. When the record has another farm's field of that name, the farm is beside
---   it: "North Eighty (Olson Farm)". When one owner has two fields of the name, what Field Setup holds tells them apart, as it already
---   did on a tank job's records.
+--   On an ordinary job's or a blend ticket's record two fields of one name read the same. When the record has another farm's field of
+--   that name, the farm that owns it now is beside it: "North Eighty (Olson Farm)". When one owner has two fields of the name, what
+--   Field Setup holds tells them apart, as it already did on a tank job's records.
+--   Fields with the same place in the record's order now come by name, so two reads give the same text.
 -- Contract: docs/plans/2027-01-01-lot-trace-fields-CONTRACT.md.
 --
 -- One function body, get_lot_application_trace. A read: no row changes. The rows it finds, every other column, their order, the
@@ -29,7 +30,7 @@ BEGIN
        AND md5(replace(p.prosrc, chr(13), '')) = '14030617fd0a454b4ea520e74c49df3d' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
-    RAISE EXCEPTION 'LOT_TRACE_FIELDS_PREFLIGHT: Lot Trace is not the body, mode, setting or grants 20270505070000 left. Apply that first, or find out what changed it.';
+    RAISE EXCEPTION 'LOT_TRACE_FIELDS_PREFLIGHT: Lot Trace is not the body, mode, owner, setting or grants 20270505070000 left. Apply that first, or find out what changed it.';
   END IF;
 END
 $preflight$;
@@ -78,13 +79,13 @@ BEGIN
          FROM jsonb_to_recordset(arl.old_fields) AS o(field_id uuid, field_name text, sort_order integer)) END,
       (SELECT string_agg(CASE WHEN ar.job_applied_record_id IS NOT NULL THEN public._field_trace_name(f.id, NULL, ar.customer_id)
                  ELSE CASE WHEN EXISTS (SELECT 1 FROM fields twin WHERE twin.customer_id = f.customer_id AND twin.id <> f.id AND lower(btrim(twin.field_name)) = lower(btrim(f.field_name)))
-                             THEN public._field_trace_name(f.id, NULL, f.customer_id) ELSE f.field_name END
+                             THEN public._field_trace_name(f.id, NULL, f.customer_id) ELSE btrim(f.field_name) END
                    || CASE WHEN EXISTS (SELECT 1 FROM application_record_fields other JOIN fields twin ON twin.id = other.field_id
                                          WHERE other.application_record_id = ar.id AND twin.customer_id <> f.customer_id AND lower(btrim(twin.field_name)) = lower(btrim(f.field_name)))
                              THEN COALESCE(' (' || owner.farm_name || ')', '') ELSE '' END
                END
                  || CASE WHEN arf.acres = 0 AND EXISTS (SELECT 1 FROM application_record_fields beside WHERE beside.application_record_id = ar.id AND beside.id <> arf.id)
-                         THEN ' (0 ac)' ELSE '' END, ', ' ORDER BY arf.sort_order)
+                         THEN ' (0 ac)' ELSE '' END, ', ' ORDER BY arf.sort_order, f.field_name, arf.id)
          FROM application_record_fields arf
          JOIN fields f ON f.id = arf.field_id
          LEFT JOIN customers owner ON owner.id = f.customer_id
@@ -162,7 +163,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '857729e9b64a52a53696857e87e4e237' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = '453709a60b0b4d646ddd03f1bd2bc73f' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_POSTFLIGHT: Lot Trace has another body, mode, owner, setting or grant';

@@ -45,15 +45,16 @@ const PRODUCT = randomUUID();
 const farm = (name) => { const id = randomUUID(); seedSql(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${id}', ${q(name)}, 1, true);`); return id; };
 const field = (owner, name, acres = 80) => { const id = randomUUID(); seedSql(`INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active, state) VALUES ('${id}', '${owner}', ${q(name)}, ${acres}, true, 'IA');`); return id; };
 let made = 0;
-/** The record Complete Job files for an ordinary job. list: [field, acres sprayed]; no acres typed = the field's planned acres were left blank too. */
+/** The record Complete Job files for an ordinary job. list: [field, acres sprayed]; null = its planned acres were left blank (saved as 0), and the job is finished without typing any acres. */
 function filed(customer, list) {
   made += 1;
   const id = randomUUID();
   seedSql(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path) VALUES ('${id}', 'LTF-${TAG}-${made}', '${customer}', '${ago(90)}', 'in_progress', '${ADMIN}', ${list.length * 80}, 'at_completion');
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ${list.map(([f, acres], i) => `('${id}', '${f}', ${acres === null ? 0 : 80}, ${i})`).join(', ')};
     INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied) VALUES ('${id}', '${PRODUCT}', 1, 'Gal', 1501, 503, 0, false);`);
-  const acres = JSON.stringify(list.filter(([, a]) => a !== null).map(([field_id, a]) => ({ field_id, acres_applied: String(a) })));
-  call(ADMIN, `public.complete_job('${id}', jsonb_build_object('sprayed_on', '${ago(90)}', 'field_acres', '${acres}'::jsonb), '${ADMIN}', 'ltf-c-${id}')`);
+  const typed = list.every(([, a]) => a !== null);
+  const acres = JSON.stringify(list.map(([field_id, a]) => ({ field_id, acres_applied: String(a) })));
+  call(ADMIN, `public.complete_job('${id}', ${typed ? `jsonb_build_object('sprayed_on', '${ago(90)}', 'field_acres', '${acres}'::jsonb)` : "'{}'::jsonb"}, '${ADMIN}', 'ltf-c-${id}')`);
   return scalar(`SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = '${id}';`);
 }
 
@@ -77,19 +78,34 @@ try {
   const [E1, E2, WEST, SOUTH] = [field(MILLER, 'North Eighty'), field(OLSON, 'north eighty '), field(MILLER, 'West'), field(MILLER, 'South Forty')];
   trace('a field filed at 0 acres', filed(MILLER, [[SOUTH, 0], [WEST, 25]]), 'South Forty, West', 'South Forty (0 ac), West');
   trace('a field whose acres were left blank', filed(MILLER, [[WEST, 25], [SOUTH, null]]), 'West, South Forty', 'West, South Forty (0 ac)');
-  trace('two farms, one name', filed(MILLER, [[E1, 30], [E2, 20], [WEST, 10]]), 'North Eighty, north eighty , West', 'North Eighty (Miller Farm), north eighty  (Olson Farm), West');
-  trace('two farms, one name, one of them at 0', filed(MILLER, [[E1, 0], [E2, 25]]), 'North Eighty, north eighty ', 'North Eighty (Miller Farm) (0 ac), north eighty  (Olson Farm)');
+  trace('two farms, one name', filed(MILLER, [[E1, 30], [E2, 20], [WEST, 10]]), 'North Eighty, north eighty , West', 'North Eighty (Miller Farm), north eighty (Olson Farm), West');
+  trace('two farms, one name, one of them at 0', filed(MILLER, [[E1, 0], [E2, 25]]), 'North Eighty, north eighty ', 'North Eighty (Miller Farm) (0 ac), north eighty (Olson Farm)');
   trace('one field', filed(MILLER, [[WEST, 25]]), 'West');
   trace("one field of a name another farm's field has too", filed(MILLER, [[E1, 25]]), 'North Eighty');
   const [T1, T2] = [field(MILLER, 'Home'), field(MILLER, 'Home')];
   seedSql(`UPDATE public.fields SET created_at = now() - interval '2 days' WHERE id = '${T1}';`);
   const [HOME1, HOME2] = [1, 2].map((n) => `Home (IA, 80 ac field, no. ${n} in setup order)`);
   trace('two of one farm', filed(MILLER, [[T1, 30], [T2, 20]]), 'Home, Home', `${HOME1}, ${HOME2}`);
+  trace('one field whose owner has another of its name', filed(MILLER, [[T1, 30]]), 'Home', HOME1);
   trace('two of one farm, one of them at 0', filed(MILLER, [[T1, 30], [T2, 0]]), 'Home, Home', `${HOME1}, ${HOME2} (0 ac)`);
+  // A blend ticket's record, filed by the app's own function; its third field has 0 typed as its acres.
+  const plane = randomUUID(), ticket = randomUUID();
+  seedSql(`INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, category, status, registration) VALUES ('${plane}', 'Plane ${TAG}', 'air', 'spray', 'active', 'N1LTF');
+    INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, ticket_date, status, review_status, customer_id, applicator_id, vehicle_id, total_acres, source)
+      VALUES ('${ticket}', 'LTF-T-${TAG}', '${ADMIN}', '${ago(60)}', 'completed', 'approved', '${MILLER}', '${APP}', '${plane}', 50, 'manual');
+    INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, planned_acres, actual_acres, sort_order)
+      VALUES ('${ticket}', '${E1}', 30, 30, 1), ('${ticket}', '${E2}', 20, 20, 2), ('${ticket}', '${SOUTH}', 80, 0, 3);`);
+  call(ADMIN, `public.create_application_record_from_blend_ticket('${ticket}', '${ADMIN}', 'ltf-t-${ticket}')`);
+  trace('a blend ticket', scalar(`SELECT id FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${ticket}';`),
+    'North Eighty, north eighty , South Forty', 'North Eighty (Miller Farm), north eighty (Olson Farm), South Forty (0 ac)');
   const old = (list) => { const id = randomUUID(); seedSql(`INSERT INTO public.application_records (id, record_number, source_type, source_id, customer_id, field_id, application_date, total_acres)
       VALUES ('${id}', 'LTF-${id.slice(0, 8)}', 'job', gen_random_uuid(), '${MILLER}', '${SOUTH}', '${ago(300)}', 0);
     ${list.length ? `INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES ${list.map((f, i) => `('${id}', '${f}', 0, ${i})`).join(', ')};` : ''}`); return id; };
   trace('an older record, every field at 0', old([SOUTH, WEST]), 'South Forty, West', 'South Forty (0 ac), West (0 ac)');
+  // Both fields in the same place of the record's order, the later name written first.
+  const tied = old([WEST, SOUTH]);
+  seedSql(`UPDATE public.application_record_fields SET sort_order = 0, acres = 5 WHERE application_record_id = '${tied}';`);
+  trace('two fields with the same place in the order', tied, null, 'South Forty, West');
   trace('a record of one field, at 0', old([SOUTH]), 'South Forty');
   trace('an older record with no list of fields', old([]), 'South Forty');
   // A closed tank job's record, and a lot a correction cleared from one: both by the rule they had.
@@ -106,11 +122,14 @@ try {
   traced[archived] = { name: 'a lot a correction cleared', before: 'Creek (IA, 12 ac field)', after: 'Creek (IA, 12 ac field)' };
   const found = (uid = ADMIN) => rows(uid, `public.get_lot_application_trace(${q(LOT.toLowerCase())})`);
   const check = (at) => { const list = found(); assert.equal(list.length, Object.keys(traced).length);
-    for (const r of list) assert.equal(r.field_names, traced[r.application_record_id][at], `${at}: ${traced[r.application_record_id].name}`); return list; };
+    for (const r of list) { const t = traced[r.application_record_id]; // null: either order before
+      if (t[at] === null) assert.ok(['South Forty, West', 'West, South Forty'].includes(r.field_names), r.field_names); else assert.equal(r.field_names, t[at], `${at}: ${t.name}`); }
+    return list; };
   const besides = (list) => list.map(({ field_names: _, ...rest }) => rest);
 
   // ── A season on file, for the time a search takes ───────────────────────────────────────────────────────────────
   // 300 farms with ten fields each, 4,000 ordinary records of three fields (every tenth field at 0) and 400 tank records of one.
+  // 4,000 corrections on file, one per ordinary record: telling same-named fields apart reads that history.
   // Three lots: 400 records of fields whose names do not repeat, 400 where a farm has two fields of the name, and 400 tank records.
   seedSql(`CREATE TEMP TABLE bigc AS SELECT gen_random_uuid() AS id, n FROM generate_series(0, 299) n;
     CREATE TEMP TABLE bigf AS SELECT gen_random_uuid() AS id, c.id AS customer_id, c.n, k FROM bigc c, generate_series(0, 9) k;
@@ -123,7 +142,11 @@ try {
       SELECT r.id, f.id, CASE WHEN (r.n + f.k) % 10 = 0 THEN 0 ELSE 80 END, f.k FROM bigr r JOIN bigf f ON f.customer_id = r.customer_id
        AND CASE WHEN r.n >= 4000 THEN f.k = 0 WHEN r.n % 10 = 0 THEN f.k IN (0, 1, 2) ELSE f.k IN (3, 4, 5) END;
     INSERT INTO public.application_record_lots (application_record_id, product_id, lot_number)
-      SELECT id, '${PRODUCT}'::uuid, '${LOT}-' || CASE WHEN n >= 4000 THEN 'tank' WHEN n % 10 = 0 THEN 'twins' WHEN n % 10 = 1 THEN 'plain' ELSE 'other' || n END FROM bigr;`);
+      SELECT id, '${PRODUCT}'::uuid, '${LOT}-' || CASE WHEN n >= 4000 THEN 'tank' WHEN n % 10 = 0 THEN 'twins' WHEN n % 10 = 1 THEN 'plain' ELSE 'other' || n END FROM bigr;
+    INSERT INTO public.application_record_history (application_record_id, job_id, correction_id, action, record, fields, lots, archived_by)
+      SELECT r.id, gen_random_uuid(), gen_random_uuid(), 'updated', to_jsonb(ar), (SELECT jsonb_agg(jsonb_build_object('field_id', f.field_id, 'field_name', 'Field', 'acres', f.acres, 'sort_order', f.sort_order)) FROM public.application_record_fields f WHERE f.application_record_id = r.id),
+        jsonb_build_array(jsonb_build_object('product_id', '${PRODUCT}', 'lot_number', 'corrected ' || r.n)), '${ADMIN}'
+        FROM bigr r JOIN public.application_records ar ON ar.id = r.id WHERE r.n < 4000;`);
   psql('ANALYZE;');
   /** The middle of five searches, in milliseconds, timed inside the database as a signed-in admin. */
   const timed = (lot) => Number(ok(attempt(ADMIN, `SET LOCAL ROLE authenticated;
@@ -139,7 +162,7 @@ try {
   assert.match(smoke(), /SMOKE_FAIL: the fields read Shared, Shared, Skipped/);
   assert.match(undo(), /is not in the ledger/);
   const listBefore = check('before'), timesBefore = times();
-  say(`[before] ${Object.values(traced).filter((t) => t.before !== t.after).map((t) => `${t.name}: "${t.before}"`).join('; ')}`);
+  say(`[before] ${Object.values(traced).filter((t) => t.before !== t.after).map((t) => `${t.name}: "${t.before ?? 'either order'}"`).join('; ')}`);
   const settled = data();
 
   /** Each thing the apply and the undo pin, changed one at a time and put back: both must refuse and change nothing. */
@@ -159,7 +182,7 @@ try {
       assert.match(run(), words, name); assert.equal(functions(), changed, name);
       psql(back, super_); assert.equal(functions(), was, name);
     } };
-  refusesEach(apply, /Lot Trace is not the body, mode, setting or grants/);
+  refusesEach(apply, /Lot Trace is not the body, mode, owner, setting or grants/);
 
   assert.equal(apply(), 'applied');
   const nowFunctions = functions();
@@ -169,7 +192,7 @@ try {
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   say(`[after] ${Object.values(traced).map((t) => `${t.name}: "${t.after}"${t.before === t.after ? ' (unchanged)' : ''}`).join('; ')}`);
   say('[after] the same rows in the same order, every other column as before');
-  say(`[time] 400 records of 4,400 found, in ms before and after: ${Object.entries(LOTS).map(([lot, name]) => `${name} ${timesBefore[lot]} and ${timesAfter[lot]}`).join('; ')}`);
+  say(`[time] 400 records of 4,400 found with 4,000 corrections on file, in ms before and after: ${Object.entries(LOTS).map(([lot, name]) => `${name} ${timesBefore[lot]} and ${timesAfter[lot]}`).join('; ')}`);
   for (const lot of Object.keys(LOTS)) assert.ok(timesAfter[lot] <= 3 * timesBefore[lot] + 100, `${LOTS[lot]}: ${timesBefore[lot]} ms before, ${timesAfter[lot]} ms after`);
 
   // ── Who may read it ─────────────────────────────────────────────────────────────────────────────────────────────

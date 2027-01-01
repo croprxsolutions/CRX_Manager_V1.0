@@ -132,7 +132,7 @@ try {
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) SELECT id, '${MILLER}'::uuid, 'Big ' || id, 80 FROM bigf;
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) SELECT job_id, id, 80 FROM bigf;
     INSERT INTO public.job_applied_records (id, job_id, application_date, spray_date, start_at, end_at, applied_acres)
-      SELECT id, job_id, '${DAY}'::date, '${DAY}'::date, '${DAY}'::date + time '15:00' + (p / 2) * interval '1 hour', '${DAY}'::date + time '16:00' + p * interval '10 minutes', 5 FROM bigp;
+      SELECT id, job_id, '${DAY}'::date, '${DAY}'::date, '${DAY}'::date + time '15:00' + (p / 2) * interval '1 hour', '${DAY}'::date + time '16:00' + (p / 2) * interval '1 hour' + p * interval '10 minutes', 5 FROM bigp;
     INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres, acres_left) SELECT id, field_id, 5, CASE WHEN p % 2 = 0 THEN 3 END FROM bigp;
     INSERT INTO public.field_job_acre_closures (job_id, field_id, acres_closed, reason, closed_by, closed_at) SELECT job_id, id, 10, 'too wet', '${ADMIN}'::uuid, now() FROM bigf;`);
   psql('ANALYZE;');
@@ -141,7 +141,7 @@ try {
   const timed = ([from, role]) => Number(ok(attempt(ADMIN, `${role === 'owner' ? '' : 'SET LOCAL ROLE authenticated;'} r := '[]';
       FOR i IN 1..6 LOOP t := clock_timestamp()::text; PERFORM * FROM ${from}; IF i > 1 THEN r := r || to_jsonb(extract(epoch FROM clock_timestamp() - t::timestamptz) * 1000); END IF; END LOOP;
       SELECT round((percentile_cont(0.5) WITHIN GROUP (ORDER BY ms::numeric))::numeric, 1)::text INTO v FROM jsonb_array_elements_text(r) ms; RESET ROLE;`)));
-  const READS = { "the job page, 20 fields and 200 passes": [`public.get_field_job_work('${BIG}')`], "the mixer's list, 208 open jobs": ['public.get_mixable_jobs()'],
+  const READS = { "the job page, 20 fields and 200 passes": [`public.get_field_job_work('${BIG}')`], [`the mixer's list, ${200 + made} open jobs`]: ['public.get_mixable_jobs()'],
     'the notice, 20 fields and 200 passes': [`public._job_pre_notice_fields('${BIG}')`, 'owner'], 'the spray record of a field with ten passes': [`public.get_field_spray_record('${BIG}', '${BIGFIELD}')`] };
   const times = () => Object.values(READS).map(timed);
 
@@ -151,7 +151,7 @@ try {
   addedStillListed();
   check(1);
   assert.equal(toMix(), '0 and 8');
-  assert.equal(jobsOf(ADMIN).length, 208);
+  assert.equal(jobsOf(ADMIN).length, 200 + made);
   const rest = unchanged(), timesBefore = times(), settled = data();
   say(`[before] ${Object.entries(tanks).filter(([, c]) => c[1] !== c[2]).map(([name, c]) => `${name}: ${c[1]}`).join('; ')}`);
 
@@ -176,7 +176,7 @@ try {
       assert.match(run(), words, name); assert.equal(functions(), changed, name);
       psql(back, super_); assert.equal(functions(), was, name);
     } };
-  refusesEach(apply, /a function is not the body, mode, setting or grants/);
+  refusesEach(apply, /a function is not the body, mode, owner, setting or grants/);
 
   assert.equal(apply(), 'applied');
   const nowFunctions = functions();

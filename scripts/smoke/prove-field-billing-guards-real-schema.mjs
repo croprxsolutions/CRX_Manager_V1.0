@@ -106,7 +106,7 @@ async function cases(x) {
   const applied = applyMine();
   const STOPPED = 'a writer of the job invoiced line would be refused: by_hand_writer()';
   same('A1', 'Refused without the step before it, over another sweep body or grant, another feed rule, a writer the rule would stop (either kind of body, any spelling), a STRICT sweep, or with row security off; applies once',
-    `apply 20270507080000 (field billing list and double bill) first | refresh_watchdog_flags is not the body, setting or grants 20270507080000 wrote | same | the activity feed's insert rule is not the one 20270505090000 wrote. Find out what changed it first. | ${STOPPED} | ${STOPPED} | ${STOPPED} | same | row security is off on activity_feed, so its rules are not enforced. Find out who turned it off first. | applied | this migration was already applied`,
+    `apply 20270507080000 (field billing list and double bill) first | refresh_watchdog_flags is not the body, setting or grants 20270507080000 wrote | same | the activity feed's insert rule is not the one 20270507023000 wrote. Find out what changed it first. | ${STOPPED} | ${STOPPED} | ${STOPPED} | same | row security is off on activity_feed, so its rules are not enforced. Find out who turned it off first. | applied | this migration was already applied`,
     `${early} | ${drifted} | ${regrant === drifted ? 'same' : regrant} | ${rewritten} | ${invoker} | ${parsed} | ${spelled} | ${strict === drifted ? 'same' : strict} | ${unenforced} | ${applied} | ${short(applyMine())}`);
 
   // ── After. ──

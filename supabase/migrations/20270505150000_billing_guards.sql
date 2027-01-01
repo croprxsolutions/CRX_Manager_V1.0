@@ -8,7 +8,7 @@
 --    screen calls keeps its name, arguments, defaults, answer and grants; the reviewed body of 20270507080000 moves,
 --    untouched, to a private name that only it calls.
 --
--- NEEDS FIRST: 20270507080000 (which needs 20270505090000 and 20270504070000). Without them it refuses and changes nothing.
+-- NEEDS FIRST: 20270507080000 (which needs 20270507023000 and 20270504070000). Without them it refuses and changes nothing.
 --
 -- caller-analysis: refresh_watchdog_flags :: WatchdogFlagBanner, OfficeCockpit and WatchdogExceptions call it as a signed-in user with the standard limits or none; same name, arguments, answer and grants.
 -- ROLLBACK: scripts/smoke/billing-guards-reverse.sql (one transaction).
@@ -37,7 +37,7 @@ BEGIN
        || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
        || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) '
        || 'AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ALL (ARRAY[''fieldappsplitdraftcancelled''::text, ''fieldbillingstartdateset''::text, ''jobinvoicessentback''::text])))' THEN
-    RAISE EXCEPTION 'BILLING_GUARDS_PREFLIGHT: the activity feed''s insert rule is not the one 20270505090000 wrote. Find out what changed it first.';
+    RAISE EXCEPTION 'BILLING_GUARDS_PREFLIGHT: the activity feed''s insert rule is not the one 20270507023000 wrote. Find out what changed it first.';
   END IF;
   -- The rule does nothing unless row security is on.
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.activity_feed'::regclass) THEN
@@ -66,7 +66,7 @@ END
 $preflight$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 1. Activity feed: 20270505090000's rule with one more reserved kind, 'jobinvoiced'.
+-- 1. Activity feed: 20270507023000's rule with one more reserved kind, 'jobinvoiced'.
 -- ---------------------------------------------------------------------------------------------------------------
 ALTER POLICY activity_insert ON public.activity_feed
   WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'

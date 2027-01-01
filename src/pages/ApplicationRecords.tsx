@@ -14,6 +14,7 @@ import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import RecordNumber from '../components/reports/RecordNumber';
 import { correctionStatusColumn } from '../lib/beingCorrected';
+import { RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, type RecordWithFields } from '../lib/recordFarms';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -21,8 +22,11 @@ import { addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUti
 import type { ApplicationRecord } from '../types';
 
 type AppRecordRow = ApplicationRecord & {
+  /** The record's customer, then every other farm that owns one of its fields. */
   customer_name: string;
+  farm_ids: string[];
   applicator_name: string;
+  /** Every field of the record. */
   field_name: string;
   vehicle_name: string;
   product_count: number;
@@ -59,18 +63,17 @@ export default function ApplicationRecords() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
-  const [customers, setCustomers] = useState<{ id: string; farm_name: string }[]>([]);
+  const [customers, setCustomers] = useState<{ id: string; farm_name: string; is_active: boolean | null }[]>([]);
   const filterKey = JSON.stringify([startDate, endDate, customerFilter]);
   const currentLoad = load?.filterKey === filterKey ? load : null;
   const records = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
   const canExport = records.length > 0;
 
   const fetchCustomers = useCallback(async () => {
-    const { data, error } = await fetchAllRows<{ id: string; farm_name: string }>((from, to) =>
+    const { data, error } = await fetchAllRows<{ id: string; farm_name: string; is_active: boolean | null }>((from, to) =>
       supabase
         .from('customers_crew')
-        .select('id, farm_name', { count: 'exact' })
-        .eq('is_active', true)
+        .select('id, farm_name, is_active', { count: 'exact' })
         .order('farm_name')
         .order('id')
         .range(from, to),
@@ -79,7 +82,7 @@ export default function ApplicationRecords() {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_record_customers' } });
       toast('error', 'Failed to load the customer filter list');
     }
-    setCustomers((data || []) as { id: string; farm_name: string }[]);
+    setCustomers(data || []);
   }, [toast]);
 
   // A long "All" read can finish after a narrower filter's; only the latest
@@ -101,13 +104,12 @@ export default function ApplicationRecords() {
         .select(`
           *,
           customer:customers_crew(farm_name),
-          field:fields(field_name),
+          ${RECORD_FIELDS_SELECT},
           vehicle:vehicles(vehicle_name)
         `, { count: 'exact' });
 
       if (startDate) query = query.gte('application_date', startDate);
       if (endDate) query = query.lte('application_date', endDate);
-      if (customerFilter) query = query.eq('customer_id', customerFilter);
 
       return pageWithList(query
         .order('application_date', { ascending: false })
@@ -123,9 +125,9 @@ export default function ApplicationRecords() {
       return null;
     }
 
-    const typedRows = (data || []) as Array<Record<string, unknown> & {
+    const typedRows = (data || []) as Array<Record<string, unknown> & RecordWithFields & {
+      customer_id?: string | null;
       customer?: { farm_name?: string };
-      field?: { field_name?: string };
       vehicle?: { vehicle_name?: string };
       applicator_id?: string | null;
       applicator_name?: string | null;
@@ -156,14 +158,21 @@ export default function ApplicationRecords() {
     }
     if (seq !== fetchSeq.current) return null;
 
-    const rows: AppRecordRow[] = typedRows.map((r) => ({
+    const allRows = typedRows.map((r) => {
+      const fields = recordFields(r);
+      const farms = recordFarms({ id: r.customer_id, name: r.customer?.farm_name || 'Unknown' }, fields);
+      return {
       ...r,
-      customer_name: r.customer?.farm_name || 'Unknown',
+      customer_name: farms.names,
+      farm_ids: farms.ids,
       applicator_name: r.applicator_name || (r.applicator_id ? applicatorMap[r.applicator_id] || '-' : '-'),
-      field_name: r.field?.field_name || '-',
+      field_name: recordFieldNames(fields) || '-',
       vehicle_name: r.vehicle?.vehicle_name || '-',
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
-    })) as AppRecordRow[];
+      };
+    }) as unknown as AppRecordRow[];
+    // Filtered here, not in the query: a farm is also looked for among the owners of the record's fields.
+    const rows = customerFilter ? allRows.filter((r) => r.farm_ids.includes(customerFilter)) : allRows;
     setLoad({ filterKey, rows });
     return rows;
     } catch (error) {
@@ -338,7 +347,7 @@ export default function ApplicationRecords() {
             >
               <option value="">All Customers</option>
               {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.farm_name}</option>
+                <option key={c.id} value={c.id}>{c.farm_name}{c.is_active === false ? ' (inactive)' : ''}</option>
               ))}
             </select>
           </div>

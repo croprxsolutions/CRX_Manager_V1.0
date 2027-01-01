@@ -2,19 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
 
-test('a job on three fields shows on each field with its own acres', async ({ page }) => {
+test('a job on three fields of two farms shows on each field and for each farm', async ({ page }) => {
   const email = process.env.LOCAL_TEST_EMAIL!;
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email.replaceAll("'", "''")}' AND role = 'admin';`).trim();
   expect(actor).toMatch(/^[0-9a-f-]{36}$/i);
-  const [customer, record, source, ...fields] = Array.from({ length: 6 }, randomUUID);
+  const [customer, neighbor, record, source, ...fields] = Array.from({ length: 7 }, randomUUID);
   const tag = record.slice(0, 8);
   const acres = [40, 25.5, 10];
   const name = (i: number) => `Invented F${i + 1} ${tag}`;
   try {
     localSql(`BEGIN;
       SET LOCAL session_replication_role = replica;
-      INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', 'Invented Logbook Farm ${tag}');
-      ${fields.map((f, i) => `INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${f}', '${customer}', '${name(i)}', 100, true);`).join('\n')}
+      INSERT INTO public.customers (id, farm_name) VALUES ('${customer}', 'Invented Logbook Farm ${tag}'), ('${neighbor}', 'Invented Neighbor ${tag}');
+      ${fields.map((f, i) => `INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${f}', '${i === 2 ? neighbor : customer}', '${name(i)}', 100, true);`).join('\n')}
       INSERT INTO public.application_records (id, record_number, source_type, source_id, customer_id, field_id, applicator_id,
           application_date, product_data, total_acres, total_volume, total_volume_unit, season, created_by)
         VALUES ('${record}', 'INVENTED-${tag}', 'job', '${source}', '${customer}', '${fields[0]}', '${actor}',
@@ -43,10 +43,21 @@ test('a job on three fields shows on each field with its own acres', async ({ pa
     await page.screenshot({ path: test.info().outputPath('by-field.png'), fullPage: true });
 
     await page.getByRole('button', { name: 'By Customer', exact: true }).click();
-    await page.getByLabel('Select customer').selectOption(customer);
-    await expect(line.getByRole('cell', { name: [0, 1, 2].map(name).join(', '), exact: true })).toBeVisible();
-    await expect(line.getByRole('cell', { name: '75.5', exact: true })).toBeVisible();
+    for (const farm of [customer, neighbor]) {
+      await page.getByLabel('Select customer').selectOption(farm);
+      await expect(line).toHaveCount(1);
+      await expect(line.getByRole('cell', { name: `Invented Logbook Farm ${tag}, Invented Neighbor ${tag}`, exact: true })).toBeVisible();
+      await expect(line.getByRole('cell', { name: [0, 1, 2].map((i) => `${name(i)} (${acres[i]} ac)`).join(', '), exact: true })).toBeVisible();
+      await expect(line.getByRole('cell', { name: '75.5', exact: true })).toBeVisible();
+    }
     await page.screenshot({ path: test.info().outputPath('by-customer.png'), fullPage: true });
+
+    // The Record Book finds it under the neighbor too, and names both farms and every field.
+    await page.goto('/application-records');
+    await page.getByLabel('Filter by customer').selectOption(neighbor);
+    await expect(line.getByRole('cell', { name: `Invented Logbook Farm ${tag}, Invented Neighbor ${tag}`, exact: true })).toBeVisible();
+    await expect(line.getByRole('cell', { name: [0, 1, 2].map(name).join(', '), exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('record-book.png'), fullPage: true });
 
     await page.goto(`/fields/${fields[1]}/dashboard`);
     await expect(page.getByText(`INVENTED-${tag}`).locator('visible=true')).toBeVisible();
@@ -58,8 +69,8 @@ test('a job on three fields shows on each field with its own acres', async ({ pa
       SET LOCAL session_replication_role = replica;
       DELETE FROM public.application_record_fields WHERE application_record_id = '${record}';
       DELETE FROM public.application_records WHERE id = '${record}';
-      DELETE FROM public.fields WHERE customer_id = '${customer}';
-      DELETE FROM public.customers WHERE id = '${customer}';
+      DELETE FROM public.fields WHERE customer_id IN ('${customer}', '${neighbor}');
+      DELETE FROM public.customers WHERE id IN ('${customer}', '${neighbor}');
       COMMIT;`);
   }
 });

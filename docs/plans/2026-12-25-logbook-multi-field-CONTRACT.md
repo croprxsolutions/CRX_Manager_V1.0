@@ -24,12 +24,30 @@ Files: one migration that re-creates five existing functions, its reverse, its p
 ## Rules
 
 1. **Which fields.** A record with field rows appears under each field in those rows, once per field. A record with no field rows appears under `field_id`, as today.
-2. **0 acres.** A field recorded with 0 acres stays on the record: its logbook and dashboard show the record with 0 acres, and the other logbooks name it "(0 acres)" beside the other fields. The 0 can mean "not sprayed" or "left blank", and the app does not guess: a hidden treatment is the worse mistake, and 0 is what was filed.
+2. **0 acres.** A field recorded with 0 acres stays on the record: its logbook and dashboard show the record with 0 acres, and the other logbooks name it "(0 acres)" beside the other fields ("(0 ac)" since the second part below). The 0 can mean "not sprayed" or "left blank", and the app does not guess: a hidden treatment is the worse mistake, and 0 is what was filed.
 3. **Acres.** The number of field rows stored with the record decides. Two or more: a field shows its own row's acres, as filed, even when they do not add up to the record's total. The exception is a blend ticket field nobody entered acres for: its whole size was filed, which nobody recorded as sprayed, so the field shows its acres blank and adds none to the season figure. One, or none: it shows the record's total, as today (the row's acres only when the total is blank).
 4. **Dashboard season figures.** Applications, acres and distinct products count exactly the records listed, with the acres listed (blank acres add nothing).
 5. **Volume and product amounts** stay as filed, for the whole record. The record keeps no volume per field, and working one out would print a figure nobody recorded. So nobody reads them against one field's acres, the By Field tab heads Volume "(whole record)", and its CSV and PDF, which also print product amounts, head both columns that way. The Field Dashboard shows neither figure.
 6. **Other logbooks.** One row per record, total acres unchanged. Field names in the job's field order, separated by commas; two fields with one name are both listed. Legal descriptions as "field: description", leaving out fields with none. On the FAA logbook, fields all in one county and state show the two values as before; otherwise the county column lists each place once as "county state", with whichever of the two is on file, and the state column is blank. The county list covers every field on the record, 0-acre fields too; the names beside it say which had 0 acres. A one-field record reads as today, except that the FAA county and state lose any spaces typed around them. A record with no field at all still lists, with a blank field.
-7. **Marks.** `being_corrected`, reversed records (the reversal deletes them) and invoice numbers behave as today.
+7. **Marks.** `being_corrected`, reversed records (the reversal deletes them) and invoice numbers behave as today (invoice numbers: until the second part below).
+
+## Second part: every farm, its acres and its invoices (`20270506100000`)
+
+Found by the field click-through of 2026-12-30: a record on the fields of two farms was missing from the second farm's logbook. Built on the rules above; rules 1 to 5 and the Field Dashboard do not change, apart from that wording.
+
+- **By Customer** also finds the records that list a field the customer owns, fields recorded with 0 acres too. One row for each record, with the record's total acres.
+- **Customer**, in all four: the record's own, then every other farm that owns one of its fields, in the record's field order. The owner is the field's owner now, as in Field Setup, so a one-field record whose field another farm owns names both.
+- **Field names** where one row stands for the whole record (By Customer, By Applicator, FAA): each field of several has its acres beside it, `North (40 ac), South (0 ac)`. This replaces "(0 acres)" in rules 2 and 6. A ticket field nobody entered acres for (rule 3) is named without acres. A record on one field reads as before.
+- **Invoice**, in all four answers (the FAA tab and the exports have no invoice column): every invoice of the same bill (`invoice_group_id`) that is not deleted, voided or cancelled, in number order. One invoice reads as before. When none is left that the person may open, the one the record points at, as before. A person sees only the numbers of invoices they may open, and the bill is found through the invoice the record points at: a sales rep who may not open that one sees no number, as before. A blend ticket's record points at no invoice, so its number stays blank, as before.
+- **Amounts** on the screen and in the exports to at most four decimals: some records hold 7.974999999999999. A PDF row that fits on a page stays on one page.
+- **Record Book and Lot Trace** (screens only) go by the same rule: every field of the record, every farm that owns one, and "(0 ac)" beside a field filed at 0 acres; Lot Trace puts it beside the farm. A reader who may not read a farm's name sees "another farm". Lot Trace says in red when an owner could not be read.
+- A record with no field rows keeps its one field and farm, as before. Its invoice follows the rule above.
+
+A first build worked this out in a shared function called for each record. On 5,000 records that took 4 to 8 seconds against 0.4 before, so each logbook now holds its own lookup, as in the first part.
+
+An earlier version of this part left out a field recorded with 0 acres and its farm when another field had more. Rule 2 stands instead: in a spray record a hidden treatment is the worse mistake, and the 0 is printed beside the name.
+
+Undo: `scripts/smoke/logbooks-name-every-farm-reverse.sql`, before the reverse of the first part. It refuses, and changes nothing, when a mode, setting or grant was changed since. Proof: `scripts/smoke/prove-logbooks-name-every-farm-real-schema.mjs`.
 
 ## Delivery
 

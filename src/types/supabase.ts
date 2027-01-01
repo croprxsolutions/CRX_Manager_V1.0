@@ -19432,6 +19432,7 @@ export type Database = {
         Args: {
           p_cost_per_acre_cents: number
           p_default_rate_per_acre_cents: number
+          p_expected_updated_at?: string
           p_idempotency_key?: string
           p_is_active: boolean
           p_name: string

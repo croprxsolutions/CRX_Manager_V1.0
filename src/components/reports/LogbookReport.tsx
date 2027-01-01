@@ -14,6 +14,7 @@ import ReportShell from './ReportShell';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
+import { filedProductText } from '../../lib/filedProductText';
 import { correctionStatusColumn, markedRecordNumber } from '../../lib/beingCorrected';
 import { fetchAllRows } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
@@ -28,9 +29,16 @@ interface EntityOption {
   label: string;
 }
 
+/** To four decimals: some spray records hold a long one, such as 7.974999999999999. One that would round to 0 stays as filed. */
+function plainAmount(value: unknown): string {
+  if (value == null || value === '') return '';
+  const n = Number(value);
+  return Number.isFinite(n) ? String(Number(n.toFixed(4)) || n) : String(value);
+}
+
 function formatProducts(products: ApplicationProduct[]): string {
   if (!products || !Array.isArray(products)) return '';
-  return products.map((p) => `${p.product_name} (${p.quantity} ${p.unit})`).join(', ');
+  return products.map((p) => filedProductText(p, `${plainAmount(p.quantity)} ${p.unit}`)).join(', ');
 }
 
 function formatWeather(w: LogbookRow['weather_conditions']): string {
@@ -231,7 +239,7 @@ export default function LogbookReport() {
         { key: 'faa_certificate', header: 'FAA Certificate' },
         { key: 'field_name', header: 'Field' },
         { key: 'field_county', header: 'County' },
-        { key: 'total_acres', header: 'Acres' },
+        { key: 'total_acres', header: 'Acres', format: plainAmount },
         { key: 'vehicle_name', header: 'Aircraft' },
         { key: 'vehicle_registration', header: 'N-Number' },
         { key: 'product_data', header: 'Products', format: (v) => formatProducts(v as ApplicationProduct[]) },
@@ -244,8 +252,8 @@ export default function LogbookReport() {
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
-        { key: 'total_acres', header: 'Acres' },
-        { key: 'total_volume', header: `Volume${wholeRecord}` },
+        { key: 'total_acres', header: 'Acres', format: plainAmount },
+        { key: 'total_volume', header: `Volume${wholeRecord}`, format: plainAmount },
         { key: 'vehicle_name', header: 'Vehicle' },
         { key: 'product_data', header: `Products${wholeRecord}`, format: (v) => formatProducts(v as ApplicationProduct[]) },
         { key: 'weather_conditions', header: 'Weather', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
@@ -267,7 +275,7 @@ export default function LogbookReport() {
           { header: 'Pilot', key: 'applicator_name' },
           { header: 'FAA Cert', key: 'faa_certificate' },
           { header: 'Field', key: 'field_name' },
-          { header: 'Acres', key: 'total_acres', align: 'right' },
+          { header: 'Acres', key: 'total_acres', align: 'right', format: plainAmount },
           { header: 'Aircraft', key: 'vehicle_name' },
           { header: 'N-Number', key: 'vehicle_registration' },
           { header: 'Products', key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
@@ -278,8 +286,8 @@ export default function LogbookReport() {
           { header: 'Customer', key: 'customer_name' },
           { header: 'Applicator', key: 'applicator_name' },
           { header: 'Field', key: 'field_name' },
-          { header: 'Acres', key: 'total_acres', align: 'right' },
-          { header: `Volume${wholeRecord}`, key: 'total_volume', align: 'right' },
+          { header: 'Acres', key: 'total_acres', align: 'right', format: plainAmount },
+          { header: `Volume${wholeRecord}`, key: 'total_volume', align: 'right', format: plainAmount },
           { header: 'Vehicle', key: 'vehicle_name' },
           { header: `Products${wholeRecord}`, key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
           { header: 'Weather', key: 'weather_conditions', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
@@ -314,7 +322,7 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Applicator', sortable: true, render: (r) => r.applicator_name || '-' },
     { key: 'field_name', header: 'Field', sortable: true, render: (r) => r.field_name || '-' },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
-    { key: 'total_volume', header: `Volume${wholeRecord}`, render: (r) => r.total_volume != null ? `${r.total_volume} ${r.total_volume_unit || ''}` : '-' },
+    { key: 'total_volume', header: `Volume${wholeRecord}`, render: (r) => r.total_volume != null ? `${plainAmount(r.total_volume)} ${r.total_volume_unit || ''}` : '-' },
     { key: 'vehicle_name', header: 'Vehicle', render: (r) => r.vehicle_name || '-' },
     { key: 'product_data', header: 'Products', render: (r) => {
       const prods = r.product_data as ApplicationProduct[];

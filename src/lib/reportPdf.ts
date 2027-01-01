@@ -140,6 +140,8 @@ export async function generateReportPdf(options: ReportPdfOptions) {
     body,
     foot,
     showHead: 'everyPage',
+    // A row stays on one page, so a record number is never parted from "(being corrected)" or its fields.
+    rowPageBreak: 'avoid',
     // A grand-totals foot must appear ONCE on the last page, not repeated at the
     // bottom of every page (autotable defaults showFoot to 'everyPage'). Only set
     // it when a foot exists so non-totals reports are unaffected (Codex P2).

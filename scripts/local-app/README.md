@@ -39,7 +39,8 @@ since, are kept on a later `seed`.
 Run the focused localhost-only feature proof with, for example,
 `node scripts/local-app/walkthrough.mjs test product-unit.spec.ts`. The command accepts one existing
 `*.spec.ts` file from `scripts/local-app/e2e/` and checks the checkout's recorded migrations match its test DB.
-After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
+After a stop, it restarts the saved database, services and frontend. When it ends, it closes the frontend if it
+started it, so a `rebuild` can follow; the database and services stay up until `stop`. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and any saved browser proof separately.
 The applicator phone proof (`applicator-phone.spec.ts`) removes its invented rows when it ends. If a run is killed

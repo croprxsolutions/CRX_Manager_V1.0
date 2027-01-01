@@ -11,7 +11,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning } from './app.mjs';
+import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning, withTestFrontend } from './app.mjs';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_DOC_BYTES, IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT, ROLE_LOGINS,
@@ -750,6 +750,34 @@ it('frontend shutdown polls until the app port closes', async (t) => {
 
 it('frontend shutdown reports an error when the app port stays open past the deadline', async () => {
   await assert.rejects(waitForWalkthroughFrontendStop(async () => true, 0), /walkthrough app port is still in use/);
+});
+
+it('a browser test closes the app server it started, whether it passes or fails', async (t) => {
+  const close = t.mock.fn(async () => {});
+  const order = [];
+  const open = async () => { order.push('open'); };
+  const down = { isPortOpen: async () => false, close };
+  assert.equal(await withTestFrontend(open, async () => { order.push('test'); return 'passed'; }, down), 'passed');
+  assert.deepEqual(order, ['open', 'test']);
+  assert.equal(close.mock.callCount(), 1);
+  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, down), /browser test failed/);
+  assert.equal(close.mock.callCount(), 2);
+  await assert.rejects(withTestFrontend(async () => { throw new Error('app never answered'); }, async () => {}, down), /app never answered/);
+  assert.equal(close.mock.callCount(), 3);
+});
+
+it('a browser test leaves an app server that was already running', async (t) => {
+  const close = t.mock.fn(async () => {});
+  await withTestFrontend(async () => {}, async () => {}, { isPortOpen: async () => true, close });
+  assert.equal(close.mock.callCount(), 0);
+});
+
+it('an app server that will not close never hides the browser test result', async (t) => {
+  const notice = t.mock.method(console, 'error', () => {});
+  const stuck = { isPortOpen: async () => false, close: async () => { throw new Error('port still in use'); } };
+  assert.equal(await withTestFrontend(async () => {}, async () => 'passed', stuck), 'passed');
+  await assert.rejects(withTestFrontend(async () => {}, async () => { throw new Error('browser test failed'); }, stuck), /browser test failed/);
+  assert.match(notice.mock.calls[0].arguments[0], /not closed: port still in use/);
 });
 
 it('a listening app port means the walkthrough stack is running without consulting Docker', async (t) => {

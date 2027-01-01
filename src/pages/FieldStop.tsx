@@ -31,7 +31,7 @@ import { digestIntentPayload, getIdempotencyBindingRejection } from '../lib/idem
 import { hasSignal, NO_SIGNAL_MESSAGE } from '../lib/connectivity';
 import { isUnnamedProductLine } from '../lib/crewProducts';
 import { countOrdinaryPhotos, hasPaperTicketPhoto, hasLeftAtSitePhoto, MAX_ORDINARY_DELIVERY_PHOTOS, MAX_PAPER_TICKET_PHOTOS, MAX_LEFT_AT_SITE_PHOTOS, PAPER_TICKET_PHOTO_CAPTION, LEFT_AT_SITE_PHOTO_CAPTION, isValidPaperDeliveredOn, paperDeliveredAt, completedAtForKey } from '../lib/paperTicket';
-import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, uploadSignatureImage } from '../lib/deliveryEvidence';
+import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, uploadSignatureImage } from '../lib/deliveryEvidence';
 import type { DeliveryCompletionEvidence, DeliveryIssueType, ReceiptRecipient } from '../types';
 import { compressImage } from '../lib/imageCompression';
 import { todayInBusinessTz } from '../lib/dateUtils';
@@ -223,9 +223,10 @@ export default function FieldStop() {
   }, [id]);
   const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
   // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
-  const { restore: restoreEntry, clear: clearEntry } = useDeliveryEntryDraft({
+  const { loadAmounts, clear: clearEntry } = useDeliveryEntryDraft({
     deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
     entry: { quantities: deliveryQtys, issueType, issueNotes },
+    onRestored: (kept, notice) => { setIssueType(kept.issueType); setIssueNotes(kept.issueNotes); toast(notice.type, notice.message); },
   });
   // Brand PR B (B-2): which brand went off the truck, saved before completion. Never blocks a completion.
   const brandState = useDeliveryBrands(id, !!delivery && delivery.id === id && (delivery.status === 'scheduled' || delivery.status === 'in_progress'));
@@ -333,17 +334,7 @@ export default function FieldStop() {
       toast('error', 'Could not load delivery items — refresh before completing');
     }
     setItems(loaded);
-    if (keepQtys || itemErr) {
-      setDeliveryQtys(Object.fromEntries(loaded.map((it) => [it.id, keptQuantity(keepQtys, it.id, it.quantity)])));
-    } else {
-      const kept = restoreEntry(del.id, loaded);
-      setDeliveryQtys(kept.quantities);
-      if (kept.notice) {
-        setIssueType(kept.issueType);
-        setIssueNotes(kept.issueNotes);
-        toast(kept.notice.type, kept.notice.message);
-      }
-    }
+    setDeliveryQtys(loadAmounts(del, loaded, keepQtys));
 
     let stopAddress = { line: farmAddress, coords: null as StopCoords | null, loaded: true };
     if (del.delivery_address_id) {
@@ -363,7 +354,7 @@ export default function FieldStop() {
     }
     await fetchPhotos();
     setLoading(false);
-  }, [id, navigate, toast, fetchPhotos, loadAsDriver, userIdRef, restoreEntry, clearEntry]);
+  }, [id, navigate, toast, fetchPhotos, loadAsDriver, userIdRef, loadAmounts, clearEntry]);
 
   useEffect(() => { activeStopIdRef.current = id; fetchStop(); }, [id, fetchStop]);
   // Leaving the screen ends this stop, so a slow reply (e.g. Next Stop) can no longer navigate the driver.

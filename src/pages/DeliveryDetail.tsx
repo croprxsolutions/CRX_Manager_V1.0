@@ -36,7 +36,7 @@ import { sendEmail, EmailUnconfirmedError } from '../lib/emailService';
 import { buildDeliveryReceiptHtml } from '../lib/deliveryReceiptEmail';
 import { assertManualTripCurrent, manualReceiptSigner, readManualConfirmation } from '../lib/manualDeliveryConfirmation';
 import { RECEIPT_COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, RECEIPT_NO_EMAIL_ON_FILE_MESSAGE } from '../lib/deliveryCompletionEmail';
-import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadSignatureImage } from '../lib/deliveryEvidence';
+import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadSignatureImage } from '../lib/deliveryEvidence';
 import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import StartDeliveryModal from '../components/deliveries/StartDeliveryModal';
@@ -351,9 +351,10 @@ export default function DeliveryDetail() {
   const canBill = isAdmin || role === 'office';
   const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
   // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
-  const { restore: restoreEntry, clear: clearEntry } = useDeliveryEntryDraft({
+  const { loadAmounts, clear: clearEntry } = useDeliveryEntryDraft({
     deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
     entry: { quantities: deliveryQtys, issueType: driverIssueType, issueNotes: driverIssueNotes },
+    onRestored: (kept, notice) => { setDriverIssueType(kept.issueType); setDriverIssueNotes(kept.issueNotes); toast(notice.type, notice.message); },
   });
   // A sales rep edits, takes or cancels only on their own order or one with no rep (Mason, 2026-12-22; the server
   // refuses the rest with DELIVERY_OTHER_REP). Unknown while the order has not loaded: the server decides.
@@ -510,19 +511,7 @@ export default function DeliveryDetail() {
         }
         const loadedItems = (itemsRes.data || []) as unknown as DeliveryItem[];
         setItems(loadedItems);
-        const stillOpen = del.status === 'scheduled' || del.status === 'in_progress';
-        if (!stillOpen) clearEntry(del.id);
-        if (keepQtys || !stillOpen) {
-          setDeliveryQtys(Object.fromEntries(loadedItems.map((item) => [item.id, keptQuantity(keepQtys, item.id, item.quantity)])));
-        } else {
-          const kept = restoreEntry(del.id, loadedItems);
-          setDeliveryQtys(kept.quantities);
-          if (kept.notice) {
-            setDriverIssueType(kept.issueType);
-            setDriverIssueNotes(kept.issueNotes);
-            toast(kept.notice.type, kept.notice.message);
-          }
-        }
+        setDeliveryQtys(loadAmounts(del, loadedItems, keepQtys));
         setAddress(addrRes.data as CustomerAddress | null);
         setDriver(driverRes.data as Profile | null);
         if (photoSeq === photoSeqRef.current) setPhotos((photosRes.data || []) as DeliveryPhoto[]);
@@ -695,7 +684,7 @@ export default function DeliveryDetail() {
     setLoadFailedId(null);
     setLoading(false);
     setLoadedSeq(seq);
-  }, [id, toast, loadAsDriver, restoreEntry, clearEntry]);
+  }, [id, toast, loadAsDriver, loadAmounts]);
 
   // fetchDelivery takes its load number before its first await, so this lock waits for exactly that load.
   const refreshAfterEdit = () => {

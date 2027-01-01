@@ -9,6 +9,7 @@ const READS = /from\((['"`])application_records\1\)|(['"`])(get_logbook_by_\w+|g
 /** Files that read them but show no figure from them, and why. */
 const EXEMPT: Record<string, string> = {
   'lib/lotRpc.ts': 'passes the rows to LotTrace, which shows the mark',
+  'lib/recordFarms.ts': 'reads only the fields and owners of records LotTrace already shows with the mark',
   'pages/BlendTicketDetail.tsx': 'asks only whether a blend ticket has a record',
   'pages/BlendTickets.tsx': 'asks only whether a blend ticket has a record',
 };

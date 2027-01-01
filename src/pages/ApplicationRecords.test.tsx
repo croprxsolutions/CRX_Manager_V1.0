@@ -138,7 +138,7 @@ it('exports nothing when the fresh read fails, and one file when Export is press
   expect(toast).toHaveBeenLastCalledWith('error', 'Failed to load application records');
 });
 
-it('leaves out a field filed at 0 acres and its farm, unless the record has no acres at all', async () => {
+it('keeps a field filed at 0 acres and its farm, and says so beside the name', async () => {
   const field = (field_name: string, farm: string) => ({ field_name, customer_id: farm, customer: { farm_name: `Farm ${farm.toUpperCase()}` } });
   const filed = (...acres: Array<number | null>) => acres.map((one, at) => ({ id: String(at), sort_order: at, acres: one, field: at === 0 ? field('North Eighty', 'a') : field('Olson East', 'b') }));
   const skipped = { ...records[0], customer: { farm_name: 'Farm A' }, application_record_fields: filed(75.1, 0) };
@@ -147,16 +147,15 @@ it('leaves out a field filed at 0 acres and its farm, unless the record has no a
   from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [skipped, blankPlans, unknown]));
   render(<ApplicationRecords />);
   const row = async (number: string) => (await screen.findByText(number)).closest('tr');
-  expect(await row('Record A')).toHaveTextContent('North Eighty');
-  expect(await row('Record A')).not.toHaveTextContent(/Olson East|Farm B/);
-  for (const number of ['Record Z', 'Record N']) {
-    expect(await row(number)).toHaveTextContent('North Eighty, Olson East');
-    expect(await row(number)).toHaveTextContent('Farm A, Farm B');
-  }
+  expect(await row('Record A')).toHaveTextContent('North Eighty, Olson East (0 ac)');
+  expect(await row('Record Z')).toHaveTextContent('North Eighty (0 ac), Olson East (0 ac)');
+  expect(await row('Record N')).toHaveTextContent('North Eighty, Olson East');
+  expect(await row('Record N')).not.toHaveTextContent('0 ac');
+  for (const number of ['Record A', 'Record Z', 'Record N']) expect(await row(number)).toHaveTextContent('Farm A, Farm B');
   await screen.findByRole('option', { name: 'Farm B' });
   selectCustomer('b');
-  await screen.findByText('Record Z');
-  expect(screen.queryByText('Record A')).not.toBeInTheDocument();
+  expect(await screen.findByText('Record A')).toBeInTheDocument();
+  expect(screen.getByText('Record Z')).toBeInTheDocument();
 });
 
 it('names every field and every farm of a record, finds it under each farm, and exports the same', async () => {

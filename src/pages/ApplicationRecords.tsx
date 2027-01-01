@@ -14,7 +14,7 @@ import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import RecordNumber from '../components/reports/RecordNumber';
 import { correctionStatusColumn } from '../lib/beingCorrected';
-import { RECORD_FIELDS_SELECT, recordFarms, recordFields, type RecordWithFields } from '../lib/recordFarms';
+import { RECORD_FIELDS_SELECT, recordFarms, recordFieldNames, recordFields, type RecordWithFields } from '../lib/recordFarms';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -22,7 +22,7 @@ import { addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUti
 import type { ApplicationRecord } from '../types';
 
 type AppRecordRow = ApplicationRecord & {
-  /** The record's customer, then every other farm that owns a sprayed field. */
+  /** The record's customer, then every other farm that owns one of its fields. */
   customer_name: string;
   farm_ids: string[];
   applicator_name: string;
@@ -167,12 +167,12 @@ export default function ApplicationRecords() {
       customer_name: farms.names,
       farm_ids: farms.ids,
       applicator_name: r.applicator_name || (r.applicator_id ? applicatorMap[r.applicator_id] || '-' : '-'),
-      field_name: fields.map((field) => field.field_name).filter(Boolean).join(', ') || '-',
+      field_name: recordFieldNames(fields) || '-',
       vehicle_name: r.vehicle?.vehicle_name || '-',
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
       };
     }) as unknown as AppRecordRow[];
-    // Filtered here, not in the query: a farm is also looked for among the owners of the sprayed fields.
+    // Filtered here, not in the query: a farm is also looked for among the owners of the record's fields.
     const rows = customerFilter ? allRows.filter((r) => r.farm_ids.includes(customerFilter)) : allRows;
     setLoad({ filterKey, rows });
     return rows;

@@ -462,10 +462,21 @@ describe('SettingsPage — concurrent edits and retries', () => {
     mockRpc.mockResolvedValue({ data: { success: true }, error: null });
   });
 
+  /** The next read of the users list gets this answer. By table, not by call order: another part of the page may still be making its first read. */
+  const answerNextUsersRead = (answer: () => unknown) => {
+    let waiting = true;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'profiles') return chain([]);
+      if (!waiting) return chain(USERS);
+      waiting = false;
+      return answer();
+    });
+  };
+
   it('hides stale edits until a delayed refresh succeeds, including after a retry', async () => {
     await renderPage();
     const refresh = Promise.withResolvers<{ data: null; error: Error }>();
-    mockFrom.mockImplementationOnce(() => Object.assign(chain([]), { order: () => refresh.promise }));
+    answerNextUsersRead(() => Object.assign(chain([]), { order: () => refresh.promise }));
     changePhone(openUser('Sam Rep'), '555-0200');
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
     expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
@@ -473,7 +484,7 @@ describe('SettingsPage — concurrent edits and retries', () => {
     refresh.resolve({ data: null, error: new Error('offline') });
     const retry = await screen.findByRole('button', { name: /try again/i });
     expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
-    mockFrom.mockImplementationOnce(() => chain([{ ...USERS[0], phone: '555-0200' }]));
+    answerNextUsersRead(() => chain([{ ...USERS[0], phone: '555-0200' }]));
     fireEvent.click(retry);
     await screen.findAllByRole('button', { name: 'Edit Sam Rep' });
     expect(openUser('Sam Rep').getByLabelText('Phone')).toHaveValue('555-0200');

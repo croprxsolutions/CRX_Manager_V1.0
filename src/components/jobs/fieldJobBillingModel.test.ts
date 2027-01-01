@@ -83,6 +83,9 @@ describe('field billing refusals', () => {
     expect(pickChanges(seen, { ...seen, state: 's2', amount: '4 gal', price: '$2.00 per gal' }))
       .toBe('The job changed while this was open: the amount went from 2 gal to 4 gal, and the price went from $1.00 per gal to $2.00 per gal.');
     expect(pickChanges(seen, { ...seen, state: 's2' })).toMatch(/^Something else on the job changed/);
+    // Two readings of "each payer's own" can hide a payer's new price, so nothing is said to be the same.
+    const own = { ...seen, price: "Each payer's own" };
+    expect(pickChanges(own, { ...own, state: 's2' })).toMatch(/can be a payer's own price/);
   });
 
   it('prints every total exactly up to $70 trillion, far past what one line can hold ($10 trillion)', () => {
@@ -156,7 +159,11 @@ describe('field billing words', () => {
       expect(reasonText({ code, product_name: 'Weedout', field_name: 'North', service_name: 'Ground', why: ['quote'] })).not.toMatch(/[A-Z]_[A-Z]|undefined|null/);
     }
     expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['quote', 'job_unit'] }))
-      .toBe("Weedout: choose the price, because the customer was quoted a different price; the job's price does not come to whole cents in the unit it is stocked in.");
+      .toBe("Weedout: choose one price for everyone on the job, because the customer was quoted a different price; the job's price does not come to whole cents in the unit it is stocked in.");
+    expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm'] }))
+      .toBe('Weedout: fix or resend the quote, or choose one price for everyone on the job, because the Firm quotes of Lake Farm do not give one price.');
+    expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['payer_no_price'], payers: ['Lake Farm'] }))
+      .toBe('Weedout: choose one price for everyone on the job, because there is no price for Lake Farm.');
     // Every reason the preview can give is one of these.
     const sent = new Set(codesOf(/'code',\s*'([A-Z_]+)'/g));
     expect([...sent].filter((code) => !codes.includes(code))).toEqual([]);
@@ -219,13 +226,13 @@ describe('field billing words', () => {
     const price: BillPrice = { product_id: 'P1', product_name: 'Weedout', status: 'pick_needed', price_cents: null, source: null, source_quote_number: null,
       pick_why: ['quote'], price_day: '2026-12-01', unit: 'gal', pick: null, pick_lapsed: false, options: [
         option({ source: 'job', quote_id: null, quote_number: null, quote_was_sent: null, listed_cents: 4000, price_cents: 4000 }),
-        option({}), option({}), option({ quote_id: 'Q2', quote_number: 'Q-2', quote_was_sent: false, listed_cents: 33.3333, listed_unit: 'fl oz', price_cents: null }),
+        option({}), option({}), option({ quote_id: 'Q4', quote_number: 'Q-4', customer_name: 'Lake Farm' }), option({ quote_id: 'Q2', quote_number: 'Q-2', customer_name: 'Hill Farm', quote_was_sent: false, listed_cents: 33.3333, listed_unit: 'fl oz', price_cents: null }),
         option({ source: 'job', quote_id: null, listed_cents: 0, price_cents: 0 }), option({ quote_id: 'Q3', quote_number: 'Q-3', listed_cents: 0, price_cents: 0 }),
       ] };
     const { options, unusable } = priceOptions(price);
     expect(options.map((o) => [o.source, o.cents, o.label])).toEqual([
-      ['job', 4000, "$40.00 per gal: Job's price"], ['Q1', 4137, '$41.37 per gal: Quote Q-1'], ['Q3', 0, '$0.00 per gal: Quote Q-3'],
+      ['job', 4000, "$40.00 per gal: Job's price"], ['Q1', 4137, '$41.37 per gal: Quote Q-1'], ['Q4', 4137, '$41.37 per gal: Quote Q-4 for Lake Farm'], ['Q3', 0, '$0.00 per gal: Quote Q-3'],
     ]);
-    expect(unusable).toEqual(['Quote Q-2, never sent (listed $0.3333 per fl oz)']);
+    expect(unusable).toEqual(['Quote Q-2 for Hill Farm, never sent (listed $0.3333 per fl oz)']);
   });
 });

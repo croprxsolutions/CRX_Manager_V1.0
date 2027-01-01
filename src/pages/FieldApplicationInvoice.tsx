@@ -23,6 +23,9 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { logActivity } from '../lib/activityLogger';
 import { Sentry } from '../lib/sentry';
 import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { belowCostRefusal } from '../lib/belowCostApproval';
+import { changedPricesMessage, linePrices, type LinePrices } from '../lib/fieldInvoicePrices';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
 import { RECEIPT_TERMS, dueDateFromTerms } from '../lib/paymentTerms';
@@ -359,7 +362,7 @@ function fieldAppPricingError(err: unknown): string | null {
   const message = typeof err === 'object' && err !== null && 'message' in err
     ? String(err.message)
     : String(err ?? '');
-  const detail = message.match(/^FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE|RATE_PRECISION|CHEMICAL_RATE_REQUIRED|PRICE_UNIT_CHANGED):\s*(.+)$/s)?.[1];
+  const detail = message.match(/^(?:QUOTE_RESEND_REQUIRED|FIELD_APP_(?:UNIT_UNCONVERTIBLE|UNIT_AMOUNT_TOO_SMALL|QUANTITY_TOO_LARGE|RATE_PRECISION|CHEMICAL_RATE_REQUIRED|PRICE_UNIT_CHANGED|QUOTE_PRICE_CONFLICT|QUOTE_PRICE_CHANGED)):\s*(.+)$/s)?.[1];
   if (!detail) return null;
   const clean = detail.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').trim();
   return clean ? `Nothing was saved. ${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : null;
@@ -379,7 +382,7 @@ function fieldAppError(err: unknown): string {
   if (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP)) return 'This job was invoiced as a multi-owner split. To return it to scheduling, void each owner’s invoice — voiding the last one reopens the job.';
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
-  return fieldAppPricingError(err) ?? sanitizeError(err);
+  return fieldAppPricingError(err) ?? belowCostRefusal(err) ?? sanitizeError(err);
 }
 
 /** The days the proof states. A failed read stops the preview and the send, so nobody is told a guessed day. */
@@ -421,6 +424,9 @@ export default function FieldApplicationInvoice() {
   // #2906: ids of the field rows this page last loaded or saved. Every Save replaces them, so Save sends them and the
   // server refuses when the draft was saved elsewhere since. null = not known (Save asks for a reload).
   const draftLocationIdsRef = useRef<string[] | null>(null);
+  // The looked-up prices the last load read, and those to compare the next load with: set by a Save, since every Save looks prices up again.
+  const loadedPricesRef = useRef<{ invoiceId: string; prices: LinePrices } | null>(null);
+  const pricesBeforeSaveRef = useRef<{ invoiceId: string; prices: LinePrices } | null>(null);
   // Keep receipt ownership scoped by invoice id even though the route wrapper now
   // remounts per record. Reset only after assertRpcResult confirms success.
   const deleteIdem = useIdempotencyKey('delete_invoices', profile?.id || '', id ?? '');
@@ -673,6 +679,8 @@ export default function FieldApplicationInvoice() {
     previewReqRef.current += 1;
     setPreviewData(null);
   }, []);
+  // Another invoice, or off this page: an answer still on its way is not about what is on screen now.
+  useEffect(() => () => { previewReqRef.current += 1; }, [id]);
   // #26: source job number for the ChemMan "<jobnumber>-<NNN>" split-ref. Set
   // when this field invoice was transferred from / linked to a job (job_id);
   // null for a pure engine-built invoice (then the split-ref falls back to the
@@ -1437,6 +1445,7 @@ export default function FieldApplicationInvoice() {
       cents && cents > 0 ? (cents / 100).toFixed(2) : '';
 
     // If grouped, load sibling invoices for the banner
+    const groupFarms = new Map<string, { id: string; name: string }>();
     if (groupId) {
       const { data: sibs, error: sibsReadError } = await supabase
         .from(INVOICES_POSTABLE)
@@ -1452,6 +1461,9 @@ export default function FieldApplicationInvoice() {
       // Post sends every member this load saw; this invoice keeps the version read with its row.
       for (const s of sibs as Array<{ id: string; invoice_post_version?: string | null }>) {
         if (s.id !== id) loadedVersions[s.id] = s.invoice_post_version ?? null;
+      }
+      for (const s of sibs as Array<Record<string, unknown>>) {
+        groupFarms.set(s.id as string, { id: s.customer_id as string, name: ((s.customer as { farm_name?: string } | null)?.farm_name) || 'another farm' });
       }
       setSiblings(
         (sibs as Array<Record<string, unknown>>).map((s) => ({
@@ -1542,6 +1554,25 @@ export default function FieldApplicationInvoice() {
     if (!Array.isArray(rawItems)) throw new Error('The invoice line read returned no list');
     const items = await withAdminCosts('invoice_items', rawItems, isAdmin);
     if (!isCurrentLoad()) return;
+    // A split invoice: every farm's lines, since a save looks up every farm's prices and Post sends them all.
+    let pricedLines = items as Array<Record<string, unknown>>;
+    if (groupFarms.size > 0) {
+      const { data: groupLines, error: groupLinesError } = await fetchAllRows<Record<string, unknown>>((from, to) => pageWithList(supabase
+        .from('invoice_items')
+        .select('id, invoice_id, product_id, description, unit_size, unit_price_cents, price_source, is_application_fee', { count: 'exact' })
+        .in('invoice_id', [...groupFarms.keys()])
+        .order('id')
+        .range(from, to)));
+      if (!isCurrentLoad()) return;
+      if (groupLinesError) throw groupLinesError;
+      pricedLines = groupLines ?? [];
+    }
+    const prices = linePrices(pricedLines, invoice.customer_id as string, groupFarms);
+    const beforeSave = pricesBeforeSaveRef.current;
+    pricesBeforeSaveRef.current = null;
+    const priceNote = beforeSave?.invoiceId === id ? changedPricesMessage((invoice.invoice_number as string) || '', beforeSave.prices, prices) : null;
+    if (priceNote) toast('warning', priceNote, { sticky: true });
+    loadedPricesRef.current = { invoiceId: id, prices };
 
     // §5 (Codex P2): invoice_items does NOT carry label data, so hydrate the per-line
     // label fields (max_label_rate / unit / rei / phi) from products for the lines that
@@ -1967,7 +1998,9 @@ export default function FieldApplicationInvoice() {
       setActiveTab('customers');
     } catch (err) {
       Sentry.captureException(err, { tags: { rpc: 'preview_field_app_invoice_split' } });
-      toast('error', `Preview failed: ${fieldAppError(err)}`);
+      if (previewReqRef.current !== reqVersion) return; // a refusal of a form the person has changed or left
+      setPreviewData(null); // an earlier breakdown is not what this form bills
+      toast('error', `Preview failed: ${fieldAppError(err).replace(/^Nothing was saved\. /, '')}`);
     } finally {
       setPreviewing(false);
     }
@@ -2502,6 +2535,7 @@ export default function FieldApplicationInvoice() {
         // Keep the form frozen until the server copy has finished hydrating.
         // Otherwise a quick edit after the RPC but before this reload resolves
         // can be overwritten by the older fetch response.
+        pricesBeforeSaveRef.current = loadedPricesRef.current;
         await fetchInvoice();
         // #2911: the reload shows what was saved (lines, totals, number) but also the old copy of the part
         // that failed. Put back what this Save sent for that part (the inputs were locked while it ran),

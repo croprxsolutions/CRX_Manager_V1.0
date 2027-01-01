@@ -31,7 +31,7 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
 }
 
 vi.mock('../lib/db', () => ({
-  supabase: { from: mockFrom, rpc: mockRpc },
+  supabase: { from: mockFrom, rpc: (...args: unknown[]) => Object.assign(Promise.resolve(mockRpc(...args)), { abortSignal() { return this; } }) },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((value) => value),
 }));
@@ -94,6 +94,8 @@ async function openNewRecipeWithOneItem() {
   fireEvent.click(await screen.findByRole('button', { name: /New Recipe/ }));
   fireEvent.click(await screen.findByRole('button', { name: /Add Product/ }));
 }
+
+beforeEach(() => window.sessionStorage.clear());
 
 describe('BlendRecipes unit picker', () => {
   beforeEach(() => {
@@ -579,9 +581,60 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     const fields = [nameBox(), screen.getByPlaceholderText('Optional description...'), ...itemFields()];
     fields.forEach((field) => expect(field).toBeDisabled());
 
-    await answer({ data: null, error: new Error('Network lost') });
+    await answer({ data: null, error: { code: 'P0001', message: 'Name already used' } });
     fields.forEach((field) => expect(field).toBeEnabled());
     expect(nameBox()).toHaveValue('Renamed');
+  });
+
+  /** Answers the open save with a lost reply; the lookups then answer `state`. */
+  async function loseReply(answer: (reply: unknown) => Promise<void>, state: string, recordId?: string) {
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_request_status'
+      ? { data: { state, record_id: recordId }, error: null } : { data: { recipe_id: recipeA.id, created: false }, error: null }));
+    await answer({ data: null, error: new TypeError('Failed to fetch') });
+  }
+  const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_blend_recipe').map(([, args]) => args);
+
+  it('a lost reply for a save that went through closes the editor as saved, without a second save', async () => {
+    await loseReply(await saveRenamedA(), 'saved', recipeA.id);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Recipe updated'));
+    expect(screen.queryByPlaceholderText(/Corn Pre-Emerge Standard/)).toBeNull();
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('a save nobody can confirm locks the editor, and Try again sends the very same request', async () => {
+    await loseReply(await saveRenamedA(), 'not_found');
+    const retry = await screen.findByRole('button', { name: 'Try again' }, { timeout: 8_000 });
+    expect(retry).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent("We can't tell yet whether this recipe saved.");
+    expect(nameBox()).toBeDisabled();
+    expect(nameBox()).toHaveValue('Renamed');
+    expect(mockToast).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Recipe updated'));
+    expect(saves()).toHaveLength(2);
+    expect(saves()[1]).toEqual(saves()[0]);
+  }, 15_000);
+
+  it('reopened after a lost reply, it says so, and different content asks before saving', async () => {
+    await loseReply(await saveRenamedA(), 'not_found');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    expect(screen.getByRole('alert')).toHaveTextContent('may have gone through');
+    fireEvent.change(nameBox(), { target: { value: 'Another name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByRole('button', { name: 'Save anyway' });
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('it could arrive later and replace this one');
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toContainElement(document.activeElement as HTMLElement));
+    // Escape answers the question only: the editor and what was typed stay.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(nameBox()).toHaveValue('Another name');
+    expect(saves()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save anyway' }));
+    await waitFor(() => expect(saves()).toHaveLength(2));
+    expect(saves()[1].p_idempotency_key).not.toBe(saves()[0].p_idempotency_key);
   });
 
   it('opens no other recipe while a save runs (#3139)', async () => {
@@ -692,13 +745,13 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
 
   it('says the products are loading and locks the details until they arrive (#3139)', async () => {
     await openAThenB();
-    expect(screen.getByRole('status')).toHaveTextContent('Loading this recipe’s products');
+    expect(screen.getByText('Loading this recipe’s products…')).toHaveAttribute('role', 'status');
     expect(screen.queryByText('No products added yet')).toBeNull();
     expect(nameBox()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
 
     await act(async () => { release[recipeB.id](); });
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('Loading this recipe’s products…')).toBeNull();
     expect(screen.getByText('No products added yet')).toBeInTheDocument();
     expect(nameBox()).toBeEnabled();
   });
@@ -726,7 +779,7 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     // Every control is locked, so Tab parks the focus on the dialog itself.
     fireEvent.keyDown(document, { key: 'Tab' });
     expect(screen.getByRole('button', { name: 'Save Changes' })).not.toHaveFocus();
-    await answer({ data: null, error: new Error('Network lost') });
+    await answer({ data: null, error: { code: 'P0001', message: 'Name already used' } });
     expect(screen.getByRole('button', { name: 'Save Changes' })).toHaveFocus();
   });
 

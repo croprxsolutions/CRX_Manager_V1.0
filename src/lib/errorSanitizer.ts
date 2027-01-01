@@ -509,7 +509,8 @@ export function sanitizeError(error: unknown): string {
   const productRefusal = productRefusalMessage(message);
   if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
-  if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
+  // The same for a farm's quote that cannot be billed as it is: the text names the product and what to do.
+  if (/^(?:PRODUCT_LABEL_MAX_UNIT_UNREADABLE|QUOTE_RESEND_REQUIRED|SPLIT_CHEMICAL_PRICE_UNRESOLVED|SPLIT_CHEMICAL_BELOW_COST|FIELD_APP_QUOTE_PRICE_(?:CONFLICT|CHANGED)):/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())}`;
   if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
@@ -544,13 +545,13 @@ export function sanitizeError(error: unknown): string {
     return "This job was deleted, so it can't be invoiced. Nothing was invoiced.";
   }
   // 20270226150000: Create Invoice on a spray job names the chemical it can't invoice and why (never the cost).
-  const jobLine = /^(JOB_LINE_(?:BELOW_COST|UNIT_UNCONVERTIBLE|COST_MISSING|ROUNDING|QUANTITY_INVALID|PRICE_NOT_WHOLE_CENTS)|JOB_FIELD_NO_BILLING_SPLIT|JOB_INVOICED_LOCKED|JOB_COMPLETED_CHEMICALS_LOCKED)(?::|$)/.exec(message)?.[1];
+  const jobLine = /^(JOB_LINE_(?:BELOW_COST|UNIT_UNCONVERTIBLE|COST_MISSING|ROUNDING|QUANTITY_INVALID|PRICE_NOT_WHOLE_CENTS)|JOB_FARM_PRICE_NEEDED|JOB_FIELD_NO_BILLING_SPLIT|JOB_INVOICED_LOCKED|JOB_COMPLETED_CHEMICALS_LOCKED)(?::|$)/.exec(message)?.[1];
   if (jobLine) {
     // Product names and units are typed by users: fold line breaks and drop text-direction and invisible characters so they cannot split or reorder the sentence.
     return message.slice(jobLine.length).replace(/^:\s*/, '')
       .replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim()
       || (jobLine === 'JOB_LINE_BELOW_COST'
-        ? 'A chemical on this job is priced below its cost. Nothing was invoiced; its price must be corrected before this job can be invoiced.'
+        ? "A farm's price for a chemical on this job is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again."
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.

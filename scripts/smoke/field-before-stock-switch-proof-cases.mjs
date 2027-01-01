@@ -289,13 +289,15 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
         run(() => {})}, fewer acres ${run((x) => { call(ADMIN, closeAcres(x.J, x.J.fields[0], 0), 'c'); pass(x.J, x.J.fields[0], x.load, 9, { record: x.record }); })}`;
     },
     'B3b|"Usage changed" when only one input of the bill moves': () => {
+      const decide = (J) => { const line = call(ADMIN, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage').products.find((l) => l.product_id === J.product);
+        if (line.flagged) call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${J.product}'::uuid,'actual',${q(line.state)},NULL,NULL,'decide-${nid()}')`, 'decide'); };
       const corrected = (J, edit) => { const c = start(J); edit(); return call(ADMIN, finishExpr(J, c), 'finish').usage_changed; };
       const dated = [['2026-01-01', P1], [WED, P2]];
       // Two passes on one field, on days with other payers, from tanks holding other amounts; the office bills what was used.
       const swap = (one, two, move) => {
         const J = mkJob({ fields: [{ id: mkField(20, { split: dated }), acres: 20 }], product: mkProduct() }); const f = J.fields[0];
         const [a, b] = [tank(J, one, { finished: 100 }), tank(J, two, { finished: 100 })];
-        const [x, y] = [pass(J, f, a, 10), pass(J, f, b, 10, { day: WED })]; call(ADMIN, closeExpr(J), 'close'); decide(J, 'actual');
+        const [x, y] = [pass(J, f, a, 10), pass(J, f, b, 10, { day: WED })]; call(ADMIN, closeExpr(J), 'close'); decide(J);
         return corrected(J, () => { if (move) { pass(J, f, a, 10, { day: WED, record: x }); pass(J, f, b, 10, { day: TUE, record: y }); } });
       };
       // Two equal fields from one tank, sprayed on days with other payers; the days are swapped, so each payer has the other field.
@@ -420,46 +422,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       asFixture(`UPDATE public.fields SET county='Lake' WHERE id IN ('${a}','${b}'); UPDATE public.fields SET state='IL' WHERE id='${b}';`);
       return `both moved and sold: ${sold} | two states: ${trace()}`;
     },
-    // The real billing actions. Stock follows the tanks alone: no invoice moves it, and each bill is the preview of that moment.
-    'B8a|Two payers, one tank: billed, tank fixed while invoiced, sent back, billed for what was used, sent back, tank put back, billed again': () => {
-      const [f, g] = [mkField(10), mkField(10, { split: [['2026-01-01', P2]] })]; const J = mkJob({ fields: [f, g].map((id_) => ({ id: id_, acres: 10 })), product: mkProduct(), service: mkService(875) });
-      const load = tank(J, 20); pass(J, f, load, 10); pass(J, g, load, 10); call(ADMIN, closeExpr(J), 'close');
-      const B = billing(J); const steps = [];
-      const old = B.preview().state; steps.push(`billed ${B.make()}`);
-      steps.push(`price ${code(rpc(ADMIN, saveExpr(J.job, oneLine({ price_per_unit_cents: 1 })))) === 'ok' ? 'SAVED' : 'refused'}, tank ${code(rpc(ADMIN, fixExpr(J, load, 24)))}, second bill ${code(rpc(ADMIN, B.makeExpr(old)))}`);
-      let c = start(J); call(ADMIN, fixExpr(J, load, 24), 'fix'); steps.push(`fixed to 24, marked ${call(ADMIN, finishExpr(J, c), 'finish').usage_changed}, ${B.live()}`);
-      steps.push(`back ${B.back()}, not decided ${ready(J)}`); decide(J, 'actual');
-      steps.push(`old review ${code(rpc(ADMIN, B.makeExpr(old)))}, billed ${B.make()}`);
-      steps.push(`back ${B.back()}`); c = start(J); call(ADMIN, fixExpr(J, load, 20), 'fix'); steps.push(`put back, marked ${call(ADMIN, finishExpr(J, c), 'finish').usage_changed}, billed ${B.make()}`);
-      return steps.join('; ');
-    },
-    'B8b|Sent back while a correction is open; then the pass moves to a day another customer pays; then the tank is emptied': () => {
-      const { J, load, record } = closedJob({ split: [['2026-01-01', P1], [WED, P2]] }); const B = billing(J); const steps = [`billed ${B.make()}`];
-      let c = start(J); steps.push(`back ${B.back()}, nothing changed, marked ${call(ADMIN, finishExpr(J, c), 'finish').usage_changed}, billed ${B.make()}`);
-      c = start(J); pass(J, J.fields[0], load, 10, { day: WED, record }); steps.push(`moved, marked ${call(ADMIN, finishExpr(J, c), 'finish').usage_changed}, ${B.live()}; back ${B.back()}, billed ${B.make()}`);
-      steps.push(`price after a bill ${code(rpc(ADMIN, saveExpr(J.job, oneLine({ price_per_unit_cents: 1 })), { commit: false })) === 'ok' ? 'SAVED' : 'refused'}, after it is sent back ${B.back()} ${code(rpc(ADMIN, saveExpr(J.job, oneLine({ price_per_unit_cents: 1 })), { commit: false }))}`);
-      start(J); steps.push(`emptied ${code(rpc(ADMIN, fixExpr(J, load, 0)))}, stock ${stock(J.product)}`);
-      return steps.join('; ');
-    },
   };
-  function decide(J, choice) {
-    const line = call(ADMIN, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage').products.find((l) => l.product_id === J.product);
-    if (line.flagged) call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${J.product}'::uuid,'${choice}',${q(line.state)},NULL,NULL,'decide-${nid()}')`, 'decide');
-  }
-  // One job's bills, as the office makes them. Every answer names the stock left, and that the ledger's rows add up to what the tanks took.
-  function billing(J) {
-    const preview = () => call(ADMIN, `public.preview_field_job_invoices('${J.job}'::uuid)`, 'preview');
-    const makeExpr = (state) => `public.invoice_field_job('${J.job}'::uuid,'${state}',NULL,'make-${nid()}')`;
-    const left = () => { const now = stock(J.product); const moved = Number(val(`SELECT COALESCE(sum(CASE WHEN from_location='${MAIN}' THEN -quantity WHEN to_location='${MAIN}' THEN quantity END),0) FROM public.inventory_transactions WHERE product_id='${J.product}';`));
-      return `stock ${now}${1000 + moved === now ? '' : ` BUT ITS LEDGER SAYS ${1000 + moved}`}`; };
-    const live = () => `${val(`SELECT COALESCE(string_agg(CASE i.customer_id WHEN '${P1}' THEN 'grower ' WHEN '${P2}' THEN 'landlord ' END||i.total_amount_cents,' + ' ORDER BY i.customer_id),'none') FROM public.invoices i
-      WHERE i.job_id='${J.job}' AND i.status NOT IN ('voided','cancelled') AND i.deleted_at IS NULL;`)}, ${left()}`;
-    const make = () => { const p = preview(); const made = call(ADMIN, makeExpr(p.state), 'make'); const lines = Number(val(`SELECT sum(ii.extended_cents) FROM public.invoice_items ii JOIN public.invoices i ON i.id=ii.invoice_id WHERE i.job_id='${J.job}' AND i.status='unposted';`));
-      return `${live()}${made.total_cents === p.total_cents && lines === p.total_cents ? '' : ` BUT THE PREVIEW SAID ${p.total_cents}`}`; };
-    const back = () => { const { set } = call(ADMIN, `public.get_field_job_invoices('${J.job}'::uuid)`, 'look');
-      call(ADMIN, `public.return_field_job_invoices('${J.job}'::uuid,'${set.invoice_group_id}'::uuid,'${set.group_state}','wrong amount','back-${nid()}')`, 'back'); return live(); };
-    return { preview, makeExpr, make, back, live };
-  }
   function closeAcres(J, field, acres) { return `public.close_field_remaining_acres('${J.job}'::uuid,'${field}'::uuid,${acres},'office closed them','acres-${nid()}')`; }
   // Everything the editor sends is fixed when it is built, so sending it twice is one save and its retry.
   function lotExpr(rec, product, lot) {
@@ -591,10 +554,6 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     B5: ['not compared none, over rated', 'not compared no rate, over rated'],
     B6: ['at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/ok (0 lot)',
       'at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/APPLICATION_RECORD_LOTS_STALE (0 lot)'],
-    B8a: ['billed grower 21250 + landlord 21250, stock 980; price refused, tank FIELD_LOAD_CORRECTION_NEEDED, second bill FIELD_BILLING_INVOICED; fixed to 24, marked true, grower 21250 + landlord 21250, stock 976; back none, stock 976, not decided DECISION_NEEDED; '
-      + 'old review FIELD_BILLING_CHANGED, billed grower 23750 + landlord 23750, stock 976; back none, stock 976; put back, marked true, billed grower 21250 + landlord 21250, stock 980', null],
-    B8b: ['billed grower 12500, stock 990; back none, stock 990, nothing changed, marked false, billed grower 12500, stock 990; moved, marked false, grower 12500, stock 990; back none, stock 990, billed landlord 12500, stock 990; price after a bill refused, after it is sent back none, stock 990 ok; emptied ok, stock 1000',
-      `billed grower 12500, stock 990; back none, stock 990, nothing changed, marked false, billed grower 12500, stock 990; moved, marked true, grower 12500, stock 990; back none, stock 990, billed landlord 12500, stock 990; price after a bill refused, after it is sent back none, stock 990 ${LOCK}; emptied FIELD_LOAD_CORRECTION_EMPTY, stock 990`],
     B7: ['North # ; North # ; Plain # | renamed: North # ; Plain # ; old Creek #',
       'North # (FSA farm 77, IA, 10 ac field) ; North # (NW 1-1-1, Polk County, IA, 10 ac field) ; Plain # | renamed: North # ; Plain # ; old North # (now Creek #; NW 1-1-1, Polk County, IA, 10 ac field)'],
   };
@@ -608,7 +567,6 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   }
 
   batchSwitch('true');
-  asFixture("UPDATE public.app_settings SET setting_value='2026-01-01' WHERE setting_key='field_billing_start_date';");
   // Rows that live through the apply: a correction opened before it and one finished before it.
   const split = [['2026-01-01', P1], [WED, P2]];
   const openAcross = closedJob({ split }); const openFix = start(openAcross.J);

@@ -1,6 +1,6 @@
 import { ClipboardList } from 'lucide-react';
 import SectionCard from '../ui/SectionCard';
-import { planTotal, readable, tankUnit } from './mixerLoadDraft';
+import { acresText, planTotal, tankUnit } from './mixerLoadDraft';
 import type { MixableJob, RecipeLine } from './mixerTabletApi';
 
 interface MixerRecipeProps {
@@ -32,7 +32,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
                   {job.job_number} · {job.customer_name}
                 </h3>
                 <p className="text-sm tabular-nums text-gray-600">
-                  {readable(job.acres_left)} ac left
+                  {acresText(job.acres_left)} ac left
                 </p>
               </div>
               {job.rig_last_load && lines.length > 0 && (
@@ -49,7 +49,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
                         <span className="min-w-0 break-words text-base font-semibold text-nav-dark">{line.product_name}</span>
                         <span className="text-base tabular-nums text-nav-dark md:text-right">
                           {rateText(line)}
-                          {total && <span className="text-gray-600"> · {total} for {readable(job.acres_left)} ac</span>}
+                          {total && <span className="text-gray-600"> · {total} for {acresText(job.acres_left)} ac</span>}
                         </span>
                         <span className="text-sm text-gray-600 md:col-span-2">
                           {line.customer_supplied

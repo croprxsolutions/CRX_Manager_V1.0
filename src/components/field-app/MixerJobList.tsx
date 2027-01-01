@@ -1,6 +1,7 @@
 import { Sprout } from 'lucide-react';
 import Button from '../ui/Button';
 import EmptyState from '../ui/EmptyState';
+import { acresText } from './mixerLoadDraft';
 import type { MixableJob } from './mixerTabletApi';
 
 interface MixerJobListProps {
@@ -12,7 +13,7 @@ interface MixerJobListProps {
   busy: boolean;
 }
 
-const acres = (value: number) => `${Math.round(value * 10) / 10} ac`;
+const acres = (value: number) => `${acresText(value)} ac`;
 
 /** Open jobs to mix for. Tick one, or several that share a tank, then mix. */
 export default function MixerJobList({ jobs, selected, onToggle, onOpenLoad, onListLoads, busy }: MixerJobListProps) {
@@ -49,7 +50,7 @@ export default function MixerJobList({ jobs, selected, onToggle, onOpenLoad, onL
                 <span className="block text-base text-nav-dark">{job.field_names.join(', ') || 'No fields listed'}</span>
                 <span className="block text-sm text-gray-600 tabular-nums">
                   Rig: {job.rig_name ?? 'not set'} · {acres(job.acres_left)} left of {acres(job.planned_acres)}
-                  {job.carried_leftover_gallons ? ` · ${job.carried_leftover_gallons} gal carried on the rig` : ''}
+                  {job.carried_leftover_gallons ? ` · ${job.carried_leftover_gallons} gal carried on the rig (the tank form shows the current figure)` : ''}
                 </span>
                 {mix.length > 0 && <span className="block text-sm text-gray-600">Last mix: {mix.join(', ')}</span>}
               </span>

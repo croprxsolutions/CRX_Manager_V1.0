@@ -50,6 +50,15 @@ export function tankUnit(rateUnit: string | null): string {
 /** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
 export const readable = (value: number) => String(Number(value.toPrecision(4)));
 
+/** Acres as the office typed them, to the hundredth: readable() would show 141.15 as 141.2. */
+export const acresText = (value: number) => String(Math.round(value * 100) / 100);
+
+/** An estimated amount in carried-in mix. One that is not known says so, and a trace never reads as 0. */
+export function estimateText(amount: number | null, unit: string | null): string {
+  if (amount == null) return 'amount not known';
+  return `${amount < 0.01 ? 'less than 0.01' : readable(amount)} ${unit ?? ''}`.trim();
+}
+
 /** The plan's tank total for some acres, as "1280 fl oz"; null when the rate, unit or acres are missing. */
 export function planTotal(rate: number | null, rateUnit: string | null, acres: number): string | null {
   if (rate == null || !rateUnit || !(acres > 0)) return null;
@@ -63,7 +72,7 @@ export function planTotal(rate: number | null, rateUnit: string | null, acres: n
  */
 function planHint(rate: number | null, rateUnit: string | null, acres: number): string | null {
   const total = planTotal(rate, rateUnit, acres);
-  return total && `Plan: ${rate} ${rateUnit} × ${readable(acres)} ac = ${total}`;
+  return total && `Plan: ${rate} ${rateUnit} × ${acresText(acres)} ac = ${total}`;
 }
 
 function warehouseIdFor(name: string | null, warehouses: Choice[]): string {
@@ -175,9 +184,16 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
     const offPlan = !sharedLoads.has(last.load_id);
     sharedLoads.add(last.load_id);
     rows.push(...draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
-      .map((row) => withPlannedProduct(row, lines, warehouses)));
+      .map((row) => withPlannedProduct(row, lines, warehouses))
+      .sort((a, b) => recipePlace(a, lines) - recipePlace(b, lines)));
   }
   return { rows, noPlan, changedPlan };
+}
+
+/** Where a row's planned line stands in the recipe shown above the boxes (a substitute at the line it replaces); off-plan products come last. */
+function recipePlace(row: DraftInput, lines: RecipeLine[]): number {
+  const at = lines.findIndex((line) => line.id === (row.job_chemical_id ?? row.substitute_for));
+  return at < 0 ? lines.length : at;
 }
 
 /**

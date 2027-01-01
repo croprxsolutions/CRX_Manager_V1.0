@@ -3034,6 +3034,17 @@
         "security"
       ]
     },
+    "rig_carry_in": {
+      "chain": "smoke-rig-carry-in.sql",
+      "description": "REQUIRES 20270505080000. Each active rig answers the gallons Confirm would take from its newest field tank, or the right reason for none, with every product and amount the saved tank would show and only a name, owner, amount and unit on each; only a signed-in login can call it, and one role and the Mixer Tablet page switched off are refused. Every case beside the Confirm that follows it, who may ask, a lost reply, two tablets at once and the undo run in scripts/smoke/prove-field-rig-carry-in-real-schema.mjs. Switches one person's page off inside the run. Terminal rollback.",
+      "covers": [
+        "get_rig_carry_in"
+      ],
+      "area": [
+        "inventory",
+        "regression"
+      ]
+    },
     "get_mixable_job_recipe": {
       "chain": "smoke-mixable-job-recipe-no-cost.sql",
       "description": "v0.4.0: mixable job recipe returns no cost fields. Sets field_batch_stock_enabled only inside the rolled-back transaction.",
@@ -3200,7 +3211,7 @@
       "chain": "smoke-field-before-stock-switch.sql",
       "container_only": true,
       "container_prover": "prove-field-before-stock-switch-real-schema.mjs",
-      "description": "REQUIRES 20270503090000. One batch job, sprayed and closed: acres the office closed count until the pass is saved again, a completed job's price is refused and its notes save, and its sprayed tank cannot be corrected to no product, with no stock moved. Self-seeding, terminal rollback. The prover adds every rule before and after, an ordinary job's rows and cents, all roles, retries, two waiting sessions and the undo.",
+      "description": "REQUIRES 20270505070000. One batch job, sprayed and closed: acres the office closed count until the pass is saved again, a completed job's price is refused and its notes save, and its sprayed tank cannot be corrected to no product, with no stock moved. Self-seeding, terminal rollback. The prover adds every rule before and after, an ordinary job's rows and cents, all roles, retries, two waiting sessions and the undo.",
       "covers": [
         "save_job",
         "correct_field_load",

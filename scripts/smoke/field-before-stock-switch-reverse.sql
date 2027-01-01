@@ -1,4 +1,4 @@
--- Reverse of 20270503090000_field_before_stock_switch.sql.
+-- Reverse of 20270505070000_field_before_stock_switch.sql.
 -- Puts back the nine bodies it replaced and drops the two functions it added.
 -- Each body is made from the one in place by taking out exactly what the migration put in. It must start as the body the migration
 -- wrote and end as the body before it (md5 both ways); anything else stops the whole file.
@@ -8,9 +8,8 @@
 -- KEPT: every closure, correction and lot. An open correction's list loses its billed_from entry, so it finishes by the earlier
 -- comparison; a finished one keeps both lists, so its answer stays the one first given.
 -- It takes the migration's own row out of the ledger, so the migration can be applied again and the undo of an earlier one can go on.
--- Undo newest first: any later migration (field-billing-list-and-double-bill-reverse.sql for 20270503160000), then this file, then
--- field-job-invoices-reverse.sql (20270503030000), which refuses while a later migration is listed,
--- field-billing-before-invoices-reverse.sql, field-billing-preview-reverse.sql and field-25-lite-reverse.sql.
+-- Undo newest first: any later migration, then this file, then field-billing-before-invoices-reverse.sql,
+-- field-billing-preview-reverse.sql and field-25-lite-reverse.sql.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -25,7 +24,7 @@ DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
   IF to_regprocedure('public._field_job_billed_plan(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_REVERSE: 20270503090000 is not applied here';
+    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_REVERSE: 20270505070000 is not applied here';
   END IF;
   -- A later migration that changed one of these bodies must be reversed first, or this would overwrite it.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
@@ -45,7 +44,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_REVERSE: a function is not the body 20270503090000 wrote: %. Reverse the later migration first.', v_names;
+    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_REVERSE: a function is not the body 20270505070000 wrote: %. Reverse the later migration first.', v_names;
   END IF;
   -- So must a later function that uses what this file takes away.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
@@ -186,6 +185,6 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270503090000' OR name = '20270503090000_field_before_stock_switch';
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270505070000' OR name = '20270505070000_field_before_stock_switch';
 
 COMMIT;

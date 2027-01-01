@@ -157,7 +157,7 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   asOffice(confirm(next, 'j1', 'l1'));
   await page.goto(`/mixer?load=${next}`);
   await expect(page.getByText('30 gal carried in')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText(/Carried-in mix \(estimate\)/)).toContainText(`Adjuvant ${tag} 0.4 Gal, Booster ${tag} 0.5 Gal, Dye ${tag} 0.05 Gal, Herbicide ${tag} 1 Gal`);
+  await expect(page.getByText(/Carried-in mix \(estimate\)/)).toContainText(`Adjuvant ${tag} (customer's own): 0.4 Gal, Booster ${tag}: 0.5 Gal, Dye ${tag}: 0.05 Gal, Herbicide ${tag}: 1 Gal`);
   await shot(page, info, '06-next-tank-carried-in');
 
   // 3. Dye is on the tank already, so picking it asks first; "Go to that row" adds nothing. Foam is not; the shed it came

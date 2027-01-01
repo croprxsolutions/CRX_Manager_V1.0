@@ -35,6 +35,7 @@ describe('draftFromRecipe', () => {
     const [row] = draftFromRecipe([line()], 40, warehouses);
     expect(row).toMatchObject({ amount: '', unit: 'fl oz', job_id: 'job-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
     expect(row.plan_hint).toBe('Plan: 32 fl oz/ac × 40 ac = 1280 fl oz');
+    expect(draftFromRecipe([line({ rate_per_acre: 1 })], 141.15, warehouses)[0].plan_hint).toContain('× 141.15 ac');
     expect(draftFromRecipe([line({ rate_per_acre: 0.004, rate_unit: 'gal/ac' })], 1, warehouses)[0].plan_hint).toBe('Plan: 0.004 gal/ac × 1 ac = 0.004 gal');
   });
 
@@ -213,6 +214,19 @@ describe('proposeRows', () => {
     expect(changedPlan).toEqual([]);
   });
 
+  it('lists the last tank in the recipe\'s order: a substitute in its planned place, off-plan products last, and as it came without a recipe', () => {
+    const input = (product: string, patch: object) => ({ product_id: product, product_name: product, rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 40, unit: 'fl oz', source_label: null,
+      customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'job-1', originating_job_chemical_id: null, substitute_for: null, ...patch });
+    const last = { load_id: 'L1', confirmed_at: TANK, current_revision_id: 'r1', revisions: [{ revision_id: 'r1', revision_number: 1, inputs: [
+      input('Off B', {}), input('Sulfa', { originating_job_chemical_id: 'line-3' }), input('Off A', {}),
+      input('Swap', { substitute_for: 'line-2' }), input('Weedout', { originating_job_chemical_id: 'line-1' }),
+    ] }] } as unknown as MixableJob['rig_last_load'];
+    const plan = ['Weedout', 'Stickit', 'Sulfa'].map((name, at) => line({ id: `line-${at + 1}`, product_id: name, product_name: name }));
+    const order = (recipe: RecipeLine[] | null) => proposeRows([job({ rig_last_load: last })], recipe, warehouses).rows.map((r) => r.product_id);
+    expect(order(plan)).toEqual(['Weedout', 'Swap', 'Sulfa', 'Off B', 'Off A']);
+    expect(order(null)).toEqual(['Off B', 'Sulfa', 'Off A', 'Swap', 'Weedout']);
+  });
+
   it('an office rate or warehouse save since the last tank starts fresh from the plan and names the job (Sol on #3353)', () => {
     const { rows, changedPlan } = proposeRows([job({ rig_last_load: herbLoad(), acres_left: 20 })],
       [line({ rate_per_acre: 4, warehouse: 'East Shed', saved_at: AFTER_TANK })], warehouses);
@@ -293,7 +307,7 @@ describe('proposeRows', () => {
   });
 });
 
-describe('acres opened again after the office closed them (20270503090000)', () => {
+describe('acres opened again after the office closed them (20270505070000)', () => {
   // 15 acres planned at 32 fl oz, 10 sprayed. The database gives 0 left while the office's closure of 5 counts, and 5 once it does not.
   const mixable = (acres_left: number, rig_last_load: MixableJob['rig_last_load'] = null) => ({
     job_id: 'job-1', job_number: 'J1', acres_left, rig_last_load } as MixableJob);

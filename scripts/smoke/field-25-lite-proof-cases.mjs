@@ -153,7 +153,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const finishExpr = (job, correction, key = `finish-${nid()}`) => `public.finish_field_job_correction('${job}'::uuid,'${correction}'::uuid,${q(key)})`;
   const correctExpr = (load, inputs, key = `correct-${nid()}`) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'proof tank fix',
     ${q(JSON.stringify(inputs.map((x) => ({ product_id: x.product, amount: x.amount, unit: x.unit ?? 'gal', job_id: x.job, ...(x.line ? { job_chemical_id: x.line } : {}) }))))}::jsonb,${q(key)})`;
-  // Corrects a closed job's sprayed tank to no product. With 20270503090000 on top the fix itself is refused, so there the
+  // Corrects a closed job's sprayed tank to no product. With 20270505070000 on top the fix itself is refused, so there the
   // tank is corrected to 1 and that revision emptied as a fixture: Finish keeps its own check.
   function emptyTank(load, input) {
     const raw = rpc(ADMIN, correctExpr(load, [input]));
@@ -927,7 +927,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
       UNION SELECT f.oid, f.proname, f.signed_in, f.prosrc ~ 'being_corrected' FROM r JOIN f ON NOT r.signed_in AND f.oid<>r.oid AND f.prosrc ~ ('\\m'||r.proname||'\\s*\\('))
     SELECT jsonb_build_object('unmarked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND NOT marked),'[]'),'marked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND marked),'[]')) FROM r;`);
   const readingNow = JSON.parse(reading);
-  // 20270503090000's, when it is applied on top: the tank fix joins them once, to ask whether a pass is filed. Any other read, or any other
+  // 20270505070000's, when it is applied on top: the tank fix joins them once, to ask whether a pass is filed. Any other read, or any other
   // column of the record, is not covered.
   const filedCheck = `regexp_count(prosrc,'application_records')=1 AND regexp_count(prosrc,'\\mar\\.')=3 AND prosrc ~ ${q(String.raw`JOIN public\.application_records ar ON ar\.source_type='job' AND ar\.source_id=c\.job_id\s+JOIN public\.job_applied_records r ON r\.id=ar\.job_applied_record_id `)}`;
   if (val(`SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure AND ${filedCheck});`) === 't') EXEMPT.correct_field_load = 'asks only whether a pass is filed';

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
@@ -22,7 +22,7 @@ import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useU
 import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadRecipe,
+  confirmLoad, correctLoad, isJobNotMixable, isRigOutOfUse, loadFieldLoad, loadJobLoads, loadRecipe,
   mixerErrorMessage,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
@@ -95,6 +95,15 @@ function useScreen() {
 }
 type Ticket = ReturnType<ReturnType<typeof useScreen>['start']>;
 
+/** A form or a saved tank opened from the job list starts at the top, not as far down as the list was scrolled. Nothing else moves the page. */
+function useOpensAtTop(shown: View['kind'] | null) {
+  const before = useRef(shown);
+  useLayoutEffect(() => {
+    if (before.current === 'list' && shown !== 'list') document.getElementById('main-content')?.scrollIntoView?.({ block: 'start' });
+    before.current = shown;
+  }, [shown]);
+}
+
 /** The jobs on the tank on screen, being mixed or already saved. */
 function jobIdsOf(view: View): string[] {
   if (view.kind === 'list') return [];
@@ -111,6 +120,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const { screen, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
   const { startCorrection, correct, cancelCorrection, leftover, leftoverSavedFor, typed, dismissTyped } = useTankChanges(profileId, { start: screen.start, setSaving, refresh });
   const { view } = screen;
+  useOpensAtTop(choices && view.kind);
   const otherRep = useOtherRepWarning(jobIdsOf(view));
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -184,7 +194,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           key={view.loadId}
           loadId={view.loadId}
           jobs={view.jobs}
-          allJobs={jobs}
+          jobsRead={mixer.jobsRead}
           initialRows={view.rows}
           recipe={view.recipe}
           proposalNote={view.note}
@@ -195,7 +205,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           saving={saving}
           onCancel={() => screen.go({ kind: 'list' })}
           // An unsaved tank keeps its id when other jobs are ticked for it, so the jobs are part of which try this is.
-          onConfirm={(request) => otherRep.ask(() => void confirm(request), `confirm:${request.loadId}:${request.jobIds.join()}`)}
+          onConfirm={(request, rigOutOfUse) => otherRep.ask(() => void confirm(request, rigOutOfUse), `confirm:${request.loadId}:${request.jobIds.join()}`)}
         />
       )}
       {choices && view.kind === 'load' && (
@@ -548,11 +558,11 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     return !!saved;
   }
 
-  async function confirm(request: ConfirmLoadRequest) {
+  async function confirm(request: ConfirmLoadRequest, rigOutOfUse: () => void) {
     setSaving(true);
     const ticket = screen.start();
     try {
-      await withTank((tank) => submitTank(ticket, tank, request));
+      await withTank((tank) => submitTank(ticket, tank, request, rigOutOfUse));
     } catch (error) {
       toast('error', mixerErrorMessage(error, NOT_KNOWN));
     } finally {
@@ -560,7 +570,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     }
   }
 
-  async function submitTank(ticket: Ticket, tank: PendingTank, request: ConfirmLoadRequest) {
+  async function submitTank(ticket: Ticket, tank: PendingTank, request: ConfirmLoadRequest, rigOutOfUse: () => void) {
     const id = request.loadId;
     const planChanged = await planChangedWhileOpen();
     const stale = tank.read() !== id;
@@ -582,6 +592,11 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
         unanswered.current.add(id);
         toast('error', NOT_KNOWN);
         return;
+      }
+      if (isRigOutOfUse(error)) {
+        // Cleared here: the refresh brings the rig list up to date, and may fail.
+        rigOutOfUse();
+        void refresh();
       }
       // An earlier try, here or in another tab, may have been saved with its reply lost. The tank itself says so.
       const saved = await showIfSaved(ticket, tank, id).catch(() => null);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for supabase/migrations/20270503090000_field_before_stock_switch.sql.
+ * Disposable real-schema proof for supabase/migrations/20270505070000_field_before_stock_switch.sql.
  * Contract: docs/plans/2026-12-24-field-before-stock-switch-CONTRACT.md.
  *
  * Builds the production baseline plus every earlier migration in a container with no network, runs each case as the real
@@ -23,7 +23,7 @@ if (KEEP) process.env.UNDO_PATHS_CONTAINER = KEEP;
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, docker, NAME, removeContainer, ROOT, seedUsers } = H;
 
-const CANDIDATE = '20270503090000_field_before_stock_switch.sql';
+const CANDIDATE = '20270505070000_field_before_stock_switch.sql';
 const OUT = [];
 const CASES = [];
 const say = (line) => { OUT.push(line); console.log(line); };

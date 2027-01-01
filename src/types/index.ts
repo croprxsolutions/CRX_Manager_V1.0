@@ -4779,7 +4779,7 @@ export interface FieldJobFieldAcres {
   acres: number;
 }
 
-/** What the bill is worked out from. The last entry of a correction's acres list; none on one from before 20270503090000. */
+/** What the bill is worked out from. The last entry of a correction's acres list; none on one from before 20270505070000. */
 export interface FieldJobBilledFrom {
   billed_from: {
     customer_id: string;

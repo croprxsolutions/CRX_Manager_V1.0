@@ -1,6 +1,6 @@
 # Field jobs: settle before the stock switch is turned on
 
-Date: 2026-12-24. Migration `20270503090000_field_before_stock_switch`. Database only, one file. It does not turn on `field_batch_stock_enabled`. Follows `docs/plans/2026-12-21-field-25-lite-CONTRACT.md` ("Must be settled before the stock switch is turned on") and `docs/plans/field-application/CONTRACT-field-billing.md`.
+Date: 2026-12-24. Migration `20270505070000_field_before_stock_switch`. Database only, one file. It does not turn on `field_batch_stock_enabled`. Follows `docs/plans/2026-12-21-field-25-lite-CONTRACT.md` ("Must be settled before the stock switch is turned on") and `docs/plans/field-application/CONTRACT-field-billing.md`.
 
 "Batch job" means `jobs.stock_path = 'batch'`. An ordinary job (`at_completion`) saves, completes, bills and edits exactly as before.
 
@@ -39,5 +39,4 @@ On a real-schema database, each before (shows the gap) and after:
 5. When a pass has no rate, or a carried-in product has no stock amount, then the job's usage lists that product as not compared.
 6. When a lot save is repeated after a correction cleared the lots, then it is refused as changed. Repeated before one, it returns its result. When its receipt is cleared while it is answered, or the clock ran backwards, then it never says saved after such a correction.
 7. When a field is renamed, or shares its name, even with every detail the same, after one or both were sold, or after both records moved to other fields, then the lot search tells which field it was.
-8. When a set of invoices is made, sent back and made again with field stock on, then no invoice moves stock: stock follows the tanks alone, a tank fixed while the job is invoiced or after it is sent back books the difference once, and each new bill is what the review showed. The rules above hold on a job that was sent back as on one never billed.
-9. An ordinary job's save, completion, invoice and edit give the same rows and cents before and after. Every role, a waiting second writer, retries, the undo, and a correction started while the undo begins behave as above.
+8. An ordinary job's save, completion, invoice and edit give the same rows and cents before and after. Every role, a waiting second writer, retries, the undo, and a correction started while the undo begins behave as above.

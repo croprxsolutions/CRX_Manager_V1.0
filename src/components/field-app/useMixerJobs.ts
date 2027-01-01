@@ -17,10 +17,13 @@ export function useMixerJobs() {
   // Only the newest refresh may write, so a slow earlier reply never puts back old job data (Luna r4 MED).
   const refreshSeq = useRef(0);
   const jobsSeq = useRef(0);
+  // How many reads of the open jobs have started. What was read beside an earlier list is due again, whatever comes of this read.
+  const [jobsRead, setJobsRead] = useState(0);
 
   /** Reads the open jobs, shows them and unticks any that closed. An older reply never replaces a newer one. */
   const readJobs = useCallback(async () => {
     const seq = ++jobsSeq.current;
+    setJobsRead(seq);
     const open = await loadMixableJobs();
     if (seq === jobsSeq.current) {
       setJobs(open);
@@ -50,5 +53,5 @@ export function useMixerJobs() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return { jobs, choices, loading, loadFailed, selected, setSelected, refresh, readJobs };
+  return { jobs, jobsRead, choices, loading, loadFailed, selected, setSelected, refresh, readJobs };
 }

@@ -32,7 +32,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_PREFLIGHT: this migration was already applied';
   END IF;
   IF to_regprocedure('public._field_job_bill_basis(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_PREFLIGHT: apply 20270503020000 (field billing before invoices) first';
+    RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_PREFLIGHT: apply 20270505030000 (field billing before invoices) first';
   END IF;
   -- The bodies replaced below must be the reviewed ones, each with one overload.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
@@ -555,7 +555,7 @@ AS $function$
            GROUP BY 1, 2) a
 $function$;
 
--- Body of 20270503020000; billed_from is compared only when both lists carry it, so a correction opened before this file compares
+-- Body of 20270505030000; billed_from is compared only when both lists carry it, so a correction opened before this file compares
 -- as it did.
 CREATE OR REPLACE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb, p_acres_before jsonb, p_acres_after jsonb)
 RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp

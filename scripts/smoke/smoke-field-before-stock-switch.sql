@@ -1,4 +1,4 @@
--- 20270503090000 (field jobs, before the stock switch). Invented customer, field, product, rig and crew member; a real active admin.
+-- 20270505070000 (field jobs, before the stock switch). Invented customer, field, product, rig and crew member; a real active admin.
 -- One batch job, sprayed and closed: acres the office closed count until the pass is saved again; the completed job's
 -- price is refused and its notes save; its sprayed tank cannot be corrected to no product and no stock moves.
 -- The stock switch is turned on inside this transaction only. Terminal rollback.
@@ -22,7 +22,7 @@ DECLARE
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
 BEGIN
   IF to_regprocedure('public._field_job_billed_plan(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270503090000_field_before_stock_switch is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270505070000_field_before_stock_switch is not applied';
   END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: active admin required'; END IF;
@@ -65,7 +65,7 @@ BEGIN
   PERFORM public.close_field_remaining_acres(v_job, v_field, 5, 'wet corner', 'smk-switch-acres-2-' || v_tag);
 
   PERFORM public.close_field_job(v_job, 'smk-switch-close-' || v_tag);
-  -- The job page sends back the split it loaded; from 20270503250000 on the start has saved the owner's.
+  -- The job page sends back the split it loaded; a later migration may have the start save the owner's.
   v_payload := v_payload || jsonb_build_object('field_shares', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', s.field_id,
     'customer_id', s.customer_id, 'split_pct', s.split_pct, 'is_primary', s.is_primary)) FROM public.job_field_shares s WHERE s.job_id = v_job), '[]'::jsonb));
   BEGIN

@@ -3461,6 +3461,19 @@
         "regression"
       ]
     },
+    "get_pnl_commission_detail": {
+      "chain": "smoke-pnl-commission-detail.sql",
+      "container_prover": "prove-pnl-commission-detail-real-schema.mjs",
+      "description": "REQUIRES 20270509130000. READ-ONLY. For an admin, the P&L commission detail ties to the P&L line, its own entries and the take-back ledger over 24 months, two years and uneven ranges; a sales rep, driver, applicator, office profile and unknown id are refused, and a signed-out visitor cannot call it. Terminal rollback. The prover adds the amounts on invented sales.",
+      "covers": [
+        "get_pnl_commission_detail",
+        "get_bottom_line_pnl"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "one_order_for_passes": {
       "chain": "smoke-one-order-for-passes.sql",
       "container_only": true,

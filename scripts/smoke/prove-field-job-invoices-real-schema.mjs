@@ -536,7 +536,7 @@ async function cases(x) {
   const postExpr = (J, uid) => `public.post_invoice_group('${look(J).set.invoice_group_id}'::uuid,'${uid}'::uuid,${q(versions(J))}::jsonb,'post-${nid()}')`;
   const post = (J, uid = ADMIN) => rpc(uid, postExpr(J, uid));
   const unpost = (J, uid = ADMIN) => rpc(uid, `public.unpost_invoice_group('${look(J).set.invoice_group_id}'::uuid,'${uid}'::uuid,'unpost-${nid()}')`);
-  const stale = look(M1).set; const notMine = `${look(M1, REP2).set.send_back_blocked_by} ${code(tryBack(M1, { actor: REP2 }))}`;
+  const stale = look(M1).set; const notMine = `${look(M1, REP2).set.hidden ? 'hidden' : 'SHOWN'} ${code(tryBack(M1, { actor: REP2 }))}`;
   const reasons = [code(tryBack(M1, { reason: null })), code(tryBack(M1, { reason: ' - ' }))].join(' ');
   asFixture(`UPDATE public.invoices SET header_notes='changed meanwhile' WHERE id='${stale.invoices[1].invoice_id}';`);
   const staleBack = code(tryBack(M1, { set: stale }));
@@ -544,7 +544,7 @@ async function cases(x) {
   const after = val(`SELECT concat_ws(' ',(SELECT count(*) FILTER (WHERE status='cancelled' AND void_reason='wrong tank amount')||' cancelled' FROM public.invoices WHERE job_id=j.id),j.status,j.invoice_id IS NULL,
     (SELECT count(*) FROM public.application_records a WHERE a.source_id=j.id AND a.invoice_id IS NOT NULL)||' records linked',(SELECT count(*) FROM public.financial_audit_log f WHERE f.operation_type='invoice_cancelled' AND f.actor_user_id='${REP}' AND f.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id=j.id))||' audited') FROM public.jobs j WHERE j.id='${M1.job}';`);
   same(9, 'Another rep, a missing reason and an older view are refused; the maker sends the set back: all cancelled, commissions cancelled at $0, the job completed and unlinked, stock untouched, billable again',
-    'NOT_YOURS INVOICE_SCOPE_DENIED | FIELD_BILLING_REASON_REQUIRED FIELD_BILLING_REASON_REQUIRED | FIELD_BILLING_SET_CHANGED | 3 cancelled completed t 0 records linked 3 audited | P1 [UNDO] Rep 0.00 cancelled, P2 [FB] Rep Two 0.00 cancelled | stock same | (ready) null',
+    'hidden INVOICE_SCOPE_DENIED | FIELD_BILLING_REASON_REQUIRED FIELD_BILLING_REASON_REQUIRED | FIELD_BILLING_SET_CHANGED | 3 cancelled completed t 0 records linked 3 audited | P1 [UNDO] Rep 0.00 cancelled, P2 [FB] Rep Two 0.00 cancelled | stock same | (ready) null',
     `${notMine} | ${reasons} | ${staleBack} | ${after} | ${commissions(M1)} | stock ${stock() === m1Stock ? 'same' : 'MOVED'} | ${codes(preview(M1))} ${look(M1).blocked_by}`);
   dropReceipt('back-m1');
   const lateBack = rpc(REP, m1Back); const again = make(M1); const m1Now = look(M1); const m1Retry = JSON.parse(text(rpc(REP, m1Make)));
@@ -867,14 +867,14 @@ async function cases(x) {
   });
   const mkThree = () => { const J = ready({ split: THIRDS }).J; make(J); return J; };
   const canPostNow = (J, uid = ADMIN) => { const s = look(J, uid).set; const members = val(`SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id))::text FROM public.invoices i WHERE i.job_id='${J.job}' AND i.deleted_at IS NULL AND i.invoice_group_id='${s.invoice_group_id}';`);
-    const r = rpc(uid, `public.post_invoice_group('${s.invoice_group_id}'::uuid,'${uid}'::uuid,${q(members)}::jsonb,'post-${nid()}')`, { commit: false }); return `${s.can_post} ${s.post_blocked_by ?? '-'} ${r.startsWith('ok|') ? 'posts' : 'refused'}`; };
+    const r = rpc(uid, `public.post_invoice_group('${s.invoice_group_id}'::uuid,'${uid}'::uuid,${q(members)}::jsonb,'post-${nid()}')`, { commit: false }); return `${s.can_post} ${s.hidden ? 'hidden' : s.post_blocked_by ?? '-'} ${r.startsWith('ok|') ? 'posts' : 'refused'}`; };
   part('N2', () => {
   // Who may post, and what stops posting: the reader says what posting then answers.
   const VA = mkThree(); const vaFree = canPostNow(VA); const vaOther = canPostNow(VA, REP2); voidOne(memberIds(VA)[1]); const vaVoid = canPostNow(VA); const vaBack = look(VA).set.can_send_back;
   const VB = mkThree(); del([memberIds(VB)[1]]); const vbDel = canPostNow(VB); assert.equal(code(post(VB)), 'ok'); const vbPosted = canPostNow(VB);
   const VC = mkThree(); const period = nid(); const vcDay = val(`SELECT max(invoice_date)::text FROM public.invoices WHERE job_id='${VC.job}';`); asFixture(`INSERT INTO public.accounting_periods(id,period_start,period_end,status) SELECT '${period}',date_trunc('month','${vcDay}'::date)::date,(date_trunc('month','${vcDay}'::date)+interval '1 month - 1 day')::date,'closed';`); const vcClosed = canPostNow(VC); asFixture(`DELETE FROM public.accounting_periods WHERE id='${period}';`);
   same('N2', 'can_post says what group posting then answers, and why not: free; another rep; one member voided (the set can still be sent back); one member deleted (the others post); already posted; the month closed',
-    'true - posts | false NOT_YOURS refused | false MEMBER_VOIDED refused, send back true | true - posts | false POSTED refused | false PERIOD_CLOSED refused', `${vaFree} | ${vaOther} | ${vaVoid}, send back ${vaBack} | ${vbDel} | ${vbPosted} | ${vcClosed}`);
+    'true - posts | false hidden refused | false MEMBER_VOIDED refused, send back true | true - posts | false POSTED refused | false PERIOD_CLOSED refused', `${vaFree} | ${vaOther} | ${vaVoid}, send back ${vaBack} | ${vbDel} | ${vbPosted} | ${vcClosed}`);
 
   });
   part('E9', () => {

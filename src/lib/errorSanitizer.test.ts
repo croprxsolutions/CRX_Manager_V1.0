@@ -22,6 +22,8 @@ describe('sanitizeError', () => {
       .toBe('This invoice changed since you opened it. Reload and try again.');
     expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_LINES_LOCKED: This invoice bills a field job, so its lines cannot be changed here. Nothing was saved. To fix a line, send the set back, fix the job and bill again.' }))
       .toBe('This invoice bills a field job, so its lines cannot be changed here. Nothing was saved. To fix a line, send the set back, fix the job and bill again.');
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_OWN_PAGE: This invoice bills a field job, so it is changed on its own page. Nothing was saved. Open it from the job to change its notes, terms or PO number. Its spray details come from the job.' }))
+      .toBe('This invoice bills a field job, so it is changed on its own page. Nothing was saved. Open it from the job to change its notes, terms or PO number. Its spray details come from the job.');
   });
 
   it('turns a no-cost item price refusal into plain words without the product id', () => {

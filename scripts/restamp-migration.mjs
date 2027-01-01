@@ -141,10 +141,6 @@ console.log(`Restamped ${oldStamp} -> ${newStamp} in commit ${head}: ${edits.joi
 const leftover = tryGit("grep", "-l", oldStem, "HEAD", "--").stdout.trim();
 if (leftover) console.error(`note: these files still name ${oldStem}; check them:\n${leftover}`);
 
-if (BASE === DEV_BASE) {
-  console.log("A branch into Dev has no Sol proof to carry (#4756). Run node scripts/luna-review.mjs on this new commit, then push the branch.");
-  process.exit(0);
-}
 const carry = spawnSync(process.execPath, [path.join(here, "write-codex-push-proof.mjs"), "--carry-restamp"], { stdio: "inherit" });
 if (carry.status !== 0) {
   console.error(`The restamp is committed (${head}), but its Sol proof did not carry (reason above). Either fix and amend, or run the full review: node scripts/write-codex-push-proof.mjs`);

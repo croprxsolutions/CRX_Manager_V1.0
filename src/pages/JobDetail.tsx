@@ -196,6 +196,7 @@ import {
   describePostNotificationSend,
   postNoticeRefusal,
 } from '../lib/postNotification';
+import { pageRefusal } from '../lib/pageRefusal';
 
 // Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
 // pricing tier or default service: crew never price or create jobs.
@@ -1390,6 +1391,7 @@ export default function JobDetail() {
       // only on success.
       let emailedOk = 0;
       let emailErr = 0;
+      let pageOff: string | null = null;
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
         if (!r.email_idempotency_key) {
@@ -1436,6 +1438,7 @@ export default function JobDetail() {
           assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
           emailedOk += 1;
         } catch (sendErr) {
+          pageOff ??= pageRefusal(sendErr);
           // Row stays 'failed' — honest. Keep the action key so a retry de-dupes.
           emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'send_pre_notification_email', jobId: id, customerId: r.customer_id } });
@@ -1454,7 +1457,7 @@ export default function JobDetail() {
         // 'failed' for lack of an address), mirroring the success-branch wording —
         // otherwise they're silently under-reported.
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} Fix and click Send again to retry.`);
+        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
       } else if (emailedOk === 0) {
         // No email actually went out (every billed customer lacks an email on
         // file). Surface this as a warning — NOT a "sent" success — so the user
@@ -1481,7 +1484,7 @@ export default function JobDetail() {
       await loadJobNotifications();
     } catch (err) {
       // Keep the key so a retry de-dupes the recorded log on the same intent.
-      let msg = err instanceof Error ? err.message : 'Failed to send pre-notification';
+      let msg = pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send pre-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_PRE_NOTIFIABLE)) msg = 'A pre-notification can only be sent on a scheduled or in-progress job.';
       toast('error', msg);
@@ -1575,6 +1578,7 @@ export default function JobDetail() {
       // only on success.
       let emailedOk = 0;
       let emailErr = 0;
+      let pageOff: string | null = null;
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
         if (!r.email_idempotency_key) {
@@ -1619,6 +1623,7 @@ export default function JobDetail() {
           assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
           emailedOk += 1;
         } catch (sendErr) {
+          pageOff ??= pageRefusal(sendErr);
           // Row stays 'failed' — honest. Keep the action key so a retry de-dupes.
           emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'send_post_notification_email', jobId: id, customerId: r.customer_id } });
@@ -1633,7 +1638,7 @@ export default function JobDetail() {
       if (emailErr > 0) {
         // Do NOT reset the key — a retry reuses it so already-sent recipients de-dupe.
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} Fix and click Send again to retry.`);
+        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
       } else if (emailedOk === 0) {
         // No email actually went out (every billed customer lacks an email on file).
         // Surface as a warning — NOT a "sent" success. Reset the key: nothing to
@@ -1656,7 +1661,7 @@ export default function JobDetail() {
     } catch (err) {
       // Keep the key so a retry de-dupes the recorded log on the same intent.
       const refusal = postNoticeRefusal(err);
-      let msg = refusal?.message ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
+      let msg = refusal?.message ?? pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
       if (refusal?.newKey) resetPostNoticeKey();

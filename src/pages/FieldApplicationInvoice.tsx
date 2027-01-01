@@ -70,6 +70,7 @@ import {
   ZERO_ACRES_LEFT_OUT,
   postNoticeRefusal,
 } from '../lib/postNotification';
+import { pageRefusal } from '../lib/pageRefusal';
 // §6: "Your Field Was Sprayed" rich proof — assembled from get_job_proof_data and
 // sent through the SAME record/confirm post-notification RPCs (office one-tap, not auto).
 import {
@@ -3087,6 +3088,7 @@ export default function FieldApplicationInvoice() {
       // ONLY for the office preview; it never reaches a customer email.
       let emailedOk = 0;
       let emailErr = 0;
+      let pageOff: string | null = null;
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
         if (!r.email_idempotency_key) {
@@ -3137,6 +3139,7 @@ export default function FieldApplicationInvoice() {
           assertRpcResult(confirmRes.data, 'confirm_job_notification_sent');
           emailedOk += 1;
         } catch (sendErr) {
+          pageOff ??= pageRefusal(sendErr);
           emailErr += 1;
           Sentry.captureException(toSentryError(sendErr), { extra: { context: 'invoice_send_post_notification_email', jobId, customerId: r.customer_id } });
         }
@@ -3147,7 +3150,7 @@ export default function FieldApplicationInvoice() {
       const noEmail = result.recipients_without_email;
       if (emailErr > 0) {
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} Fix and click Send again to retry.`);
+        toast('error', `${emailedOk} sent; ${emailErr} email(s) failed.${noEmailSuffix} ${pageOff ?? 'Fix and click Send again to retry.'}`);
       } else if (emailedOk === 0) {
         postNoticeIdem.resetKey();
         toast('error', `No email sent — ${noEmail} billed customer(s) have no email on file. Add an email and try again.`);
@@ -3163,7 +3166,7 @@ export default function FieldApplicationInvoice() {
       await loadJobNotifications();
     } catch (err) {
       const refusal = postNoticeRefusal(err);
-      let msg = refusal?.message ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
+      let msg = refusal?.message ?? pageRefusal(err) ?? (err instanceof Error ? err.message : 'Failed to send post-notification');
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
       if (refusal?.newKey) postNoticeIdem.resetKey();

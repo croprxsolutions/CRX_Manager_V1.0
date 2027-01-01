@@ -869,7 +869,7 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
 });
 
 describe('FieldApplicationInvoice — proof preview', () => {
-  it.each(['success', 'failure', 'nobody sprayed', 'refused'])('keeps the preview open through send until %s', async (outcome) => {
+  it.each(['success', 'failure', 'nobody sprayed', 'refused', 'page off', 'page off at the email'])('keeps the preview open through send until %s', async (outcome) => {
     mockUseParams.mockReturnValue({ id: 'inv-solo' });
     mockFrom.mockImplementation(makeFromMock({
       invoices: { data: [{
@@ -884,6 +884,9 @@ describe('FieldApplicationInvoice — proof preview', () => {
       if (name === 'get_job_proof_data') return { data: {
         job_id: 'job-1', job_number: 'J-1', application_date: '2026-04-29', fields: [], products: [],
       }, error: null };
+      if (name === 'record_job_post_notifications' && outcome === 'page off') {
+        return { data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs, field-invoices' } };
+      }
       if (name === 'record_job_post_notifications' && (outcome === 'nobody sprayed' || outcome === 'refused')) {
         return { data: null, error: { code: 'P0001', message: outcome === 'refused' ? 'connection lost'
           : 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.' } };
@@ -898,9 +901,12 @@ describe('FieldApplicationInvoice — proof preview', () => {
     keyResets.record_job_post_notifications?.mockClear();
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
+    // An outcome that never reaches the email leaves its answer queued for the next one.
+    vi.mocked(sendEmail).mockReset();
     vi.mocked(sendEmail).mockImplementationOnce(async () => {
       await pending;
       if (outcome === 'failure') throw new Error('Simulated send failure');
+      if (outcome === 'page off at the email') throw new Error('PAGE_ACCESS_DENIED: jobs, field-invoices');
       return { success: true };
     });
 
@@ -913,6 +919,11 @@ describe('FieldApplicationInvoice — proof preview', () => {
     const send = preview.getByRole('button', { name: 'Send Proof' });
     expect(dialog).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
     fireEvent.click(send);
+    if (outcome === 'page off') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
+      expect(sendEmail).not.toHaveBeenCalled();
+      return;
+    }
     if (outcome === 'nobody sprayed' || outcome === 'refused') {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', outcome === 'refused' ? 'Failed to send post-notification'
         : 'No customer on this job had acres sprayed on its spray record. Nothing was sent.'));
@@ -934,6 +945,11 @@ describe('FieldApplicationInvoice — proof preview', () => {
     expect(dialog).toBeInTheDocument();
 
     await act(async () => finish());
+    if (outcome === 'page off at the email') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '0 sent; 1 email(s) failed. You do not have access to this page. Ask an administrator if you need access'));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'confirm_job_notification_sent')).toBe(false);
+      return;
+    }
     if (outcome === 'success') {
       expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Proof sent'));
       expect(dialog).not.toBeInTheDocument();

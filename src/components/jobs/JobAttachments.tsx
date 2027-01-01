@@ -27,6 +27,7 @@ import {
   getAttachmentDownloadUrl,
   deleteJobAttachment,
 } from '../../lib/jobAttachmentsData';
+import { attachmentRefusal } from '../../lib/pageRefusal';
 import { toSentryError } from '../../lib/sentryError';
 
 interface JobAttachmentsProps {
@@ -110,28 +111,31 @@ export default function JobAttachments({ jobId, canEdit = true }: JobAttachments
 
     setUploading(true);
     let ok = 0;
-    for (const file of Array.from(files)) {
-      try {
-        await uploadJobAttachment({
-          jobId,
-          file,
-          uploaderId: profile.id,
-          uuid: crypto.randomUUID(),
-        });
-        ok += 1;
-      } catch (err) {
-        Sentry.captureException(toSentryError(err), {
-          extra: { context: 'Upload job attachment' },
-        });
-        toast('error', `Upload failed for "${file.name}".`);
+    try {
+      for (const file of Array.from(files)) {
+        try {
+          await uploadJobAttachment({
+            jobId,
+            file,
+            uploaderId: profile.id,
+            uuid: crypto.randomUUID(),
+          });
+          ok += 1;
+        } catch (err) {
+          Sentry.captureException(toSentryError(err), {
+            extra: { context: 'Upload job attachment' },
+          });
+          toast('error', (await attachmentRefusal(err)) ?? `Upload failed for "${file.name}".`);
+        }
       }
+      if (ok > 0) {
+        toast('success', `${ok} file${ok > 1 ? 's' : ''} attached`);
+        await refresh();
+      }
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
-    if (ok > 0) {
-      toast('success', `${ok} file${ok > 1 ? 's' : ''} attached`);
-      await refresh();
-    }
-    setUploading(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleDownload = async (a: JobAttachment) => {
@@ -172,7 +176,7 @@ export default function JobAttachments({ jobId, canEdit = true }: JobAttachments
       Sentry.captureException(toSentryError(err), {
         extra: { context: 'Delete job attachment' },
       });
-      toast('error', 'Could not delete that attachment. You may not have permission.');
+      toast('error', (await attachmentRefusal(err)) ?? 'Could not delete that attachment. You may not have permission.');
     } finally {
       setBusyId(null);
       setConfirmDelete(null);

@@ -4,7 +4,7 @@ import type { Vehicle } from '../../types';
 
 interface QueryResult {
   data: unknown;
-  error: { code?: string } | null;
+  error: { code?: string; message?: string } | null;
 }
 
 const { mockFrom, mockToast, queryResults, builders } = vi.hoisted(() => {
@@ -173,6 +173,51 @@ describe('LoaderWorksheetsPanel', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Could not select that loader worksheet. Refreshed to match the saved selection.'));
     expect(mockFrom).toHaveBeenCalledTimes(4);
+  });
+
+  // The page was switched off while this screen was open (20270505160000).
+  const pageOff: QueryResult = { data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } };
+  const PAGE_OFF = 'You do not have access to this page. Ask an administrator if you need access';
+
+  it('selecting with Job Schedule off stops at the first step, says why, and keeps the old selection', async () => {
+    queryResults.push({ data: worksheets, error: null }, pageOff, { data: worksheets, error: null });
+    renderPanel();
+    await screen.findByText('Saved worksheets');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Select' })[0]);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', PAGE_OFF));
+    // Read, the refused clear, read again: the new worksheet was never set.
+    expect(mockFrom).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Selected')).toBeInTheDocument();
+  });
+
+  it('Job Schedule switched off between the two steps: says why, and shows that no worksheet is selected now', async () => {
+    const noneSelected = worksheets.map((worksheet) => ({ ...worksheet, is_selected: false }));
+    queryResults.push(
+      { data: worksheets, error: null },
+      { data: [{ id: 'worksheet-b' }], error: null },
+      pageOff,
+      { data: noneSelected, error: null },
+    );
+    renderPanel();
+    await screen.findByText('Saved worksheets');
+    expect(screen.getByText('Selected')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Select' })[0]);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', PAGE_OFF));
+    expect(mockFrom).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText('Selected')).not.toBeInTheDocument();
+  });
+
+  it('adding with Job Schedule off says why and keeps the form open', async () => {
+    queryResults.push({ data: worksheets, error: null }, pageOff);
+    renderPanel();
+    await screen.findByText('Saved worksheets');
+    fireEvent.click(screen.getByRole('button', { name: 'Add new worksheet' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save worksheet' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', PAGE_OFF));
+    expect(screen.getByRole('button', { name: 'Save worksheet' })).toBeInTheDocument();
   });
 
   it('does not persist manual load acres that do not total the job acres', async () => {

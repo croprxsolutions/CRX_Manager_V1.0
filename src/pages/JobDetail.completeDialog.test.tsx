@@ -1250,6 +1250,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       ['NO_RECIPIENTS: none of the growers in the first try has sprayed acres any more, so nothing more was sent. Send the notice again to tell any grower who does.',
         'None of the growers in the first try has sprayed acres any more, so nothing more was sent. Send the notice again to tell any grower who does.', false, 1],
       ['APPLICATION_RECORD_BEING_CORRECTED: this job\'s spray record is being corrected.', "Nothing was sent. This job's spray record is being corrected. Finish the correction, then send the notice.", false, 0],
+      ['PAGE_ACCESS_DENIED: jobs, field-invoices', 'You do not have access to this page. Ask an administrator if you need access', true, 0],
       ['connection lost', 'Failed to send post-notification', true, 0],
     ])('a notice refused with "%s" says so; only a real failure is reported', async (message, says, reported, newKeys) => {
       await show('2026-08-03T15:00:00Z');
@@ -1266,6 +1267,21 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       expect(contexts.some((hint) => hint?.includes('"send_post_notification"'))).toBe(reported);
       // Nobody to tell is a definite answer, so the next try has a new key. A try that failed, or has to wait, keeps its key.
       expect(keyResets.record_job_post_notifications).toHaveBeenCalledTimes(newKeys);
+    });
+
+    it('the notice before spraying says when Job Schedule was switched off', async () => {
+      who.role = 'sales_rep';
+      dbStatus = 'scheduled';
+      serveJob(makeJob({ status: 'scheduled' }));
+      mountAt('/jobs/job-x');
+      await screen.findByRole('heading', { name: 'J-0001' });
+      mockRpc.mockResolvedValue({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } });
+      const open = await screen.findByRole('button', { name: /Pre-Notification/ });
+      await waitFor(() => expect(open).toBeEnabled());
+      await act(async () => { fireEvent.click(open); });
+      await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').at(-1)!); });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
+      expect(calls('record_job_pre_notifications')).toHaveLength(1);
     });
   });
 });

@@ -577,7 +577,7 @@ async function ensureFrontend(state, onStart = () => {}) {
 }
 
 async function closeTestFrontend(server) {
-  if (server.exitCode === null) run('taskkill', ['/pid', String(server.pid), '/t', '/f'], { allowFailure: true });
+  if (server.exitCode === null && server.signalCode === null) run('taskkill', ['/pid', String(server.pid), '/t', '/f'], { allowFailure: true });
   await waitForWalkthroughFrontendStop();
 }
 

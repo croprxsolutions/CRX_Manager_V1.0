@@ -52,7 +52,7 @@ describe('a different number', () => {
     expect(say('3e1')).toEqual([]);
     expect(say('4e1')).toEqual(['Home: 40 acres typed, 30 sprayed.', 'Ground: 40 acres typed, 30 sprayed.']);
     // What the save sends for a box is what it was: the number in it.
-    for (const text of ['40', '3e1', '0.1', '66.6666666666666666666667', '.5', '5.', '-3', '1e-7', ' 12.50 ']) expect(typedNumber(text)).toBe(parseFloat(text));
+    for (const text of ['40', '3e1', '1e0001', '0.1', '66.6666666666666666666667', '.5', '5.', '-3', '1e-7', ' 12.50 ']) expect(typedNumber(text)).toBe(parseFloat(text));
     for (const text of ['', ' ', 'abc', '1e9999', '1e-99999999']) expect(typedAmount(text)).toBeNull();
   });
   it('is compared with every digit of the acres in all, and not when the list of fields may be cut off', async () => {

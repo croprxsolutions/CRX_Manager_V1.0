@@ -1,9 +1,10 @@
-**LOCAL CANDIDATE — NOT APPLIED.** #3269: `20270505100000_split_billing_sprayed_fields_and_farm_acres.sql` (SQL sha256: `784f5a31424c005ce04871f5863707d4f055a0a9a957faef6a92d87a2e230e68`). Replaces one function body, `_save_field_app_split_invoice_impl` (20270224130000, md5 `64acc9fc21ce7d251c34cefde4ac3ff9`, now `6f455eff84625c7a14a553dbf2b74be1`). Mason, 2026-12-25: "Leave Jones off"; 2026-12-30: each farm's invoice carries its own acres.
+**LOCAL CANDIDATE — NOT APPLIED.** #3269: `20270505100000_split_billing_sprayed_fields_and_farm_acres.sql` (SQL sha256: `c43f282ee453334c776a26f2018c6296ef32dfc8266b6577a3cd112ba3121ee0`). Replaces one function body, `_save_field_app_split_invoice_impl` (20270224130000, md5 `64acc9fc21ce7d251c34cefde4ac3ff9`, now `ba00559c1a135265206d4b6af764b7c0`). Mason, 2026-12-25: "Leave Jones off"; 2026-12-30: each farm's invoice carries its own acres.
 
 For a split with a source job:
 - a field the job's spray record has at 0 acres does not count as missing, and is refused when it is in the split (`SPLIT_FIELD_NOT_SPRAYED`, naming the field); `SPLIT_JOB_FIELDS_INCOMPLETE` now names the missing fields;
 - `_job_sprayed_check_20270418` runs under the job lock, as in Transfer to Invoice (`JOB_CHANGED_AFTER_COMPLETION`, `NOTHING_SPRAYED`);
-- neither applies to a job whose record kept no acres (completed before KI-185, or with no planned and no sprayed acres): billed as before;
+- a deleted job is refused (`JOB_DELETED`), also from a page opened before it was deleted;
+- the two checks on sprayed acres do not apply to a job whose record kept no acres (completed before KI-185, or with no planned and no sprayed acres): billed as before;
 - the checks on the split, its owner and its source job now run before the grower-share, payer and line checks.
 
 For every split:
@@ -12,11 +13,13 @@ For every split:
 No stored amount, pricing, share, line, vector, grant, owner, public function or row changes. Invoices already saved, drafts and posted, keep their acres and field list. Do not save one again only for this, because a save prices its lines again.
 
 It refuses to apply while a split that is not voided or cancelled holds a field its job's record has at 0 acres, and says how many. Posted ones count too, because a posted split can be unposted and posted again without being saved again. It also refuses when the trigger of `20270504120000` is missing, off or not exactly as that file made it. The order for a release:
-1. Count before the FIRST migration of the release, with the page people have then, and clear any split it finds there.
-2. Count again right before this migration.
-3. Count again after it, once every save that began before it has finished (last query: 0 left). Clear any split found. A save already running at the apply can leave one more, and it can even be posted before this count: void it.
+1. Deploy the `send-email` Edge Function (it needs Mason's own yes). Until then an emailed split invoice still lists every farm's fields and the whole job's acres. It reads only what is there already, so it can go ahead of the rest.
+2. Count before the FIRST migration of the release, with the page people have then, and clear any split it finds there.
+3. Count again right before this migration. Apply it before the new app is released, not after: the new page says to remove a field at 0 acres, which the earlier function refuses.
+4. Save no split between this migration and the new app, and have everyone reload. A page still open on the old version keeps acres typed on a service line after a field is removed, so the growers left would pay for the removed field's acres too. The draft shows the amounts before it is posted.
+5. Count again after it, once every save that began before it has finished (last query: 0 left). Clear any split found. A save already running at the apply can leave one more, and it can even be posted before this count: void it.
 
-To clear a split: an admin deletes the draft invoices of the split on Field Invoices, or voids a posted split. A job that no longer matches its record cannot be billed as a job from the app. The count holds only splits with a field at 0 acres, not ones the other refusals would stop at their next save.
+To clear a split: an admin deletes the draft invoices of the split on Field Invoices, or voids a split that is posted, paid or overdue. A void is refused in a closed month and when a returned check had paid the invoice. If the count finds such a split, stop: the release waits until Mason says what to do with it. A job that no longer matches its record cannot be billed as a job from the app. The count holds only splits with a field at 0 acres, not ones the other refusals would stop at their next save.
 
 How many (read-only):
 ```sql

@@ -13,7 +13,7 @@ DO $preflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '6f455eff84625c7a14a553dbf2b74be1'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'ba00559c1a135265206d4b6af764b7c0'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

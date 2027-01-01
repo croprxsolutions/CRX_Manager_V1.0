@@ -34,7 +34,7 @@ const REVERSE = read('scripts/smoke/split-billing-sprayed-fields-and-farm-acres-
 const QUERIES = [...read(`docs/reference/migrations.d/${CANDIDATE.replace('.sql', '.md')}`).matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]);
 const SMOKE = read('scripts/smoke/smoke-split-billing-leaves-off-unsprayed-fields.sql');
 const ACRES_SMOKE = read('scripts/smoke/smoke-split-invoice-carries-its-farms-acres.sql');
-const BEFORE = '64acc9fc21ce7d251c34cefde4ac3ff9', AFTER = '6f455eff84625c7a14a553dbf2b74be1';
+const BEFORE = '64acc9fc21ce7d251c34cefde4ac3ff9', AFTER = 'ba00559c1a135265206d4b6af764b7c0';
 const IMPL = 'public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)';
 
 /** Runs the undo file as it is meant to be run: psql -f, no -1. With `carryOn` psql does not stop on errors. */
@@ -269,6 +269,7 @@ try {
     'a chemical added': [changed((j) => `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied) VALUES ('${j}', '${PRODUCT}', 5, 'Gal', 1500, 500, 0, false);`), ONE, /^refused: JOB_CHANGED_AFTER_COMPLETION/],
     'planned acres, nothing sprayed': [changed((j) => `UPDATE public.application_record_fields SET acres = 0 WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_id = '${j}');`), BOTH, /^refused: NOTHING_SPRAYED/],
   };
+  refusedAs['a deleted job'] = [changed((j) => `UPDATE public.jobs SET deleted_at = now() WHERE id = '${j}';`), ONE, /^refused: JOB_DELETED/];
   for (const [what, [j, acres, why]] of Object.entries(refusedAs)) {
     assert.match(save(j, acres, `suf-ch-${j}`), why, what);
     assert.equal(billed(j), 'nobody', what);
@@ -356,6 +357,17 @@ try {
   assert.throws(() => split(skipJob, { [SKIPPED]: 10, ...some }), /SPLIT_FIELD_NOT_SPRAYED: .*Olson Skipped \(Olson Farm\)/);
   const skipSet = split(skipJob, some).billing_set_id;
   assert.deepEqual([onInvoices(skipSet), named(skipSet)], [right[0], ownFields]);
+  // The farm the job's own invoice link names leaves the split: the next save passes, and the link moves to a farm still on it.
+  const SHARED = field(MILLER, 'Shared ground', [[MILLER, 50], [HAYES, 50]]), sharedJob = sprayedJob(MILLER, { [SHARED]: 40 });
+  const link = () => scalar(`SELECT c.farm_name || ' ' || i.status FROM public.jobs j JOIN public.invoices i ON i.id = j.invoice_id JOIN public.customers c ON c.id = i.customer_id WHERE j.id = '${sharedJob}';`);
+  const sharedSet = split(sharedJob, { [SHARED]: 40 }).billing_set_id, linked = link();
+  const [leaves, stays] = linked.startsWith('Miller') ? [MILLER, HAYES] : [HAYES, MILLER], staysName = stays === MILLER ? 'Miller Farm' : 'Hayes Farm';
+  seedSql(`DELETE FROM public.field_billing_defaults WHERE field_id = '${SHARED}' AND customer_id = '${leaves}'; UPDATE public.field_billing_defaults SET split_pct = 100, is_primary = true WHERE field_id = '${SHARED}';
+    DELETE FROM public.job_field_shares WHERE job_id = '${sharedJob}';`);
+  assert.equal(split(sharedJob, { [SHARED]: 40 }, sharedSet).billing_set_id, sharedSet);
+  assert.equal(link(), `${staysName} draft`);
+  assert.match(onInvoices(sharedSet), new RegExp(`^${staysName} 40\\.00 ac \\d+$`));
+  console.log(`[a farm leaves] the job pointed at ${linked}; after the next save it points at ${link()}, the only invoice left: ${onInvoices(sharedSet)}`);
   assert.equal(runSmoke(ACRES_SMOKE), 'SMOKE_PASS_ROLLBACK');
   console.log(`[farm acres, after] ${right.join(' | ')}; ${ownFields}; every amount, cost, item, share, line and hash identical; equal thirds of 59: ${equal} (59.01 in all)`);
 

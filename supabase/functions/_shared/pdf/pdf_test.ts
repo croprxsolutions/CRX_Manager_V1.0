@@ -147,6 +147,8 @@ Deno.test("an emailed Split Billing invoice prints its own farm's fields, crop a
   assertEquals(await printed({}), [["North Eighty"], "Milo", 8.2]);
   // A share that rounds to 0.00 prints no acres, not the whole job's.
   assertEquals((await printed({ total_acres: 0 }))[2], undefined);
+  const sliver = { ...tables, invoices: [{ ...tables.invoices[0], total_acres: 0, diluent_rate_gpa: 15, diluent_type: "Water" }], invoice_shares: [{ invoice_id: "inv-1", acres: 0 }] };
+  assertEquals((await loadInvoicePdfData(fakeDb(sliver), "inv-1")).total_acres || null, null); // nor beside a diluent rate
   assertEquals((await printed({ total_acres: null }))[2], 59);
   assertEquals(await printed({ field_app_billing_set_id: null }), [["South Forty", "North Eighty"], "Corn", 59]);
 });

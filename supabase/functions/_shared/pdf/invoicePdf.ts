@@ -517,8 +517,9 @@ export async function deriveFieldAppAppliedAcres(
     const { data: shareRows, error: shareError } = await db.from('invoice_shares').select('acres').eq('invoice_id', invoiceId)
       .then((r) => r, () => { throw new InvoiceDetailsUnavailableError(); });
     if (shareError || !Array.isArray(shareRows)) throw new InvoiceDetailsUnavailableError();
-    const own = (shareRows as Array<{ acres: number | null }>).reduce((s, r) => s + (Number(r.acres) || 0), 0);
-    if (own > 0) return own;
+    const own = (shareRows as Array<{ acres: number | null }>).filter((r) => r.acres != null);
+    // A share that rounds to 0.00 acres is still this farm's: never the whole group's in its place.
+    if (own.length > 0) return own.reduce((s, r) => s + (Number(r.acres) || 0), 0) || null;
   }
   const locQuery = db.from('field_app_locations').select('applied_acres');
   const { data: locRows, error: locError } = await (invoiceGroupId
@@ -786,8 +787,8 @@ interface SharedLocation {
  */
 export function ownFieldLocations<T extends SharedLocation>(locations: T[], customerId: string): T[] {
   const own = locations.flatMap((l) => {
-    const acres = (l.shares ?? []).filter((s) => s.customer_id === customerId).reduce((sum, s) => sum + (Number(s.acres) || 0), 0);
-    return acres > 0 ? [{ ...l, applied_acres: acres }] : [];
+    const shares = (l.shares ?? []).filter((s) => s.customer_id === customerId);
+    return shares.length > 0 ? [{ ...l, applied_acres: shares.reduce((sum, s) => sum + (Number(s.acres) || 0), 0) }] : [];
   });
   return own.length > 0 ? own : locations;
 }

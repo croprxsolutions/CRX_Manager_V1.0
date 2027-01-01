@@ -36,7 +36,7 @@ const total = (list: string[]) => {
  */
 export const typedAmount = (text: string): string | null =>
   // A number box takes 3e1. An exponent of four digits is no amount, and would be very long to write out.
-  (text.trim() === '' || /e[+-]?\d{4}/i.test(text) ? null : total([text]));
+  (text.trim() === '' || /e[+-]?0*[1-9]\d{3}/i.test(text) ? null : total([text]));
 export const typedNumber = (text: string): number => Number(typedAmount(text) ?? NaN);
 export const acresText = (amount: string) => `${amount} ${amount === '1' ? 'acre' : 'acres'}`;
 

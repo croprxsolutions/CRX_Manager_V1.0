@@ -5880,6 +5880,8 @@ export interface CustomerShareResult {
   customer_name: string;
   is_primary: boolean;
   total_acres: number;
+  /** A saved share that has no acres on it. */
+  acres_missing?: boolean;
   split_pct: number;
 }
 

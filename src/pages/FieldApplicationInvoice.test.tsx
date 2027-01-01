@@ -2048,7 +2048,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
   }
 
-  it("prints this farm's own fields, crop and acres, not the whole group's", async () => {
+  it.each([[8.2, /^8\.2 of 59 acres/, 8.2], [0, /^0 of 59 acres/, null], [null, /^59 acres/, 59]])("prints this farm's own fields, crop and acres, not the whole group's (share of %s acres)", async (shareAcres, heading, printedAcres) => {
     const member = { invoice_number: 'INV-2001', invoice_type: 'field_application', invoice_date: '2026-04-29', status: 'draft', invoice_group_id: 'grp-xyz', total_amount_cents: 2452 };
     const location = (field_id: string, field_name: string, crop_type: string, applied_acres: number, payers: string[]) => ({
       id: `loc-${field_id}`, field_id, applied_acres, crop_type, sort_order: 0, shares: payers.map((customer_id) => ({ customer_id })), field: { field_name, crop_type, total_acres: applied_acres, measured_acres: null, override_acres: null, customer: null },
@@ -2058,14 +2058,15 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
       field_app_locations: { data: [location('f1', 'South Forty', 'Corn', 38.5, ['cust-2']), location('f2', 'North Eighty', 'Milo', 20.5, ['cust-1', 'cust-2'])] },
       invoice_items: { data: [{ id: 'line-1', description: 'Example', quantity: 1, unit_price_cents: 2452, extended_cents: 2452 }] },
       customers: { data: [{ billing_address: null }] },
-      invoice_shares: { data: [{ customer_id: 'cust-1', customer_name: 'Farm 1', split_percentage: 100, acres: 8.2, amount_cents: 2452, is_primary: true }] },
+      invoice_shares: { data: [{ customer_id: 'cust-1', customer_name: 'Farm 1', split_percentage: 100, acres: shareAcres, amount_cents: 2452, is_primary: true }] },
     }));
     mockUseParams.mockReturnValue({ id: 'inv-grp-1' });
     await renderPage();
-    expect(await screen.findByText(/^8\.2 of 59 acres/)).toBeInTheDocument();
+    expect(await screen.findByText(heading)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Print$/ }));
     await waitFor(() => expect(mockDownloadInvoicePdf).toHaveBeenCalled());
-    expect(mockDownloadInvoicePdf.mock.calls[0][0]).toMatchObject({ field_names: ['North Eighty'], crop_type: 'Milo', total_acres: 8.2, total_amount_cents: 2452 });
+    expect(mockDownloadInvoicePdf.mock.calls[0][0]).toMatchObject({ field_names: ['North Eighty'], crop_type: 'Milo', total_amount_cents: 2452 });
+    expect(mockDownloadInvoicePdf.mock.calls[0][0].total_acres ?? null).toBe(printedAcres);
   });
 
   it('KI-14: each owner of the split shows its own terms and due date', async () => {

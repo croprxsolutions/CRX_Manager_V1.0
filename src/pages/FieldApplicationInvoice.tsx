@@ -1112,7 +1112,9 @@ export default function FieldApplicationInvoice() {
 
   // A group's locations are every farm's. This invoice's own are the ones its farm pays a share of, and its acres are on its share.
   const billedCustomerId = customerForThisInvoice ?? pdfSnapshot?.customer_id ?? null;
-  const ownAcres = (invoiceGroupId && shares.find((s) => s.customer_id === billedCustomerId)?.total_acres) || null;
+  // A share that rounds to 0.00 acres is 0, not the group's; only one saved without acres falls back to the group's.
+  const ownShare = invoiceGroupId ? shares.find((s) => s.customer_id === billedCustomerId) : undefined;
+  const ownAcres = ownShare && !ownShare.acres_missing ? ownShare.total_acres : null;
   const ownLocations = useMemo(() => {
     const own = invoiceGroupId && billedCustomerId ? locations.filter((l) => fieldPayers[l.field_id]?.includes(billedCustomerId)) : [];
     return own.length > 0 ? own : locations;
@@ -1641,6 +1643,7 @@ export default function FieldApplicationInvoice() {
         customer_name: (s.customer_name as string) || '',
         is_primary: (s.is_primary as boolean) || false,
         total_acres: (s.acres as number) || 0,
+        acres_missing: s.acres == null,
         split_pct: (s.split_percentage as number) || 0,
       }))
     );

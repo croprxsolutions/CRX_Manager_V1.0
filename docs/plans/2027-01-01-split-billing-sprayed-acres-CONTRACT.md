@@ -14,6 +14,10 @@ Moves two finished pieces of the field billing work into `Dev` as one change. No
 - Posting, the two-year date limit (`20270504120000`), and deleting a draft are not touched.
 - A job that changed after its completion, or that had nothing sprayed, is refused in the same words Transfer to Invoice uses.
 
+**What changes for the people on the bill**
+- Leaving a field off divides the bill among the growers who remain. An amount per acre covers only their fields; a fixed fee or a typed chemical total is shared among them in full, so each pays more than when everyone was on it. The page says so when a field is removed.
+- Whose split and job it is, whether it was already billed, deleted or not completed, and the field checks are now said before the grower-share, payer and line refusals.
+
 **What can go wrong, and what stops it**
 - A saved split already holds a field recorded at 0 acres: the migration counts them and refuses to apply.
 - The function is not the version this was built on: the migration refuses to apply.

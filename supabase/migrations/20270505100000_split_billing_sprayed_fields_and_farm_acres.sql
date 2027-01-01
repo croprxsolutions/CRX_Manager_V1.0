@@ -17,17 +17,18 @@
 --   2. a field filed at 0 acres is refused when it is in the split (SPLIT_FIELD_NOT_SPRAYED, naming the field). Nothing is saved.
 --   3. _job_sprayed_check_20270418 runs first, as in the transfer: JOB_CHANGED_AFTER_COMPLETION when the job's fields or chemicals no
 --      longer match its spray record, NOTHING_SPRAYED when nothing was sprayed.
---   4. the checks on which split, whose, and its source job move up, in front of the grower-share, payer and line checks, so 1 to 3
+--   4. a deleted job is refused, as the transfer does (JOB_DELETED).
+--   5. the checks on which split, whose, and its source job move up, in front of the grower-share, payer and line checks, so 1 to 4
 --      are said first. Role and ownership still come before them, and already billed and not completed before the field checks.
 --   The filed acres are those the transfer reads (_job_field_sprayed_20270418), under the job lock.
 --   As before: a job whose completion record kept no acres (completed before KI-185, or with no planned and no sprayed acres), and a
 --   split without a source job. A field-work job keeps its acres on a record per pass, which this does not read; such a job cannot
 --   be invoiced yet.
 --   For every split:
---   5. an invoice's total_acres is its own farm's acres: the figure, by the same formula, that is already on that farm's share row.
+--   6. an invoice's total_acres is its own farm's acres: the figure, by the same formula, that is already on that farm's share row.
 --      It is now worked out before the invoice is written. Each farm's acres are rounded to the hundredth on their own, so the
 --      invoices can add up to 0.01 or so more or less than the job.
---   6. an invoice's field_names are the fields its farm has a share of, in the order sent, and crop_type the first crop of those
+--   7. an invoice's field_names are the fields its farm has a share of, in the order sent, and crop_type the first crop of those
 --      (v_member_fields, which the function already works out to price each farm's quote). A farm with no field mapped keeps the
 --      whole list.
 --
@@ -290,15 +291,6 @@ BEGIN
       RAISE EXCEPTION 'Billing set not found: %', p_billing_set_id;
     END IF;
 
-    -- Freeze the source job on re-save (Codex round-3 P1): the set's source_job_id is set
-    -- once at first Save and drives the #E consume/guard below. Allowing it to change would
-    -- let one billing set consume TWO jobs (the new one gets marked invoiced while the old
-    -- stays invoiced and linked). Reject any change; the operator must start a new set.
-    IF p_source_job_id IS DISTINCT FROM v_set_source_job THEN
-      RAISE EXCEPTION 'SPLIT_JOB_IMMUTABLE: the source job cannot be changed on a saved split set (was %, got %)',
-        v_set_source_job, p_source_job_id USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
     -- Ownership on re-save (Codex P1 #4; narrowed 2026-10-13 by 20261013220000): reps may
     -- re-save a split set for ANY customer (Mason, 2026-10-13), but only when every EXISTING
     -- child is under their own name: they are its salesperson, or it has none and they created
@@ -311,6 +303,15 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'SPLIT_SET_NOT_OWNED: not authorized to modify this billing set'
         USING ERRCODE = 'insufficient_privilege';
+    END IF;
+
+    -- Freeze the source job on re-save (Codex round-3 P1): the set's source_job_id is set
+    -- once at first Save and drives the #E consume/guard below. Allowing it to change would
+    -- let one billing set consume TWO jobs (the new one gets marked invoiced while the old
+    -- stays invoiced and linked). Reject any change; the operator must start a new set.
+    IF p_source_job_id IS DISTINCT FROM v_set_source_job THEN
+      RAISE EXCEPTION 'SPLIT_JOB_IMMUTABLE: the source job cannot be changed on a saved split set (was %, got %)',
+        v_set_source_job, p_source_job_id USING ERRCODE = 'invalid_parameter_value';
     END IF;
   END IF;
 
@@ -336,6 +337,10 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_JOB_NOT_ASSIGNED: not authorized to bill source job %', p_source_job_id
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    -- #3269: as Transfer to Invoice: a deleted job is never billed, also from a screen opened before it was deleted.
+    IF v_job.deleted_at IS NOT NULL THEN
+      RAISE EXCEPTION 'JOB_DELETED: this job was deleted, so it can''t be invoiced. Nothing was invoiced.' USING ERRCODE = 'P0001';
+    END IF;
     -- Already tied to a DIFFERENT split billing set?
     SELECT id INTO v_other_set FROM field_app_billing_sets
       WHERE source_job_id = p_source_job_id AND id IS DISTINCT FROM v_set_id
@@ -355,7 +360,7 @@ BEGIN
     -- #2063: a live invoice on any blend ticket of this job (soft-deleted ticket or not) already billed this spray
     -- pass. Same live rule create_invoice_from_blend_ticket uses for the other direction. Read under the job lock.
     -- The message carries only system-made invoice numbers, and only those invoices_select already lets the caller
-    -- read (admin, creator or salesman; the preflight pins that policy). No user-typed text (no ticket number).
+    -- read (admin, creator or salesman). No user-typed text (no ticket number).
     SELECT count(*),
            string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number)
              FILTER (WHERE (is_admin() OR i.created_by = p_performed_by OR i.salesman_id = p_performed_by) IS TRUE),
@@ -1511,7 +1516,7 @@ DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '6f455eff84625c7a14a553dbf2b74be1'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'ba00559c1a135265206d4b6af764b7c0'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) g

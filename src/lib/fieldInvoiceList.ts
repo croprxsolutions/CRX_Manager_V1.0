@@ -132,7 +132,8 @@ export function mapFieldInvoiceRow(raw: RawFieldInvoiceRow): FieldInvoiceListRow
   const locs = ownFieldLocations(raw.field_app_locations ?? [], raw.customer_id);
   // A Split Billing invoice's locations are the whole job's; its own field_names, crop_type and total_acres are its farm's part.
   const isSplit = !!raw.field_app_billing_set_id;
-  const namesOwnFields = isSplit && uniqNonEmpty(raw.field_names ?? []).length > 0;
+  const ownNames = isSplit ? uniqNonEmpty(raw.field_names ?? []) : [];
+  const namesOwnFields = ownNames.length > 0;
 
   // Locations: prefer child field names, fall back to invoice snapshot.
   const locations = !namesOwnFields && locs.length > 0
@@ -140,9 +141,13 @@ export function mapFieldInvoiceRow(raw: RawFieldInvoiceRow): FieldInvoiceListRow
     : uniqNonEmpty(raw.field_names ?? []);
 
   // Crops: prefer the per-location crop (override or field crop), fall back to
-  // the invoice-level snapshot crop_type.
-  const crops = !namesOwnFields && locs.length > 0
-    ? uniqNonEmpty(locs.map((l) => l.crop_type ?? l.field?.crop_type))
+  // the invoice-level snapshot crop_type. A Split Billing invoice: every crop of the fields it names, unless two
+  // farms' fields share a name: then its own snapshot, so another farm's crop is never shown.
+  const withName = (name: string) => locs.filter((l) => (l.field?.field_name ?? '').trim() === name);
+  const namesAreUnique = ownNames.every((name) => withName(name).length === 1);
+  const cropLocs = !namesOwnFields ? locs : namesAreUnique ? ownNames.flatMap(withName) : [];
+  const crops = cropLocs.length > 0
+    ? uniqNonEmpty(cropLocs.map((l) => l.crop_type ?? l.field?.crop_type))
     : uniqNonEmpty([raw.crop_type]);
 
   // Acres: sum the per-location ACTUAL applied acres for engine-built invoices

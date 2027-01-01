@@ -48,7 +48,7 @@ export function tankUnit(rateUnit: string | null): string {
 }
 
 /** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
-export const readable = (value: number) => String(Number(value.toPrecision(4)));
+const readable = (value: number) => String(Number(value.toPrecision(4)));
 
 /** Acres as the office typed them, to the hundredth: readable() would show 141.15 as 141.2. A sliver never reads as 0. */
 export const acresText = (value: number) => (value > 0 && value < 0.01 ? readable(value) : String(Math.round(value * 100) / 100));

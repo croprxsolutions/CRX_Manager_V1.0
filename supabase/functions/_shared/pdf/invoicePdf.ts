@@ -500,10 +500,10 @@ export interface InvoiceRowForPdf {
  * field_app_locations, group-aware. invoices.total_acres is NOT reliably written
  * by save_field_app_invoice (engine-built invoices leave it NULL), so a PDF that
  * needs the diluent TOTAL (rate x acres) must fall back to summing the locations:
- *   - a SPLIT invoice's locations link by invoice_group_id (invoice_id is NULL)
+ *   - a SPLIT invoice carries its own farm's acres on its invoice_shares rows; without any, the
+ *     group's locations are summed (they link by invoice_group_id, invoice_id is NULL)
  *   - an UN-SPLIT invoice's locations link by invoice_id
- * This mirrors the editor's `totalAppliedAcres` so every print path shows the same
- * total. Returns null when no positive acres are found (caller keeps its prior value).
+ * Every print path shows the same total. Returns null when no positive acres are found (caller keeps its prior value).
  * Shared by buildInvoicePdfDataFromRow (list/email) and InvoiceDetail's print path
  * so the derivation lives in exactly one place.
  */
@@ -512,6 +512,14 @@ export async function deriveFieldAppAppliedAcres(
   invoiceId: string,
   invoiceGroupId: string | null | undefined,
 ): Promise<number | null> {
+  if (invoiceGroupId) {
+    // The group's locations are every farm's: this invoice's own acres are on its share rows.
+    const { data: shareRows, error: shareError } = await db.from('invoice_shares').select('acres').eq('invoice_id', invoiceId)
+      .then((r) => r, () => { throw new InvoiceDetailsUnavailableError(); });
+    if (shareError || !Array.isArray(shareRows)) throw new InvoiceDetailsUnavailableError();
+    const own = (shareRows as Array<{ acres: number | null }>).reduce((s, r) => s + (Number(r.acres) || 0), 0);
+    if (own > 0) return own;
+  }
   const locQuery = db.from('field_app_locations').select('applied_acres');
   const { data: locRows, error: locError } = await (invoiceGroupId
     ? locQuery.eq('invoice_group_id', invoiceGroupId)
@@ -680,10 +688,8 @@ export async function buildInvoicePdfDataFromRow(
   // reliably written by save_field_app_invoice (engine-built invoices leave it NULL),
   // so falling back to that column alone would print the diluent rate with NO total on
   // a saved list-print (Codex r2 P2). When we have a diluent rate but still no acres,
-  // DERIVE the applied-acres aggregate from field_app_locations the same way the editor
-  // does — group-aware: a split invoice's locations link by invoice_group_id (invoice_id
-  // NULL); an un-split invoice's locations link by invoice_id. This mirrors the editor's
-  // totalAppliedAcres so the list-print total matches the in-editor total.
+  // DERIVE the invoice's own applied acres the same way for every print path (see
+  // deriveFieldAppAppliedAcres), so the list-print total matches the in-editor total.
   let pickAcres = inv.total_acres != null ? inv.total_acres : billingRow?.total_acres;
   if (pickDiluent != null && (pickAcres == null || pickAcres <= 0)) {
     const derived = await deriveFieldAppAppliedAcres(db, inv.id, billingRow?.invoice_group_id ?? null);
@@ -768,6 +774,24 @@ export function takesChargeLines(
   return type === 'chemical_sale' && (!backed || !row?.blend_ticket_id);
 }
 
+/** A field location with the farms that pay for it, as saved with an invoice made in the field invoice editor. */
+interface SharedLocation {
+  applied_acres?: number | null;
+  shares?: Array<{ customer_id: string; acres: number | null }> | null;
+}
+
+/**
+ * A grouped invoice's locations are the whole group's. When the group saved who pays for each one (an invoice made by hand in the
+ * field invoice editor), only the locations this farm has a share of, each with this farm's acres. Otherwise the list as it is.
+ */
+export function ownFieldLocations<T extends SharedLocation>(locations: T[], customerId: string): T[] {
+  const own = locations.flatMap((l) => {
+    const acres = (l.shares ?? []).filter((s) => s.customer_id === customerId).reduce((sum, s) => sum + (Number(s.acres) || 0), 0);
+    return acres > 0 ? [{ ...l, applied_acres: acres }] : [];
+  });
+  return own.length > 0 ? own : locations;
+}
+
 function uniqNonEmpty(values: Array<string | null | undefined>): string[] {
   return [...new Set(values.map((v) => (v ?? '').trim()).filter(Boolean))];
 }
@@ -785,7 +809,7 @@ export async function loadInvoicePdfData(db: SupabaseClient, invoiceId: string):
   const { data: inv, error: invError } = await db
     .from('invoices')
     .select(
-      'id, invoice_number, invoice_date, invoice_type, status, customer_id, salesman_id, invoice_group_id, ' +
+      'id, invoice_number, invoice_date, invoice_type, status, customer_id, salesman_id, invoice_group_id, field_app_billing_set_id, ' +
         'crop_type, field_names, total_acres, applicator_name, vehicle_name, application_date, ' +
         'total_amount_cents, paid_amount_cents, prepay_applied_cents, write_off_cents, balance_cents, ' +
         'customer:customers!invoices_customer_id_fkey(farm_name)',
@@ -795,7 +819,7 @@ export async function loadInvoicePdfData(db: SupabaseClient, invoiceId: string):
   if (invError || !inv) throw new InvoiceDetailsUnavailableError();
   const row = inv as unknown as {
     id: string; invoice_number: string | null; invoice_date: string; invoice_type: string | null;
-    status: string | null; customer_id: string; salesman_id: string | null; invoice_group_id: string | null;
+    status: string | null; customer_id: string; salesman_id: string | null; invoice_group_id: string | null; field_app_billing_set_id: string | null;
     crop_type: string | null; field_names: string[] | null; total_acres: number | null;
     applicator_name: string | null; vehicle_name: string | null; application_date: string | null;
     total_amount_cents: number; paid_amount_cents: number | null; prepay_applied_cents: number | null;
@@ -819,22 +843,25 @@ export async function loadInvoicePdfData(db: SupabaseClient, invoiceId: string):
   if (row.invoice_type === 'field_application') {
     const locQuery = db
       .from('field_app_locations')
-      .select('applied_acres, crop_type, field:fields!field_app_locations_field_id_fkey(field_name, crop_type)');
+      .select('applied_acres, crop_type, field:fields!field_app_locations_field_id_fkey(field_name, crop_type), shares:field_app_location_shares(customer_id, acres)');
     const { data: locs, error: locError } = await (row.invoice_group_id
       ? locQuery.eq('invoice_group_id', row.invoice_group_id)
       : locQuery.eq('invoice_id', row.id)
     ).order('id');
     if (locError || !Array.isArray(locs)) throw new InvoiceDetailsUnavailableError();
-    const locRows = locs as unknown as Array<{
-      applied_acres: number | null; crop_type: string | null;
+    const locRows = ownFieldLocations(locs as unknown as Array<SharedLocation & {
+      crop_type: string | null;
       field: { field_name: string | null; crop_type: string | null } | null;
-    }>;
+    }>, row.customer_id);
     if (locRows.length > 0) {
-      const crops = uniqNonEmpty(locRows.map((l) => l.crop_type ?? l.field?.crop_type));
-      const names = uniqNonEmpty(locRows.map((l) => l.field?.field_name));
+      // A Split Billing invoice's locations are the whole job's; its own field_names, crop_type and total_acres are its farm's part.
+      const isSplit = !!row.field_app_billing_set_id;
+      const ownNames = isSplit ? uniqNonEmpty(row.field_names ?? []) : [];
+      const crops = uniqNonEmpty(ownNames.length > 0 ? [row.crop_type] : locRows.map((l) => l.crop_type ?? l.field?.crop_type));
+      const names = ownNames.length > 0 ? ownNames : uniqNonEmpty(locRows.map((l) => l.field?.field_name));
       cropType = crops[0] ?? null;
       fieldNames = names.length > 0 ? names : null;
-      totalAcres = locRows.reduce((sum, l) => sum + (Number(l.applied_acres) || 0), 0) || null;
+      if (!isSplit || row.total_acres == null) totalAcres = locRows.reduce((sum, l) => sum + (Number(l.applied_acres) || 0), 0) || null;
     } else {
       cropType = uniqNonEmpty([row.crop_type])[0] ?? null;
       const names = uniqNonEmpty(row.field_names ?? []);

@@ -6,8 +6,9 @@ import { BEING_CORRECTED_LABEL, correctionStatusColumn, markedRecordNumber } fro
 const SRC = path.resolve(__dirname, '..');
 /** Every way the app reads filed spray records. The database side is proof case 39 of field-25-lite-proof-cases.mjs. */
 const READS = /from\((['"`])application_records\1\)|(['"`])(get_logbook_by_\w+|get_logbook_faa|get_field_dashboard|get_lot_application_trace|get_field_spray_record)\2/;
-/** Files that read them but show no figure from them, and why. */
+/** Files that read them but have no mark to show, and why. */
 const EXEMPT: Record<string, string> = {
+  'components/field-invoices/sprayedForSplit.ts': 'reads only records without a field-work pass, which a correction never marks (start_field_job_correction)',
   'lib/lotRpc.ts': 'passes the rows to LotTrace, which shows the mark',
   'pages/BlendTicketDetail.tsx': 'asks only whether a blend ticket has a record',
   'pages/BlendTickets.tsx': 'asks only whether a blend ticket has a record',
@@ -37,6 +38,16 @@ function unmarkedPlaces(text: string): string[] {
 }
 
 describe('the being-corrected mark', () => {
+  it('cannot be on a record Split Billing reads: a correction marks only records of a field-work pass', () => {
+    const read = readFileSync(path.join(SRC, 'components/field-invoices/sprayedForSplit.ts'), 'utf8');
+    expect(read).toContain(".is('job_applied_record_id', null)");
+    const migrations = path.resolve(SRC, '../supabase/migrations');
+    const marks = readdirSync(migrations).filter((file) => file.endsWith('.sql')).flatMap((file) =>
+      readFileSync(path.join(migrations, file), 'utf8').match(/SET\s+being_corrected\s*=\s*true[^;]*;/gi) ?? []);
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) expect(mark).toContain('job_applied_record_id IS NOT NULL');
+  });
+
   it('is handled by every file that reads filed spray records, or the file is exempt with a reason', () => {
     const readers = sourceFiles(SRC)
       .map((file) => ({ file: path.relative(SRC, file).split(path.sep).join('/'), text: readFileSync(file, 'utf8') }))

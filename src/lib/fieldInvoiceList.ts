@@ -11,6 +11,7 @@
  */
 
 import type { Invoice, InvoiceStatus } from '../types';
+import { ownFieldLocations } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
 
 /**
  * The raw shape PostgREST returns for one field-application invoice row, with
@@ -29,6 +30,8 @@ export type RawFieldInvoiceRow = Omit<Invoice, 'customer'> & {
     crop_type?: string | null;
     total_acres?: number | null;
     applied_acres?: number | null;
+    /** Who pays for it, on an invoice made in the field invoice editor. */
+    shares?: Array<{ customer_id: string; acres: number | null }> | null;
     field?: { field_name?: string | null; crop_type?: string | null } | null;
   }> | null;
   // Chemicals applied come from the invoice line items (product per line).
@@ -122,19 +125,23 @@ function uniqNonEmpty(values: Array<string | null | undefined>): string[] {
  * Flatten one raw invoice row into the list shape. Derives Locations / Crops /
  * Acres from the engine-built child rows (field_app_locations) when present,
  * falling back to the invoice-level snapshot columns (field_names / crop_type /
- * total_acres) used by job-built invoices. Chemicals come from the line items.
+ * total_acres) used by job-built invoices. A grouped invoice names only what its own farm
+ * has a share of (ownFieldLocations). Chemicals come from the line items.
  */
 export function mapFieldInvoiceRow(raw: RawFieldInvoiceRow): FieldInvoiceListRow {
-  const locs = raw.field_app_locations ?? [];
+  const locs = ownFieldLocations(raw.field_app_locations ?? [], raw.customer_id);
+  // A Split Billing invoice's locations are the whole job's; its own field_names, crop_type and total_acres are its farm's part.
+  const isSplit = !!raw.field_app_billing_set_id;
+  const namesOwnFields = isSplit && uniqNonEmpty(raw.field_names ?? []).length > 0;
 
   // Locations: prefer child field names, fall back to invoice snapshot.
-  const locations = locs.length > 0
+  const locations = !namesOwnFields && locs.length > 0
     ? uniqNonEmpty(locs.map((l) => l.field?.field_name))
     : uniqNonEmpty(raw.field_names ?? []);
 
   // Crops: prefer the per-location crop (override or field crop), fall back to
   // the invoice-level snapshot crop_type.
-  const crops = locs.length > 0
+  const crops = !namesOwnFields && locs.length > 0
     ? uniqNonEmpty(locs.map((l) => l.crop_type ?? l.field?.crop_type))
     : uniqNonEmpty([raw.crop_type]);
 
@@ -142,7 +149,7 @@ export function mapFieldInvoiceRow(raw: RawFieldInvoiceRow): FieldInvoiceListRow
   // (this is what gets billed); fall back to the invoice snapshot total_acres.
   // applied_acres can be null on a freshly-created location — treat as 0.
   const acresFromLocs = locs.reduce((sum, l) => sum + (Number(l.applied_acres) || 0), 0);
-  const total_acres = locs.length > 0
+  const total_acres = locs.length > 0 && !(isSplit && raw.total_acres != null)
     ? acresFromLocs
     : (Number(raw.total_acres) || 0);
 

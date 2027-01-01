@@ -30,6 +30,7 @@ import {
   saveApplicationService,
   type ApplicationServiceBillingWrite,
   type ApplicationServiceSaveArgs,
+  type ApplicationServiceSaveResult,
   type ApplicationServiceVendorChoice,
 } from '../lib/applicationServiceBilling';
 import type { Vehicle, CustomerApplicationRate } from '../types';
@@ -42,7 +43,9 @@ import { computeSeason } from '../utils/season';
 // one `authenticated` DB role. A `select('*')` here would now fail outright with
 // "permission denied for column"; admins reach the cost through the two
 // admin-gated RPCs below instead.
-const SERVICE_COLUMNS = 'id, name, vehicle_id, default_rate_per_acre_cents, is_active, sort_order';
+const SERVICE_COLUMNS = 'id, name, vehicle_id, default_rate_per_acre_cents, is_active, sort_order, updated_at';
+const SERVICE_CHANGED_MESSAGE = 'Nothing was saved. This service was changed since you opened it. Reload it and make your changes again.';
+const EARLIER_SAVE_MESSAGE = 'This save was not stored, but your earlier one may have been. Reload the service, check it, and make your later changes again.';
 const EMPTY_FORM = {
   name: '', vehicle_id: '', default_rate_per_acre: '', cost_per_acre: '', is_active: true, sort_order: '0',
   bills_customer: true, outside_vendor_id: '',
@@ -116,6 +119,10 @@ export default function ApplicationServiceDetail() {
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
   const loadedFormRef = useRef<typeof form | null>(null);
+  // The version this form was read or last saved at. A save on an older one is refused, so an old tab cannot put an old rate back.
+  const loadedVersionRef = useRef<string | null>(null);
+  // True while an edit of this service got no answer, so a later refusal may be about that one.
+  const unansweredEditRef = useRef(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(hasUnsavedServiceChanges(isDirty, saving, newOverride), skipUnsavedPromptRef);
@@ -201,6 +208,9 @@ export default function ApplicationServiceDetail() {
       outside_vendor_id: billingForm.outsideVendorId,
     };
     loadedFormRef.current = loaded;
+    // Read with the first query, before the cost and billing ones: a change in between then refuses the save.
+    loadedVersionRef.current = data.updated_at;
+    unansweredEditRef.current = false;
     savedVendorRef.current = loaded.outside_vendor_id;
     setForm(loaded);
     setTimeout(() => { if (isCurrent()) initialLoadDone.current = true; }, 0);
@@ -229,6 +239,8 @@ export default function ApplicationServiceDetail() {
     routeGenerationRef.current += 1;
     initialLoadDone.current = false;
     loadedFormRef.current = null;
+    loadedVersionRef.current = null;
+    unansweredEditRef.current = false;
     setLoading(!isNew && Boolean(id));
     setSaving(false);
     setIsDirty(false);
@@ -287,7 +299,7 @@ export default function ApplicationServiceDetail() {
       const billing = billingControlsAvailable ? changedBillingWrite(form.outside_vendor_id, savedVendorRef.current) : null;
       return saveApplicationService(args, billing, saveIdem.getKeyFor(serviceScope), APPLICATION_SERVICE_BILLING_DB_READY);
     };
-    let result: { success: boolean; service_id: string; created: boolean };
+    let result: ApplicationServiceSaveResult;
     try {
       result = await attempt();
     } catch (err: unknown) {
@@ -304,7 +316,8 @@ export default function ApplicationServiceDetail() {
       // a rotation here the admin would hit the same rejection on every further
       // attempt and stay wedged until a page reload. Rotating once is safe: the
       // service already exists, the write is an absolute SET rather than a delta,
-      // and the end state we want is simply the form just submitted.
+      // and the end state we want is simply the form just submitted. When the unanswered
+      // save did go through, the version check refuses this one and asks for a reload.
       //
       // CREATE — rotating is the exact step that manufactures a duplicate service,
       // so we must not. The RPC's create scope is a constant, which makes one key
@@ -337,9 +350,28 @@ export default function ApplicationServiceDetail() {
     if (isNew) {
       const sent = JSON.stringify(form);
       unconfirmedCreateRef.current = (unconfirmedCreateRef.current ?? sent) === sent ? sent : 'several';
-    } else if (form.outside_vendor_id !== savedVendorRef.current) {
-      savedVendorRef.current = null;
+    } else {
+      unansweredEditRef.current = true;
+      if (form.outside_vendor_id !== savedVendorRef.current) savedVendorRef.current = null;
     }
+  };
+
+  const reportSaveFailure = (err: unknown) => {
+    if (hasRpcCode(err, RpcErrorCodes.APPLICATION_SERVICE_CHANGED)) {
+      toast('error', unansweredEditRef.current ? EARLIER_SAVE_MESSAGE : SERVICE_CHANGED_MESSAGE);
+      return;
+    }
+    rememberUnanswered(err);
+    Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
+    toast('error', sanitizeError(err));
+  };
+  // The next edit starts from what was just saved.
+  const rememberSaved = (saved: ApplicationServiceSaveResult) => {
+    loadedFormRef.current = form;
+    loadedVersionRef.current = saved.updated_at ?? null;
+    savedVendorRef.current = form.outside_vendor_id;
+    unansweredEditRef.current = false;
+    setIsDirty(false);
   };
 
   const handleSave = async () => {
@@ -362,6 +394,9 @@ export default function ApplicationServiceDetail() {
       if (parsedCost === null) { toast('error', `Cost per acre: ${MONEY_PRECISION_MESSAGE}`); return; }
       costCents = parsedCost;
     }
+    const expectedVersion = loadedVersionRef.current;
+    if (!isNew && !expectedVersion) { toast('error', SERVICE_CHANGED_MESSAGE); return; }
+    const routeGeneration = routeGenerationRef.current;
     setSaving(true);
     try {
       const saved = await saveService({
@@ -372,22 +407,20 @@ export default function ApplicationServiceDetail() {
         p_vehicle_id: form.vehicle_id || null,
         p_cost_per_acre_cents: costCents,
         p_service_id: isNew ? null : id!,
+        ...(expectedVersion ? { p_expected_updated_at: expectedVersion } : {}),
       });
       // The audit entry is written even if the user has already left this service.
       if (isNew) {
         finishCreate(saved.service_id);
       } else {
         if (profile) logActivity({ event: 'app_service_updated', description: `Application service "${form.name}" updated`, performedBy: profile.id, entityType: 'application_service', entityId: id! });
-        loadedFormRef.current = form;
-        savedVendorRef.current = form.outside_vendor_id;
-        toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
+        if (routeGeneration === routeGenerationRef.current) rememberSaved(saved);
+        toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)');
       }
     } catch (err: unknown) {
-      rememberUnanswered(err);
-      Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
-      toast('error', sanitizeError(err));
+      reportSaveFailure(err);
     } finally {
-      setSaving(false);
+      if (routeGeneration === routeGenerationRef.current) setSaving(false);
     }
   };
 

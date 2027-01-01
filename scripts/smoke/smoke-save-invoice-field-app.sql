@@ -17,8 +17,9 @@
 --              quantity x blended-unit-price != the exact total). Codex final.
 --   DELTA-B  — the per-grower invoice_shares re-balance to the new edited total.
 --   DELTA-D  — a field_application invoice's customer_id is LOCKED on edit: passing
---              a different customer_id in the payload is ignored (a chemical_sale
---              invoice still honors a customer change — covered by the control).
+--              a different customer_id in the payload is ignored (a non-field
+--              invoice with no order still honors a customer change; one with an
+--              order is refused unless it names the order's customer).
 --   GUARD    — a chemical_sale invoice's shares are NOT touched (field-only).
 --
 -- Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
@@ -26,7 +27,7 @@
 DO $smoke$
 DECLARE
   v_admin uuid; v_sfx text := substr(gen_random_uuid()::text,1,8); v_cust uuid; v_prod uuid; v_pricing_preview jsonb;
-  v_inv uuid; v_chem_inv uuid; v_chem2 uuid; v_forge uuid; v_forge2 uuid; v_inv3 uuid; v_cust2 uuid; v_cust_b uuid; v_who uuid; v_fee_flag boolean; v_share_amt bigint; v_inv_total bigint; v_fee_ext bigint; v_a bigint; v_b bigint;
+  v_inv uuid; v_chem_inv uuid; v_chem2 uuid; v_forge uuid; v_forge2 uuid; v_inv3 uuid; v_cust2 uuid; v_cust_b uuid; v_who uuid; v_order uuid; v_order2 uuid; v_line uuid; v_del uuid; v_misc uuid; v_fee_flag boolean; v_share_amt bigint; v_inv_total bigint; v_fee_ext bigint; v_a bigint; v_b bigint;
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no admin'; END IF;
@@ -41,22 +42,19 @@ BEGIN
 
   -- A missing/nonpositive cost basis is forbidden. Establish a governed 1-cent
   -- basis for historical fixture creation, then price it at $10 before edits.
-  v_pricing_preview := public.preview_product_cost_basis_changes(
+  v_pricing_preview := public.preview_product_pricing_changes(
     'product_page', NULL,
     jsonb_build_array(jsonb_build_object(
       'product_id', v_prod,
       'row_version', (SELECT pricing_version FROM products WHERE id = v_prod),
       'pricing_mode', 'price_driven', 'new_cost', '0.01',
-      'tier1_price', '10.01', 'tier2_price', '10.01', 'tier3_price', '10.01',
-      'change_reason', '[SMOKE] historical low-cost fixture',
-      'basis_type', 'manual_override', 'basis_source', 'product_page',
-      'basis_reason', '[SMOKE] historical low-cost fixture', 'basis_selection', false
+      'tier1_price', '10.01', 'tier2_price', '10.01', 'tier3_price', '10.01'
     )), v_admin, 'smoke-invoice-edit-low-preview-' || v_sfx
   );
   IF (v_pricing_preview->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'SMOKE_SETUP: governed low-cost preview refused: %', v_pricing_preview;
   END IF;
-  PERFORM public.apply_product_cost_basis_change_set(
+  PERFORM public.apply_product_pricing_change_set(
     (v_pricing_preview->>'change_set_id')::uuid,
     v_pricing_preview->>'request_fingerprint', v_admin,
     'smoke-invoice-edit-low-apply-' || v_sfx
@@ -75,14 +73,36 @@ BEGIN
   UPDATE invoices SET total_amount_cents=79100, status='unposted' WHERE id=v_inv;
   INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order) VALUES (v_inv, v_cust, 'SI', 100.0, 33, 79100, true, 1);
 
-  INSERT INTO invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, total_cost_cents, created_by, season)
-    VALUES ('[SMOKE] CINV-'||v_sfx, v_cust, 'chemical_sale', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, 77777, v_admin, 2026) RETURNING id INTO v_chem_inv;
+  -- Product lines need an order behind the invoice (20261021050000).
+  INSERT INTO orders (order_number, customer_id, status, booking_draw)
+    VALUES ('[SMOKE] SIO-'||v_sfx, v_cust, 'confirmed', false) RETURNING id INTO v_order;
+  INSERT INTO orders (order_number, customer_id, status, booking_draw)
+    VALUES ('[SMOKE] SIO2-'||v_sfx, v_cust, 'confirmed', false) RETURNING id INTO v_order2;
+  -- Each order has 10 units already delivered (an order invoice bills no more than that), written
+  -- as historical rows with the delivery-line lock off for these statements (rolled back).
+  ALTER TABLE delivery_items DISABLE TRIGGER enforce_delivery_items_parent_lock;
+  FOREACH v_who IN ARRAY ARRAY[v_order, v_order2] LOOP
+    INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
+      total_units_needed, total_price, quantity_delivered, quantity_remaining)
+      VALUES (v_who, v_prod, '[SMOKE] SIP', 'Gal', 10.01, 0.01, 10, 100.10, 10, 0) RETURNING id INTO v_line;
+    v_del := gen_random_uuid();
+    PERFORM set_config('crx.delivery_completion_evidence', v_del::text, true);
+    INSERT INTO deliveries (id, delivery_number, order_id, customer_id, status, scheduled_date, signed_by, completed_at, created_by)
+      VALUES (v_del, '[SMOKE] SID-'||v_del, v_who, v_cust, 'completed', CURRENT_DATE, '[SMOKE] Historical', now(), v_admin);
+    PERFORM set_config('crx.delivery_completion_evidence', '', true);
+    INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
+      VALUES (v_del, v_line, v_prod, 10, 10, 'Gal');
+  END LOOP;
+  ALTER TABLE delivery_items ENABLE TRIGGER enforce_delivery_items_parent_lock;
+  INSERT INTO invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, total_cost_cents, created_by, season, order_id)
+    VALUES ('[SMOKE] CINV-'||v_sfx, v_cust, 'chemical_sale', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, 77777, v_admin, 2026, v_order) RETURNING id INTO v_chem_inv;
   INSERT INTO invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order) VALUES (v_chem_inv, v_prod, 'Chem', 1, 200, 200, 0, 1);
-  UPDATE invoices SET total_amount_cents=200, status='unposted' WHERE id=v_chem_inv;
+  -- Stays a draft: only a draft may switch between chemical sale and misc charge (20261215110000).
+  UPDATE invoices SET total_amount_cents=200 WHERE id=v_chem_inv;
   INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order) VALUES (v_chem_inv, v_cust, 'x', 100.0, 0, 999, true, 1);
 
-  INSERT INTO invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, season)
-    VALUES ('[SMOKE] CINV2-'||v_sfx, v_cust, 'chemical_sale', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, v_admin, 2026) RETURNING id INTO v_chem2;
+  INSERT INTO invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, season, order_id)
+    VALUES ('[SMOKE] CINV2-'||v_sfx, v_cust, 'chemical_sale', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, v_admin, 2026, v_order2) RETURNING id INTO v_chem2;
   INSERT INTO invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order) VALUES (v_chem2, v_prod, 'Chem', 1, 200, 200, 0, 1);
   UPDATE invoices SET total_amount_cents=200, status='unposted' WHERE id=v_chem2;
 
@@ -103,25 +123,22 @@ BEGIN
     VALUES ('[SMOKE] OINV-'||v_sfx, v_cust, 'field_application', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, v_admin, 2026) RETURNING id INTO v_inv3;
   INSERT INTO invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, is_application_fee) VALUES (v_inv3, v_prod, 'Chem (A itemized)', 1, 1000, 1000, 0, 1, false);
   UPDATE invoices SET total_amount_cents=151000, status='unposted' WHERE id=v_inv3;
-  INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order, price_per_acre_cents) VALUES (v_inv3, v_cust,  'A', 100.0, 1,  1000,   true,  1, NULL);
-  INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order, price_per_acre_cents) VALUES (v_inv3, v_cust2, 'B', 100.0, 30, 150000, false, 2, 5000);
+  INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order) VALUES (v_inv3, v_cust,  'A', 100.0, 1,  1000,   true,  1);
+  INSERT INTO invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order) VALUES (v_inv3, v_cust2, 'B', 100.0, 30, 150000, false, 2);
 
-  v_pricing_preview := public.preview_product_cost_basis_changes(
+  v_pricing_preview := public.preview_product_pricing_changes(
     'product_page', NULL,
     jsonb_build_array(jsonb_build_object(
       'product_id', v_prod,
       'row_version', (SELECT pricing_version FROM products WHERE id = v_prod),
       'pricing_mode', 'price_driven', 'new_cost', '10.00',
-      'tier1_price', '10.01', 'tier2_price', '10.01', 'tier3_price', '10.01',
-      'change_reason', '[SMOKE] invoice-edit cost fixture',
-      'basis_type', 'manual_override', 'basis_source', 'product_page',
-      'basis_reason', '[SMOKE] invoice-edit cost fixture', 'basis_selection', false
+      'tier1_price', '10.01', 'tier2_price', '10.01', 'tier3_price', '10.01'
     )), v_admin, 'smoke-invoice-edit-cost-preview-' || v_sfx
   );
   IF (v_pricing_preview->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'SMOKE_SETUP: governed cost preview refused: %', v_pricing_preview;
   END IF;
-  PERFORM public.apply_product_cost_basis_change_set(
+  PERFORM public.apply_product_pricing_change_set(
     (v_pricing_preview->>'change_set_id')::uuid,
     v_pricing_preview->>'request_fingerprint', v_admin,
     'smoke-invoice-edit-cost-apply-' || v_sfx
@@ -174,8 +191,10 @@ BEGIN
   -- governance must refuse a missing reason, rolling back the entire edit.
   BEGIN
     PERFORM save_invoice(
-      jsonb_build_object('id', v_chem_inv, 'customer_id', v_cust_b, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
+      jsonb_build_object('id', v_chem_inv, 'customer_id', v_cust, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
       jsonb_build_array(jsonb_build_object('product_id', v_prod, 'description','Chem', 'quantity', 5, 'unit_price_cents', 200, 'extended_cents', 1, 'sort_order', 1)), NULL);
+    -- The missing reason is refused when the save would commit (#2617), so run that check now.
+    SET CONSTRAINTS public.zzz_crx_below_cost_reason_list IMMEDIATE;
     RAISE EXCEPTION 'SMOKE_FAIL: missing below-cost reason was accepted';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST_REASON_REQUIRED:%' THEN RAISE; END IF;
@@ -191,13 +210,38 @@ BEGIN
 
   -- CONTROL: chemical_sale invoice with a (deliberately wrong) share is NOT touched; product line still recomputed
   -- a non-fee product line that LIES about extended_cents must be recomputed (anti-tamper): 5 x 200 = 1000, NOT the 1 sent.
-  -- DELTA-D control: a chemical_sale invoice DOES honor a customer change (pass v_cust_b -> it sticks).
-  -- DELTA-F (c): a NON-field type change (chemical_sale -> misc_charge) is still ALLOWED (no over-lock).
+  -- DELTA-D control: a non-field invoice with no order DOES honor a customer change (pass v_cust_b -> it sticks).
+  -- One with an order keeps the order's customer (refused).
+  -- DELTA-F (c): a NON-field type change (chemical_sale -> misc_charge) is still ALLOWED on a draft (no over-lock).
+  INSERT INTO invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, season)
+    VALUES ('[SMOKE] MINV-'||v_sfx, v_cust, 'misc_charge', 'draft', CURRENT_DATE, CURRENT_DATE+30, 0, v_admin, 2026) RETURNING id INTO v_misc;
   PERFORM save_invoice(
-    jsonb_build_object('id', v_chem_inv, 'customer_id', v_cust_b, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
+    jsonb_build_object('id', v_misc, 'customer_id', v_cust_b, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
+    jsonb_build_array(jsonb_build_object('description','Freight', 'quantity', 1, 'unit_price_cents', 100, 'extended_cents', 100, 'sort_order', 1, 'charge_type', 'freight')), NULL);
+  IF (SELECT customer_id FROM invoices WHERE id=v_misc) IS DISTINCT FROM v_cust_b
+    THEN RAISE EXCEPTION 'SMOKE_FAIL: non-field customer NOT updated (DELTA-D over-locked)'; END IF;
+  BEGIN
+    PERFORM save_invoice(
+      jsonb_build_object('id', v_chem_inv, 'customer_id', v_cust_b, 'invoice_type','chemical_sale', 'invoice_date', CURRENT_DATE::text),
+      jsonb_build_array(jsonb_build_object('product_id', v_prod, 'description','Chem', 'quantity', 1, 'unit_price_cents', 200, 'extended_cents', 200, 'sort_order', 1, 'below_cost_reason', '[SMOKE] order customer control')), NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: an order invoice moved to another customer';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'INVOICE_ORDER_CUSTOMER_LINEAGE_INVALID%' THEN RAISE; END IF;
+  END;
+  -- An unposted invoice keeps its type.
+  BEGIN
+    PERFORM save_invoice(
+      jsonb_build_object('id', v_chem2, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
+      jsonb_build_array(jsonb_build_object('product_id', v_prod, 'description','Chem', 'quantity', 1, 'unit_price_cents', 200, 'extended_cents', 200, 'sort_order', 1, 'below_cost_reason', '[SMOKE] unposted type control')), NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL: an unposted invoice changed type';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'INVOICE_TYPE_IMMUTABLE%' THEN RAISE; END IF;
+  END;
+  PERFORM save_invoice(
+    jsonb_build_object('id', v_chem_inv, 'customer_id', v_cust, 'invoice_type','misc_charge', 'invoice_date', CURRENT_DATE::text),
     jsonb_build_array(jsonb_build_object('product_id', v_prod, 'description','Chem', 'quantity', 5, 'unit_price_cents', 200, 'extended_cents', 1, 'sort_order', 1, 'below_cost_reason', '[SMOKE] authorized below-cost edit control')), NULL);
-  SELECT customer_id INTO v_who FROM invoices WHERE id=v_chem_inv;
-  IF v_who <> v_cust_b THEN RAISE EXCEPTION 'SMOKE_FAIL: chemical_sale customer NOT updated (% exp %, DELTA-D over-locked)', v_who, v_cust_b; END IF;
   -- DELTA-F (c): the non-field type change took effect
   IF (SELECT invoice_type FROM invoices WHERE id=v_chem_inv) <> 'misc_charge'
     THEN RAISE EXCEPTION 'SMOKE_FAIL: chemical_sale -> misc_charge change was blocked (DELTA-F over-locked non-field types)'; END IF;
@@ -252,9 +296,10 @@ BEGIN
   IF (SELECT total_cost_cents FROM invoices WHERE id=v_forge2) <> 500
     THEN RAISE EXCEPTION 'SMOKE_FAIL: forged-fee product line cost rolled up x1 not x quantity (exp 500)'; END IF;
 
-  -- SPLIT/OVERRIDE: a multi-grower (or fixed-price/override) field invoice cannot
+  -- SPLIT: a multi-grower field invoice cannot
   -- be re-balanced from line items without corrupting per-grower fees; editing it
-  -- is BLOCKED (void/reissue). This fixture is a 2-grower split with an override (Codex).
+  -- is BLOCKED (void/reissue). This fixture is a 2-grower split (per-acre overrides were retired,
+  -- 20270224110000).
   BEGIN
     PERFORM save_invoice(
       jsonb_build_object('id', v_inv3, 'customer_id', v_cust, 'invoice_type','field_application', 'invoice_date', CURRENT_DATE::text),

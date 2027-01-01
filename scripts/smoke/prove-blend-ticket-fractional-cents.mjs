@@ -50,6 +50,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -60,7 +61,7 @@ const LIFECYCLE = join(MIGRATIONS, '20260714230200_blend_ticket_order_lifecycle.
 /** The migration under proof — applied to production as ledger 20260811220045. */
 const MIGRATION = join(MIGRATIONS, '20260811200000_blend_ticket_order_whole_cent_totals.sql');
 const BASE = join(HERE, 'fixtures', 'blend-ticket-fractional-cents-base.sql');
-const CHAIN = join(HERE, 'smoke-blend-ticket-fractional-cents.sql');
+const CHAIN = 'smoke-blend-ticket-fractional-cents.sql'; // deleted (#4500, orders from blend tickets are off); read from git
 
 /** LF-normalized md5 of create_order_from_blend_ticket BEFORE the fix. */
 const PREFIX_BODY_MD5 = 'c056d2bf1200fd0fb73a0da54941a8d9';
@@ -222,7 +223,7 @@ try {
   console.log('     (pinned snapshot, not a live reading — this container has no network)');
 
   const baseSql = lf(readFileSync(BASE, 'utf8'));
-  const chainSql = lf(readFileSync(CHAIN, 'utf8'));
+  const chainSql = earlierChain(CHAIN);
   const migrationSql = lf(readFileSync(MIGRATION, 'utf8'));
 
   const definitionFor = (body) =>

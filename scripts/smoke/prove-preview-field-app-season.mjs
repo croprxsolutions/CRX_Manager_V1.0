@@ -155,6 +155,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assertWrappable } from '../../.claude/hooks/migration-wrappability-lib.mjs';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NAME = `crx-preview-season-${process.pid}-${Date.now().toString(36)}`;
@@ -1767,7 +1768,7 @@ ${saveOut.stderr}`, /POSTFLIGHT_OK/, 'the 20260904180000 save-side migration did
   const specs = JSON.parse(readFileSync(path.join(ROOT, 'scripts/smoke/smoke-specs.json'), 'utf8')).specs;
   const genericChain = specs.save_invoice;
   assert.ok(genericChain.covers.includes('save_invoice'), 'registered generic chain must cover save_invoice');
-  const genericChainSql = readFileSync(path.join(ROOT, 'scripts/smoke', genericChain.chain), 'utf8');
+  const genericChainSql = earlierChain(genericChain.chain); // #4500: today's chain needs a later schema
   const baselineGenericChainResult = psql(genericChainSql, { allowFailure: true });
   assert.equal(baselineGenericChainResult.status, 3, 'registered generic baseline chain must end in rollback');
   assert.match(said(baselineGenericChainResult), /SMOKE_PASS_ROLLBACK/, 'registered generic invoice edit baseline chain failed');
@@ -2556,7 +2557,7 @@ RETURNS void LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN; END $$;`, { wrap: true 
   // Run the registered full public business chain inside this disposable database.
   const fullChain = specs.save_field_app_invoice;
   assert.ok(fullChain.covers.includes(PREVIEW), 'registered chain must cover the public preview');
-  const fullChainSql = readFileSync(path.join(ROOT, 'scripts/smoke', fullChain.chain), 'utf8');
+  const fullChainSql = earlierChain(fullChain.chain); // #4500: today's chain needs a later schema
   const fullChainResult = psql(fullChainSql, { allowFailure: true });
   assert.equal(fullChainResult.status, 3, 'registered public chain must end in rollback');
   assert.match(said(fullChainResult), /SMOKE_PASS_ROLLBACK/, 'registered public business chain failed');

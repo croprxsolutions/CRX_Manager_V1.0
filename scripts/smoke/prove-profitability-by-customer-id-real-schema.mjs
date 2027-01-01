@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270502180000_profitability_by_customer_id.sql (#2970).
+ * Real-schema proof for 20270509100000_profitability_by_customer_id.sql (#2970).
  * Builds the production baseline plus every migration before the candidate (scripts/smoke/undo-paths/harness.mjs,
  * Docker, no network), seeds same-named customers and calls the real report signed in as an admin.
  *   BEFORE (red):  By Customer shows one "[P] Smith Farms" row adding both accounts together.
@@ -20,7 +20,7 @@ const { functionContractSql } = await import('../../.claude/hooks/live-testdata-
 const { ROOT, USERS, applyAsOneMessage, buildContainer, claims, id, psql, removeContainer, scalar, seedUsers } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270502180000_profitability_by_customer_id.sql';
+const CANDIDATE = '20270509100000_profitability_by_customer_id.sql';
 const file = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const read = (...p) => readFileSync(path.join(ROOT, ...p), 'utf8').replaceAll('\r\n', '\n');
 const IMPL = 'public._get_profitability_report_cost_impl_20261019(p_group_by text, p_start_date date, p_end_date date)';

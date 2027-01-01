@@ -3282,6 +3282,20 @@
         "security"
       ]
     },
+    "billing_guards": {
+      "chain": "smoke-billing-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-field-billing-guards-real-schema.mjs",
+      "description": "REQUIRES 20270507090000. A signed-in admin cannot write the job invoiced history line by hand and can write an ordinary one; a sales rep's check with odd limits is answered without an error. Needs an active admin and sales rep, terminal rollback. The prover compares warnings and feed writes before and after the apply, bills a job, and undoes it.",
+      "covers": [
+        "refresh_watchdog_flags",
+        "activity_feed"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "job_split_one_writer": {
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,

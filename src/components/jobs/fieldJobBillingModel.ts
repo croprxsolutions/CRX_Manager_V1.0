@@ -243,7 +243,8 @@ const PICK_WHY: Record<string, string> = {
   free_lapsed: 'its $0 was given for a different amount, and it has a price',
 };
 const pickWhyText = (why: string[] | undefined, payers: string[] | undefined) => (why ?? [])
-  .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
+  .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price`
+    : code === 'payer_no_price' ? `there is no price for ${payers?.join(' and ') || 'a farm on this job'}` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
 
 export function reasonText(reason: BillReason): string {
   const product = reason.product_name ?? 'A line on this job';
@@ -307,6 +308,7 @@ export type Asking = { kind: 'price' | 'amount'; productId: string } | { kind: '
 export interface Asked { what: Asking; seen: PickFacts | null }
 /** What is filled in in a price dialog. */
 export interface PickDraft { choice: string | null; typed: string; reason: string }
+const OWN_PRICES = "Each payer's own";
 /** null when the job no longer has the product, or the application when none is named. */
 export function pickFacts(preview: BillPreview, productId: string | null): PickFacts | null {
   const { state, service } = preview;
@@ -316,7 +318,7 @@ export function pickFacts(preview: BillPreview, productId: string | null): PickF
   const price = preview.prices.find((p) => p.product_id === productId);
   if (!price) return null;
   const line = preview.lines.find((l) => l.product_id === productId && !l.customer_supplied);
-  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: price.status === 'ok' && price.price_cents === null ? "Each payer's own" : priceText(price.price_cents, price.unit) };
+  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: price.status === 'ok' && price.price_cents === null ? OWN_PRICES : priceText(price.price_cents, price.unit) };
 }
 /** What changed between two readings, in words. */
 export function pickChanges(seen: PickFacts, now: PickFacts): string {
@@ -325,7 +327,9 @@ export function pickChanges(seen: PickFacts, now: PickFacts): string {
     seen.amount === now.amount ? '' : `the amount went from ${seen.amount} to ${now.amount}`,
     seen.price === now.price ? '' : `the price went from ${seen.price} to ${now.price}`,
   ].filter(Boolean).join(', and ');
-  return changed ? `The job changed while this was open: ${changed}.` : 'Something else on the job changed while this was open. The amount and the price are the same.';
+  if (changed) return `The job changed while this was open: ${changed}.`;
+  return now.price === OWN_PRICES ? "Something on the job changed while this was open. It can be a payer's own price: check them before you save."
+    : 'Something else on the job changed while this was open. The amount and the price are the same.';
 }
 
 /** A product marked as given at $0 has no price source and no choice of the office. Only a price above $0 is refused, so there is nothing to change. */

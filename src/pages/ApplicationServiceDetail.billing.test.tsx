@@ -117,7 +117,7 @@ describe('ApplicationServiceDetail billing fields', () => {
     expect(mocks.billingReadQuery).toHaveBeenCalledWith('application_services', expect.stringContaining('bills_customer'));
     expect(screen.getByRole('option', { name: 'Could not load' })).toBeTruthy();
     expect(screen.getByText(/Couldn't load this service's billing settings\. They stay as they are/)).toBeTruthy();
-    expect(screen.getByText(/Couldn't load outside companies\. The saved company stays as it is\./)).toBeTruthy();
+    expect(screen.getByText(/one of the billing settings that could not load\. It stays as it is\./)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: '42' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));

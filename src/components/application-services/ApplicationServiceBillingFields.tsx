@@ -25,9 +25,10 @@ export default function ApplicationServiceBillingFields({
   // The saved company when the list lacks it. Its name may be unreadable, which is not "No outside company".
   const unlistedCompany = outsideVendorId && !activeVendors?.some((vendor) => vendor.id === outsideVendorId);
 
-  const vendorMessage = !billingAvailable || vendorListFailed
-    ? "Couldn't load outside companies. The saved company stays as it is. Reload the page to try again."
-    : 'Loading companies…';
+  let vendorMessage = 'Loading companies…';
+  // The company is one of the billing settings, so the list is not to blame when those could not be read.
+  if (!billingAvailable) vendorMessage = 'The outside company is one of the billing settings that could not load. It stays as it is.';
+  else if (vendorListFailed) vendorMessage = "Couldn't load outside companies. The saved company stays as it is. Reload the page to try again.";
 
   return (
     <>

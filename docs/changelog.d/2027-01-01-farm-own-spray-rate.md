@@ -4,7 +4,7 @@ New migration `20270507220000_farm_own_spray_rate.sql` (not applied anywhere liv
 
 Before, everyone who paid for a tank job's spraying paid the job customer's rate. Now each farm pays its own, as on every other job: its own rate for the service and season, else the service's standard rate. The job's customer still pays the rate stored on the first spray day.
 
-- A rate the office sets on the Billing tab is still for everyone on the job.
+- A rate the office sets on the Billing tab is still for everyone on the job. The price dialog now says the same of a price.
 - A farm with no rate, or $0, is named and asked about; nothing is guessed.
 - The bill preview says "By payer" when the rates differ, and each payer's line shows theirs.
 - Invoices already made do not change, and "Usage changed" compares each farm at the rate it was billed.

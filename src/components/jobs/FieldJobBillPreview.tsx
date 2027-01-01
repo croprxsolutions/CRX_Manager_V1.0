@@ -240,18 +240,19 @@ function AskedDialog({ asked, preview, usage, usageWaiting, names, waiting, send
   const now = factsOf(preview, what);
   if (!seen || !now) return null;
   const shared = { seen, now, ...keptFor(asked, now, refusal), onLooked, busy: waiting, onClose };
+  // A price or rate set here is one for the whole job, also for a payer with one of their own.
+  const shareJob = preview.payers.length > 1;
   if (what.kind === 'price') {
     const price = preview.prices.find((p) => p.product_id === what.productId);
     return price ? (
-      <FieldJobPickDialog {...shared} title={`Price: ${price.product_name}`} unit={price.unit} {...priceOptions(price)} canGoBack={price.pick !== null}
+      <FieldJobPickDialog {...shared} title={`Price${shareJob ? ' for everyone on the job' : ''}: ${price.product_name}`} unit={price.unit} {...priceOptions(price)} canGoBack={price.pick !== null}
         onSave={(answer, draft) => onPick({ kind: 'price', target: price.product_id }, answer, draft)} />
     ) : null;
   }
   const { service } = preview;
   if (!service) return null;
   const rate = service.stored_rate_cents;
-  // A rate set here is one rate for the whole job, also for a payer with a rate of their own.
-  const everyone = preview.payers.length > 1 || now.price === "Each payer's own";
+  const everyone = shareJob || now.price === "Each payer's own";
   return (
     <FieldJobPickDialog key={service.service_id} {...shared} title={`Rate${everyone ? ' for everyone on the job' : ''}: ${service.name ?? 'application'}`} unit="acre" unusable={[]}
       options={rate ? [{ key: 'spray_day', cents: rate, source: 'spray_day', label: `${priceText(rate, 'acre')}: ${sourceText('spray_day', null, true)}` }] : []}

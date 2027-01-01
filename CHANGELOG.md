@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.6.0 (2026-12-31)
+## v0.6.0 (2027-01-01)
 
 #### 🐛 Bug Fixes
 * clear the three code-scanning alerts on the v0.6.0 release PR (#4714)
@@ -47,6 +47,7 @@ Releases of CRX Manager, newest first.
 * give 2 slow QuoteBuilder tests a 20s limit (#4164)
 
 #### 🧩 Other
+* Private-file scan errors always stop the commit or push (staging copy of PR 4775) (#4778)
 * Quote-price note: fixes for Use timing cases from #4685 (T1.4 follow-ups) (#4689)
 * Quote-price note with Use on New Order, order edit and chemical-sale invoices (T1.4, note only) (#4685)
 * Order PDFs: Manufacturer column with a Settings switch; pick list Short no longer doubled (T1.5, F15) (#4682)

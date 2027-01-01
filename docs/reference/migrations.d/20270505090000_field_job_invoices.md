@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270505090000_field_job_invoices.sql` (canonical LF SQL sha256: `3a3eb65fc3f70d25b8fb80aa4cbb41377429d7e155be977a1593ae4fc74b209e`). Field job billing (slice 3), PR 2: makes a job's invoices and sends an unposted set back. Nothing can be billed until an admin sets the start date; it is empty here.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270505090000_field_job_invoices.sql` (canonical LF SQL sha256: `64692737edb1df769389db6c0155738988156b96d5388953d25e77215dc189ae`). Field job billing (slice 3), PR 2: makes a job's invoices and sends an unposted set back. Nothing can be billed until an admin sets the start date; it is empty here.
 
 **Permission change (needs a security review as well as Sol):** `_enforce_below_cost_line` takes an active sales rep's plain typed reason for a new line of the operation `invoice_field_job`, and for nothing else (Mason, 2026-12-22). `below_cost_approvals.operation` gains that value. Every other route is judged as before.
 

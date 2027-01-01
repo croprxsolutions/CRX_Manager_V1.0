@@ -12,6 +12,7 @@ New migration `20270505090000_field_job_invoices.sql` (not applied anywhere live
 - **One place to change it.** The field application invoice screen's two header saves (billing details, spray details) refuse a tank-stock job's invoice and point to the invoice's own page. That screen already sends such an invoice there. Every other field invoice saves as before.
 - **Payer lines.** The payer lines of a tank-stock job's invoice are written only by the app's own functions.
 - **Whose invoice.** On a tank-stock job's invoice a rep sees Save and Post only when the invoice is under their name; otherwise the page says who can.
+- **Another rep's invoices.** On the job, a rep who may not open a set's invoices sees that it was billed, by whom and when, and why it was sent back, not the numbers, amounts, status or payers.
 - **Out-of-date screens.** A save of such an invoice is refused if it was saved, posted, sent back or paid since the screen opened it: "This invoice changed since you opened it. Reload and try again."
 - **Invoice date.** A tank-stock job's invoice cannot be given a date after today. A deleted one that is still open on someone's screen cannot be saved.
 - **Application cost.** When the application is priced below cost and a payer's part of it comes to nothing, the cost of their acres is not put on another payer's invoice.

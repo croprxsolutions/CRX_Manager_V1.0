@@ -39,7 +39,7 @@ DECLARE v_names text; v_mine constant text[] := ARRAY[
     ['public._enforce_below_cost_line()', 'd116472a528392a0a025b7acb5913a52'],
     ['public.invoice_field_job(uuid,text,text,text)', '30a4a2854805706369177a6359362f0c'],
     ['public.return_field_job_invoices(uuid,uuid,text,text,text)', '6439295db4f19ea34e4eaea5c0d2d321'],
-    ['public.get_field_job_invoices(uuid)', '09f8cccf2223955deca191904bd7e311'],
+    ['public.get_field_job_invoices(uuid)', 'a40c540671da5c187e7ac79a127bc1e1'],
     ['public.set_field_billing_start_date(date,timestamptz,text)', '4ac239a8809709184f6e286f3277e1af'],
     ['public._field_job_billing_answer(uuid)', '0320d9b041fc35c02ed368b725d16503'],
     ['public.preview_field_job_invoices(uuid)', '0776ca7c23aa5067dd50371a3aabcb59'],

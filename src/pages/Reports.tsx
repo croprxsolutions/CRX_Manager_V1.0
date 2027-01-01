@@ -1301,7 +1301,8 @@ export default function Reports() {
         { key: 'unit', header: 'Unit' },
         // Blank, not $0.00, where a non-admin's purchase price is withheld.
         { key: 'unit_price', header: 'Price', format: (v) => (v == null ? '' : formatUnitUSD(Number(v), false)) },
-        { key: 'total_amount', header: 'Total', format: (v) => (v == null ? '' : fmtCSV(v)) },
+        // Rounded like the screen: fmtCSV turns half a unit at $7.21 into $3.60, not $3.61.
+        { key: 'total_amount', header: 'Total', format: (v) => (v == null ? '' : formatUSD(Number(v)).replace(/,/g, '')) },
       ], 'chemical_history');
     } else if (operationalTab === 'inventory_cost') {
       // Left-out rows carry no value, so the column sums to the total on screen (KI-135).
@@ -1967,7 +1968,7 @@ export default function Reports() {
               {isAdmin && operationalTab === 'stale_costs' && <DataTable data={staleCostData} columns={staleCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No stale costs" emptyDescription="Every active product's cost changed within the selected age." loading={loading} />}
               {isAdmin && operationalTab === 'near_cost' && <DataTable data={nearCostData} columns={nearCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No near-cost prices" emptyDescription="No active product with a saved cost has a tier price at 1% margin or less." loading={loading} />}
               {isAdmin && operationalTab === 'inventory_cost' && <DataTable data={inventoryCostData as unknown as Record<string, unknown>[]} columns={inventoryCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'location']} emptyTitle="No inventory data" loading={loading} />}
-              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders received for this product in the date range show here.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
+              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders submitted in the date range show here, with the quantity received.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
               {operationalTab === 'posted_applications' && <DataTable data={postedAppsData} columns={postedAppsCols} searchable searchKeys={['customer_name', 'record_number']} emptyTitle="No posted applications" loading={loading} />}
               {operationalTab === 'price_list' && <DataTable data={priceListData} columns={priceListCols} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'vendor']} emptyTitle="No products" loading={loading || priceListPending} />}
             </div>

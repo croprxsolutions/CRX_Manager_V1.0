@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addByUnit, addUnitTotals, formatUnitTotals, unitsByGroup } from './salesUnits';
+import { addByUnit, addUnitTotals, formatUnitTotals, unitTotalsCSV, unitTotalsSortKey, unitsByGroup } from './salesUnits';
 import { formatUnitUSD } from './money';
 import type { SalesDetailRow, SalesSummaryRow } from '../types';
 
@@ -26,6 +26,18 @@ describe('quantities per unit', () => {
   it('adds decimals exactly, and shows nothing ordered as 0', () => {
     expect(formatUnitTotals(addByUnit([{ unit: 'gal', quantity: 0.1 }, { unit: 'gal', quantity: 0.2 }]))).toBe('0.3 gal');
     expect(formatUnitTotals(addByUnit([]))).toBe('0');
+  });
+
+  it('keeps every digit in a CSV', () => {
+    expect(unitTotalsCSV([{ unit: 'gal', quantity: 1234.56789 }, { unit: 'lb', quantity: 50 }])).toBe('1234.56789 gal; 50 lb');
+    expect(unitTotalsCSV(null)).toBe('Unavailable');
+  });
+
+  it('sorts by unit, then quantity, so 88 gal and 50 lb never ranks as 138', () => {
+    const rows = [[{ unit: 'lb', quantity: 100 }], [{ unit: 'gal', quantity: 88 }, { unit: 'lb', quantity: 50 }], [{ unit: 'gal', quantity: 9 }], [{ unit: 'GAL', quantity: 100 }]];
+    const sorted = [...rows].sort((a, b) => unitTotalsSortKey(a)!.localeCompare(unitTotalsSortKey(b)!));
+    expect(sorted.map((r) => formatUnitTotals(r))).toEqual(['9 gal', '88 gal · 50 lb', '100 GAL', '100 lb']);
+    expect(unitTotalsSortKey(null)).toBeNull();
   });
 
   it('works out the units of customer, product, month and rep groups', () => {

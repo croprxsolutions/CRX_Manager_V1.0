@@ -11,7 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { checkDetailRows, parseSalesReportWithTotal, salesCents, salesMarginPct, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
-import { addByUnit, addUnitTotals, formatUnitTotals, unitsByGroup, type UnitTotals } from '../lib/salesUnits';
+import { addByUnit, addUnitTotals, formatUnitTotals, unitTotalsCSV, unitTotalsSortKey, unitsByGroup, type UnitTotals } from '../lib/salesUnits';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { Sentry } from '../lib/sentry';
 import { formatExactCents } from '../lib/money';
@@ -32,10 +32,13 @@ const NO_SORT = { key: null, dir: 'asc' } as const;
 
 // Every tab counts what was ordered. An order line is never tied to one invoice here: a line delivered in
 // parts is billed on several, and the line's own amount is the whole order's.
-const ORDERED_BASIS = 'Ordered amounts: the full quantity and price on each order, whether or not it has been delivered or billed. A shared sale shows each payer\u2019s share.';
+// Revenue is net of standing discounts on the order's invoices, and only a percent split is shared out by
+// payer: the report functions keep a sale split by field whole, under its main customer (_sales_line_payers).
+const ORDERED_BASIS = 'Ordered amounts: the full quantity and price on each order, less any standing discount on its invoices, whether or not it has been delivered or billed. '
+  + 'A sale split by percent shows each payer\u2019s share; a sale split by field shows in full under its main customer.';
 
 /** A grouped row with its units worked out; null where they could not be. */
-type SummaryRow = SalesSummaryRow & { units: UnitTotals | null };
+type SummaryRow = SalesSummaryRow & { units: UnitTotals | null; units_order: string | null };
 
 interface FilterOption { id: string; name: string }
 
@@ -332,7 +335,7 @@ export default function SalesReports() {
         setLoading(false);
         return;
       }
-      setSummaryData(report.groups.map((group, i) => ({ ...group, units: units[i] })));
+      setSummaryData(report.groups.map((group, i) => ({ ...group, units: units[i], units_order: unitTotalsSortKey(units[i]) })));
       setSummaryOrderTotal(report.order_total);
       setSummaryForAdmin(forAdmin);
     }
@@ -469,8 +472,7 @@ export default function SalesReports() {
     } else {
       const cols = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group' },
-        // A plain separator: Excel can garble a middle dot in a CSV.
-        { key: 'units', header: 'Units Ordered', format: (v: unknown) => formatUnitTotals(v as UnitTotals | null, '; ') },
+        { key: 'units', header: 'Units Ordered', format: (v: unknown) => unitTotalsCSV(v as UnitTotals | null) },
         { key: 'total_revenue', header: 'Ordered Revenue', format: (v: unknown) => fmtCSV(v) },
         ...(showCost ? [
           { key: 'total_cost', header: 'Cost', format: (v: unknown) => fmtCSV(v) },
@@ -588,7 +590,7 @@ export default function SalesReports() {
     const groupHeader = tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group';
     return [
       { key: 'group_key', header: groupHeader, sortable: true },
-      { key: 'total_quantity', header: 'Units Ordered', sortable: true, className: 'text-right', render: (r) => formatUnitTotals(r.units) },
+      { key: 'units_order', header: 'Units Ordered', sortable: true, className: 'text-right', render: (r) => formatUnitTotals(r.units) },
       { key: 'total_revenue', header: 'Ordered Revenue', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_revenue) },
       ...(showCost ? [
         { key: 'total_cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SummaryRow) => fmtOpt(r.total_cost) },
@@ -609,7 +611,9 @@ export default function SalesReports() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setCustomerView(!customerView)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors ${
+            // A PDF still being made is for the view it started in: a staff copy must not land in Customer View.
+            disabled={pdfBusy}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors disabled:opacity-50 ${
               customerView
                 ? 'bg-crx-green text-white border-crx-green'
                 : 'border-gray-200 text-secondary hover:border-crx-green hover:text-crx-green'
@@ -793,7 +797,7 @@ export default function SalesReports() {
         <p className="text-sm text-secondary">
           {ORDERED_BASIS}{' '}
           {customerView ? 'Your invoices show what has been billed.'
-            : canOpenReports ? <>For what each invoice billed, open <Link to="/reports?report=chemical_history" className="font-medium text-crx-green hover:underline">Chemical History</Link>.</>
+            : canOpenReports ? <>For posted invoice lines, open <Link to="/reports?report=chemical_history" className="font-medium text-crx-green hover:underline">Chemical History</Link>{isAdmin ? '.' : ', which lists only customers whose commission split includes you.'}</>
               : 'This is not what each invoice billed.'}
         </p>
       )}

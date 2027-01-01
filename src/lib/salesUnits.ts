@@ -33,9 +33,20 @@ export function addByUnit(rows: readonly { unit: string | null | undefined; quan
 const fmtUnits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 
 /** "88 gal · 50 lb" */
-export function formatUnitTotals(totals: UnitTotals | null, separator = ' · '): string {
+export function formatUnitTotals(totals: UnitTotals | null): string {
   if (!totals) return UNITS_UNAVAILABLE;
-  return totals.length ? totals.map((t) => `${fmtUnits.format(t.quantity)} ${t.unit}`).join(separator) : '0';
+  return totals.length ? totals.map((t) => `${fmtUnits.format(t.quantity)} ${t.unit}`).join(' · ') : '0';
+}
+
+/** "88 gal; 50 lb" for a CSV: every digit, no thousands commas, and no middle dot, which Excel can garble. */
+export function unitTotalsCSV(totals: UnitTotals | null): string {
+  if (!totals) return UNITS_UNAVAILABLE;
+  return totals.length ? totals.map((t) => `${t.quantity} ${t.unit}`).join('; ') : '0';
+}
+
+/** Sorts by unit, then by quantity within it, so gallons are never ranked against pounds. Unknown units sort last. */
+export function unitTotalsSortKey(totals: UnitTotals | null): string | null {
+  return totals && totals.map((t) => `${t.unit.toLowerCase()} ${t.quantity.toFixed(6).padStart(20, '0')}`).join(' ');
 }
 
 /** The detail line's side of a group: the same key the grouped report uses. Sales reps have only a name on a line. */

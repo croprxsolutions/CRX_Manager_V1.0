@@ -131,6 +131,27 @@ describe('Sales Detail is ordered activity', () => {
     expect(screen.queryByRole('columnheader', { name: /Cost|Profit|Margin/ })).not.toBeInTheDocument();
   });
 
+  it('says what the report does with discounts and a sale split by field, and that a rep sees only some invoices', async () => {
+    H.auth.role = 'sales_rep';
+    H.lines = [line({ cost: null, profit: null, margin_pct: null })];
+    open();
+    await ready();
+    expect(screen.getByText(/less any standing discount on its invoices/)).toHaveTextContent(
+      /split by percent shows each payer.s share; a sale split by field shows in full under its main customer\..*lists only customers whose commission split includes you/);
+  });
+
+  it('cannot switch to Customer View while a staff PDF is being made', async () => {
+    H.lines = [line({})];
+    let finish = () => {};
+    H.pdf.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    open();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Customer View/ })).toBeDisabled());
+    finish();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Customer View/ })).toBeEnabled());
+  });
+
   it('does not link a sales rep to Reports when Page Access hides it', async () => {
     H.auth.role = 'sales_rep';
     H.auth.deniedPages = ['reports'];

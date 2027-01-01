@@ -31,13 +31,14 @@ const purchase = (unit_price: number | null, quantity: number, total_amount: num
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-it('opens from the Sales Reports link and shows 25 gal at $7.20 for $180.00, with finer prices kept', async () => {
+it('opens from the Sales Reports link and shows 25 gal at $7.20 for $180.00, with the CSV rounded like the screen', async () => {
   let csv = '';
   vi.stubGlobal('Blob', class { constructor(parts: string[]) { csv = parts.join(''); } });
   URL.createObjectURL = () => 'blob:test';
   URL.revokeObjectURL = () => {};
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  H.purchases = [purchase(7.2, 25, 180), purchase(7.1255, 100, 712.55), purchase(null, 9, null)];
+  // The database holds unit costs in whole cents today; the finer price only proves the format never drops digits.
+  H.purchases = [purchase(7.2, 25, 180), purchase(7.1255, 100, 712.55), purchase(7.21, 0.5, 3.605), purchase(null, 9, null)];
 
   render(<MemoryRouter initialEntries={['/reports?report=chemical_history']}><Reports /></MemoryRouter>);
   expect(await screen.findByText('billed sales view')).toBeVisible();
@@ -55,5 +56,7 @@ it('opens from the Sales Reports link and shows 25 gal at $7.20 for $180.00, wit
   fireEvent.click(button);
   expect(csv).toContain('25,"gal","$7.20","$180.00"');
   expect(csv).toContain('100,"gal","$7.1255","$712.55"');
+  expect(await cells('PO-0.5')).toEqual(['0.5 gal', '$7.21', '$3.61']);
+  expect(csv).toContain('0.5,"gal","$7.21","$3.61"');
   expect(csv).toContain('9,"gal","",""');
 });

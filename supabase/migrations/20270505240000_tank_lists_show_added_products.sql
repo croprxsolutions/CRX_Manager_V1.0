@@ -6,7 +6,7 @@
 -- (0) does not either.
 -- Contract: docs/plans/2027-01-01-tank-list-products-CONTRACT.md.
 --
--- Two function bodies, one condition in each. Reads: no row changes. Arguments, answer shape, who may read, owners, grants and settings stay.
+-- Two function bodies, one condition in each. It also names carried-in rows as left out; nothing stores one today. Reads: no row changes. Arguments, answer shape, who may read, owners, grants and settings stay.
 --
 -- NEEDS FIRST: 20270505070000, which wrote get_mixable_jobs (get_job_field_loads is from 20270413210000). Without those bodies this
 -- refuses and changes nothing.

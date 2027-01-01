@@ -47,6 +47,9 @@ export function tankUnit(rateUnit: string | null): string {
   return unit.replace(/\s*(\/|\bper\b)\s*(ac|acre|acres|a)\.?$/i, '').trim();
 }
 
+/** A per-acre rate in words. The office often saves a bare unit ("Gal"); the rate is still per acre, so say so (Sol r1 LOW). */
+export const perAcre = (rate: number, unit: string) => `${rate} ${unit}${tankUnit(unit) === unit && !/^gpa$/i.test(unit) ? '/ac' : ''}`;
+
 /** Rounds a plan amount to 4 significant digits for reading: a small dose never shows as 0 (Luna r2 MED 3). */
 const readable = (value: number) => String(Number(value.toPrecision(4)));
 

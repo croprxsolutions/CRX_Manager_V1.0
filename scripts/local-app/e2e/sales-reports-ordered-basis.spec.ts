@@ -179,9 +179,9 @@ test('Purchases shows 25 gal at $7.20 for $180.00, by submitted date, with a sor
   await expect(row).toContainText('$7.20');
   await expect(row).toContainText('$180.00');
   expect(await saved(page, 'Export CSV')).toContain('"$7.20","$180.00"');
-  await page.getByRole('button', { name: 'Sort by Received' }).click();
+  await page.getByRole('button', { name: /^Sort by Received/ }).click();
   await expect(rows.first()).toContainText('12/20/2026');
-  await page.getByRole('button', { name: 'Sort by Received' }).click();
+  await page.getByRole('button', { name: /^Sort by Received/ }).click();
   await expect(rows.first()).toContainText('1/5/2027');
   await shot(page, 'purchases');
 });

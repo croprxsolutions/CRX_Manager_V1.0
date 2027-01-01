@@ -79,9 +79,9 @@ it('keeps the submitted date and shows a sortable received date beside it', asyn
   expect(cells.slice(0, 2)).toEqual(['12/15/2026', '1/5/2027']);
   expect(screen.getByRole('columnheader', { name: /Submitted/ })).toBeVisible();
   const order = () => screen.getAllByText(/^PO-/).map((c) => c.textContent);
-  fireEvent.click(screen.getByRole('button', { name: 'Sort by Received' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Sort by Received/ }));
   expect(order()).toEqual(['PO-10', 'PO-25']);
-  fireEvent.click(screen.getByRole('button', { name: 'Sort by Received' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Sort by Received/ }));
   expect(order()).toEqual(['PO-25', 'PO-10']);
 });
 

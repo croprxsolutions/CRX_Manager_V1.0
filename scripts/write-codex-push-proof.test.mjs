@@ -32,6 +32,8 @@ import {
   countSolRounds,
   nextSolRound,
   recordSolRound,
+  recordSolVerdict,
+  writeRunOwner,
   solRoundLine,
   solRoundGate,
   solRoundStatusLine,
@@ -2598,6 +2600,17 @@ not json
         assert.equal(count([a, "blockers"], [a, "clean"]).counted, 0, "clean rounds: a head blocked, then clean, does not count");
         assert.equal(count([a, "clean"], [a, "blockers"]).counted, 1, "clean rounds: a head clean, then blocked, counts");
         assert.equal(count([a, "clean"], [a]).counted, 1, "clean rounds: a rerun that timed out counts again");
+        // Two runs overlap on one head: the older one's late result is not recorded, so the newer one decides.
+        const overlap = (newer, older) => {
+          const run = { root: stateDir, ledger: path.join(stateDir, `rounds-${files += 1}.jsonl`), headSha: a, prNumber: 1 };
+          for (const token of ["older", "newer"]) { writeRunOwner(stateDir, a, token); recordSolRound(run.ledger, a, 1); }
+          if (newer) recordSolVerdict({ ...run, runToken: "newer", verdict: newer });
+          recordSolVerdict({ ...run, runToken: "older", verdict: older });
+          return countSolRounds(readFileSync(run.ledger, "utf8"), shas).counted;
+        };
+        assert.equal(overlap("blockers", "clean"), 1, "clean rounds: an older run's late clean does not hide the newer run's blockers");
+        assert.equal(overlap(null, "clean"), 1, "clean rounds: an older run's clean does not clear a newer run still going");
+        assert.equal(overlap("clean", "blockers"), 0, "clean rounds: an older run's late blockers do not undo the newer clean");
         const oldLines = [a, b].map((sha) => JSON.stringify({ head_sha: sha, pr: 1, at: "2026-12-20T00:00:00.000Z" })).join("\n");
         assert.deepEqual(countSolRounds(`${oldLines}\n${ledgerOf([c, "clean"])}`, shas), { round: 3, counted: 2 }, "clean rounds: lines from before the change still count");
         for (const verdict of ["CLEAN", "clean ", true, ["clean"], null]) {
@@ -2622,11 +2635,11 @@ not json
       const at = (text) => { const i = body.indexOf(text); assert.ok(i > 0 && body.indexOf(text, i + 1) < 0, `clean rounds: run() has one ${text}`); return i; };
       const started = at("recordSolRound(ledger, headBefore, gatePr);");
       const proofWritten = at("const proofPath = writeCodexPushProof(");
-      const clean = at("recordSolRound(ledger, headBefore, gatePr, verdict);");
+      const clean = at("recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict });");
       assert.ok(started < at("codexRun = runCodexWithSandboxFallback("), "clean rounds: the round is counted before Sol runs");
       assert.ok(at("if (verdict && proofBase) {") < proofWritten && proofWritten < clean && clean < at("askTahaAfterCleanSol("), "clean rounds: clean is recorded only once the proof is written");
-      assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolRound(ledger, headBefore, gatePr, \"blockers\");"), "clean rounds: a blocked run records blockers");
-      assert.equal(body.split("recordSolRound(").length - 1, 3, "clean rounds: run() records nowhere else");
+      assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict: \"blockers\" });"), "clean rounds: a blocked run records blockers");
+      assert.deepEqual(["recordSolRound(", "recordSolVerdict("].map((call) => body.split(call).length - 1), [1, 2], "clean rounds: run() records nowhere else");
     }
     // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";

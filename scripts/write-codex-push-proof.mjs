@@ -3858,12 +3858,16 @@ function solCarryCandidates(root, headSha, pr, { target, releaseRules }) {
 
 // The newest full Sol run on a head owns its findings record; an older overlapping run never overwrites it.
 const runOwnerFile = (root, headSha) => path.join(root, ".claude", "session-state", `codex-review-run-${headSha}.txt`);
-function writeRunOwner(root, headSha, token) {
+export function writeRunOwner(root, headSha, token) {
   mkdirSync(path.dirname(runOwnerFile(root, headSha)), { recursive: true });
   writeFileSync(runOwnerFile(root, headSha), token, "utf8");
 }
 function readRunOwner(root, headSha) {
   try { return readFileSync(runOwnerFile(root, headSha), "utf8").trim(); } catch { return null; }
+}
+// Only the newest run on a head records how it ended: an older one that finishes later says nothing about the round.
+export function recordSolVerdict({ root, ledger, headSha, prNumber, runToken, verdict }) {
+  if (readRunOwner(root, headSha) === runToken) recordSolRound(ledger, headSha, prNumber, verdict);
 }
 
 // A BLOCKERS run with well-formed SOL_FINDING lines leaves its BLOCKER/HIGH list,
@@ -4252,7 +4256,7 @@ export function run(argv = process.argv.slice(2)) {
 
   if (verdict && proofBase) {
     const proofPath = writeCodexPushProof({ root, headSha: headAfter, baseSha: proofBase, verdict, appliedHistory, reviewRef: target, releaseRules });
-    recordSolRound(ledger, headBefore, gatePr, verdict);
+    recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict });
     process.stdout.write(
       `Codex push proof written to ${proofPath} (verdict: ${verdict}, head ${headAfter}, base ${proofBase}, ` +
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
@@ -4277,7 +4281,7 @@ export function run(argv = process.argv.slice(2)) {
   }
   clearCodexPushProof({ root, headSha: headBefore });
   const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });
-  if (blocked) recordSolRound(ledger, headBefore, gatePr, "blockers");
+  if (blocked) recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict: "blockers" });
   if (blocked && proofBase) {
     saveBlockersRecord(root, headAfter, proofBase, result.stdout, { reviewRef: target, releaseRules, carryCandidates });
   }

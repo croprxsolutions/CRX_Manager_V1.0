@@ -299,6 +299,7 @@ describe('centsTimesQuantity — exact parity with the server safe_cents_qty', (
 
     it('sameExactDecimal compares VALUE, not spelling', () => {
       expect(sameExactDecimal('0.30', '0.3')).toBe(true);
+      expect(sameExactDecimal('0.3', '0.30')).toBe(true);
       expect(sameExactDecimal('5.', '5')).toBe(true);
       expect(sameExactDecimal('.5', '0.5')).toBe(true);
       expect(sameExactDecimal('-0', '0')).toBe(true);

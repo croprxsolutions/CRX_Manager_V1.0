@@ -403,7 +403,7 @@ try {
   each(both(HALVES([line(product({ from: [30, 27, null] }), 3000)])), (J, kind) => same(`5 ${kind}: a blank level 3 price is level 1's`, linesOf(bill(J)), 'Home 6 x 3000 = 18000, North 4 x 3000 = 12000'));
   {
     const p = product({ history: [[15, [null, null, null]]] }); const J = both(HALVES([line(p, 3000)])); const mix = scalar(`SELECT product_name FROM public.products WHERE id = '${p}';`);
-    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote, and no list price in whole cents), ${mix} for North Farm ${TAG} (no Firm quote, and no list price in whole cents). Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.`);
+    same('19 ordinary: refused, by farm and product', bill(J.ordinary), `JOB_FARM_PRICE_NEEDED: No price to bill: ${mix} for Home Farm ${TAG} (no Firm quote, and no list price in whole cents), ${mix} for North Farm ${TAG} (no Firm quote, and no list price in whole cents). Nothing was invoiced; correct the Firm quote or send it again, then create the invoice again. Where there is no quote and no list price, ask an admin.`);
     same('19 tank: asked', asks(preview(J.tank)), 'ZERO_PRICE');
     setPrice(J.tank, 2000); same('19 tank: the office types it', linesOf(bill(J.tank)), 'Home 6 x 2000 = 12000, North 4 x 2000 = 8000');
     // Only North has a quote: Home's price is still missing.
@@ -647,12 +647,14 @@ try {
   // office bills what was used. So each product is one farm's: the other farm's quotes, or its having no price, are no question and no choice.
   const use = (J, productId, choice = 'actual') => call(ADMIN, `public.decide_field_job_product('${J.id}'::uuid, '${productId}'::uuid, '${choice}', ${q(scalar(`SELECT u.state FROM public._field_job_usage_lines('${J.id}') u WHERE u.product_id = '${productId}';`))}, NULL, 'as used', 'fp-u-${randomUUID()}')`);
   /** The quotes the office can click for a product: farm and cents. */
+  const offered41 = () => { const p = product(); const J = HALVES([line(p, 3000)])('tank'); quote(NORTH, J.spots[1], p, 22.5, { sent: { label: 'Qt' } }); quote(NORTH, J.spots[1], p, 23, { sent: { label: 'Gal' } }); return offered(J, p); };
   const offered = (J, p) => preview(J).prices.find((x) => x.product_id === p).options.filter((o) => o.source === 'quote').map((o) => `${(o.customer_name ?? 'no farm').split(' ')[0]} ${o.price_cents}`).sort().join(', ') || 'none';
   {
     const [a, b] = [product(), product()]; quote(NORTH, null, a, 22.5); quote(NORTH, null, a, 23); quote(HOME, null, b, 28); quote(HOME, null, b, 29);
     const J = job('tank', { fields: [{ acres: 60, pays: { [HOME]: 100 } }, { acres: 40, pays: { [NORTH]: 100 } }], lines: [line(a, 3000), line(b, 3000)], tanks: [{ lines: [0], put: [12], fields: [0] }, { lines: [1], put: [8], fields: [1] }] });
     use(J, a); use(J, b);
     same('25: two Firm prices of a farm that got none of it', `${asks(preview(J))} | ${linesOf(bill(J), a)} | ${linesOf(bill(J), b)}`, 'ready | Home 12 x 3000 = 36000 | North 8 x 2400 = 19200');
+    same('41: a quote sent per quart is not offered to click; one sent per gallon is', offered41(), 'North 2300, North null');
     same('25: nor are they offered; the job customer\'s are', `${offered(J, a)} | ${offered(J, b)}`, 'none | Home 2800, Home 2900');
   }
   {
@@ -856,7 +858,7 @@ try {
 
   // No API role may run the new or changed private functions.
   same('private', scalar(`SELECT count(*) FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r WHERE p.pronamespace = 'public'::regnamespace
-    AND p.proname IN ('_quote_section_sets_price','_sent_quote_sets_price','_farm_level_price','_farm_quote_prices','_field_job_payer_prices','_field_job_share_basis','_field_job_line_weights','_field_job_product_payers','_job_farm_prices','_field_app_quote_eligible','_field_app_sent_quote_price_cents','_preview_field_app_invoice_split_impl_20260908','_field_job_prices','_field_job_price_options','_job_transfer_line_price_20270207','_field_job_split_bill','_field_job_bill_basis') AND has_function_privilege(r, p.oid, 'EXECUTE');`), '0');
+    AND p.proname IN ('_quote_section_sets_price','_quote_item_sent_price_unit','_quote_line_other_unit','_sent_quote_sets_price','_farm_level_price','_farm_quote_prices','_field_job_payer_prices','_field_job_share_basis','_field_job_line_weights','_field_job_product_payers','_job_farm_prices','_field_app_quote_eligible','_field_app_sent_quote_price_cents','_preview_field_app_invoice_split_impl_20260908','_field_job_prices','_field_job_price_options','_job_transfer_line_price_20270207','_field_job_split_bill','_field_job_bill_basis') AND has_function_privilege(r, p.oid, 'EXECUTE');`), '0');
   same('smoke', runFile('smoke-farm-own-price-level.sql'), 'SMOKE_PASS_ROLLBACK');
 
   // Case 14. The undo puts back every function, and the jobs bill as before; then the file goes on again.

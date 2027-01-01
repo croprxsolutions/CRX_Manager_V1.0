@@ -100,7 +100,7 @@ describe('what a job would bill', () => {
     preview = billPreview({ ready: false, complete: false, lines: [billLine({ unit_price_cents: null, amount_cents: null, price_source: null, one_price: false })],
       reasons: [{ code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm', 'Mill Farm'] }] });
     show();
-    expect(await screen.findByText('Weedout: fix the quote, or choose one price for everyone on the job, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
+    expect(await screen.findByText('Weedout: fix or resend the quote, or choose one price for everyone on the job, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
     expect(screen.queryByText(/By payer/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Choose price: Weedout' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('Price for everyone on the job: Weedout');

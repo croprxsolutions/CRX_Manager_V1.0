@@ -255,7 +255,7 @@ export function reasonText(reason: BillReason): string {
     case 'CORRECTION_OPEN': return 'A correction is open. Finish it first.';
     case 'DECISION_NEEDED': return `${product}: choose the amount to bill.`;
     case 'ZERO_PRICE': return `${product}: no price. Set one, or confirm that there is no charge.`;
-    case 'PRICE_PICK_NEEDED': return `${product}: ${reason.why?.includes('payer_quotes') ? 'fix the quote, or choose' : 'choose'} one price for everyone on the job, because ${pickWhyText(reason.why, reason.payers)}.`;
+    case 'PRICE_PICK_NEEDED': return `${product}: ${reason.why?.includes('payer_quotes') ? 'fix or resend the quote, or choose' : 'choose'} one price for everyone on the job, because ${pickWhyText(reason.why, reason.payers)}.`;
     case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
     case 'SERVICE_RATE_NEEDED': return `${reason.service_name ?? 'The application'}: set the rate per acre.`;

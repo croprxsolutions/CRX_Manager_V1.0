@@ -1,7 +1,7 @@
 -- 20270508160000_farm_own_price_level
 -- Every farm that pays for a field job is billed the price in a Firm section of its own sent quote, else its own price level on the first spray
 -- day. Maybe and Just quoting set no price and ask nothing. The price on the job screen is an estimate and sets no bill (Mason, 2026-12-30).
--- Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md (P1 to P15). It replaces "one price per product per job" and "the job
+-- Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md (P1 to P16). It replaces "one price per product per job" and "the job
 -- screen's price" in R2 of docs/plans/field-application/CONTRACT-field-billing.md.
 --
 -- Each payer is billed what today's sharing gives them if the whole line were at their price. Quotes that do not give one price are never guessed.
@@ -120,22 +120,31 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._sent_quote_sets_price(uuid,date) FROM PUBLIC, anon, authenticated, service_role;
 
+-- The unit printed beside a quote line's price in the version last sent. NULL when that version has none, or does not list the line.
+CREATE FUNCTION public._quote_item_sent_price_unit(p_quote_id uuid, p_item_id uuid)
+RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp
+AS $function$
+  SELECT it.value->>'price_unit'
+    FROM (SELECT v.snapshot_data FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) v
+   CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.snapshot_data->'sections') = 'array' THEN v.snapshot_data->'sections' ELSE '[]'::jsonb END) s(value)
+   CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.value->'items') = 'array' THEN s.value->'items' ELSE '[]'::jsonb END) it(value)
+   WHERE it.value->>'quote_item_id' = p_item_id::text LIMIT 1
+$function$;
+REVOKE ALL ON FUNCTION public._quote_item_sent_price_unit(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 -- The unit printed beside a quote line's price, now or in the version last sent, that comes to another price per stock unit than the line's own unit
 -- does. NULL when there is none. Either unit can be the old label, so that price is never billed by itself. Saving a quote writes the line's own unit
--- over an old label without sending it again, so the one the grower was sent is read too.
+-- over an old label without sending it again, so the one the grower was sent is read too. A fraction of a cent has its own refusal.
 CREATE FUNCTION public._quote_line_other_unit(p_quote_id uuid, p_item_id uuid, p_product_id uuid, p_price numeric, p_price_unit text)
 RETURNS text
 LANGUAGE sql STABLE SET search_path = public, pg_temp
 AS $function$
   SELECT btrim(l.label)
-    FROM (SELECT 1 AS n, p_price_unit AS label
-          UNION ALL
-          SELECT 2, it.value->>'price_unit'
-            FROM (SELECT v.snapshot_data FROM public.quote_versions v WHERE v.quote_id = p_quote_id ORDER BY v.version_number DESC LIMIT 1) v
-           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.snapshot_data->'sections') = 'array' THEN v.snapshot_data->'sections' ELSE '[]'::jsonb END) s(value)
-           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.value->'items') = 'array' THEN s.value->'items' ELSE '[]'::jsonb END) it(value)
-           WHERE it.value->>'quote_item_id' = p_item_id::text) l
-   WHERE p_price > 0 AND p_price < 'Infinity'::numeric AND NULLIF(btrim(l.label), '') IS NOT NULL
+    FROM (VALUES (1, p_price_unit), (2, public._quote_item_sent_price_unit(p_quote_id, p_item_id))) l(n, label)
+    JOIN public.products p ON p.id = p_product_id
+   WHERE p_price > 0 AND p_price < 'Infinity'::numeric AND p_price = round(p_price, 2) AND NULLIF(btrim(l.label), '') IS NOT NULL
+     AND NOT public._unit_matches_stock_unit(l.label, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
      AND public._field_job_stock_price(p_product_id, p_price * 100, l.label) IS DISTINCT FROM round(p_price * 100)::bigint
    ORDER BY l.n LIMIT 1
 $function$;
@@ -3714,7 +3723,7 @@ AS $function$
      AND NOT COALESCE(jc.customer_supplied, false)
   UNION ALL
   SELECT DISTINCT pr.product_id, 'quote', q.id, q.quote_number, q.sent_at IS NOT NULL, qi.price_per_unit * 100,
-         CASE WHEN qu.agrees THEN qu.unit ELSE qu.unit||' or '||btrim(qi.price_unit) END, CASE WHEN qu.agrees THEN qu.cents END
+         CASE WHEN qu.other IS NULL THEN qu.unit ELSE qu.unit||' or '||qu.other END, CASE WHEN qu.other IS NULL THEN qu.cents END
     FROM prod pr JOIN public.quote_items qi ON qi.product_id = pr.product_id
     JOIN public.quotes q ON q.id = qi.quote_id
      -- The job customer's quotes, and those of every farm that pays for this product.
@@ -3722,8 +3731,11 @@ AS $function$
     -- The unit a saved quote line's price is per, read as the quote screen reads it (savedPriceUnit, src/lib/quoteCalc.ts).
     -- The line's own price unit must come to the same stock price. When it does not, either one can be the old label: a unit saved
     -- wrong before #3582, or a line re-priced after the product's stock unit changed. Then no price is offered and the office is asked.
-    CROSS JOIN LATERAL (SELECT u.unit, u.cents, (NULLIF(btrim(qi.price_unit), '') IS NULL
-        OR public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, qi.price_unit) IS NOT DISTINCT FROM u.cents) AS agrees
+    -- So must both units of the version the grower was last sent.
+    CROSS JOIN LATERAL (SELECT u.unit, u.cents, (SELECT btrim(x.label)
+        FROM (VALUES (1, qi.price_unit), (2, public._quote_item_sent_price_unit(qi.quote_id, qi.id)), (3, public._quote_item_sent_unit_20270128(qi.quote_id, qi.id))) x(n, label)
+       WHERE NULLIF(btrim(x.label), '') IS NOT NULL AND public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, x.label) IS DISTINCT FROM u.cents
+       ORDER BY x.n LIMIT 1) AS other
       FROM (SELECT n.unit, public._field_job_stock_price(pr.product_id, qi.price_per_unit * 100, n.unit) AS cents
               FROM (SELECT COALESCE(NULLIF(btrim(qi.unit_size), ''), NULLIF(btrim(pr.inventory_unit), ''),
                 CASE WHEN pr.form NOT IN ('seed','each') THEN NULLIF(btrim(pr.unit_size), '') END, qi.price_unit) AS unit) n) u) qu
@@ -4563,7 +4575,7 @@ BEGIN
     INTO v_unpriced, v_farm_prices
     FROM public._job_farm_prices(p_job_id) o JOIN customers c ON c.id = o.customer_id;
   IF v_unpriced IS NOT NULL THEN
-    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; correct the Firm quote, then create the invoice again. Where there is no quote and no list price, ask an admin.', v_unpriced USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'JOB_FARM_PRICE_NEEDED: No price to bill: %. Nothing was invoiced; correct the Firm quote or send it again, then create the invoice again. Where there is no quote and no list price, ask an admin.', v_unpriced USING ERRCODE = 'P0001';
   END IF;
 
   SELECT count(DISTINCT s.customer_id) INTO v_n_owners FROM public._job_sprayed_shares_20270418(p_job_id) s;
@@ -5246,7 +5258,8 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f', false, 's', '{postgres=X/postgres}'),
-      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'a148714104e5db1b73eeb783db572d58', false, 's', '{postgres=X/postgres}'),
+      ('public._quote_item_sent_price_unit(uuid,uuid)', '1c2a8c579216d18138af733fb3aa52bc', false, 's', '{postgres=X/postgres}'),
+      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'da9b95398bee75763093e80b7c7adbe1', false, 's', '{postgres=X/postgres}'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
       ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b7bd311c641263eecd44913cc0bfbaee', true, 's', '{postgres=X/postgres}'),
@@ -5261,7 +5274,7 @@ BEGIN
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d', true, 's', '{postgres=X/postgres}'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad', true, 'v', '{postgres=X/postgres}'),
-      ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
+      ('public._field_job_price_options(uuid)', '3dbf551f240f6330c28e749e9855bebd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733', true, 's', '{postgres=X/postgres}'),
@@ -5270,7 +5283,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'ab2fa791175fa9421bd875e9ff3cf3a8', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '062906019d7d0c0ecbbba383559e8e3f', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

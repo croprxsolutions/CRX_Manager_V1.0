@@ -23,7 +23,8 @@ BEGIN
   END IF;
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._quote_section_sets_price(public.quote_sections,date)', '483db7e041adefa14cc4cb635cd5cf8f'),
-      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'a148714104e5db1b73eeb783db572d58'),
+      ('public._quote_item_sent_price_unit(uuid,uuid)', '1c2a8c579216d18138af733fb3aa52bc'),
+      ('public._quote_line_other_unit(uuid,uuid,uuid,numeric,text)', 'da9b95398bee75763093e80b7c7adbe1'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b'),
       ('public._farm_quote_prices(uuid,uuid,uuid[],date)', 'b7bd311c641263eecd44913cc0bfbaee'),
@@ -38,7 +39,7 @@ BEGIN
       ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'db6c18f85f8608d5cbbfc81383242a8d'),
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '88af314f867f71ef563678bff79dbbad'),
-      ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442'),
+      ('public._field_job_price_options(uuid)', '3dbf551f240f6330c28e749e9855bebd'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b'),
       ('public._field_job_bill_basis(uuid)', 'd96cb8bdf61e54481f640b284faf7733'),
@@ -47,7 +48,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'ab2fa791175fa9421bd875e9ff3cf3a8')) AS pin(sig, body_md5)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '062906019d7d0c0ecbbba383559e8e3f')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as 20270508160000 left it: %. Find out what changed it first.', v_wrong; END IF;
@@ -4776,6 +4777,7 @@ DROP FUNCTION public._farm_quote_prices(uuid,uuid,uuid[],date);
 DROP FUNCTION public._farm_level_price(integer,numeric,numeric,numeric);
 DROP FUNCTION public._sent_quote_sets_price(uuid,date);
 DROP FUNCTION public._quote_line_other_unit(uuid,uuid,uuid,numeric,text);
+DROP FUNCTION public._quote_item_sent_price_unit(uuid,uuid);
 DROP FUNCTION public._quote_section_sets_price(public.quote_sections,date);
 
 DO $reverse_postflight$

@@ -538,13 +538,13 @@ export function sanitizeError(error: unknown): string {
     return "This job was deleted, so it can't be invoiced. Nothing was invoiced.";
   }
   // 20270226150000: Create Invoice on a spray job names the chemical it can't invoice and why (never the cost).
-  const jobLine = /^(JOB_LINE_(?:BELOW_COST|UNIT_UNCONVERTIBLE|COST_MISSING|ROUNDING|QUANTITY_INVALID|PRICE_NOT_WHOLE_CENTS)|JOB_FIELD_NO_BILLING_SPLIT|JOB_INVOICED_LOCKED|JOB_COMPLETED_CHEMICALS_LOCKED)(?::|$)/.exec(message)?.[1];
+  const jobLine = /^(JOB_LINE_(?:BELOW_COST|UNIT_UNCONVERTIBLE|COST_MISSING|ROUNDING|QUANTITY_INVALID|PRICE_NOT_WHOLE_CENTS)|JOB_FARM_PRICE_NEEDED|JOB_FIELD_NO_BILLING_SPLIT|JOB_INVOICED_LOCKED|JOB_COMPLETED_CHEMICALS_LOCKED)(?::|$)/.exec(message)?.[1];
   if (jobLine) {
     // Product names and units are typed by users: fold line breaks and drop text-direction and invisible characters so they cannot split or reorder the sentence.
     return message.slice(jobLine.length).replace(/^:\s*/, '')
       .replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim()
       || (jobLine === 'JOB_LINE_BELOW_COST'
-        ? 'A chemical on this job is priced below its cost. Nothing was invoiced; its price must be corrected before this job can be invoiced.'
+        ? "A farm's price for a chemical on this job is below cost. Nothing was invoiced; invoice this job from the field-application editor, at a price that covers the cost."
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.

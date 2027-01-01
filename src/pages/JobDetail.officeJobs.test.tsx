@@ -230,18 +230,18 @@ describe('JobDetail office job sourcing', () => {
   });
 
   it.each([
-    ['batch', 0, 10, /billing starts from the product's list price for the first day sprayed/],
-    ['batch', 500, 10, /can be billed, but whoever bills the job must type a reason/],
+    ['batch', 0, 10, /None is needed: each farm is billed its own quote or price level/],
+    ['batch', 500, 10, /It is an estimate: each farm is billed its own quote or price level/],
     ['batch', 500, null, /cannot be invoiced until an admin sets this product's cost/],
-    ['at_completion', 0, 10, /so the job cannot be invoiced/],
-    ['at_completion', 500, 10, /so the job cannot be invoiced/],
-    [null, 0, 10, /so the job cannot be invoiced/],
+    ['at_completion', 0, 10, /None is needed: each farm is billed its own quote or price level/],
+    ['at_completion', 500, 10, /It is an estimate: each farm is billed its own quote or price level/],
+    [null, 0, 10, /None is needed: each farm is billed its own quote or price level/],
   ])('MONEY: a %s job priced at %s cents on a cost of $%s says what billing will do', async (path, price, current_cost, text) => {
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
     sourceReadiness.stockPath = { available: path !== null, path };
     await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, customer_supplied: false, price_per_unit_cents: price }] }, [], [], { ...PRODUCT, current_cost });
     expect(await screen.findByText(text)).toBeInTheDocument();
-    if (path === 'batch' && current_cost !== null) expect(screen.queryByText(/cannot be invoiced/)).not.toBeInTheDocument();
+    if (current_cost !== null) expect(screen.queryByText(/cannot be invoiced/)).not.toBeInTheDocument();
   });
 
   it('fills a $20/gal catalog price when a vendor line switches to CRX stock and saves 2000 cents', async () => {

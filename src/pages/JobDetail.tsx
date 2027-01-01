@@ -927,30 +927,28 @@ async function rereadJobDetailWhenVersionChanges(args: {
 }
 
 const BELOW_COST_NOTICE = {
-  ordinary: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost, so the job cannot be invoiced. Correct the price before the job is finished.</>,
-  // Field billing (CONTRACT-field-billing R2, R9): $0 on the job is no price at all, and a low price needs a reason.
-  tankNoPrice: <><strong>No price on this job.</strong> At $0, billing starts from the product&apos;s list price for the first day sprayed. Type a price here to bill a different one.</>,
-  tankLowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It can be billed, but whoever bills the job must type a reason.</>,
+  // The job's price sets no bill (docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md, P2).
+  noPrice: <><strong>No price on this job.</strong> None is needed: each farm is billed its own quote or price level.</>,
+  lowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It is an estimate: each farm is billed its own quote or price level.</>,
 };
 
 /** Shown to admins while the job can still be edited: what billing will do with this line's price. Never blocks the save. */
-function costNoticeFor(isAdmin: boolean, status: JobStatus, row: ChemRow, product: Product | undefined, isBatchJob: boolean): keyof typeof BELOW_COST_NOTICE | 'no_usable_cost' | null {
+function costNoticeFor(isAdmin: boolean, status: JobStatus, row: ChemRow, product: Product | undefined): keyof typeof BELOW_COST_NOTICE | 'no_usable_cost' | null {
   const notice = isAdmin && (status === 'scheduled' || status === 'in_progress') ? chemLineCostNotice(row, product) : null;
   if (notice !== 'below_cost') return notice;
-  if (!isBatchJob) return 'ordinary';
-  return Number(row.price_per_unit_cents) === 0 ? 'tankNoPrice' : 'tankLowPrice';
+  return Number(row.price_per_unit_cents) === 0 ? 'noPrice' : 'lowPrice';
 }
 
 /** A line's notes about its price and cost. */
-function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, isBatchJob, form, tier }: {
-  isAdmin: boolean; isCrew: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; isBatchJob: boolean; form: ProductForm | null; tier: unknown;
+function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, form, tier }: {
+  isAdmin: boolean; isCrew: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; form: ProductForm | null; tier: unknown;
 }) {
-  const notice = costNoticeFor(isAdmin, status, row, product, isBatchJob);
+  const notice = costNoticeFor(isAdmin, status, row, product);
   return (
     <>
       {notice && (
-        // It takes the price check's place on a tank job's $0, so it is read out as that one is. Keyed, so it arrives as new.
-        <div key={notice} role={notice === 'tankNoPrice' ? 'status' : undefined} className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+        // It takes the price check's place at $0, so it is read out as that one is. Keyed, so it arrives as new.
+        <div key={notice} role={notice === 'noPrice' ? 'status' : undefined} className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <span>
             {notice === 'no_usable_cost'
@@ -959,8 +957,8 @@ function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, isBatchJo
           </span>
         </div>
       )}
-      {/* A tank job's $0 is no price at all, which its own note has just said: it is not also a price far from the catalog. */}
-      <JobChemicalPriceNotice seesPrices={!isCrew && notice !== 'tankNoPrice'} status={status} row={row} product={product} form={form} tier={tier} />
+      {/* At $0 there is no price, which its own note has just said: it is not also a price far from the catalog. */}
+      <JobChemicalPriceNotice seesPrices={!isCrew && notice !== 'noPrice'} status={status} row={row} product={product} form={form} tier={tier} />
     </>
   );
 }
@@ -5913,7 +5911,7 @@ export default function JobDetail() {
                 return (
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
-                    <ChemicalPriceNotices isAdmin={isAdmin} isCrew={isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} isBatchJob={isBatchJob} form={previewForm} tier={customerPricingTier} />
+                    <ChemicalPriceNotices isAdmin={isAdmin} isCrew={isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} form={previewForm} tier={customerPricingTier} />
                     <OwnerSplitNotice editable={canEditUnlessStarting} rowDefect={rowDefect} row={billedChemRows[i]} stockUnit={previewStockUnit} form={previewForm} ownerAcres={ownerAcres} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">

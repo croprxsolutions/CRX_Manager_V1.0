@@ -134,6 +134,13 @@ BEGIN
   -- A: single customer + flat line + fee + service FK + forged-actor reject
   -- With the 20270207 transfer helper, 1c job line costs prove the invoice uses catalog costs;
   -- older schemas (historical provers) copy the job-line cost, so there the lines carry the catalog cost.
+  -- Since 20270506050000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.products SET tier1_price = 25, tier2_price = 25, tier3_price = 25 WHERE id = v_prodA;
+  UPDATE public.cost_history SET new_tier1_price = 25, new_tier2_price = 25, new_tier3_price = 25, changed_at = changed_at - interval '1 year' WHERE product_id = v_prodA;
+  UPDATE public.products SET tier1_price = 9.99, tier2_price = 9.99, tier3_price = 9.99 WHERE id = v_prodB;
+  UPDATE public.cost_history SET new_tier1_price = 9.99, new_tier2_price = 9.99, new_tier3_price = 9.99, changed_at = changed_at - interval '1 year' WHERE product_id = v_prodB;
+  SET LOCAL session_replication_role = origin;
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBA-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 26998, 12, v_admin) RETURNING id INTO v_job;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job, v_field, 100, 1);
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job, v_prodA, 10, 'GL', 0.5, 'PT', CASE WHEN to_regprocedure('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)') IS NOT NULL THEN 1 ELSE 1000 END, 2500, 1);
@@ -151,6 +158,10 @@ BEGIN
   SELECT COALESCE(SUM(extended_cents),0) INTO v_items_sum FROM invoice_items WHERE invoice_id=v_inv; IF v_items_sum<>v_invR.total_amount_cents THEN RAISE EXCEPTION 'SMOKE_FAIL: A items!=header'; END IF;
 
   -- B: split, same default rate (penny-exact)
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.products SET tier1_price = 100.01, tier2_price = 100.01, tier3_price = 100.01 WHERE id = v_prodA;
+  UPDATE public.cost_history SET new_tier1_price = 100.01, new_tier2_price = 100.01, new_tier3_price = 100.01 WHERE product_id = v_prodA;
+  SET LOCAL session_replication_role = origin;
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBB-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 10001, 0, v_admin) RETURNING id INTO v_job2;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job2, v_field2, 33, 1);
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job2, v_prodA, 1, 'GL', NULL, NULL, 0, 10001, 1);
@@ -184,6 +195,10 @@ BEGIN
 
   -- C: split, grower B on a customer override rate 2000 (per-customer rate)
   INSERT INTO customer_application_rates (customer_id, application_service_id, rate_per_acre_cents, season, created_by) VALUES (v_cust2, v_svc, 2000, 2026, v_admin);
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.products SET tier1_price = 25, tier2_price = 25, tier3_price = 25 WHERE id = v_prodA;
+  UPDATE public.cost_history SET new_tier1_price = 25, new_tier2_price = 25, new_tier3_price = 25 WHERE product_id = v_prodA;
+  SET LOCAL session_replication_role = origin;
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBC-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 0, 0, v_admin) RETURNING id INTO v_job3;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job3, v_field3, 50, 1);
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order) VALUES (v_job3, v_prodA, 1, 'GL', NULL, NULL, 1000, 2500, 1);
@@ -228,6 +243,10 @@ BEGIN
     END IF;
   END;
 
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.products SET tier1_price = 0.01, tier2_price = 0.01, tier3_price = 0.01 WHERE id = v_prodA;
+  UPDATE public.cost_history SET new_tier1_price = 0.01, new_tier2_price = 0.01, new_tier3_price = 0.01 WHERE product_id = v_prodA;
+  SET LOCAL session_replication_role = origin;
   -- A multi-owner job priced below the governed cost must leave no persisted invoice.
   INSERT INTO jobs (job_number, customer_id, status, job_date, season, application_service_id, total_price_cents, total_cost_cents, created_by) VALUES ('[SMOKE] JOBD-'||v_sfx, v_cust, 'scheduled', CURRENT_DATE-3, 2026, v_svc, 1, 1000, v_admin) RETURNING id INTO v_job4;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job4, v_field4, 50, 1);

@@ -157,6 +157,8 @@ describe('field billing words', () => {
     }
     expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['quote', 'job_unit'] }))
       .toBe("Weedout: choose the price, because the customer was quoted a different price; the job's price does not come to whole cents in the unit it is stocked in.");
+    expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm'] }))
+      .toBe('Weedout: choose the price, because the Firm quotes of Lake Farm do not give one price.');
     // Every reason the preview can give is one of these.
     const sent = new Set(codesOf(/'code',\s*'([A-Z_]+)'/g));
     expect([...sent].filter((code) => !codes.includes(code))).toEqual([]);
@@ -219,13 +221,13 @@ describe('field billing words', () => {
     const price: BillPrice = { product_id: 'P1', product_name: 'Weedout', status: 'pick_needed', price_cents: null, source: null, source_quote_number: null,
       pick_why: ['quote'], price_day: '2026-12-01', unit: 'gal', pick: null, pick_lapsed: false, options: [
         option({ source: 'job', quote_id: null, quote_number: null, quote_was_sent: null, listed_cents: 4000, price_cents: 4000 }),
-        option({}), option({}), option({ quote_id: 'Q2', quote_number: 'Q-2', quote_was_sent: false, listed_cents: 33.3333, listed_unit: 'fl oz', price_cents: null }),
+        option({}), option({}), option({ quote_id: 'Q4', quote_number: 'Q-4', customer_name: 'Lake Farm' }), option({ quote_id: 'Q2', quote_number: 'Q-2', customer_name: 'Hill Farm', quote_was_sent: false, listed_cents: 33.3333, listed_unit: 'fl oz', price_cents: null }),
         option({ source: 'job', quote_id: null, listed_cents: 0, price_cents: 0 }), option({ quote_id: 'Q3', quote_number: 'Q-3', listed_cents: 0, price_cents: 0 }),
       ] };
     const { options, unusable } = priceOptions(price);
     expect(options.map((o) => [o.source, o.cents, o.label])).toEqual([
-      ['job', 4000, "$40.00 per gal: Job's price"], ['Q1', 4137, '$41.37 per gal: Quote Q-1'], ['Q3', 0, '$0.00 per gal: Quote Q-3'],
+      ['job', 4000, "$40.00 per gal: Job's price"], ['Q1', 4137, '$41.37 per gal: Quote Q-1'], ['Q4', 4137, '$41.37 per gal: Quote Q-4 for Lake Farm'], ['Q3', 0, '$0.00 per gal: Quote Q-3'],
     ]);
-    expect(unusable).toEqual(['Quote Q-2, never sent (listed $0.3333 per fl oz)']);
+    expect(unusable).toEqual(['Quote Q-2 for Hill Farm, never sent (listed $0.3333 per fl oz)']);
   });
 });

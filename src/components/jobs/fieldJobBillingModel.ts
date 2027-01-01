@@ -1,5 +1,5 @@
 // Field job billing on screen: what the server sends, the calls, and the plain words for every answer it can give.
-// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270507023000). The screen sends ids, the
+// Every rule and amount comes from the database (20270504080000, 20270505030000, 20270507023000, 20270506050000). The screen sends ids, the
 // state it showed and the answers people give; the only amount it sends is an office price or rate.
 // Contract: docs/plans/field-application/CONTRACT-field-billing.md.
 import { assertRpcResult, sanitizeError, supabaseUntyped } from '../../lib/db';
@@ -22,6 +22,8 @@ export interface BillReason {
   product_id?: string | null; product_name?: string | null;
   service_id?: string | null; service_name?: string | null;
   field_id?: string | null; field_name?: string | null;
+  /** The farms whose own Firm quotes do not give one price. */
+  payers?: string[];
 }
 
 export interface BillLine {
@@ -30,10 +32,16 @@ export interface BillLine {
 }
 
 /** below_cost is null for a sales rep until the job screen's price is saved as this job's price. */
-export interface JobBillLine extends BillLine { price_source: PriceSource | null; below_cost: boolean | null; shared_by: 'tank' | 'acres' }
+export interface JobBillLine extends BillLine {
+  price_source: PriceSource | null; below_cost: boolean | null; shared_by: 'tank' | 'acres';
+  /** False when the payers' prices differ: then unit_price_cents is null and each payer's line has its own. Missing before 20270506050000. */
+  one_price?: boolean;
+}
 
 export interface PriceOption {
   source: 'job' | 'quote' | 'spray_day'; quote_id: string | null; quote_number: string | null; quote_was_sent: boolean | null;
+  /** The farm a quote is for: a job's payers can each have one. Missing before 20270506050000. */
+  customer_name?: string | null;
   /** Can hold a fraction of a cent, in the unit it was listed in. */
   listed_cents: number; listed_unit: string | null;
   /** Whole cents per stock unit; null when it does not come to that. */
@@ -234,8 +242,8 @@ const PICK_WHY: Record<string, string> = {
   quote: 'the customer was quoted a different price',
   free_lapsed: 'its $0 was given for a different amount, and it has a price',
 };
-const pickWhyText = (why: string[] | undefined) => (why ?? [])
-  .map((code) => PICK_WHY[code] ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
+const pickWhyText = (why: string[] | undefined, payers: string[] | undefined) => (why ?? [])
+  .map((code) => (code === 'payer_quotes' ? `the Firm quotes of ${payers?.join(' and ') || 'a farm on this job'} do not give one price` : PICK_WHY[code]) ?? unknownAnswer('a price question', code, 'its price has to be looked at')).join('; ');
 
 export function reasonText(reason: BillReason): string {
   const product = reason.product_name ?? 'A line on this job';
@@ -246,7 +254,7 @@ export function reasonText(reason: BillReason): string {
     case 'CORRECTION_OPEN': return 'A correction is open. Finish it first.';
     case 'DECISION_NEEDED': return `${product}: choose the amount to bill.`;
     case 'ZERO_PRICE': return `${product}: no price. Set one, or confirm that there is no charge.`;
-    case 'PRICE_PICK_NEEDED': return `${product}: choose the price, because ${pickWhyText(reason.why)}.`;
+    case 'PRICE_PICK_NEEDED': return `${product}: choose the price, because ${pickWhyText(reason.why, reason.payers)}.`;
     case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
     case 'SERVICE_RATE_NEEDED': return `${reason.service_name ?? 'The application'}: set the rate per acre.`;
@@ -284,7 +292,7 @@ export const priceText = (value: number | null, unit: string | null) => (value =
 export function sourceText(source: PriceSource | null, quoteNumber: string | null, service = false): string {
   switch (source) {
     case 'job': return "Job's price";
-    case 'quote': return `Quote ${quoteNumber ?? ''}`.trim();
+    case 'quote': return quoteNumber ? `Quote ${quoteNumber}` : 'Own quote';
     case 'spray_day': return service ? 'Rate on the first spray day' : 'List price on the first spray day';
     case 'typed': return 'Typed by the office';
     default: return '';
@@ -308,7 +316,7 @@ export function pickFacts(preview: BillPreview, productId: string | null): PickF
   const price = preview.prices.find((p) => p.product_id === productId);
   if (!price) return null;
   const line = preview.lines.find((l) => l.product_id === productId && !l.customer_supplied);
-  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: priceText(price.price_cents, price.unit) };
+  return { state, id: productId, name: price.product_name, amount: line && line.quantity !== null ? quantity(line.quantity, line.unit) : 'Not settled', price: price.status === 'ok' && price.price_cents === null ? "Each payer's own" : priceText(price.price_cents, price.unit) };
 }
 /** What changed between two readings, in words. */
 export function pickChanges(seen: PickFacts, now: PickFacts): string {
@@ -329,7 +337,7 @@ export function priceOptions(price: BillPrice): { options: PickOption[]; unusabl
   const options: PickOption[] = [];
   const unusable: string[] = [];
   for (const o of price.options) {
-    const name = `${sourceText(o.source, o.quote_number)}${o.source === 'quote' && o.quote_was_sent === false ? ', never sent' : ''}`;
+    const name = `${sourceText(o.source, o.quote_number)}${o.customer_name ? ` for ${o.customer_name}` : ''}${o.source === 'quote' && o.quote_was_sent === false ? ', never sent' : ''}`;
     const value = Number(o.listed_cents) === 0 ? 0 : o.price_cents;
     if (value === 0 && o.source !== 'quote') continue; // A blank job price is "No charge", asked with a reason below.
     const listed = o.listed_unit && o.listed_unit.toLowerCase() !== price.unit?.toLowerCase()

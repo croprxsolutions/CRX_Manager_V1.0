@@ -82,6 +82,31 @@ describe('what a job would bill', () => {
     expect(await screen.findAllByText(/^Weedout: its amount is unknown/)).toHaveLength(1);
   });
 
+  it('shows each payer its own price, and no one price on the job line', async () => {
+    const [hill, lake] = billPreview().payers;
+    preview = billPreview({ total_cents: 38000, lines: [billLine({ unit_price_cents: null, amount_cents: 38000, price_source: null, one_price: false })],
+      payers: [hill, { ...lake, total_cents: 8000, lines: [billLine({ quantity: 2.5, unit_price_cents: 3200, amount_cents: 8000 })] }] });
+    show();
+    const job = (await screen.findByText('What the job bills')).parentElement!;
+    expect(within(job).getAllByText(/By payer/).length).toBeGreaterThan(0);
+    expect(within(job).queryByText(/Not settled/)).not.toBeInTheDocument();
+    expect(within(job).getAllByText("Each payer's own price, shown below.").length).toBeGreaterThan(0);
+    const payers = screen.getByText('Each payer').parentElement!;
+    expect(within(payers).getByText('7.5 gal · $40.00 per gal')).toBeInTheDocument();
+    expect(within(payers).getByText('2.5 gal · $32.00 per gal')).toBeInTheDocument();
+  });
+
+  it('names the farms whose quotes give no one price, with Choose price', async () => {
+    preview = billPreview({ ready: false, complete: false, lines: [billLine({ unit_price_cents: null, amount_cents: null, price_source: null, one_price: false })],
+      reasons: [{ code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm', 'Mill Farm'] }] });
+    show();
+    expect(await screen.findByText('Weedout: choose the price, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
+    expect(screen.queryByText(/By payer/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose price: Weedout' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Weedout');
+    expect(screen.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
+  });
+
   it('lists every open question with its control, and holds Make invoices', async () => {
     preview = billPreview({ ready: false, complete: false, reasons: [
       { code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['quote'] },

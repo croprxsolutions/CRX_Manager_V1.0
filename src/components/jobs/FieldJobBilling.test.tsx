@@ -75,6 +75,13 @@ describe('what a job would bill', () => {
     expect(screen.getByRole('button', { name: 'Make 2 invoices' })).toBeEnabled();
   });
 
+  it('asks a question once when a product has it both as the customer\'s own and as ours', async () => {
+    const twice = { code: 'AMOUNT_NOT_SETTLED' as const, product_id: 'P1', product_name: 'Weedout' };
+    preview = billPreview({ ready: false, complete: false, reasons: [twice, twice] });
+    show();
+    expect(await screen.findAllByText(/^Weedout: its amount is unknown/)).toHaveLength(1);
+  });
+
   it('lists every open question with its control, and holds Make invoices', async () => {
     preview = billPreview({ ready: false, complete: false, reasons: [
       { code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['quote'] },
@@ -113,7 +120,7 @@ describe('what a job would bill', () => {
     expect(setNeverBilled).toHaveBeenLastCalledWith(true);
     unmount();
     // Billed once in CRX: it keeps being billed here.
-    view = jobInvoices({ earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: null, total_cents: 1, sent_back_at: null,
+    view = jobInvoices({ earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: null, hidden: false, total_cents: 1, sent_back_at: null,
       sent_back_reason: null, sent_back_by_name: null, not_billed: [], invoice_numbers: ['INV-0'] }] });
     show();
     expect(await screen.findByText(/choose the price/)).toBeInTheDocument();

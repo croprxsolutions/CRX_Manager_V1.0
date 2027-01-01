@@ -401,7 +401,7 @@ const POST_BLOCKED: Record<Exclude<FieldJobPostBlocker, 'POSTED'>, string> = {
 export const postBlockedText = (code: string | null) => (code === null || code === 'POSTED' ? null
   : (POST_BLOCKED as Record<string, string>)[code] ?? unknownAnswer('a posting stop', code, 'These invoices cannot be posted now. Refresh; if this stays, tell the office.'));
 
-const SEND_BACK_BLOCKED: Record<NonNullable<NonNullable<FieldJobInvoicesView['set']>['send_back_blocked_by']>, string> = {
+const SEND_BACK_BLOCKED: Record<NonNullable<Extract<FieldJobInvoicesView['set'], { hidden: false }>['send_back_blocked_by']>, string> = {
   NOTHING_LIVE: 'None of these invoices is left to post or send back.',
   OTHER_SET: 'This job also has an invoice that is not one of these, so they cannot be sent back together. An admin has to look at that invoice first.',
   NOT_YOURS: "An invoice of this job is under someone else's name, so an admin posts them or sends them back.",

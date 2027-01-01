@@ -62,6 +62,11 @@ describe('fieldJobUsageModel', () => {
     expect(differenceText(product({ planned: 0, actual: 0, difference_percent: null }))).toBe('None');
   });
 
+  it('takes the amounts the database takes', () => {
+    for (const good of ['0', '12', '12.5', '.25', '0.1234', ' 7 ']) expect(typedQuantityProblem(good)).toBeNull();
+    for (const bad of ['', '-1', '1.23456', '1,000', '1e3', 'abc', '.', '5.']) expect(typedQuantityProblem(bad)).not.toBeNull();
+  });
+
   it('lists only the products a correction moved', () => {
     const line = (id: string, billable: number | null) => ({ product_id: id, product_name: id, unit: 'gal', billable });
     expect(billableChanges(correction({ billable_before: [line('A', 1), line('B', 2), line('D', null)], billable_after: [line('A', 1), line('B', 3), line('C', 4), line('D', 5)] })))

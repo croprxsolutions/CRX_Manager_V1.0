@@ -105,13 +105,23 @@ describe('a billed job', () => {
     expect(within(dialog).getByRole('textbox')).toHaveValue('Wrong acres');
     expect(within(dialog).getByRole('textbox')).toBeDisabled();
     expect(within(dialog).queryByRole('button', { name: /^(Cancel|Send back)$/ })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Try again' })).toHaveFocus();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Try again' })).toHaveFocus());
     fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
     expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Try again' })).toBeEnabled());
     fireEvent.click(within(dialog).getByRole('button', { name: /close/i }));
     expect(recheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('says only who billed it and when, to a rep who may not see the invoices, and why it was sent back', () => {
+    show({ set: { hidden: true, invoice_group_id: 'G1', billed_at: '2026-12-02T15:00:00Z', billed_by_name: 'Olive Office', can_post: false, can_send_back: false },
+      earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Olive Office', hidden: true, total_cents: null, sent_back_at: '2026-12-01T18:00:00Z',
+        sent_back_reason: 'Wrong acres', sent_back_by_name: 'Olive Office', not_billed: [], invoice_numbers: [] }] });
+    expect(screen.getByText(/by Olive Office\. Only an admin, or the rep these invoices are under, can see them\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Sent back .* by Olive Office: Wrong acres$/)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('$');
+    expect(screen.queryByRole('button', { name: 'Send back' })).not.toBeInTheDocument();
   });
 
   it('tells an admin, before the set goes back, that the next bill writes its commissions in full', async () => {
@@ -158,7 +168,7 @@ describe('a billed job', () => {
   });
 
   it('keeps earlier sets, with who sent them back and why', () => {
-    show({ earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Olive Office', total_cents: 40000,
+    show({ earlier_sets: [{ invoice_group_id: 'G0', billed_at: '2026-12-01T15:00:00Z', billed_by_name: 'Olive Office', hidden: false, total_cents: 40000,
       sent_back_at: '2026-12-01T16:00:00Z', sent_back_reason: 'Wrong acres', sent_back_by_name: 'Ann Admin', not_billed: [], invoice_numbers: ['INV-1', 'INV-2'] }] });
     expect(screen.getByText(/\$400\.00 on INV-1, INV-2/)).toBeInTheDocument();
     expect(screen.getByText(/by Ann Admin: Wrong acres/)).toBeInTheDocument();

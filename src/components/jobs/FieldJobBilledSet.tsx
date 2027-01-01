@@ -17,7 +17,7 @@ import { UnsavedJobEdits } from './ReloadJob';
 import { isProblem, type SendBilling } from './useFieldJobBilling';
 import { useWriteDialog, type DialogHost } from './useWriteDialog';
 
-type BilledSet = NonNullable<FieldJobInvoicesView['set']>;
+type BilledSet = Extract<FieldJobInvoicesView['set'], { hidden: false }>;
 type SetInvoice = BilledSet['invoices'][number];
 type EarlierSet = FieldJobInvoicesView['earlier_sets'][number];
 type NotBilled = BilledSet['not_billed'];
@@ -60,7 +60,7 @@ function Earlier({ sets }: { sets: EarlierSet[] }) {
       <ul className="space-y-2">
         {sets.map((set) => (
           <li key={set.invoice_group_id} className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm text-nav-dark">
-            <p><span className="font-medium">{when(set.billed_at)}{set.billed_by_name ? `, ${set.billed_by_name}` : ''}</span>: {formatCents(set.total_cents)} on {set.invoice_numbers.join(', ')}</p>
+            <p><span className="font-medium">{when(set.billed_at)}{set.billed_by_name ? `, ${set.billed_by_name}` : ''}</span>{set.hidden || set.total_cents === null ? '' : `: ${formatCents(set.total_cents)} on ${set.invoice_numbers.join(', ')}`}</p>
             {set.sent_back_at && <p>Sent back {when(set.sent_back_at)}{set.sent_back_by_name ? ` by ${set.sent_back_by_name}` : ''}: {set.sent_back_reason}</p>}
             <NoLongerBilled gone={set.not_billed} />
           </li>
@@ -122,7 +122,10 @@ export default function FieldJobBilledSet({ view, names, ...props }: SetProps & 
   const { set } = view;
   return (
     <>
-      {set && (
+      {set?.hidden && (
+        <p className="text-sm text-nav-dark">Billed {when(set.billed_at)}{set.billed_by_name ? ` by ${set.billed_by_name}` : ''}. Only an admin, or the rep these invoices are under, can see them.</p>
+      )}
+      {set && !set.hidden && (
         <div className="space-y-3">
           <p className="text-sm text-secondary">Billed {when(set.billed_at)}{set.billed_by_name ? ` by ${set.billed_by_name}` : ''}, {formatCents(set.billed_total_cents)} in all.</p>
           <DataTable data={set.invoices} columns={COLUMNS} mobileRow={(i) => (

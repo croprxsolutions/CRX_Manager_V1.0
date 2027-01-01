@@ -10,6 +10,8 @@ export async function readTankJobPosting(jobId: string | null, invoiceId: string
   if (!jobId) return POSTING_DECIDES;
   try {
     const { set } = await readFieldJobInvoices(jobId);
+    // Another invoice of the set is not under this person's name, and the set is posted whole.
+    if (set?.hidden) return { canPost: false, why: postBlockedText('NOT_YOURS') };
     if (!set?.invoices.some((invoice) => invoice.invoice_id === invoiceId)) return POSTING_DECIDES;
     return { canPost: set.can_post, why: postBlockedText(set.post_blocked_by) };
   } catch (error) {

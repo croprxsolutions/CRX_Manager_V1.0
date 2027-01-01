@@ -280,7 +280,8 @@ export default function FieldJobBillPreview(props: BillPreviewProps) {
   const canPick = billable && !never;
   const ask = (what: Asking) => setAsked({ what, seen: factsOf(preview, what) });
   // The reload took the product or the application off the job, or found that it is never billed, and its dialog goes with it.
-  if (asked && (never || (asked.seen && !factsOf(preview, asked.what)))) setAsked(null);
+  const gone = (what: Asking) => (what.kind === 'amount' ? !usage?.products.some((p) => p.product_id === what.productId && !p.customer_supplied) : !factsOf(preview, what));
+  if (asked && (never || gone(asked.what))) setAsked(null);
 
   const pick = async (choice: BillingPick, from?: Typed['pick']) => {
     setLost(null);
@@ -307,9 +308,11 @@ export default function FieldJobBillPreview(props: BillPreviewProps) {
     if (unanswered) { setUnanswered(false); void recheck(); }
   };
 
+  const keyOf = (reason: BillPreview['reasons'][number]) => `${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`;
   const rows = [
-    ...preview.reasons.filter((reason) => !never || reason.code === 'ENDED_UNSPRAYED').map((reason) => ({
-      key: `${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`, text: reasonText(reason),
+    // A product on the job as the customer's own and as ours can have the same question twice: it is asked once.
+    ...preview.reasons.filter((reason, n, all) => (!never || reason.code === 'ENDED_UNSPRAYED') && all.findIndex((r) => keyOf(r) === keyOf(reason)) === n).map((reason) => ({
+      key: keyOf(reason), text: reasonText(reason),
       action: <QuestionAction reason={reason} usage={usage} usageWaiting={usageWaiting} waiting={waiting} onAsk={ask} />,
     })),
     ...(never ? [] : pricesToSave(preview, isAdmin)).map((line) => ({

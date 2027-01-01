@@ -30,13 +30,13 @@ export const jobInvoices = (over: Partial<FieldJobInvoicesView> = {}): FieldJobI
   job_id: 'J1', status: 'completed', start_date: '2026-11-01', blocked_by: null, set: null, earlier_sets: [], ...over,
 });
 
-type BilledSet = NonNullable<FieldJobInvoicesView['set']>;
+type BilledSet = Extract<FieldJobInvoicesView['set'], { hidden: false }>;
 const invoice = (over: Partial<BilledSet['invoices'][number]> = {}): BilledSet['invoices'][number] => ({
   invoice_id: 'I1', invoice_number: 'INV-1', customer_id: 'C1', name: 'Hill Farm', total_cents: 30000, under_name: 'Olive Office', billed_cents: 30000,
   live: true, status: 'unposted', edited: false, ...over,
 });
 export const billedSet = (over: Partial<BilledSet> = {}): BilledSet => ({
-  invoice_group_id: 'G1', group_state: 'g1', billed_at: '2026-12-02T15:00:00Z', billed_by_name: 'Olive Office', billed_total_cents: 40000, can_post: true,
+  hidden: false, invoice_group_id: 'G1', group_state: 'g1', billed_at: '2026-12-02T15:00:00Z', billed_by_name: 'Olive Office', billed_total_cents: 40000, can_post: true,
   post_blocked_by: null, not_billed: [], can_send_back: true, send_back_blocked_by: null,
   invoices: [invoice(), invoice({ invoice_id: 'I2', invoice_number: 'INV-2', customer_id: 'C2', name: 'Lake Farm', total_cents: 10000, billed_cents: 10000 })],
   usage: { changed: false, first_spray_day_billed: '2026-12-01', first_spray_day_now: '2026-12-01', payers: [], needs_pick: [], unknown: [] }, ...over,

@@ -348,6 +348,14 @@ describe('office role (M8)', () => {
     }
   });
 
+  it('cannot open a field invoice by its address, from either invoices area', () => {
+    // /invoices/:id sends a field invoice on to /field-invoices/:id (InvoiceDetail.test.tsx), and that page is closed to office.
+    for (const path of ['/field-invoices', '/field-invoices/inv-1', '/invoices/field-app/inv-1']) {
+      expect(getPageKeyFromPath(path)).toBe('field-invoices');
+    }
+    expect(hasPageAccess('office', [], 'field-invoices')).toBe(false);
+  });
+
   it('still honours a page Mason denies the office user', () => {
     expect(hasPageAccess('office', [], 'ar-aging')).toBe(true);
     expect(hasPageAccess('office', ['ar-aging'], 'ar-aging')).toBe(false);

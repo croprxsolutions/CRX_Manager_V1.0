@@ -11,7 +11,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning } from './app.mjs';
+import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning, withTestFrontend } from './app.mjs';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_DOC_BYTES, IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT, ROLE_LOGINS,
@@ -752,6 +752,33 @@ it('frontend shutdown reports an error when the app port stays open past the dea
   await assert.rejects(waitForWalkthroughFrontendStop(async () => true, 0), /walkthrough app port is still in use/);
 });
 
+it('a browser test closes the app server it started, whether it passes or fails', async (t) => {
+  const close = t.mock.fn(async () => {});
+  const server = { pid: 4321 };
+  const open = async (onStart) => { onStart(server); };
+  assert.equal(await withTestFrontend(open, async () => 'passed', { close }), 'passed');
+  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, { close }), /browser test failed/);
+  const neverAnswers = async (onStart) => { onStart(server); throw new Error('app never answered'); };
+  await assert.rejects(withTestFrontend(neverAnswers, async () => {}, { close }), /app never answered/);
+  assert.deepEqual(close.mock.calls.map(({ arguments: args }) => args), [[server], [server], [server]]);
+});
+
+it('a browser test leaves an app server it did not start', async (t) => {
+  const close = t.mock.fn(async () => {});
+  await withTestFrontend(async () => {}, async () => {}, { close });
+  await assert.rejects(withTestFrontend(async () => { throw new Error('not this test app'); }, async () => {}, { close }), /not this test app/);
+  assert.equal(close.mock.callCount(), 0);
+});
+
+it('an app server that will not close never hides the browser test result', async (t) => {
+  const notice = t.mock.method(console, 'error', () => {});
+  const open = async (onStart) => { onStart({ pid: 4321 }); };
+  const close = async () => { throw new Error('port still in use'); };
+  assert.equal(await withTestFrontend(open, async () => 'passed', { close }), 'passed');
+  await assert.rejects(withTestFrontend(open, async () => { throw new Error('browser test failed'); }, { close }), /browser test failed/);
+  assert.match(notice.mock.calls[0].arguments[0], /not closed: port still in use/);
+});
+
 it('a listening app port means the walkthrough stack is running without consulting Docker', async (t) => {
   const runCommand = t.mock.fn();
   const isPortOpen = t.mock.fn(async () => true);
@@ -900,6 +927,50 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
       assert.throws(() => monitor.assertUnchanged(before), changed);
     }
   }
+});
+
+it('the Impeccable plugin saving its own cache does not refuse a passed walk; its shared files still do', async (t) => {
+  const root = scratch(t);
+  const git = (args) => execFileSync('git', args, { cwd: root });
+  const write = (file, value) => writeFileSync(path.join(root, file), value);
+  git(['init', '--quiet']);
+  git(['config', 'core.autocrlf', 'false']);
+  // Only the shipped .gitignore counts, not one computer's own excludes.
+  git(['config', 'core.excludesFile', '']);
+  write('.gitignore', readFileSync(new URL('../../.gitignore', import.meta.url), 'utf8'));
+  mkdirSync(path.join(root, '.impeccable'));
+  write('.impeccable/config.json', '{}');
+  git(['add', '.']);
+  git(['-c', 'user.name=CRX', '-c', 'user.email=crx@example.invalid', 'commit', '--quiet', '-m', 'fixture']);
+  const cache = '.impeccable/hook.cache.json';
+  const temp = '.impeccable/.hook.cache.json.80128.620278700.tmp';
+  const saveCache = () => { write(temp, '{"n":1}'); renameSync(path.join(root, temp), path.join(root, cache)); };
+  const ignored = (names) => {
+    const result = spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: names.join('\0') });
+    return new Set(result.stdout.toString().split('\0').filter(Boolean));
+  };
+  await wait(20); // fixture writes land in an earlier timestamp tick than the watch
+  let listener;
+  const start = () => watchCheckout(root, ignored, git,
+    (_, __, onChange) => { listener = onChange; return Object.assign(new EventEmitter(), { close() {} }); });
+  const before = checkoutRevision(root, git);
+  const changed = /checkout changed during the browser test/;
+
+  let monitor = start();
+  saveCache();
+  for (const name of [temp, cache]) listener('rename', path.normalize(name));
+  monitor.assertUnchanged(before);
+  listener('rename', path.normalize('.impeccable/design.json'));
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'another file in the plugin folder');
+
+  monitor = start();
+  saveCache();
+  listener('rename', null); // the watcher lost events
+  monitor.assertUnchanged(before);
+  write('.impeccable/config.json', '{"edited":true}');
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'an edited shared file');
+  write('.impeccable/config.json', '{}');
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'an edit restored to the same bytes');
 });
 
 it('watcher ignores change events that only reading a file or folder caused, not edits', async (t) => {

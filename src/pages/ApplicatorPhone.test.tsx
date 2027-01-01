@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/ui/Toast';
 import ApplicatorPhone from './ApplicatorPhone';
 
@@ -69,8 +70,8 @@ const job = {
 
 const loadChoice = { loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-1', vehicleId: 'rig-1', label: 'Load 1 · Roundup', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null };
 
-function renderPhone() {
-  return render(<ToastProvider><ApplicatorPhone /></ToastProvider>);
+function renderPhone(address = '/applicator-phone') {
+  return render(<MemoryRouter initialEntries={[address]}><ToastProvider><ApplicatorPhone /></ToastProvider></MemoryRouter>);
 }
 
 async function openField() {
@@ -125,6 +126,17 @@ describe('ApplicatorPhone', () => {
     vi.clearAllMocks();
   });
 
+  it('opens the job in the link (?job=), and says so when it is not one of your jobs', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([job, { ...job, id: 'job-2', jobNumber: 'J-102' }]);
+    const { unmount } = renderPhone('/applicator-phone?job=job-2');
+    expect(await screen.findByRole('heading', { name: 'J-102' })).toBeInTheDocument();
+    expect(screen.queryByText(/not one of your open field jobs/)).not.toBeInTheDocument();
+    unmount();
+    renderPhone('/applicator-phone?job=job-9');
+    expect(await screen.findByText(/That job is not one of your open field jobs/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Open jobs' })).toBeInTheDocument();
+  });
+
   it('shows assigned jobs and opens a one-handed field entry form with Now and pause proposal controls', async () => {
     renderPhone();
     expect(await screen.findByText('J-101')).toBeInTheDocument();
@@ -172,7 +184,7 @@ describe('ApplicatorPhone', () => {
     mocks.loadApplicatorLoadChoices.mockRejectedValueOnce(new Error('network dropped'));
     renderPhone();
     await openField();
-    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledWith('applicator-1');
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledWith('applicator-1', 'applicator');
     fireEvent.change(screen.getByLabelText('Certification number'), { target: { value: 'IA-123' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await chooseLoad();
@@ -1376,6 +1388,24 @@ describe('ApplicatorPhone', () => {
     expect(await screen.findByText('Other fields on this job belong to another crew. Ask the office to mark it ready.')).toBeInTheDocument();
   });
 
+  it('on another applicator\'s job, opens only the fields sent to this person and explains the rest', async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, othersMarkDone: true, fields: [field, { ...field, fieldId: 'field-2', fieldName: 'South 30', notSentToMe: true }] }]);
+    renderPhone('/applicator-phone?job=job-1');
+    expect(await screen.findByRole('button', { name: /North 40/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /South 30/ })).not.toBeInTheDocument();
+    expect(screen.getByText('South 30').closest('li')).toHaveTextContent('Not sent to you, so you cannot record here. Ask the office if you sprayed it.');
+    expect(screen.queryByRole('button', { name: 'Job done' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Its applicator or the office marks the whole job done/)).toBeInTheDocument();
+    expect(mocks.loadApplicatorPhoneJobs).toHaveBeenCalledWith('applicator-1', 'applicator');
+  });
+
+  it("does not offer Job done on another applicator's job whose fields could not be read", async () => {
+    mocks.loadApplicatorPhoneJobs.mockResolvedValue([{ ...job, othersMarkDone: null, fields: null }]);
+    renderPhone('/applicator-phone?job=job-1');
+    expect((await screen.findAllByText(/J-101/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Job done' })).not.toBeInTheDocument();
+  });
+
   it('does not claim nothing changed when Job done fails unclearly, and reloads the list', async () => {
     mocks.markApplicatorJobDone.mockRejectedValue(new Error('network dropped'));
     renderPhone();
@@ -1407,7 +1437,7 @@ describe('ApplicatorPhone', () => {
     const tap = (name: string) => act(async () => { fireEvent.click(button(name)); });
     const sentEntry = () => within(screen.getByRole('region', { name: 'Entry as sent' }));
 
-    const page = (visit: string) => <ToastProvider><ApplicatorPhone key={visit} /></ToastProvider>;
+    const page = (visit: string) => <MemoryRouter><ToastProvider><ApplicatorPhone key={visit} /></ToastProvider></MemoryRouter>;
     async function openPage() {
       const view = render(page('first'));
       await openField();

@@ -24,6 +24,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // 20270429110000 (v0.5.0 apply review 4): a check number only with a check; Start never moves a batch job.
   [/^PAYMENT_CHECK_NUMBER_NOT_CHECK\b/, 'Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number'],
   [/^BATCH_JOB_START_FORBIDDEN\b/, 'This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done'],
+  // Tank-stock jobs: the office closes them on the job page, and they are never billed in Split Billing.
+  [/^BATCH_JOB_COMPLETION_FORBIDDEN\b/, 'This job takes its stock from the tank, so it is not completed here. The applicator records the spraying in My Field Work, and the office closes the job'],
+  [/^BATCH_JOB_BILLING_FORBIDDEN\b/, 'Nothing was saved. This job takes its stock from the tank, so it is not billed here. Open the job instead'],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
   // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.
   [/^PREPAY_BALANCE_DRIFT\b/, "A customer's stored prepayment balance doesn't match their prepayment credits, so statements can't be produced. Ask an admin to check prepayments"],
@@ -387,6 +390,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // Two writers added the same order line to one delivery at once (20270126110000, KI-161).
   [/delivery_items_one_line_per_order_line/i,
    'Nothing was saved. This order line is already on the delivery'],
+  // PostgreSQL stopped one of two saves that were each waiting for the other.
+  [/^deadlock detected$/i,
+   'Someone else was changing the same records at that moment, so this was not saved. Try again'],
   [/duplicate key value violates unique constraint "[^"]+"/i,
    'A record with this information already exists'],
   [/violates foreign key constraint "job_payer_program_links_saved_split_fk"/i,
@@ -543,8 +549,8 @@ export function sanitizeError(error: unknown): string {
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
   // KI-193 (20270427160400): so does the first-send check. #3269 (20270504140000): so do the date sprayed
-  // and Split Billing (20270505100000), which names a field recorded at 0 acres.
-  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|SPRAYED_ON_(?:INVALID|FUTURE|NEEDS_PLAN|NEEDS_ACRES)|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|JOB_CHANGED_AFTER_COMPLETION|NOTHING_SPRAYED):\s*(.+)$/s.exec(message)?.[2];
+  // and Split Billing (20270505100000), which names a field recorded at 0 acres. So do seven of field job billing (20270507023000).
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST|FIELD_JOB_USE_SEND_BACK|FIELD_BILLING_(?:BUSY|COMMISSION_SPLIT|DATE_IN_FUTURE|INVOICE_CHANGED|INVOICE_DELETED|LINES_LOCKED|OWN_PAGE)|SPRAYED_ON_(?:INVALID|FUTURE|NEEDS_PLAN|NEEDS_ACRES)|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|JOB_CHANGED_AFTER_COMPLETION|NOTHING_SPRAYED):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();

@@ -5,8 +5,9 @@ import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { fetchAllRows, fetchAllRowsForIds } from '../../lib/pagedRead';
 import { chunkIds } from '../../lib/dispatchDisplay';
 import { Sentry } from '../../lib/sentry';
-import type { FieldWorkPassSaveResult } from '../../types';
+import type { FieldWorkPassSaveResult, UserRole } from '../../types';
 import { instantOf, timingProblem, type TappedTime } from './applicatorPhoneFormUtils';
+import { loadSentFields, type SentFields } from './applicatorSentFields';
 import { getTankSizeProblem, isFinishOutOfDate, isFinishRecorded, loadTankSizes, mixRowKey, savedFinishMessage, UNREADABLE_TANK, type TankSize } from './applicatorTankRead';
 import { tankUnit } from './mixerLoadDraft';
 import { tankCode } from './tankCode';
@@ -35,6 +36,8 @@ export interface ApplicatorPhoneField {
   detail: string | null;
   /** Another field on the job shows exactly the same name, state, acres and detail (Mason 2026-12-06: warn, still allow saving). */
   looksLikeAnother: boolean;
+  /** Another applicator's job, and this field was not sent to the person signed in: the database refuses their entry. */
+  notSentToMe: boolean;
 }
 
 export interface ApplicatorWorkEntrySummary {
@@ -46,6 +49,8 @@ export interface ApplicatorWorkEntrySummary {
   resumeNote: string | null;
   /** Gallons this entry sprayed from each tank (acres times its rate). */
   tankUse: { loadId: string; gallons: number }[];
+  /** The field was not in the plan when this was recorded. */
+  onExtraField?: boolean;
 }
 
 export interface ApplicatorPhoneJob {
@@ -64,6 +69,8 @@ export interface ApplicatorPhoneJob {
   /** Null when the job's field work could not be read. */
   fields: ApplicatorPhoneField[] | null;
   entries: ApplicatorWorkEntrySummary[];
+  /** Another applicator's job, sent to this person only in part: the database refuses their Job done. Null when its fields could not be read. */
+  othersMarkDone: boolean | null;
 }
 
 export interface ApplicatorLoadChoice extends TankSize {
@@ -171,6 +178,7 @@ export interface NextLoadProposal {
 
 interface CrewJobRow {
   id: string;
+  applicator_id: string | null;
   job_number: string | null;
   status: string;
   job_date: string | null;
@@ -227,6 +235,7 @@ function parseCrewJob(value: Row): CrewJobRow | null {
   if (typeof value.id !== 'string' || typeof value.status !== 'string') return null;
   return {
     id: value.id,
+    applicator_id: nullableString(value.applicator_id),
     job_number: nullableString(value.job_number),
     status: value.status,
     job_date: nullableString(value.job_date),
@@ -277,6 +286,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       restrictedUsePrompts: parsePrompts(field.rup_prompts),
       detail: null,
       looksLikeAnother: false,
+      notSentToMe: false,
     }] : []
   ));
   const entries = rowsFrom(value.passes).flatMap((pass): ApplicatorWorkEntrySummary[] => {
@@ -292,6 +302,7 @@ function parseFieldJobWork(value: unknown): FieldJobWork {
       acresSprayed: nullableNumber(pass.applied_acres) ?? 0,
       resumeNote: nullableString(passField?.resume_note),
       tankUse: tankUseOf(pass),
+      onExtraField: passField?.extra_field === true,
     }];
   });
   return { readyForReview: value.ready_for_review === true, fields, entries };
@@ -371,35 +382,56 @@ function withFieldDetails(fields: ApplicatorPhoneField[], details: Map<string, F
   }));
 }
 
-/** The signed-in applicator's own scheduled and in-progress jobs. */
-export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<ApplicatorPhoneJob[]> {
+/** A field is listed because it is in the plan or because of an entry on it, which says so. Its acres do not tell: a planned field can have none. */
+const inPlan = (field: ApplicatorPhoneField, work: FieldJobWork | null) => !!field.plannedAcres
+  || !work?.entries.some((entry) => entry.fieldId === field.fieldId && entry.onExtraField);
+
+/** The database takes work entries on tank-stock jobs only, and says so of any other job. */
+const isOrdinaryJob = (result: PromiseSettledResult<unknown>) => result.status === 'rejected'
+  && String((result.reason as { message?: unknown } | null)?.message).startsWith('FIELD_WORK_BATCH_ONLY');
+
+/** The open jobs the signed-in person can record on: their own, plus tank jobs an applicator was sent to. */
+export async function loadApplicatorPhoneJobs(applicatorId: string, role: UserRole | null): Promise<ApplicatorPhoneJob[]> {
   // "Ready for review" is in_progress plus field_work_done_at (2.2 contract D5c), not a stored status.
   // Paged, so a long list is never cut off at the server's row cap. The passes and loads come from jsonb functions
   // (one row each), which the cap does not shorten.
-  const { data, error } = await fetchAllRows((from, to) => supabaseUntyped
-    .from('jobs_crew')
-    .select('id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa', { count: 'exact' })
-    .in('status', ['scheduled', 'in_progress'])
-    // The view also shows admins every job and crews the jobs they are dispatched to; this phone saves only as the job's applicator.
-    .eq('applicator_id', applicatorId)
-    .order('job_date', { ascending: true, nullsFirst: true })
-    .order('id')
-    .range(from, to));
+  const { data, error } = await fetchAllRows((from, to) => {
+    const open = supabaseUntyped
+      .from('jobs_crew')
+      .select('id, applicator_id, job_number, status, job_date, scheduled_time, total_acres, applied_acres, remaining_acres, carrier_rate_gpa', { count: 'exact' })
+      .in('status', ['scheduled', 'in_progress']);
+    // The view gives an applicator their own jobs and the ones they were sent to. It gives the office every job, so
+    // anyone else is held to jobs that name them.
+    return (role === 'applicator' ? open : open.eq('applicator_id', applicatorId))
+      .order('job_date', { ascending: true, nullsFirst: true })
+      .order('id')
+      .range(from, to);
+  });
   if (error) throw error;
 
-  const jobs = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
+  const visible = rowsFrom(data).map(parseCrewJob).filter((job): job is CrewJobRow => job !== null);
+  const isOwn = (job: CrewJobRow) => role !== 'applicator' || job.applicator_id === applicatorId;
+  // Read only when there is another applicator's job, so a person with only their own jobs depends on nothing new.
+  const sentJobs = visible.every(isOwn) ? new Map<string, SentFields>() : await loadSentFields();
+  // A finished assignment is read-only in the database, so a job with nothing open for them is not listed.
+  const jobs = visible.filter((job) => isOwn(job) || (sentJobs.get(job.id)?.open.size ?? 0) > 0);
   const [{ names: namesByJob, growers }, workResults] = await Promise.all([
     loadBilledCustomerNames(jobs.map((job) => job.id)),
     Promise.allSettled(jobs.map((job) => loadFieldJobWork(job.id))),
   ]);
   const fieldIds = workResults.flatMap((result) => result.status === 'fulfilled' ? result.value.fields.map((field) => field.fieldId) : []);
   const details = await loadFieldDetails(fieldIds);
-  return jobs.map((job, index) => {
+  return jobs.flatMap((job, index) => {
     const result = workResults[index];
+    // Another applicator's job is listed only when it is a tank job (Mason 2026-12-26); one that could not be read stays.
+    if (!isOwn(job) && isOrdinaryJob(result)) return [];
     const work = result?.status === 'fulfilled' ? result.value : null;
     if (result?.status === 'rejected') {
       Sentry.captureException(result.reason, { tags: { source: 'fetch', action: 'applicator_phone_field_work' } });
     }
+    // No limit on the person's own job.
+    const sent = isOwn(job) ? undefined : sentJobs.get(job.id);
+    const fields = work ? withFieldDetails(work.fields, details, growers) : null;
     return {
       id: job.id,
       jobNumber: job.job_number,
@@ -412,8 +444,11 @@ export async function loadApplicatorPhoneJobs(applicatorId: string): Promise<App
       remainingAcres: job.remaining_acres,
       carrierRateGpa: job.carrier_rate_gpa,
       billedCustomerNames: namesByJob.get(job.id) ?? [],
-      fields: work ? withFieldDetails(work.fields, details, growers) : null,
+      // Only a field of the plan needs its own assignment: the database takes a pass on an extra field under any open one.
+      fields: sent && fields ? fields.map((field) => ({ ...field, notSentToMe: inPlan(field, work) && !sent.open.has(field.fieldId) })) : fields,
       entries: work?.entries ?? [],
+      // As the database decides it: every planned field. An extra field somebody recorded does not count.
+      othersMarkDone: sent !== undefined && (fields && !fields.every((field) => !inPlan(field, work) || sent.all.has(field.fieldId))),
     };
   });
 }

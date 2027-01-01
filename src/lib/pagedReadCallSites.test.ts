@@ -72,6 +72,7 @@ const COMPONENT_FILES = [
   'deliveries/QuickDeliveryModal.tsx',
   'field-app/SelectLocationsModal.tsx',
   'field-app/applicatorPhoneApi.ts',
+  'field-app/applicatorSentFields.ts',
   'field-app/mixerTabletApi.ts',
   'field-invoices/FieldInvoicesListPanel.tsx',
   'field-invoices/FieldInvoicesPostedPanel.tsx',
@@ -209,6 +210,7 @@ const CREW_VIEW_COLUMNS = Object.fromEntries(
 const RPC = 'reads an RPC: its rows are computed, so there is no table to check';
 const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/components/customers/CustomerContacts.tsx': { sites: 2, reason: 'the table comes from the contactsTable() / interactionsTable() helpers' },
+  'src/components/field-app/applicatorSentFields.ts': { sites: 1, reason: RPC },
   'src/components/field-invoices/FieldInvoicesUnpostedPanel.tsx': { sites: 1, reason: 'reads the invoices_postable view through the INVOICES_POSTABLE constant; views are not in the registry' },
   'src/components/invoices/FinanceChargePreviewModal.tsx': { sites: 1, reason: RPC },
   'src/components/receiving/ReceivingLogPanel.tsx': { sites: 1, reason: RPC },

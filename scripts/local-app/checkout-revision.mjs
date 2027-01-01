@@ -85,6 +85,9 @@ export function watchCheckout(root, ignoredPaths, git, startWatch = watch) {
         if (now.commit !== before.commit || now.workingTreeFingerprint !== before.workingTreeFingerprint) refuseChanged('watcher lost events; commit or file contents differ');
         // A path new since the start would also have changed the fingerprint above.
         for (const [entry, info] of checkoutStats(root, git)) {
+          // The Impeccable plugin saves its ignored cache in this folder while a session works, which moves only the folder's own
+          // time. Its shared files are still compared. Not seen here: a file added and removed again in this one folder.
+          if (entry === '.impeccable') continue;
           if (startStats.has(entry) && startStats.get(entry)?.mtimeMs !== info?.mtimeMs) refuseChanged(`watcher lost events; modified time changed: ${entry}`);
         }
       }

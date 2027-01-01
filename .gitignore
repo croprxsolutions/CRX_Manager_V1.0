@@ -90,6 +90,9 @@ old_fn.sql
 
 # Impeccable design plugin: share .impeccable/config.json, keep per-developer overrides private (agreed with Taha 2026-10-29)
 .impeccable/config.local.json
+# The plugin's own cache, saved through a temporary file while a session works
+.impeccable/hook.cache.json
+.impeccable/.hook.cache.json.*.tmp
 
 # Stray working-folder markers some tools leave at the repo root (KI-96)
 /tmpclaude-*

@@ -53,7 +53,7 @@ try {
   assert.match(r.stdout + r.stderr, /restamp-migration\.mjs 20261102220000/, "refusal names the one-command rename for this stamp");
   pass++;
 
-  // Same stamp, same name, different content is still a collision.
+  // Same stamp, same name, different content: refused while Dev, staging and main cannot all be read (none exists here).
   write(a, "20261102230000_same.sql", "select 'a';\n");
   write(b, "20261102230000_same.sql", "select 'b';\n");
   git(b, "reset", "-q");
@@ -150,6 +150,42 @@ try {
   git(b, "add", "supabase/migrations/20261102270000_new.sql");
   r = validate(b);
   assert.notEqual(r.status, 0, "new file reusing a landed stamp must block\n" + r.stdout);
+  pass++;
+
+  // Two drafts of one migration, in no shared branch: a warning, and the commit goes on (Mason, 2027-01-01).
+  for (const ref of ["staging", "main", "Dev"]) git(main, "update-ref", `refs/remotes/origin/${ref}`, "HEAD");
+  const draft = "20261102280000_draft.sql";
+  git(b, "reset", "-q");
+  rmSync(join(b, "supabase/migrations/20261102270000_new.sql"));
+  write(a, draft, "select 'first draft';\n");
+  write(b, draft, "select 'second draft';\n");
+  git(b, "add", `supabase/migrations/${draft}`);
+  r = validate(b);
+  assert.equal(r.status, 0, "another draft of the same migration must not block\n" + r.stdout + r.stderr);
+  assert.match(r.stdout, /WARNING: supabase\/migrations\/20261102280000_draft\.sql has other content in worktree .*wt-a/, "the warning names the file and the worktree");
+  pass++;
+
+  // A branch that cannot be read, or that has the file: refused as before. Checked for each of the three.
+  const head = git(main, "rev-parse", "HEAD").trim();
+  write(main, draft, "select 'landed';\n");
+  git(main, "add", "-A");
+  git(main, "commit", "-q", "-m", "draft landed");
+  const landedDraft = git(main, "rev-parse", "HEAD").trim();
+  rmSync(join(main, "supabase/migrations", draft));
+  for (const ref of ["staging", "main", "Dev"]) {
+    git(main, "update-ref", "-d", `refs/remotes/origin/${ref}`);
+    assert.notEqual(validate(b).status, 0, `origin/${ref} cannot be read: must block`);
+    git(main, "update-ref", `refs/remotes/origin/${ref}`, landedDraft);
+    assert.notEqual(validate(b).status, 0, `origin/${ref} has another version: must block`);
+    git(main, "update-ref", `refs/remotes/origin/${ref}`, head);
+  }
+  pass++;
+
+  // The same number under another name stays refused, also beside a draft that only warns.
+  write(a, "20261102280000_other.sql", "select 'other';\n");
+  r = validate(b);
+  assert.notEqual(r.status, 0, "a different migration with the same number must block\n" + r.stdout);
+  assert.match(r.stdout, /already used by 20261102280000_other\.sql/);
   pass++;
 } finally {
   rmSync(root, { recursive: true, force: true });

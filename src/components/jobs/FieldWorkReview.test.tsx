@@ -157,7 +157,7 @@ describe('FieldWorkReview', () => {
       .mockResolvedValueOnce({ data: work({ status: 'completed' }), error: null });
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
-    expect(await screen.findByText(/1 passes, 40 ac sprayed.*The crew has not marked this job done/)).toBeInTheDocument();
+    expect(await screen.findByText(/\(1 pass, 40 ac sprayed.*The crew has not marked this job done/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Close job' }).at(-1)!);
     await waitFor(() => expect(onJobClosed).toHaveBeenCalled());
     expect(rpc.mock.calls[3][0]).toBe('close_field_job');

@@ -3256,6 +3256,52 @@
         "regression"
       ]
     },
+    "field_job_invoices": {
+      "chain": "smoke-field-job-invoices.sql",
+      "container_only": true,
+      "container_prover": "prove-field-job-invoices-real-schema.mjs",
+      "description": "REQUIRES 20270507023000. A field job that is not closed is never invoiced whatever the start date, a set that does not exist cannot be sent back, and the start date and the billing records cannot be written or read directly; nothing is written. Self-seeding, terminal rollback. The prover makes, posts, pays, voids, sends back and re-bills real sets, with races, retries, roles, below-cost reasons, usage changes and undo.",
+      "covers": [
+        "invoice_field_job",
+        "return_field_job_invoices",
+        "get_field_job_invoices",
+        "set_field_billing_start_date",
+        "field_job_billings",
+        "_enforce_below_cost_line"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
+    "field_billing_list_and_double_bill": {
+      "chain": "smoke-field-billing-list-and-double-bill.sql",
+      "container_only": true,
+      "container_prover": "prove-field-billing-list-and-double-bill-real-schema.mjs",
+      "description": "REQUIRES 20270507080000. An unfinished job is not on hold, the answer has only its two parts, a sweep of a job with no invoices flags no double bill, and an applicator is refused. Self-seeding, terminal rollback. The prover sweeps real sets before and after the apply, beside ordinary and blend ticket invoices, and undoes it.",
+      "covers": [
+        "get_field_jobs_on_hold",
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
+    "billing_guards": {
+      "chain": "smoke-billing-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-field-billing-guards-real-schema.mjs",
+      "description": "REQUIRES 20270507090000. A signed-in admin cannot write the job invoiced history line by hand and can write an ordinary one; a sales rep's check with odd limits is answered without an error. Needs an active admin and sales rep, terminal rollback. The prover compares warnings and feed writes before and after the apply, bills a job, and undoes it.",
+      "covers": [
+        "refresh_watchdog_flags",
+        "activity_feed"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "job_split_one_writer": {
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,
@@ -3322,6 +3368,24 @@
       "area": [
         "inventory",
         "billing",
+        "regression"
+      ]
+    },
+    "one_order_for_passes": {
+      "chain": "smoke-one-order-for-passes.sql",
+      "container_only": true,
+      "container_prover": "prove-one-order-for-passes-real-schema.mjs",
+      "description": "REQUIRES 20270507040000. Two passes started in the same minute on each of two invented fields; the later to finish left none, with the lower id on one field and the higher on the other. Neither field says acres are left. Self-seeding, terminal rollback. The prover enters real passes in ten combinations and reads the job page, closing, closing acres, the notice, the mixer list and the undo.",
+      "covers": [
+        "get_field_job_work",
+        "_field_job_close_checks",
+        "close_field_remaining_acres",
+        "get_mixable_jobs",
+        "_job_pre_notice_fields",
+        "get_field_spray_record"
+      ],
+      "area": [
+        "lifecycle",
         "regression"
       ]
     },

@@ -1,6 +1,6 @@
 ## 2027-01-01 - Each farm on a tank job pays its own spray rate
 
-New migration `20270507250000_farm_own_spray_rate.sql` (not applied anywhere live; goes after `20270507240000`).
+New migration `20270508170000_farm_own_spray_rate.sql` (not applied anywhere live; goes after `20270508160000`).
 
 Before, everyone who paid for a tank job's spraying paid the job customer's rate. Now each farm pays its own, as on every other job: its own rate for the service and season, else the service's standard rate. The job's customer still pays the rate stored on the first spray day.
 

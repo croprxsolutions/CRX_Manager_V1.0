@@ -1039,7 +1039,7 @@ REVOKE ALL ON FUNCTION public._field_job_billing_answer(uuid) FROM PUBLIC, anon,
 
 -- The preview: 20270504080000's body, also naming the person looking. The invoices go under whoever makes them, as Create
 -- Invoice's do, and posting follows that name; each payer's sales_rep is the customer's own rep. Outside the state: it is the
--- same bill whoever looks.
+-- same bill whoever looks. Once the job is billed it says what those invoices say, so then it is only for who may read all of them, as in section 9.
 CREATE OR REPLACE FUNCTION public.preview_field_job_invoices(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1048,6 +1048,12 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to preview a bill.'; END IF;
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can preview a bill.'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF NOT public.is_admin() AND EXISTS (SELECT 1 FROM public.field_job_billings b WHERE b.job_id=p_job_id
+      AND EXISTS (SELECT 1 FROM public._field_job_live_invoices(p_job_id) l WHERE l.id=ANY(b.invoice_ids))
+      AND EXISTS (SELECT 1 FROM unnest(b.invoice_ids) u(id) LEFT JOIN public.invoices i ON i.id=u.id
+        WHERE NOT COALESCE(CASE WHEN i.id IS NULL THEN b.billed_by=v_actor ELSE i.created_by=v_actor OR i.salesman_id=v_actor END,false))) THEN
+    RAISE EXCEPTION 'INVOICE_SCOPE_DENIED: This job is billed. Only an admin, or the rep its invoices are under, can see them.';
+  END IF;
   v_answer:=public._field_job_billing_answer(p_job_id);
   IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN
     v_answer:=v_answer-'costs';

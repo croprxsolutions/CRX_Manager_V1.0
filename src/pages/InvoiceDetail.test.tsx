@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, mockCaptureException, intentKeys, nextIntentKey } = vi.hoisted(() => ({
@@ -187,6 +187,8 @@ vi.mock('../components/invoices/InvoicePrintDialog', () => ({
 
 import '../test-utils/paymentLocks';
 import InvoiceDetail from './InvoiceDetail';
+// A router with a history to go Back in, for the split post question.
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 import { downloadInvoicePdfPages, loadBillSplitPayers, loadInvoicePdfDataById, readablePayerPages } from '../lib/invoicePdf';
 

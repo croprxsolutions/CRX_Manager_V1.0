@@ -33,7 +33,7 @@ export function recordFieldNames(fields: RecordField[]): string {
 }
 
 /** The fields that got some of a lot, for a recall: one filed at 0 acres is left out, unless no field of the record has more. */
-export function sprayedFields(fields: RecordField[]): RecordField[] {
+function sprayedFields(fields: RecordField[]): RecordField[] {
   return fields.some((field) => Number(field.acres) > 0) ? fields.filter((field) => !isZero(field)) : fields;
 }
 

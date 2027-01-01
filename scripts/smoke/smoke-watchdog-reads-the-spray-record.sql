@@ -1,4 +1,4 @@
--- 20270507140000 (Watchdog reads the spray record of a job finished with Complete Job). Two invented jobs, no as-applied entries. The second
+-- 20270507170000 (Watchdog reads the spray record of a job finished with Complete Job). Two invented jobs, no as-applied entries. The second
 -- was sprayed on 60 of its field's 80 acres, the day after the first (24 hour re-entry), though it was scheduled 30 days later. Both
 -- warnings must come. Before the migration neither does. Terminal rollback.
 DO $smoke$

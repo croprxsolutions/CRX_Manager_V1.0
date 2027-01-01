@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270507140000_watchdog_reads_the_spray_record (the acre and re-entry warnings of a job finished
+ * Disposable real-schema proof for 20270507170000_watchdog_reads_the_spray_record (the acre and re-entry warnings of a job finished
  * with Complete Job). Contract: docs/plans/2027-01-01-watchdog-spray-record-CONTRACT.md.
  *
  *   node scripts/smoke/prove-watchdog-spray-record-real-schema.mjs
@@ -21,7 +21,7 @@ process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-spray-record-${process.pid}-${Da
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const STEM = '20270507140000_watchdog_reads_the_spray_record';
+const STEM = '20270507170000_watchdog_reads_the_spray_record';
 const PRIVATE = 'public._refresh_watchdog_flags_impl_20270503(uuid,numeric,numeric,text)';
 const { admin: ADMIN, applicator: APP, rep: REP, driver: DRIVER } = USERS;
 

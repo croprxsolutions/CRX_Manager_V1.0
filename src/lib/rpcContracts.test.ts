@@ -2027,7 +2027,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'set_field_billing_start_date',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
-  // Private body of refresh_watchdog_flags (20270507090000), re-emitted by 20270507140000: it checks and saves the public key.
+  // Private body of refresh_watchdog_flags (20270507090000), re-emitted by 20270507170000: it checks and saves the public key.
   '_refresh_watchdog_flags_impl_20270503',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.
   'split_product_stock', // 20270416060000. Replays from product_stock_splits; saves the receipt. Prune once generated types cover it.

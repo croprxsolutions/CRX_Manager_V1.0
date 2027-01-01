@@ -1,0 +1,12 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270507020000_before_spraying_notice_farms.sql` (canonical LF SQL sha256: `99eb45fd8482579978180dbe7eddf177015b9f1f84fc3bccda1a7c539fc8a112`). The notice before spraying tells the farms responsible for the work still expected on the job.
+
+- New private `_job_pre_notice_fields(uuid)`: the job's fields and which still have work expected. Tank-stock job: the field-work screen's own count, planned and crew-added fields; a possible double entry keeps a field on the list. Ordinary job: every planned field.
+- New private `_job_pre_notice_farms(uuid)`: the one place that decides. Tank-stock job: the Field Setup split in force on the job's date, or today once that has passed, else the field's owner. Ordinary job: the job's split, else Field Setup now, else the owner. No fields at all: the job's customer.
+- New `preview_job_pre_notice(uuid)` for signed-in callers: the same list with the job's date and what to check first, read only, behind sending's own role and page checks.
+- Replaces the body of `_record_job_pre_notifications_replay_impl_20261015` (from `20260701210000`), which now takes its farms from the private list, also answers `job_date`, and refuses a repeated try with no farm left as `NO_RECIPIENTS_LEFT`. The wrapper of `20270506200000` stays as it is.
+
+It changes no row, and no grant or signature; the replaced body gets its own comment. The preflight pins the replaced body, the wrapper and five functions behind the answer by md5, settings and grants; nothing of `20270507010000` is pinned. **Order:** after `20270507010000` and its screens, in the same step as its own screens: never live, and never in the practice app, without them. Apply it with the migration runner: the undo needs its ledger row.
+
+Contract: `docs/plans/2026-12-29-before-spraying-notice-farms-CONTRACT.md`. Proof: `node scripts/smoke/prove-before-spraying-notice-farms-real-schema.mjs` (Docker, network off). Rollback, also in one step: the screens first, then `scripts/smoke/before-spraying-notice-farms-reverse.sql` (one transaction, as postgres; refuses while a later migration is in the ledger). It goes before `notice-farms-and-days-reverse.sql` and `field-page-locks-reverse.sql`.
+
+After the live apply: the `record_job_pre_notifications` entry in `scripts/db-invariant-sweeps/allowlist.json` pins the earlier body, so `npm run db-sweeps:live` flags it until that pin is reviewed and refreshed.

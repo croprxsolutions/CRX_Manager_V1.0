@@ -3053,8 +3053,9 @@ export default function FieldApplicationInvoice() {
       const draft = proofDraft ?? (await loadProofDraft());
       if (!draft) throw new Error('Could not build the proof for this job.');
       // Read again before anything is logged or sent: the preview may be older than a correction.
-      const sprayDays = await readProofSprayDays(jobId);
+      // The list first: a correction after it is seen before each email, and one before it is in the filed figures.
       const farmsNow = await readNoticeFarms(jobId);
+      const sprayDays = await readProofSprayDays(jobId);
 
       // The application date + job number live on the draft (from the source job — the
       // proof tells the customer when the application happened, not the billing date).
@@ -3212,8 +3213,8 @@ export default function FieldApplicationInvoice() {
       if (err instanceof ProofOutdated || refusal?.newKey) {
         endTry();
         setShowProofPreview(false); // it shows the old days and fields; the next press builds a new one
-        await loadJobNotifications();
       } else if (!refusal && fault !== undefined) Sentry.captureException(toSentryError(fault), { extra: { context: 'invoice_send_post_notification', jobId } });
+      await loadJobNotifications(); // also after a lost answer: the server may have added rows
     } finally {
       setSendingPostNotice(false);
     }

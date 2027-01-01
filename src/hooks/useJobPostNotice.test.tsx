@@ -3,12 +3,12 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const template = vi.hoisted(() => ({ subject: 'S', body: 'B' }));
-const m = vi.hoisted(() => ({ toast: vi.fn(), send: vi.fn(), farms: vi.fn(), template: vi.fn() }));
+const m = vi.hoisted(() => ({ toast: vi.fn(), send: vi.fn(), farms: vi.fn(), template: vi.fn(), mark: vi.fn() }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: m.toast }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep-1' } }) }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../lib/jobPostNotice', async (orig) => ({ ...(await orig<Record<string, unknown>>()), sendJobPostNotice: m.send,
+vi.mock('../lib/jobPostNotice', async (orig) => ({ ...(await orig<Record<string, unknown>>()), sendJobPostNotice: m.send, markSent: m.mark,
   readNoticeFarms: m.farms, readNoticeTemplate: m.template }));
 
 import { NoticeUnread } from '../lib/jobPostNotice';
@@ -32,6 +32,7 @@ beforeEach(() => {
   m.farms.mockResolvedValue([farm('A')]);
   m.template.mockImplementation(async () => ({ ...template }));
   m.send.mockResolvedValue(outcome());
+  m.mark.mockResolvedValue(undefined);
 });
 
 describe('useJobPostNotice', () => {
@@ -85,6 +86,8 @@ describe('useJobPostNotice', () => {
     m.farms.mockRejectedValue(new Error('a correction is open')); // who would be told now does not matter: the email is out
     read.mockResolvedValue(null); // nor do the log and the wording
     m.template.mockRejectedValue(new Error('down'));
+    readGround.mockRejectedValue(new Error('down'));
+    lastCheck = () => Promise.reject(new Error('down'));
     await act(() => result.current.press());
     await act(() => result.current.confirm());
     expect(m.send.mock.calls[0][0]).toMatchObject({ unmarked: [], onlyMark: false });
@@ -198,6 +201,21 @@ describe('useJobPostNotice', () => {
       await act(() => result.current.confirm());
       expect(inputs(1)).toMatchObject({ unmarked: [{ outdated: true }] });
     } finally { template.body = 'B'; }
+  });
+  it('the list cannot be read: an email that is out is marked all the same, and the next press finishes the same try', async () => {
+    m.send.mockResolvedValueOnce(outcome({ sent: 0, unmarked: owedA, failed: ['Farm B'] }));
+    const { result } = start();
+    await sendOnce(result);
+    m.farms.mockRejectedValueOnce(new NoticeUnread('Nothing was sent. This spray record is being corrected.'));
+    m.mark.mockRejectedValueOnce(new Error('down'));
+    await act(() => result.current.press());
+    expect(m.toast).toHaveBeenLastCalledWith('error', 'The email that went out is still not recorded: Farm A. Try again.');
+    m.farms.mockRejectedValueOnce(new NoticeUnread('Nothing was sent. This spray record is being corrected.'));
+    await act(() => result.current.press());
+    expect(m.mark).toHaveBeenLastCalledWith('n-A', owedA[0].text, 'rep-1');
+    expect(m.toast).toHaveBeenLastCalledWith('success', 'The email that went out is recorded: Farm A.');
+    await sendOnce(result);
+    expect(inputs(1)).toMatchObject({ key: inputs(0).key, unmarked: owedA, onlyMark: false });
   });
   it('the same try is finished whatever its farm is called now: that email is only marked', async () => {
     m.send.mockResolvedValueOnce(outcome({ sent: 0, unmarked: [{ ...owedA[0], text: null }], failed: ['Farm B'] }));

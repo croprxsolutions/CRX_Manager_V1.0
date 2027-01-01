@@ -3,7 +3,7 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../lib/activityLogger';
 import {
-  endOfNotice, noticeRef, NoticeUnread, READ_LIMIT_MS, readNoticeFarms, readNoticeTemplate, sendJobPostNotice, stopOfNotice, takeAlong, within,
+  endOfNotice, markSent, noticeRef, NoticeUnread, READ_LIMIT_MS, readNoticeFarms, readNoticeTemplate, sendJobPostNotice, stopOfNotice, takeAlong, within,
   type NoticeEnd, type NoticeGround, type NoticeLogRow, type NoticeOutcome, type Unmarked,
 } from '../lib/jobPostNotice';
 import { DEFAULT_POST_NOTIFICATION_TEMPLATE, NOTICE_CHANGED, type BilledFarm, type NoticeFarm, type OpenNotice, type PostNotificationTemplate } from '../lib/postNotification';
@@ -30,7 +30,7 @@ interface Options {
   from?: string;
 }
 /** A try the next press finishes. */
-interface OpenTry extends OpenNotice { since: number; ref: string; unmarked: Unmarked[] }
+interface OpenTry extends OpenNotice { since: number; ref: string; unmarked: Unmarked[]; jobNumber: string }
 /** What the window shows, and exactly what Send sends. */
 interface Seen { stamp: string; jobNumber: string; billed?: BilledFarm; farms: NoticeFarm[]; template: PostNotificationTemplate; rows: NoticeLogRow[]; open: OpenTry | null }
 
@@ -38,7 +38,7 @@ const UNCHECKED = "We couldn't check previous notices. Try again before sending.
 const NOBODY = 'No customer on this job had acres sprayed on its spray record. Nothing was sent.';
 /** The server forgets a key after 24 hours, so an older try is not finished with it. */
 const TRY_LIFE_MS = 20 * 60 * 60 * 1000;
-const stampOf = ({ jobNumber, farms, template, rows, open }: Omit<Seen, 'stamp'>, ground: string) => JSON.stringify(open?.onlyMark ? [ground, open.key] : [ground, jobNumber, farms, template, open?.key,
+const stampOf = ({ jobNumber, farms, template, rows, open }: Omit<Seen, 'stamp'>, ground: string) => JSON.stringify(open?.onlyMark ? open.key : [ground, jobNumber, farms, template, open?.key,
   rows.filter((row) => row.notification_type === 'post').map((row) => [row.id, row.status, row.customer?.farm_name])]);
 
 /** What a send leaves for the next press. A list the server saved differently can never be finished: without its ref the next look lets it go. */
@@ -108,7 +108,7 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
     // Those taken along earlier are judged again: the ref does not hold a farm's name or the job number, and the text does.
     if (was.ref === ref && Date.now() - was.since < TRY_LIFE_MS) return { ...was, unmarked: was.unmarked.map((one, i) => (one.outdated === undefined ? one : unmarked[i])) };
     resetKey();
-    const next = unmarked.length > 0 ? { key: getKey(), since: Date.now(), ref, unmarked, onlyMark: false } : null;
+    const next = unmarked.length > 0 ? { key: getKey(), since: Date.now(), ref, unmarked, onlyMark: false, jobNumber } : null;
     keepTry(next);
     return next;
   };
@@ -118,6 +118,11 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
    * quiet: right after emails went out. Their result is already said, and "Nothing was sent" beside it would not be true.
    */
   const look = async (was: OpenTry | null, quiet = false): Promise<Seen | null> => {
+    // Marking alone rests on nothing: its emails are out, and whatever cannot be read now must not keep them unmarked.
+    if (was?.onlyMark) {
+      const seen = { jobNumber: was.jobNumber, farms: [], template: DEFAULT_POST_NOTIFICATION_TEMPLATE, rows: log.rows, open: was };
+      return { ...seen, stamp: stampOf(seen, '') };
+    }
     try {
       const ground = await within(READ_LIMIT_MS, readGround());
       if (onScreen.current !== visit) return null;
@@ -125,9 +130,7 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
         ground(quiet);
         return null;
       }
-      // Marking alone needs no list, log or wording: its emails are out, and a failed read must not keep them unmarked.
-      const [farms, rows, template] = was?.onlyMark ? [[], log.rows, DEFAULT_POST_NOTIFICATION_TEMPLATE]
-        : await within(READ_LIMIT_MS, Promise.all([readNoticeFarms(jobId!), log.read(true), readNoticeTemplate()]));
+      const [farms, rows, template] = await within(READ_LIMIT_MS, Promise.all([readNoticeFarms(jobId!), log.read(true), readNoticeTemplate()]));
       if (onScreen.current !== visit) return null;
       const { jobNumber } = ground;
       const open = rows && tryFor(was, { farms, template, jobNumber });
@@ -143,6 +146,27 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
     }
   };
 
+  /** Emails of an open try that are out are marked also when nothing can be read. The try stays as it is: the next press finishes the rest. */
+  const markOut = async (was: OpenTry) => {
+    const results = await Promise.allSettled(was.unmarked.map((one) => markSent(one.notificationId, one.text, profile?.id)));
+    const bad = results.flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
+    bad.forEach((reason) => Sentry.captureException(toSentryError(reason), { extra: { context: 'mark_post_notification_sent', jobId } }));
+    if (bad.length === 0 && was.onlyMark) {
+      resetKey();
+      keepTry(null);
+    }
+    const names = was.unmarked.map((one) => one.farm).join(', ');
+    const says = bad.length === 0 ? `The email that went out is recorded: ${names}.` : `The email that went out is still not recorded: ${names}. Try again.`;
+    toast(bad.length === 0 ? 'success' : 'error', onScreen.current === visit ? says : `Job ${was.jobNumber}: ${says}`);
+    await log.read(true);
+  };
+  /** A look that gave nothing to send on. What is out already is marked all the same. */
+  const lookOrMark = async (was: OpenTry | null): Promise<Seen | null> => {
+    const seen = await look(was);
+    if (!seen && was && was.unmarked.length > 0 && onScreen.current === visit) await markOut(was);
+    return seen;
+  };
+
   const finish = (end: NoticeEnd, jobNumber: string, left: OpenTry) => {
     if (end.next === 'done') resetKey();
     if (end.next !== 'same') keepTry(end.next === 'open' ? left : null);
@@ -151,23 +175,22 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
     if (end.report) Sentry.captureException(toSentryError(end.report), { extra: { context: 'send_post_notification', jobId } });
   };
 
-  const send = async ({ jobNumber, farms, template, rows, open }: Seen) => {
-    if (!jobId) return;
+  /** The last look at the job or invoice itself. Marking alone rests on neither. */
+  const maySend = async (jobNumber: string, onlyMark: boolean): Promise<boolean> => {
     try {
-      const gone = lastCheck ? await within(READ_LIMIT_MS, lastCheck()) : null;
-      if (onScreen.current !== visit) {
-        leftBeforeSending(jobNumber);
-        return;
-      }
-      if (gone) {
-        gone();
-        return;
-      }
+      const gone = lastCheck && !onlyMark ? await within(READ_LIMIT_MS, lastCheck()) : null;
+      if (onScreen.current !== visit) leftBeforeSending(jobNumber);
+      else if (gone) gone();
+      else return true;
     } catch (error) {
       unread(error);
-      return;
     }
-    const mine: OpenTry = open ?? { key: getKey(), since: Date.now(), ref: noticeRef(farms, template), unmarked: [], onlyMark: false };
+    return false;
+  };
+
+  const send = async ({ jobNumber, farms, template, rows, open }: Seen) => {
+    if (!jobId || !(await maySend(jobNumber, open?.onlyMark === true))) return;
+    const mine: OpenTry = open ?? { key: getKey(), since: Date.now(), ref: noticeRef(farms, template), unmarked: [], onlyMark: false, jobNumber };
     const here = () => onScreen.current === visit;
     let changed = false;
     let nothingYet = true;
@@ -194,7 +217,7 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
   };
 
   const press = () => alone('Checking previous notices…', async () => {
-    const seen = await look(tries[attempt] ?? null);
+    const seen = await lookOrMark(tries[attempt] ?? null);
     if (seen) setAsked({ ...seen, visit, changed: '' });
   });
 
@@ -208,7 +231,7 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
         toast('error', why);
         return;
       }
-      const seen = await look(seenBefore.open);
+      const seen = await lookOrMark(seenBefore.open);
       if (onScreen.current !== visit) {
         leftBeforeSending(seenBefore.jobNumber);
         return;
@@ -220,8 +243,13 @@ export function useJobPostNotice({ jobId, place, log, readGround, refusal, lastC
   };
 
   const close = useCallback(() => setAsked(null), []);
+  const owes = (tries[attempt]?.unmarked.length ?? 0) > 0;
+  const recordSent = () => alone('Recording the email that went out…', async () => {
+    const was = tries[attempt];
+    if (was) await markOut(was);
+  });
   /** What the window says instead of its question while it works. On another invoice of the same job only the button waits (busy). */
   const now = running[attempt];
   const working = now?.here === here ? now.says : null;
-  return { press, confirm, close, asking, working, busy: now !== undefined, windowOpen: working !== null || asking !== null, open: asking ? asking.open : tries[attempt] ?? null };
+  return { press, confirm, close, owes, recordSent, asking, working, busy: now !== undefined, windowOpen: working !== null || asking !== null, open: asking ? asking.open : tries[attempt] ?? null };
 }

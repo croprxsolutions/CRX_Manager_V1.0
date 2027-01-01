@@ -61,6 +61,7 @@ describe('toSentryError', () => {
     ['a long run after an @', `west@${'s'.repeat(400)} failed`, '[REDACTED] failed'],
     ['a long token beside an address', `#refresh_token=${'s'.repeat(400)}&to=west@farm.example`, '#[REDACTED]'],
     ['an encoded email address', 'GET /customers?to grower%40farm.example failed', 'GET /customers?to [REDACTED] failed'],
+    ['a secret with an address-like piece in it', 'retry /x?code=ab@cd.example:restOfSecret(more)&state=q1 failed', 'retry [REDACTED]&[REDACTED] failed'],
     ['fullwidth digits', 'Invoice ２０２６-００４２', 'Invoice #-#'],
   ])('removes %s before blanking figures, leaving no piece of it', (_label, message, expected) => {
     expect(toSentryError({ message }).message).toBe(expected);

@@ -16,6 +16,7 @@
  */
 
 import { buildEmailHtml, type SendEmailParams } from './emailService';
+import type { JobNotification } from '../types';
 
 // ── Template ───────────────────────────────────────────────────────────────
 
@@ -82,10 +83,11 @@ export function interpolatePreNotification(
   template: string,
   tokens: PreNotificationTokens,
 ): string {
+  // Functions, because a name with a $ in it is not a replacement pattern.
   return template
-    .replace(/\{\{\s*customer\s*\}\}/g, tokens.customer ?? '')
-    .replace(/\{\{\s*job_number\s*\}\}/g, tokens.jobNumber ?? '')
-    .replace(/\{\{\s*job_date\s*\}\}/g, tokens.jobDate ?? '');
+    .replace(/\{\{\s*customer\s*\}\}/g, () => tokens.customer ?? '')
+    .replace(/\{\{\s*job_number\s*\}\}/g, () => tokens.jobNumber ?? '')
+    .replace(/\{\{\s*job_date\s*\}\}/g, () => tokens.jobDate ?? '');
 }
 
 /** Resolve the final subject + plain-text body for ONE recipient. */
@@ -165,46 +167,138 @@ export function countSentPreNotifications(
 }
 
 /**
- * Resolve the Send-control label + confirm-modal copy for the pre-notification
- * action, given how many recipients have ALREADY been notified.
- *
- * When `alreadySentCount > 0` the job has live pre-notices: relabel to "Re-send",
- * and the confirm modal must explicitly warn that confirming notifies those
- * customers a SECOND time. This closes the "no warning + only disabled in-flight"
- * gap (#40 MED) — a stray second click sees the warning, a deliberate re-send is
- * an explicit, informed confirmation.
+ * The Send control's label and the window's title, given how many notices ALREADY went out. A job with one says "Re-send", so a stray
+ * second click is seen for what it is (#40 MED). Who gets it, and who gets it again, is in the window's text (preNoticeWords).
  */
 export function describePreNotificationSend(alreadySentCount: number): {
   isResend: boolean;
   buttonLabel: string;
   confirmTitle: string;
-  confirmMessage: string;
   confirmLabel: string;
 } {
-  const baseMessage =
-    'Email a before-application notice to this job’s billed customer(s)? '
-    + 'Each notification is recorded in the log below. Customers with no email on '
-    + 'file are logged but not emailed.';
   if (alreadySentCount > 0) {
-    const plural = alreadySentCount === 1 ? 'customer' : 'customers';
-    return {
-      isResend: true,
-      buttonLabel: 'Re-send Pre-Notification',
-      confirmTitle: 'Re-send Pre-Notification',
-      confirmMessage:
-        `This job already has pre-notifications sent to ${alreadySentCount} ${plural}. `
-        + 'Sending again will notify them a second time. '
-        + 'Only continue if you intend a deliberate re-send.',
-      confirmLabel: 'Re-send Anyway',
-    };
+    return { isResend: true, buttonLabel: 'Re-send Pre-Notification', confirmTitle: 'Re-send Pre-Notification', confirmLabel: 'Re-send Anyway' };
   }
-  return {
-    isResend: false,
-    buttonLabel: 'Send Pre-Notification',
-    confirmTitle: 'Send Pre-Notification',
-    confirmMessage: baseMessage,
-    confirmLabel: 'Send Pre-Notification',
+  return { isResend: false, buttonLabel: 'Send Pre-Notification', confirmTitle: 'Send Pre-Notification', confirmLabel: 'Send Pre-Notification' };
+}
+
+// ── Who is told (docs/plans/2026-12-29-before-spraying-notice-farms-CONTRACT.md) ──
+
+/** account: given by the server only where two farms, on either list, share a name. */
+interface NamedFarm { customerId: string; name: string; account: string | null }
+export interface PreNoticeFarm extends NamedFarm { hasEmail: boolean }
+/** Who the notice would tell now, and what to check first, as the server answers. jobDate is the job's saved calendar date. */
+export interface PreNoticeList {
+  jobDate: string; markedDone: boolean; noFields: boolean;
+  /** Shown as given: the server adds the field's farm where two fields share a name. */
+  doubleEntryFields: string[];
+  unlinkedAcres: number;
+  farms: PreNoticeFarm[];
+  splitOnly: NamedFarm[];
+}
+type PreNoticeRow = Pick<JobNotification, 'notification_type' | 'customer_id' | 'recipient_email' | 'status' | 'sent_at' | 'created_at' | 'customer' | 'idempotency_key'> & { id: string };
+export interface PreNoticeWindow {
+  jobNumber: string; list: PreNoticeList; rows: ReadonlyArray<PreNoticeRow>;
+  /** Today, in the business's time zone. */
+  today: string;
+  /** The key of a try from this page that did not finish; the next Send finishes it. */
+  openKey: string | null;
+  /** Keys of tries this page gave up before any email left. Their Failed lines are not a possible earlier email. */
+  silentKeys: readonly string[];
+}
+
+const label = (farm: NamedFarm) => (farm.account ? `${farm.name} (account ${farm.account})` : farm.name);
+const names = (farms: readonly NamedFarm[]) => farms.map(label).join(', ');
+const plain = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "Dec 30, 2026" for '2026-12-30', read as it is written: a calendar date has no time zone. */
+const calendarDay = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}, ${day.slice(0, 4)}`;
+
+const unlinkedWords = (acres: number) =>
+  `The crew reported ${acres} ${acres === 1 ? 'acre' : 'acres'} left, added over all entries on spots with no field linked. Link the fields in Field work review to tell their farms.`;
+/** Why the notice has nobody to go to. emailed: some of the same try is already out. */
+export const preNoticeNobodyWords = ({ unlinkedAcres }: PreNoticeList, emailed: boolean) =>
+  `${unlinkedAcres > 0 ? unlinkedWords(unlinkedAcres) : 'No field on this job has acres left to spray.'} ${emailed ? 'Nothing more was sent.' : 'Nothing was sent.'}`;
+
+/** Said first when the window comes back. emailed: an earlier press of this try did email someone. */
+export function preNoticeChangedWords(what: 'farms' | 'wording' | 'receipt' | 'other', emailed: boolean): string {
+  const why = {
+    farms: "the farms or the job's date changed. Check the new list.",
+    wording: 'the notice changed since the last try. Check the list.',
+    receipt: 'the last try cannot be finished. Check the list.',
+    other: 'something changed while this window was open.',
   };
+  return `${emailed ? 'Nothing more was sent' : 'Nothing was sent yet'}: ${why[what]} `;
+}
+
+function whoIsEmailed({ jobNumber, list }: PreNoticeWindow): string {
+  const emailed = list.farms.filter((farm) => farm.hasEmail);
+  const day = `Job date: ${calendarDay(list.jobDate)}.`;
+  if (emailed.length === 0) return day;
+  return `This emails ${emailed.length} ${emailed.length === 1 ? 'farm' : 'farms'} ${list.noFields ? 'on' : 'with acres still to spray on'} job ${jobNumber}: ${names(emailed)}. ${day}`;
+}
+
+/** What the office should check first. Warnings only: none of them stops the notice. */
+function whatToCheck({ list, today }: PreNoticeWindow): Array<string | false> {
+  const doubles = list.doubleEntryFields;
+  return [
+    list.jobDate < today && `${calendarDay(list.jobDate)} has passed. Check the day before sending.`,
+    list.markedDone && 'The crew marked this job done.',
+    list.noFields && `This job has no fields, so the notice goes to its customer, ${names(list.farms)}.`,
+    doubles.length > 0 && `${doubles.join(', ')} ${doubles.length === 1 ? 'has two entries that may be the same pass, so its' : 'each have two entries that may be the same pass, so their'} acres left are not certain. Check Field work review.`,
+    list.unlinkedAcres > 0 && unlinkedWords(list.unlinkedAcres),
+    list.splitOnly.length > 0 && `${names(list.splitOnly)} ${list.splitOnly.length === 1 ? 'is' : 'are'} on this job's saved split but ${list.splitOnly.length === 1 ? 'is' : 'are'} not on this list. Check who should pay for the remaining fields before sending.`,
+  ];
+}
+
+/** One line for each customer in the log. */
+function customersOf(rows: readonly PreNoticeRow[], list: PreNoticeList): NamedFarm[] {
+  const known = [...list.farms, ...list.splitOnly];
+  return [...new Map(rows.map((row) => {
+    const customerId = row.customer_id ?? row.id;
+    const name = row.customer?.farm_name ?? 'Customer';
+    const farm = known.find((one) => one.customerId === customerId);
+    // The log has no account number, so a farm that only shares its name with a listed one is called another.
+    const shown = known.some((one) => plain(one.name) === plain(name)) ? `another ${name}` : name;
+    return [customerId, farm ?? { customerId, name: shown, account: null }] as const;
+  })).values()];
+}
+
+/** Every notice line before spraying with its state: a new or changed one means that someone else was busy with this notice. */
+export const preNoticeLogState = (rows: ReadonlyArray<PreNoticeRow>): string =>
+  rows.filter((row) => row.notification_type === 'pre').map((row) => `${row.id}:${row.status}`).sort().join(',');
+
+/** Who was told before. The lines of this page's open try are finished by the next Send, never emailed twice. */
+function whoWasTold({ list, rows, openKey, silentKeys }: PreNoticeWindow) {
+  const under = (row: PreNoticeRow, key: string | null) => key !== null && row.idempotency_key?.startsWith(`${key}:`) === true;
+  const pre = rows.filter((row) => row.notification_type === 'pre');
+  const others = pre.filter((row) => !under(row, openKey));
+  const mine = customersOf(pre.filter((row) => under(row, openKey)), list);
+  const told = customersOf(others.filter((row) => row.status === 'sent'), list);
+  const emailedNow = (farm: NamedFarm) => list.farms.some((one) => one.customerId === farm.customerId && one.hasEmail);
+  const again = told.filter(emailedNow);
+  const gone = told.filter((farm) => !list.farms.some((one) => one.customerId === farm.customerId));
+  // An email that went out after the failed try, also by the open one, settles it. By the time it was sent: an older line can be sent later.
+  const toldSince = (row: PreNoticeRow) => pre.some((one) => one.status === 'sent' && one.customer_id !== null && one.customer_id === row.customer_id
+    && Date.parse(one.sent_at ?? one.created_at) > Date.parse(row.created_at));
+  const unsure = customersOf(others.filter((row) => row.status !== 'sent' && row.recipient_email && !silentKeys.some((key) => under(row, key)) && !toldSince(row)), list);
+  return {
+    finish: mine.length > 0 && `The last try from this page did not finish. This finishes it for ${names(mine)}; anyone that try already emailed is not emailed again. If you changed an email address, reload the page first.`,
+    again: again.length > 0 && `Told before, and told again now: ${names(again)}.`,
+    gone: gone.length > 0 && `Told before, not on this list: ${names(gone)}.`,
+    unsure: unsure.length > 0 && `An earlier try to ${names(unsure)} is marked Failed, but its email may have gone out. Check with them first.`,
+  };
+}
+
+/** The window before a notice before spraying goes out. */
+export function preNoticeWords(shown: PreNoticeWindow): string {
+  const noEmail = shown.list.farms.filter((farm) => !farm.hasEmail);
+  const told = whoWasTold(shown);
+  return [
+    told.finish, whoIsEmailed(shown), ...whatToCheck(shown), told.again, told.gone,
+    noEmail.length > 0 && `No email on file, so only recorded: ${names(noEmail)}.`,
+    told.unsure,
+  ].filter(Boolean).join(' ');
 }
 
 /** What a send did, in counts. An email that went out but could not be recorded is not a failed one: saying so gets the farm called or emailed again. */

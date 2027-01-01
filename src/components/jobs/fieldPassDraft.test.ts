@@ -162,7 +162,10 @@ describe('an edited pass', () => {
     const later = { ...saved, record_id: 'R2', start_at: '2026-06-02T14:00:00Z', spray_date: '2026-06-02', applied_acres: 0 };
     expect(notes([left, later])).toEqual([]);
     expect(notes([left, { ...later, review_decision: 'removed' }])).toHaveLength(1);
-    // Two that start together: Finish goes by the higher id.
+    // Two that start together: Finish goes by the one that finished later, whatever their ids.
+    const together = (record_id: string, end_at: string) => ({ ...later, record_id, start_at: left.start_at, end_at });
+    expect(notes([left, together('R0', '2026-06-01T23:00:00Z')])).toEqual([]);
+    expect(notes([left, together('R2', '2026-06-01T00:00:00Z')])).toHaveLength(1);
     expect(notes([left, { ...later, start_at: left.start_at }])).toEqual([]);
     expect(notes([left, { ...later, record_id: 'R0', start_at: left.start_at }])).toHaveLength(1);
   });

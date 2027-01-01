@@ -186,10 +186,12 @@ function acresNotes(form: PassForm, pass: FieldWorkPass | null, start: string | 
   const room = Math.max(0, field.planned_acres - field.closed_acres - others.reduce((sum, p) => sum + Number(p.applied_acres ?? 0), 0));
   // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
   const over = field.planned_acres > 0 && formAcres(form) > room + 0.1;
-  // Finish goes by the field's last pass (of two that start together, the higher id). Whether an earlier closure still counts
-  // after this save is the database's rule, so the note says "may".
+  // Finish goes by the field's last pass: of two that start together, the one that finished later. Whether an earlier closure still
+  // counts after this save is the database's rule, so the note says "may".
+  const end = form.endTime.trim() ? momentOf(form, pass, 'end') : null;
+  const after = (theirs: string | null, ours: string | null, unknown: number) => (theirs && ours ? new Date(theirs).getTime() - new Date(ours).getTime() : unknown);
   const later = (p: FieldWorkPass) => {
-    const gap = p.start_at && start ? new Date(p.start_at).getTime() - new Date(start).getTime() : -1;
+    const gap = after(p.start_at, start, -1) || after(p.end_at, end, 0);
     return gap > 0 || (gap === 0 && pass !== null && p.record_id > pass.record_id);
   };
   const last = !others.some(later);

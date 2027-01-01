@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   classifySolRisk, GATED_MERGE_BASES, solRiskOnGitHub, solRiskPathProblem, SOL_REQUIRED_PATHS, SOL_RISK_MAX_FILES,
-  agentMergeProblem, stagingMergeProblem, mainCommitsInPrOnGitHub, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem,
+  agentMergeProblem, stagingMergeProblem, stagingCatchUpProblem, mainCommitsInPrOnGitHub, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem,
 } from "./sol-risk-lib.mjs";
 
 let passed = 0;
@@ -137,6 +137,18 @@ check("a PR into staging carrying main's commits that staging lacks is a back-me
   }
   assert.match(mainCommitsInPrOnGitHub({ stagingSha: "short", headSha: HEAD, repo: "o/r", gh: () => "{}" }), /unusable base commit/, "a bad staging sha fails closed");
   assert.ok(mainCommitsInPrOnGitHub({ stagingSha: STAGING, headSha: "short", repo: "o/r", gh: () => "{}" }), "a bad head sha fails closed");
+});
+
+check("a PR into Dev carrying staging's own commits is a catch-up, which a person merges (#4756)", () => {
+  const c = (ch) => ch.repeat(40);
+  const ask = (out, commits, devSha = c("d")) => stagingCatchUpProblem({ devSha, prCommits: new Set(commits), repo: "o/r",
+    gh: (args) => { assert.equal(args[1], `repos/o/r/compare/${c("d")}...staging`); if (out instanceof Error) throw out; return out; } });
+  const staging = JSON.stringify([c("a"), c("B")]);
+  assert.match(ask(staging, [c("1"), c("b")]), /catch-up from staging, which a person merges/, "one of staging's commits is enough");
+  assert.equal(ask(staging, [c("1"), c("2")]), null, "an ordinary Dev PR passes while staging is ahead");
+  assert.equal(ask("[]", [c("1")]), null, "Dev already holds staging");
+  for (const bad of [new Error("offline"), "not json", "null", "{}"]) assert.match(ask(bad, [c("1")]), /could not be read|unreadable/, String(bad));
+  assert.ok(ask(staging, [c("1")], "short"), "a bad Dev sha fails closed");
 });
 
 check("agents never approve a pull request (#1838 HIGH 2)", () => {

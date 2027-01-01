@@ -80,7 +80,7 @@ import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipState
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { devMergeProblem, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
 
-import { stagingMergeProblem } from "./sol-risk-lib.mjs";
+import { stagingCatchUpProblem, stagingMergeProblem } from "./sol-risk-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -696,6 +696,8 @@ function gateRequest(request) {
 
   // The PR's own commits: a Sol proof of an earlier one counts, with no GitHub call per proof file.
   const prCommits = new Set((Array.isArray(pr.commits) ? pr.commits : []).map((c) => String(c?.oid || "").toLowerCase()));
+  const catchUp = base === "dev" ? stagingCatchUpProblem({ devSha: baseSha, prCommits, repo: request.repo, gh: hardGateGh }) : null;
+  if (catchUp) deny(`PR MERGE GATE: this merge into Dev is refused: ${catchUp}.`);
   const proofs = [];
   const found = [];
   let siblingSearchSkipped = false;
@@ -762,24 +764,18 @@ function gateRequest(request) {
     return;
   }
 
-  if (base === "dev") {
-    deny(
-      `PR MERGE GATE: this merge into Dev needs a clean Sol proof because ${risk.reason}, and the proof writer cannot review ` +
-      "against Dev yet, so running it again will not help. A person merges this one by hand: hand Mason the link (ship.md › Dev)."
-    );
-  }
   deny(
-    `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
+    `PR MERGE GATE: this merge into ${pr.baseRefName} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
     `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
     `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits, baseRef: base })}\n` +
     (siblingSearchSkipped ? `${SIBLING_SEARCH_SKIPPED_NOTE}\n` : "") + `\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
-    `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +
+    `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/${pr.baseRefName} for this one, never another branch; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against the one it was cut from (origin/Dev or origin/staging), a hotfix/ or release/ branch against origin/main, and the review counts only for a PR into that branch.\n` +
     `  3. Run: node scripts/write-codex-push-proof.mjs — it runs an independent read-only Codex review of the branch against that base and requires a machine verdict.\n` +
     `  4. If Codex flags blockers, fix them, push, and re-run until it reports clean; only a clean verdict on a stable, clean worktree mints the proof.\n` +
     `  5. Retry the merge. (Proof is bound to head ${headSha || "<head>"} and to the base; it lasts 24 hours on an unchanged head, keeps counting when main only moves forward afterwards, and new commits force a fresh review.)\n` +
-    `If this head only merged a newer base (origin/staging for a feature branch, origin/main for hotfix/ and release/) into a branch Sol already reviewed clean, run \`node scripts/write-codex-push-proof.mjs --carry-forward\` instead of step 3.\n` +
+    `If this is a hotfix/ or release/ branch that only merged a newer origin/main after a clean Sol review, run \`node scripts/write-codex-push-proof.mjs --carry-forward\` instead of step 3; a feature branch that merged its base needs the full review.\n` +
     `If the Codex CLI is unavailable, PARK the change and tell Mason — do not self-certify.`
   );
 }

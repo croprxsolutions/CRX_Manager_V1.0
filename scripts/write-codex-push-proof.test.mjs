@@ -73,6 +73,8 @@ import {
   fixedGitExecutable,
   GUARDED_BASE,
   STAGING_BASE,
+  currentSolTarget,
+  solTargetCommit,
   solTargetRef,
   detachedSolWarning,
   isCodexSandboxStartupFailure,
@@ -2866,6 +2868,68 @@ not json
           "#1913: a proof bound to an older staging commit than the merge-base is refused (any ancestor was accepted before)");
         // Sol reviewed the pre-update commit; the branch then merged newer staging: that proof still covers it.
         assert.ok(accepts(sol(featureHead, stagingTip), updatedHead, stagingAfter), "update merge: a proof of the commit before the update merge still counts");
+      }
+      // A branch cut from Dev is reviewed against Dev (#4756), and that proof counts for a PR into Dev only.
+      {
+        const mergeBase = realMergeBase(repo);
+        git("checkout", "-q", "-b", "Dev", stagingTip);
+        writeFileSync(path.join(repo, "dev-only.sql"), "select 9;\n");
+        git("add", ".");
+        git("commit", "-qm", "dev work");
+        const devTip = git("rev-parse", "HEAD");
+        git("checkout", "-q", "-b", "claude/on-dev");
+        writeFileSync(path.join(repo, "mine-on-dev.ts"), "export {};\n");
+        git("add", ".");
+        git("commit", "-qm", "own change on dev");
+        const devHead = git("rev-parse", "HEAD");
+        git("branch", "hotfix/on-dev");
+        for (const [ref, sha] of [["main", mainTip], ["staging", stagingTip], ["Dev", devTip]]) git("update-ref", `refs/remotes/origin/${ref}`, sha);
+        assert.equal(currentSolTarget(repo), "origin/Dev", "Dev base: a branch cut from Dev is reviewed against origin/Dev");
+        const devBase = solReviewBase(repo, devHead, devTip);
+        assert.deepEqual(names(devBase, devHead), ["mine-on-dev.ts"], "Dev base: the review diff is only the branch's own file");
+        const devProof = buildCodexPushProof({ headSha: devHead, baseSha: devBase, verdict: "clean", reviewRef: "origin/Dev" });
+        const into = (data, baseRef, baseSha) => proofValidForMerge({ data, headSha: devHead, nowMs: Date.now(), baseSha, isAncestor, mergeBase, baseRef });
+        assert.equal(into(devProof, "dev", devTip), true, "Dev base: the merge gate accepts the proof into Dev");
+        for (const [ref, tip] of [["staging", stagingTip], ["main", mainTip]]) {
+          assert.equal(into(devProof, ref, tip), false, `Dev base: the Dev proof is refused for a PR into ${ref}`);
+          // Even with the same base commit, the recorded branch decides.
+          assert.equal(into(devProof, ref, devTip), false, `Dev base: refused into ${ref} by its recorded branch alone`);
+          assert.equal(into({ ...devProof, review_ref: `origin/${ref}` }, "dev", devTip), false, `Dev base: a ${ref} proof is refused into Dev`);
+        }
+        // A skipped finding never counts into Dev, whichever way the proof records it (Sol, 2026-12-31).
+        assert.equal(into({ ...devProof, owner_accepted: [{}] }, "dev", devTip), false, "Dev base: a proof with a skipped finding is refused");
+        assert.equal(into({ ...devProof, carry: { root_review: { owner_accepted: true } } }, "dev", devTip), false, "Dev base: so is one whose original review had a skip");
+        // Docs pushed after the review keep the proof; merging newer Dev needs a fresh review, as a conflict may have been settled by hand.
+        {
+          const later = (headSha, baseSha) => proofValidForMerge({ data: devProof, headSha, nowMs: Date.now(), baseSha, isAncestor, mergeBase, baseRef: "dev" });
+          git("checkout", "-q", "Dev");
+          writeFileSync(path.join(repo, "dev-later.sql"), "select 10;\n");
+          git("add", ".");
+          git("commit", "-qm", "dev moves on");
+          const devLater = git("rev-parse", "HEAD");
+          git("checkout", "-q", "-b", "claude/on-dev-docs", devHead);
+          writeFileSync(path.join(repo, "note.md"), "note\n");
+          git("add", ".");
+          git("commit", "-qm", "docs");
+          assert.equal(later(git("rev-parse", "HEAD"), devLater), true, "Dev base: docs after the review keep the proof while Dev moves on");
+          git("merge", "-q", "--no-edit", "--no-ff", devLater);
+          assert.equal(later(git("rev-parse", "HEAD"), devLater), false, "Dev base: a branch that merged newer Dev after the review needs a fresh one");
+        }
+        // A local branch named like the remote ref never stands in for it.
+        git("checkout", "-q", "claude/on-dev");
+        git("branch", "origin/Dev", devHead);
+        assert.equal(solTargetCommit(repo, "origin/Dev"), devTip, "Dev base: the remote-tracking ref is read, not a local branch of that name");
+        git("branch", "-D", "origin/Dev");
+        git("checkout", "-q", "hotfix/on-dev");
+        assert.equal(currentSolTarget(repo), "origin/main", "Dev base: a hotfix name keeps origin/main whatever it was cut from");
+        git("checkout", "-q", "claude/feature");
+        assert.equal(currentSolTarget(repo), "origin/staging", "Dev base: a branch cut from staging keeps origin/staging");
+        git("checkout", "-q", "--detach", devHead);
+        assert.equal(currentSolTarget(repo), "origin/main", "Dev base: a detached Dev checkout keeps the wider origin/main diff");
+        git("checkout", "-q", "claude/on-dev");
+        git("update-ref", "-d", "refs/remotes/origin/Dev");
+        assert.equal(currentSolTarget(repo), "origin/staging", "Dev base: with no origin/Dev the wider staging diff is kept");
+        for (const ref of ["main", "staging"]) git("update-ref", "-d", `refs/remotes/origin/${ref}`);
       }
       // A hotfix cut from main still reviews everything it adds over main.
       git("checkout", "-q", "-b", "hotfix/x", mainTip);

@@ -40,7 +40,7 @@ Run Steps 1–3 in the checkout being reviewed. Verify its review scripts and re
 | Uncommitted changes | `--uncommitted` |
 | One commit | `--commit <sha>` (substitute a real hash; `<`/`>` are shell redirections) |
 
-Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`. For mixed edits, review both parts without committing. Verify the base before running. For delivery fetch origin first. Use the whole branch only when the default target matches the intended base. A branch cut from Dev requires origin/Dev, one cut from staging origin/staging, hotfix and release branches origin/main. Step 3B's Sol tool cannot review against Dev yet (#4756): for a branch cut from Dev use an advisory `--sol` round here instead and say it is not a proof (ship.md › Dev). The tool may select main for a detached head or missing staging. Reject that default for features. Stop on any mismatch. Explicit `--base <ref>` is exploratory only. Set SCOPE in the same shell as Step 3A.
+Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`. For mixed edits, review both parts without committing. Verify the base before running. For delivery fetch origin first. Use the whole branch only when the default target matches the intended base. A branch cut from Dev requires origin/Dev, one cut from staging origin/staging, hotfix and release branches origin/main. Step 3B's Sol tool picks the same base. The tool may select main for a detached head or missing staging. Reject that default for features. Stop on any mismatch. Explicit `--base <ref>` is exploratory only. Set SCOPE in the same shell as Step 3A.
 
 ## Step 2: Live evidence first (DB-touching changes)
 

@@ -820,7 +820,11 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(/const notInDev = base === "dev" \? devMergeProblem\(pr\) : null;\s*if \(notInDev\) deny\(/.test(gateRequestSource),
     "a merge into Dev refuses Taha's own PR and an armed auto-merge");
   ok(gateRequestSource.indexOf("devMergeProblem(pr)") < gateRequestSource.indexOf("advisoryQueue.push(request)"), "that refusal runs before any allow point");
-  ok(/if \(base === "dev"\) \{\s*deny\(/.test(gateRequestSource.slice(riskCall)), "a Sol-list PR into Dev is told a person merges it, not to run Sol again");
+  const catchUpAt = gateRequestSource.search(/const catchUp = base === "dev" \? stagingCatchUpProblem\(\{ devSha: baseSha, prCommits, repo: request\.repo, gh: hardGateGh \}\) : null;\s*if \(catchUp\) deny\(/);
+  ok(catchUpAt > 0 && catchUpAt < gateRequestSource.indexOf("advisoryQueue.push(request)"), "a catch-up from staging into Dev is refused before any allow point");
+  ok(!/base === "dev"/.test(gateRequestSource.slice(riskCall)) &&
+    /deny\(\s*`PR MERGE GATE: this merge into \$\{pr\.baseRefName\} needs a clean/.test(gateRequestSource.slice(riskCall)),
+    "a Sol-list PR into Dev with no proof is refused like any other base (#4756)");
   ok(/if \(base === "staging"\) \{[\s\S]{0,300}mainCommitsInPrOnGitHub\(\{ stagingSha: pr\.baseRefOid, headSha: pr\.headRefOid, repo: request\.repo, gh: hardGateGh \}\);\s*if \(backMerge\) deny\(/.test(gateRequestSource), "a PR into staging carrying main's unbacked-merged commits is refused");
   // staging gets every main gate (Mason on #1363, 2026-11-04); staging-first: agents never merge into main
   // or the back-merge, and a migration may go into staging.
@@ -890,6 +894,16 @@ ok(!/if \(!headContainsBase\)/.test(gateRequestSource), "a head behind its base 
   ok(!check(proof({ review_ref: "origin/main", release_rules: true }), { baseRef: "staging" }), "a release review never counts for a staging PR");
   ok(!check(proof({ review_ref: "origin/staging", release_rules: false }), { baseRef: "main" }), "a staging review never counts for a main PR");
   ok(!check(proof({ review_ref: "origin/staging", release_rules: true }), { baseRef: "staging" }), "release rules count only for main");
+  // A Dev review (#4756). The gate passes the branch in lower case; readiness and the Taha notice may pass it as GitHub spells it.
+  for (const baseRef of ["dev", "Dev"]) {
+    ok(check(proof({ review_ref: "origin/Dev", release_rules: false }), { baseRef }), `a Dev review counts for a PR into Dev (${baseRef})`);
+    ok(!check(proof({ review_ref: "origin/staging", release_rules: false }), { baseRef }), `a staging review never counts for a PR into Dev (${baseRef})`);
+    ok(!check(proof({ review_ref: "origin/main", release_rules: false }), { baseRef }), `a main review never counts for a PR into Dev (${baseRef})`);
+    ok(!check(proof({ review_ref: "origin/Dev", release_rules: true }), { baseRef }), `release rules never count for Dev (${baseRef})`);
+  }
+  for (const baseRef of ["staging", "main"]) {
+    ok(!check(proof({ review_ref: "origin/Dev", release_rules: false }), { baseRef }), `a Dev review never counts for a PR into ${baseRef}`);
+  }
   ok(check(proof(), { baseRef: "staging" }), "a proof from before review kinds were recorded is judged as before");
   ok(check(proof()), "main moved forward after the review: the proof of the unchanged head still counts");
   ok(!check(proof({ head_sha: X })), "a proof of a different head never counts");

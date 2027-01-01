@@ -33,7 +33,7 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 - Preserve unrelated changes and active worktrees. Never clean up, reset, move, or delete another agent’s work.
 - Keep dependent database, API, UI, and test work sequential until the coordinator fixes the shared interface.
 - A worker does not merge, deploy, apply a live migration, mutate live data, or widen scope independently. The coordinator applies the authority and hard gates in `AGENTS.md`.
-- No agent merges into `staging` or `main` (Mason, 2026-12-30). Into `Dev`, a Claude session may, through the merge gate, one lander per PR (the landing claim refuses a second); a person merges Sol-list and `.github/` PRs. Codex merges nothing, and never applies live or deploys. See `ship.md` › Dev.
+- No agent merges into `staging` or `main` (Mason, 2026-12-30). Into `Dev`, a Claude session may, through the merge gate, one lander per PR (the landing claim refuses a second); a Sol-list PR needs its clean Sol proof, and a person merges `.github/` PRs. Codex merges nothing, and never applies live or deploys. See `ship.md` › Dev.
 
 ## Review and Integration
 

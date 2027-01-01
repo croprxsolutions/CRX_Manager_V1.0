@@ -507,7 +507,7 @@ function freezeDiff(git, opts, branch) {
     };
   }
   // The default base is the branch this one was cut from, so a feature branch reads only its own changes, not the whole
-  // unreleased staging week (#1914) or everything waiting in Dev. Sol itself cannot review against Dev yet (#4756).
+  // unreleased staging week (#1914) or everything waiting in Dev. The Sol proof tool picks the same base.
   const base = opts.base ?? defaultBase(git, branch);
   // The staging and Dev labels always mean the remote-tracking ref: a same-named local branch must not stand in
   // for it, because that label is what lets the Cloud connection pair through.

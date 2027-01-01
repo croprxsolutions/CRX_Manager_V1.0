@@ -503,10 +503,8 @@ export function sanitizeError(error: unknown): string {
   const productRefusal = productRefusalMessage(message);
   if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
-  if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
-  // A farm's quote that cannot be billed as it is: the database's text names the product and what to do.
-  const quotePrice = /^(?:QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE_(?:CONFLICT|CHANGED)):\s*(.+)$/s.exec(message)?.[1].replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
-  if (quotePrice) return `Nothing was saved. ${quotePrice.charAt(0).toUpperCase()}${quotePrice.slice(1)}`;
+  // The same for a farm's quote that cannot be billed as it is: the text names the product and what to do.
+  if (/^(?:PRODUCT_LABEL_MAX_UNIT_UNREADABLE|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE_(?:CONFLICT|CHANGED)):/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())}`;
   if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {

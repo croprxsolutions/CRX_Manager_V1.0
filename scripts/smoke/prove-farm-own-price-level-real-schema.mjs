@@ -128,6 +128,7 @@ const words = (raw) => raw.split('|').slice(1).join('|');
 let agreed = 0;
 function agree(invoices) {
   for (const i of invoices) {
+    if (!i.items) { assert.equal(i.total_amount_cents, 0, 'a draft without lines bills nothing'); continue; } // a farm with 0 acres
     const sum = (xs) => xs.reduce((s, x) => s + x, 0); const cost = (l) => (l.is_application_fee ? l.cost_cents : Math.round(l.cost_cents * l.quantity));
     const sold = i.items.filter((l) => l.product_id && !l.is_application_fee);
     assert.equal(sum(i.items.map((l) => l.extended_cents)), i.total_amount_cents, 'the lines are the total');
@@ -146,7 +147,7 @@ function bill(J, { uid = ADMIN, reason = null, keep = false, whole = false, stat
   const invoices = JSON.parse(raw.slice(3)); if (!whole) agree(invoices); return invoices;
 }
 /** "Home 6 x 3000 = 18000, North 4 x 2400 = 9600" for one product line (the first by default) of a set of invoices. */
-const linesOf = (invoices, productId) => (typeof invoices === 'string' ? invoices : invoices.map((i) => i.items.filter((l) => l.product_id && (!productId || l.product_id === productId))
+const linesOf = (invoices, productId) => (typeof invoices === 'string' ? invoices : invoices.map((i) => (i.items ?? []).filter((l) => l.product_id && (!productId || l.product_id === productId))
   .map((l) => `${nameOf[i.customer_id]} ${Number(l.quantity)} x ${l.unit_price_cents} = ${l.extended_cents}`).join(' + ')).filter(Boolean).join(', '));
 const shown = (p, productId) => [...p.payers].sort((a, b) => (a.customer_id < b.customer_id ? -1 : 1)).flatMap((y) => y.lines.filter((l) => l.kind === 'product' && !l.customer_supplied && (!productId || l.product_id === productId))
   .map((l) => `${nameOf[y.customer_id]} ${Number(l.quantity)} x ${l.unit_price_cents} = ${l.amount_cents}`)).join(', ');

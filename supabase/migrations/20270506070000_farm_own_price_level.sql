@@ -2921,7 +2921,12 @@ BEGIN
   END IF;
 
   -- 20270507100000 (Mason, 2026-12-30: "auto pull in thier tier price or if we had a quote/plan for them locking inprice"): every payer pays
-  -- their own sent quote's price, else their own level's; the job's price is an estimate. All read in one statement, so from one moment. Quotes that do not give one price are never guessed.
+  -- their own sent quote's price, else their own level's; the job's price is an estimate. Quotes that do not give one price are never guessed.
+  -- Their quotes are held first, in id order, as a field invoice made by hand holds them: save_quote and a send take the quote FOR UPDATE, so the
+  -- price and the check that it was sent are read from one version of it.
+  PERFORM 1 FROM quotes q
+    WHERE q.deleted_at IS NULL AND q.customer_id IN (SELECT v_job.customer_id UNION SELECT s.customer_id FROM public._job_transfer_shares_20270207(p_job_id) s)
+    ORDER BY q.id FOR SHARE OF q;
   SELECT string_agg(o.product_name || ' for ' || c.farm_name || CASE WHEN o.unclear THEN ' (its Firm quotes do not give one price)' ELSE ' (no Firm quote and no list price)' END, ', ' ORDER BY o.product_name, c.farm_name, o.job_chemical_id) FILTER (WHERE o.price_cents IS NULL),
          jsonb_object_agg(o.job_chemical_id || ':' || o.customer_id, o.price_cents)
     INTO v_unpriced, v_farm_prices
@@ -3632,7 +3637,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '1ae831b985a9f58a5947f641461f6759', true, 's', '{postgres=X/postgres}'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', 'e9620183fae2f8f2464f2331ba0d5516', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'e238385df3fc34a8f3b3504214b096fd', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', '5ff57eff31664c91ca87f2420e31fe63', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

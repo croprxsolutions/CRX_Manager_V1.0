@@ -12,6 +12,7 @@
  * far; KEEP_CONTAINER=1 keeps it.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -631,6 +632,21 @@ try {
     same('the other split answer, at each payer\'s price', other(), 'Home 9000, North 16800');
     const id = quote(NORTH, J.spots[1], P1, 22.5);
     same('North is quoted on one of the two fields it would pay', `${shown(preview(J))} | other: ${other()}`, 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000 | other: not shown');
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
+  }
+
+  // A quote being saved at that moment. Its line says $12.00 while $10.00 was sent; the save puts $10.00 back and is not done yet.
+  {
+    const J = job('ordinary', { fields: [{ acres: 10, pays: { [NORTH]: 100 } }], lines: [line(P1, 3000)] }); const id = quote(NORTH, J.spots[0], P1, 12, { sent: { price: 10 } });
+    assert.match(bill(J), /^JOB_FARM_PRICE_NEEDED: .*Firm quotes do not give one price/);
+    const saving = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'ignore', 'inherit'] });
+    const saved = new Promise((done) => { saving.on('close', done); });
+    saving.stdin.end(`SET application_name = 'fp-save-quote'; SET session_replication_role = replica; BEGIN; SELECT 1 FROM public.quotes WHERE id = '${id}' FOR UPDATE;
+      UPDATE public.quote_items SET price_per_unit = 10 WHERE quote_id = '${id}'; SELECT pg_sleep(6); COMMIT;`);
+    const asleep = () => scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'fp-save-quote' AND wait_event = 'PgSleep';");
+    for (const until = Date.now() + 30000; asleep() !== '1';) assert.ok(Date.now() < until, 'the quote save never started');
+    same('Create Invoice waits for a quote that is being saved, then bills what it says', linesOf(bill(J)), 'North 10 x 1000 = 10000');
+    assert.equal(await saved, 0);
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${id}';`);
   }
 

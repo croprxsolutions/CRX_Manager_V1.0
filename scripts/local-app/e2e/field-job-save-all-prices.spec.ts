@@ -78,6 +78,7 @@ test('a rep has no price to save before the bill: it has the list prices, and on
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   // The job is sprayed Dec 9; a later start date in this database would leave nothing to bill.
   expect(localSql(`SELECT COALESCE(NULLIF(setting_value,''),'2026-12-09') <= '2026-12-09' FROM public.app_settings WHERE setting_key='field_billing_start_date';`)).toBe('t');
+  const startDate = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_billing_start_date';`);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {
     setRole(actor, 'admin');
@@ -113,6 +114,8 @@ test('a rep has no price to save before the bill: it has the list prices, and on
     expect(choices(made)).toBe('0');
   } finally {
     setRole(actor, startRole);
+    // Nothing was billed here, so a blank start date goes back to blank.
+    asOwner(`UPDATE public.app_settings SET setting_value='${startDate}' WHERE setting_key='field_billing_start_date' AND '${startDate}'='';`);
     localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch}' WHERE setting_key='field_batch_stock_enabled';`);
   }
 });

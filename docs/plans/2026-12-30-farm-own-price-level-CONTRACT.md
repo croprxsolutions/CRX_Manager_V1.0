@@ -49,14 +49,14 @@ Not in scope: new screens, new settings. One plain line on the job page is allow
 - **One changed line holds the whole quote.** The sent-price check covers every line of a quote. A line added or repriced in a Maybe section and not sent again stops that quote's Firm prices too, until it is sent again.
 - **A Firm line taken off a quote after it was sent** still stops the bill, as before (KI-81). While its section is on the quote and is Firm, it does so for as long as that section sets a price, so until the season ends. When the whole section was taken off, up to the quote's expiry date, or with none the last day of its season. The sent version names the section but not its level, so it is matched by section name, or by the name it had when its level was set.
 - **Until the office chooses a quantity,** an off-plan product on a tank job is shared by acres, so a farm that got none of it can still raise a price question. It goes when the quantity used is chosen. Billed at the plan, the product is shared by acres and that farm does pay.
-- **A quote of $0** marked Firm asks on a tank job, as if there were no price.
+- **A quote of $0** marked Firm asks on a tank job, as if there were no price. The price the office then gives is for every payer, so a tank job where one farm was quoted $0 and another pays cannot be billed both ways in one set.
 - **The preview of a field invoice made by hand** can show a quote price that Save then refuses: the quote changed since it was sent, is in another unit, or is for only some of the fields.
 - **A blend ticket of a job made from a Firm quote** bills that quote's price without asking about another Firm quote of the same farm, and is refused when that quote is for a field the ticket does not bill.
-- **Create Invoice reads the prices just before it holds the products.** A stock unit changed in that moment is not noticed.
+- **Create Invoice holds the payers' quotes, then reads the prices, and only then holds the products.** A stock unit changed in that moment is not noticed.
 - **A product whose stock unit was changed between the spray day and Create Invoice** is billed the spray day's list price per the new unit, because the price log stores no unit. The app refuses a unit change once a product has any stock, order or hold, so only a product with no history can get there. A tank job asks.
 - **"Save all prices" no longer shows,** because the job screen's price sets no bill, so there is none to save.
-- **A tiny line at two prices.** Where the whole line rounds to no cents at one farm's price, that farm has no line, and its share of the quantity is on no invoice.
-- **A farm with a share too small to come to a cent at another farm's price** but not at its own can have its few ten-thousandths of a unit counted on two bills. The money is right to the cent.
+- **A share worth less than half a cent** at the farm's own price has no line on a tank job, and that share of the quantity is on no invoice.
+- **A farm with a share too small to come to a cent at another farm's price** but not at its own can have that share of the quantity counted on two bills of a tank job. It is worth less than a cent at the other farm's price, and the money is right to the cent.
 - **The 50-cent rounding check of an ordinary job** is made at each price, not on the two together.
 
 ## Paths

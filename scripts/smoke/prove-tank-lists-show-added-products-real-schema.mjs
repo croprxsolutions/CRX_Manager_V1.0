@@ -121,8 +121,8 @@ try {
       SELECT id, '${plainRig}'::uuid, 'Invented', '${ADMIN}'::uuid, now() - interval '30 days' + t * interval '1 hour', 100, r2, id::text FROM bigl;
     INSERT INTO public.field_load_jobs (load_id, job_id) SELECT id, job_id FROM bigl;
     INSERT INTO public.field_load_revisions (id, load_id, revision_number, kind, performed_by) SELECT r1, id, 1, 'confirm', '${ADMIN}'::uuid FROM bigl UNION ALL SELECT r2, id, 2, 'add', '${ADMIN}'::uuid FROM bigl;
-    INSERT INTO public.field_load_inputs (load_id, revision_id, product_id, product_name, input_amount, input_unit, conversion_missing, originating_job_id)
-      SELECT l.id, r.id, gen_random_uuid(), 'Product ' || p, 1, 'Gal', true, CASE WHEN p < 5 THEN l.job_id END FROM bigl l, LATERAL (VALUES (l.r1), (l.r2)) r(id), generate_series(1, 5) p;`);
+    INSERT INTO public.field_load_inputs (load_id, revision_id, product_id, product_name, input_amount, input_unit, conversion_missing, originating_job_id, rate_per_acre)
+      SELECT l.id, r.id, gen_random_uuid(), 'Product ' || p, 1, 'Gal', true, CASE WHEN p < 5 THEN l.job_id END, CASE WHEN p < 5 THEN 0.25 END FROM bigl l, LATERAL (VALUES (l.r1), (l.r2)) r(id), generate_series(1, 5) p;`);
   psql('ANALYZE;');
   /** The middle of five reads, in milliseconds, timed inside the database. */
   const timed = (from) => Number(ok(attempt(ADMIN, `SET LOCAL ROLE authenticated; r := '[]';

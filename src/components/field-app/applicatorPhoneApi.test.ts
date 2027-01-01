@@ -282,6 +282,12 @@ describe('applicatorPhoneApi', () => {
     expect(first.label).not.toContain('whole tank');
     expect(second.label).toContain('Alpha 2.5 gal mixed, 0.25 gal/ac, Beta 3 gal mixed, Gamma 1 gal added to the whole tank');
 
+    // Another job's planned row that reads the same is not in this job's list, so the added one is still the whole tank's.
+    const others = { ...tank, revisions: [tank.revisions[0], { revision_id: 'rev-2', inputs: [row({ ...planned, rate_unit: 'gal/ac' }, 'job-1'), row(added, 'job-2'), row(added, null)] }] };
+    mocks.untypedRpc.mockResolvedValueOnce({ ...loads, data: [{ ...loads.data[0], revisions: [{ revision_id: 'rev-2', revision_number: 2, inputs: [{ ...planned, rate_unit: 'gal/ac' }, added] }] }] })
+      .mockResolvedValueOnce({ data: others, error: null });
+    expect((await loadApplicatorLoadChoices('job-1'))[0].label).toContain('Alpha 2.5 gal mixed, 0.25 gal/ac, Gamma 1 gal added to the whole tank');
+
     // The same amount of Beta added by hand reads like the planned row, so neither is called the whole tank's.
     const twice = { ...tank, revisions: [tank.revisions[0], { revision_id: 'rev-2', inputs: [row(noRate, 'job-1'), row(noRate, null)] }] };
     mocks.untypedRpc.mockResolvedValueOnce({ ...loads, data: [{ ...loads.data[0], revisions: [{ revision_id: 'rev-2', revision_number: 2, inputs: [noRate, noRate] }] }] })

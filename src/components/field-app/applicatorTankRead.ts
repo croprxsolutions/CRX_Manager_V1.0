@@ -24,11 +24,11 @@ export const mixRowKey = (revisionId: unknown, row: object) => {
 };
 
 /** The rows tied to no job: added at the tank, so their amount is for the whole tank and not for one job's part. One that reads the same
- *  as a job's own row of that mix is left out: the phone's list cannot tell which of the two it holds. */
-const addedRows = (load: FieldLoad) => new Set((load.revisions ?? []).flatMap((revision) => {
-  const keys = (added: boolean) => (revision.inputs ?? []).filter((row) => (row.originating_job_id === null) === added).map((row) => mixRowKey(revision.revision_id, row));
-  const planned = new Set(keys(false));
-  return keys(true).filter((key) => !planned.has(key));
+ *  as this job's own row of that mix is left out: the phone's list cannot tell which of the two it holds. */
+const addedRows = (load: FieldLoad, jobId: string) => new Set((load.revisions ?? []).flatMap((revision) => {
+  const keys = (job: string | null) => (revision.inputs ?? []).filter((row) => row.originating_job_id === job).map((row) => mixRowKey(revision.revision_id, row));
+  const planned = new Set(keys(jobId));
+  return keys(null).filter((key) => !planned.has(key));
 }));
 
 export function getTankSizeProblem(tank: TankSize | undefined): string | null {
@@ -79,7 +79,7 @@ class UnreadableTankFinishError extends Error {}
 /** `added` is missing when the tank could not be read. */
 type TankRead = { size: TankSize; added?: Set<string> };
 
-async function readTank(loadId: string): Promise<TankRead> {
+async function readTank(loadId: string, jobId: string): Promise<TankRead> {
   try {
     const load = await loadFieldLoad(loadId);
     const { finished_gallons: mixed, carried_in_gallons: carriedIn } = load;
@@ -90,7 +90,7 @@ async function readTank(loadId: string): Promise<TankRead> {
     if (savedLeftoverGallons === undefined) throw new UnreadableTankFinishError('Invalid saved field load finish');
     const current: unknown = load.leftover_is_current;
     const savedFinish = savedLeftoverGallons !== null && typeof current === 'boolean' ? { current, words: finishWords(load) } : undefined;
-    return { size: { tankGallons: mixed + carriedIn, savedLeftoverGallons, savedFinish }, added: addedRows(load) };
+    return { size: { tankGallons: mixed + carriedIn, savedLeftoverGallons, savedFinish }, added: addedRows(load, jobId) };
   } catch (error) {
     const refusal = fieldLoadSizeRefusalMessage(error);
     if (refusal === null) {
@@ -102,7 +102,7 @@ async function readTank(loadId: string): Promise<TankRead> {
 }
 
 // Keep each read failure with its tank so other tanks can still be used.
-export async function loadTankSizes(loadIds: string[]): Promise<Map<string, TankRead>> {
-  const tanks = await Promise.all(loadIds.map(async (loadId) => [loadId, await readTank(loadId)] as const));
+export async function loadTankSizes(loadIds: string[], jobId: string): Promise<Map<string, TankRead>> {
+  const tanks = await Promise.all(loadIds.map(async (loadId) => [loadId, await readTank(loadId, jobId)] as const));
   return new Map(tanks);
 }

@@ -444,7 +444,7 @@ function productWithRate(input: Record<string, unknown>, added: boolean): string
   const amountUnit = nullableString(input.unit);
   if (!name) return null;
   const mixed = amount === null ? null : `${amount}${amountUnit ? ` ${amountUnit}` : ''} ${added ? 'added to the whole tank' : 'mixed'}`;
-  const planned = rate === null ? null : `${rate}${unit ? ` ${unit}` : ''}/ac`;
+  const planned = rate === null ? null : `${rate}${unit ? ` ${unit.replace(/\/ac$/, '')}` : ''}/ac`; // a stored unit can hold the /ac already
   const details = [mixed, planned].filter(Boolean).join(', ');
   return details ? `${name} ${details}` : name;
 }
@@ -455,7 +455,7 @@ export async function loadApplicatorLoadChoices(jobId: string): Promise<Applicat
   const loads = rowsFrom(assertRpcResult<unknown>(data, 'get_job_field_loads'));
   const [rigNames, tankSizes] = await Promise.all([
     loadRigNames(loads.map((load) => nullableString(load.vehicle_id)).filter((id): id is string => id !== null)),
-    loadTankSizes(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string')),
+    loadTankSizes(loads.map((load) => load.load_id).filter((id): id is string => typeof id === 'string'), jobId),
   ]);
   return loads.flatMap((load) => {
     const currentRevisionId = nullableString(load.current_revision_id);

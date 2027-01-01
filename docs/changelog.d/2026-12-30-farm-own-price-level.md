@@ -20,6 +20,6 @@ A field job is made with products and rates. Before, everyone who paid for it wa
 - **When its season ends** a Firm price ends too: the last day is the end of the quote's own season, or its expiry date when that is later. Next season's spraying is billed at that season's Firm quote or the farm's level, and last season's quote stops nothing.
 - A tank-stock job no longer waits for a pick because the customer has a quote at another price.
 
-**On the job page:** the bill preview says "By payer" when the farms' prices differ, and each payer's own price is in the payer list, as before.
+**On the job page:** the price dialog says that a price set there is for everyone on the job. The bill preview says "By payer" when the farms' prices differ, and each payer's own price is in the payer list, as before.
 
 Contract: `docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md`. Proof: `scripts/smoke/prove-farm-own-price-level-real-schema.mjs`, on a disposable database. Not verified: a browser walk, staging or production.

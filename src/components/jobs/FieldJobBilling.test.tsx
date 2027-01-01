@@ -103,8 +103,16 @@ describe('what a job would bill', () => {
     expect(await screen.findByText('Weedout: choose the price, because the Firm quotes of Lake Farm and Mill Farm do not give one price.')).toBeInTheDocument();
     expect(screen.queryByText(/By payer/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Choose price: Weedout' }));
-    expect(await screen.findByRole('dialog')).toHaveTextContent('Weedout');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Price for everyone on the job: Weedout');
     expect(screen.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
+  });
+
+  it('does not speak of everyone in the price dialog when one farm pays', async () => {
+    const [hill] = billPreview().payers;
+    preview = billPreview({ ready: false, complete: false, payers: [hill], reasons: [{ code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Hill Farm'] }] });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose price: Weedout' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Price: Weedout');
   });
 
   it('lists every open question with its control, and holds Make invoices', async () => {

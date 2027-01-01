@@ -184,6 +184,25 @@ export function mainCommitsInPrOnGitHub({ stagingSha, headSha, repo, gh }) {
     : null;
 }
 
+// A catch-up from staging into Dev (ship.md › Dev): a person merges it with a merge commit, because an agent's squash would
+// drop staging's commits from Dev's history and the next catch-up would meet them again. It is one when any of the PR's own
+// commits is a staging commit Dev lacks. null when none is; an unreadable answer refuses. GitHub lists up to 250 commits:
+// past that only the listed ones are compared, so ordinary Dev PRs are never refused for staging being far ahead.
+export function stagingCatchUpProblem({ devSha, prCommits, repo, gh }) {
+  const repoPath = ghApiRepoPath(repo);
+  if (!repoPath || !SHA_RE.test(String(devSha || ""))) return "the pull request's repository or base commit could not be read";
+  let staging;
+  try {
+    staging = JSON.parse(String(gh(["api", `${repoPath}/compare/${devSha}...staging`, "--jq", "[.commits[].sha]"])));
+  } catch (error) {
+    return `GitHub's list of staging's commits could not be read (${show(String(error?.message || error).split(/\r?\n/)[0])})`;
+  }
+  if (!Array.isArray(staging)) return "GitHub's list of staging's commits is unreadable";
+  return staging.some((sha) => prCommits.has(String(sha).toLowerCase()))
+    ? "it carries staging's own commits, so it is a catch-up from staging, which a person merges with \"Create a merge commit\" (ship.md › Dev): hand Mason the link"
+    : null;
+}
+
 // #1838 HIGH 2 (Mason's agents, 2026-11-12): CODEOWNERS names masonwells1, the account the agents share, so an
 // agent's approving review would count as a code owner's on a .github/ change (the release guard included).
 // Agents never approve a pull request; Taha or Mason does, by hand. null when the text approves nothing.

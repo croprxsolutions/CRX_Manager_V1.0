@@ -21,7 +21,7 @@ BEGIN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '453709a60b0b4d646ddd03f1bd2bc73f' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = 'b2f76fa3c0294bf8ef956e51abd31539' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_REVERSE: Lot Trace is not the body, mode, owner, setting or grants 20270505230000 left. Find out what changed it first.';

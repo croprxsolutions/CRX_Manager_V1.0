@@ -85,7 +85,7 @@ BEGIN
                              THEN COALESCE(' (' || owner.farm_name || ')', '') ELSE '' END
                END
                  || CASE WHEN arf.acres = 0 AND EXISTS (SELECT 1 FROM application_record_fields beside WHERE beside.application_record_id = ar.id AND beside.id <> arf.id)
-                         THEN ' (0 ac)' ELSE '' END, ', ' ORDER BY arf.sort_order, f.field_name, arf.id)
+                         THEN ' (0 ac)' ELSE '' END, ', ' ORDER BY arf.sort_order, btrim(f.field_name), arf.id)
          FROM application_record_fields arf
          JOIN fields f ON f.id = arf.field_id
          LEFT JOIN customers owner ON owner.id = f.customer_id
@@ -163,7 +163,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '453709a60b0b4d646ddd03f1bd2bc73f' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = 'b2f76fa3c0294bf8ef956e51abd31539' AND p.prosecdef AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_POSTFLIGHT: Lot Trace has another body, mode, owner, setting or grant';

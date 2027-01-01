@@ -133,7 +133,8 @@ async function blockedOn(label, holder, { mayEnd = false } = {}) {
   let by = '';
   for (const t0 = Date.now(); Date.now() - t0 < 15000; await new Promise((r) => setTimeout(r, 100))) {
     if (ended.has(label)) {
-      if (mayEnd) return 'nothing (refused at once)';
+      // A call that simply finished met nobody, so the collision never happened: that must fail, not pass.
+      if (mayEnd && !ended.get(label).ok && RETRYABLE.test(ended.get(label).out)) return 'nothing (refused at once)';
       throw new Error(`${label} ended before ${holder} blocked it: ${ended.get(label).out}`);
     }
     by = scalar(`SELECT coalesce(string_agg(DISTINCT b.application_name, '+'), '') FROM pg_stat_activity a, unnest(pg_blocking_pids(a.pid)) bp JOIN pg_stat_activity b ON b.pid = bp WHERE a.application_name = '${label}';`);

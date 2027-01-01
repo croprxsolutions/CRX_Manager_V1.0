@@ -191,11 +191,11 @@ Without these, the specs fall back to fixed test-account emails written in the s
 
 ### Signing In As Each Role (agents, Mason's PC)
 
-Every role has a ready login for agents, both locally and on staging (set up 2026-12-13). Never type, read or print a password; never click **Sign Out** (it signs that session out everywhere).
+Every role has a ready login for agents, both locally and on staging (set up 2026-12-13). Never type, read or print a password (one exception, on Dev, below); never click **Sign Out** (it signs that session out everywhere).
 
 **Local Docker app** (`scripts/local-app`): the lane's git-ignored settings file holds one login per role. Main app (`app.mjs`, `http://127.0.0.1:5199`): `scripts/local-app/.state/local.env`. Screen walkthrough (`walkthrough.mjs`): `scripts/local-app/.state/screen-walk/local.env` in the feature checkout, at the URL `walkthrough.mjs status` prints (its own port, not 5199). Keys: `LOCAL_TEST_*` (admin), `LOCAL_REP_*`, `LOCAL_APPLICATOR_*`, `LOCAL_DRIVER_*`, `LOCAL_OFFICE_*` (`_EMAIL` / `_PASSWORD`). `rebuild` and `seed` create them, and `seed` repairs one whose password drifted. Sign in from a script or Playwright spec that reads the file (see `scripts/local-app/README.md`), never by pasting the password. The sales-gauntlet lane has the admin plus two sales-rep logins (`LOCAL_REP_*`, `LOCAL_OTHER_REP_*`); the doc-bytes lane has only the admin login.
 
-**Dev** (`https://dev.croprxsolutions.app`, the violet "DEV · not the live app" strip, its own database): where agent work is tried after its merge (`ship.md` › Dev). The role windows below are signed in to staging, not Dev; ask Mason for a Dev sign-in when a check needs one. Never test on a Vercel preview link: except for `Dev` and `staging`, previews use the live database.
+**Dev** (`https://dev.croprxsolutions.app`, the violet "DEV · not the live app" strip, its own database): where agent work is tried after its merge (`ship.md` › Dev). The Sales rep and Applicator windows below also hold a Dev sign-in, as the same test people (checked 2026-12-31); Driver and Office do not. Open the Dev address in the window and confirm the name beside Sign Out. If a Dev sign-in is missing, ask Mason; with his yes in that conversation, Claude may set a new random password for the `QA Reusable` person whose role window lost it, and no other, in Dev's Settings > Users and sign that window in. First check that no other session is using that window. Never put the password in a reply, file, commit or PR, and never do this on staging or the live app. Never test on a Vercel preview link: except for `Dev` and `staging`, previews use the live database.
 
 **Staging** (`https://staging.croprxsolutions.app`, test data only): one Chrome profile per role, each signed in once by Mason with the Claude in Chrome extension connected:
 
@@ -211,7 +211,7 @@ Every role has a ready login for agents, both locally and on staging (set up 202
 - **Codex:** use these windows only through desktop control Mason has allowed; otherwise hand the staging screen check to Claude.
 - A role window works only while it is open. If a role is missing from `list_connected_browsers`, open the four role profiles yourself before reporting that role as unavailable: run `chrome.exe --new-window --profile-directory="CRX Staging Rep" https://staging.croprxsolutions.app/`, and the same for `CRX Staging Applicator`, `CRX Staging Driver` and `CRX Staging Office`, then list again after about ten seconds. The profile folder names do not match the roles, so open all four and pick by the name beside Sign Out. If the page offers a newer version, press Reload before checking.
 - When the check is done, close only the windows that command opened: each holds the single staging tab, because `--new-window` never adds a tab to a window that was already open. Leave every other window alone. Close the windows, never the Chrome process: every profile shares it with Mason's own windows. Closing a window keeps its sign-in.
-- If a role window shows the Vercel sign-in or the app's sign-in page, stop and ask Mason to sign that window in again; never sign in yourself.
+- If a role window shows the Vercel sign-in or the app's sign-in page, stop and ask Mason to sign that window in again; never sign in yourself (Dev: see above).
 
 ### Sidebar Navigation Test Expectations
 

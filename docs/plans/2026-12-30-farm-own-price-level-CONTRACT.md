@@ -33,12 +33,35 @@ This replaces two earlier answers in `CONTRACT-field-billing.md` R2: "one price 
 | P7 | **Below cost** is judged on each payer's own price, with today's rules for each job kind. An ordinary job is still refused, for an admin too; the refusal now names the farm, or every farm at that price, and sends people to the field invoice screen, because correcting the job's price changes nothing. A rep is still never shown a cost. |
 | P8 | **Firm quotes that do not give one price** (two prices, another unit, a unit beside the price that comes to another price per stock unit, only some of the farm's fields, changed since they were sent) are never guessed. Tank job: the Billing tab names the farm and product and the office picks. Ordinary job: refused, naming the farm and product, and pointing to the field invoice screen. Only a farm the bill shares the product to counts: on a tank job shared by tank, one that got none of it raises no question, and only the fields that got it are looked at. |
 | P9 | **What is billed is what was shown.** The tank job's preview shows each payer's own unit price; the `state` check covers payers' levels and quotes; the totals beside the split not in use are worked out with that split's own questions, and are not shown while anything is missing from them; "Usage changed" compares each payer at the price they were billed; invoices already made never change. Records made before this file have one price per product and keep reading that way. |
-| P10 | The spray rate and the service line do not change. |
+| P10 | The spray rate and the service line do not change. *(Replaced by S1 to S6 below, `20270507220000`.)* |
 | P11 | **A tank job no longer asks about a quote at another price.** A Firm sent quote sets the price; a draft, Maybe or Just quoting is ignored. The office can still click any listed quote on the Billing tab. |
 
 P3 goes in the shared match, so jobs, hand-made field invoices (preview and save), Split Billing and blend tickets agree. Nothing else about those three changes.
 
 Not in scope: new screens, new settings. One plain line on the job page is allowed where its price reads as what will be billed.
+
+## Each farm's own spray rate
+
+Mason, 2026-12-31, asked with this example: "yes, each farm pays its own spray rate". Oak's tank job, Oak's rate 8.00 an acre, Elm's 9.50, 40 acres of Elm's: 320.00 before, 380.00 now. Ordinary jobs already bill this way. Migration `20270507220000`, after `20270507210000`; the facts were read on that file's bodies.
+
+| # | Rule |
+|---|---|
+| S1 | **On a tank job each farm pays its own rate on its own acres.** The job's line has no one rate then ("By payer"), and each payer's line has theirs. Acres, shares and rounding do not change (R4, R5). Below cost is judged at each farm's own rate (R9). |
+| S2 | **Whose rate.** The job's customer: the rate stored on the first spray day (R3), as before. Another farm: its own rate for the service and the job's season, else the service's standard rate, as an ordinary job finds them (by the job's season, or the current one when the job has none). The database stores no rate per farm on the spray day and keeps no history of them, so another farm's is read when the job is billed. Rates are per season, so this differs only when one is changed within the season. |
+| S3 | **A rate the office sets on the Billing tab is for everyone on the job,** as today, and as a price it types (P6). Dropping it goes back to each farm's own. |
+| S4 | **A missing or $0 rate is never billed.** The Billing tab names the farm and asks for a rate. When the job customer's own is missing it asks as before. |
+| S5 | **What is billed is what was shown,** as in P9. A job whose payers all have the job customer's rate is billed to the cent as before. |
+| S6 | **Bills already made keep their rates.** "Usage changed" compares each farm at the rate it was billed. One that pays only since then pays its own rate, or the one rate of a bill made before this file or at a rate the office set; with no usable rate the spraying is named as not comparable. |
+
+**Known limits.**
+
+- A farm whose own rate is $0 on purpose is asked about too, and the way out is one rate for everyone on the job.
+- When the job's customer or its service is changed after spraying, the stored rate is no longer that customer's for that service. The office then sets one rate, and it is for everyone; the Billing tab says so.
+- When the farms' rates differ and none is below cost, the service's cost is shared between their invoices by their dollars, as before, not by their acres. The total is right, and commissions do not count the service.
+
+**Functions.** New and private: `_field_job_payer_rates`. Written again: `_field_job_bill_basis`, `_field_job_split_bill`, `_field_job_total_reasons`, `_field_job_as_billed`. No table, grant or argument changes; `invoice_field_job` reads the answer and is not changed.
+
+**Proof.** `scripts/smoke/prove-farm-own-spray-rate-real-schema.mjs`: the example before and after; a split field; the standard rate; one farm paying all of another's job; a rate changed after spraying, last season's, and after the preview; a farm that pays no spraying; an office rate set, clicked and dropped; no rate; below cost; the totals beside the split not in use; every column unchanged at one rate; "Usage changed" on bills made before and after; send back and bill again; and the undo.
 
 ## Known limits
 

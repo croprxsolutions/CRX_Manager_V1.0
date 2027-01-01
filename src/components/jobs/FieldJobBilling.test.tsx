@@ -107,6 +107,39 @@ describe('what a job would bill', () => {
     expect(screen.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
   });
 
+  const spraying = (over = {}) => billLine({ kind: 'service', product_id: null, name: 'Ground', unit: 'ac', quantity: 40, billed_as: 'sprayed', ...over });
+  const ground = { service_id: 'S1', name: 'Ground', billed: true, acres: 40, stored_rate_cents: 800, rate_cents: 800, source: 'spray_day' as const, pick: null, pick_lapsed: false };
+
+  it('shows each payer its own spray rate, and says that a rate picked for the job is for everyone', async () => {
+    const [hill, lake] = billPreview().payers;
+    preview = billPreview({ service: ground, lines: [billLine(), spraying({ unit_price_cents: null, amount_cents: 33500, price_source: null, one_price: false })],
+      payers: [{ ...hill, lines: [...hill.lines, spraying({ quantity: 30, unit_price_cents: 800, amount_cents: 24000 })] }, { ...lake, lines: [...lake.lines, spraying({ quantity: 10, unit_price_cents: 950, amount_cents: 9500 })] }] });
+    show();
+    expect((await screen.findAllByText("Each payer's own rate, shown below.")).length).toBeGreaterThan(0);
+    const payers = screen.getByText('Each payer').parentElement!;
+    expect(within(payers).getByText('30 ac · $8.00 per acre')).toBeInTheDocument();
+    expect(within(payers).getByText('10 ac · $9.50 per acre')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change rate: Ground' })[0]);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Rate for everyone on the job: Ground');
+    await choose(/Bill at/, /^\$8\.00 per acre: Rate on the first spray day$/);
+  });
+
+  it('names where the rate came from when one payer pays all the spraying at their own rate', async () => {
+    preview = billPreview({ service: ground, lines: [spraying({ unit_price_cents: 950, amount_cents: 38000, price_source: null, one_price: true })] });
+    show();
+    expect((await screen.findAllByText("The payer's own rate")).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Rate on the first spray day')).not.toBeInTheDocument();
+  });
+
+  it('names a farm with no spray rate, with Set rate', async () => {
+    preview = billPreview({ ready: false, complete: false, service: ground, lines: [spraying({ unit_price_cents: null, amount_cents: null, price_source: null, one_price: false })],
+      reasons: [{ code: 'SERVICE_RATE_NEEDED', service_name: 'Ground', payers: ['Lake Farm'] }] });
+    show();
+    expect(await screen.findByText(/^Ground: no rate per acre for Lake Farm\. Set one rate for everyone on the job/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Set rate: Ground' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Make invoices' })).toBeDisabled();
+  });
+
   it('lists every open question with its control, and holds Make invoices', async () => {
     preview = billPreview({ ready: false, complete: false, reasons: [
       { code: 'PRICE_PICK_NEEDED', product_id: 'P1', product_name: 'Weedout', why: ['quote'] },

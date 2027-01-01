@@ -22,7 +22,7 @@ export interface BillReason {
   product_id?: string | null; product_name?: string | null;
   service_id?: string | null; service_name?: string | null;
   field_id?: string | null; field_name?: string | null;
-  /** The farms whose own Firm quotes do not give one price. */
+  /** The farms whose own Firm quotes do not give one price, or that have no spray rate. */
   payers?: string[];
 }
 
@@ -257,7 +257,9 @@ export function reasonText(reason: BillReason): string {
     case 'PRICE_PICK_NEEDED': return `${product}: choose the price, because ${pickWhyText(reason.why, reason.payers)}.`;
     case 'UNIT_CHANGED': return `${product}: its stock unit is not the one its price and tank amounts were recorded in. Put the unit back on the product, or correct the tank that differs.`;
     case 'COST_MISSING': return `${product}: its cost in the catalog is missing or is not whole cents. It has to be fixed on the product first.`;
-    case 'SERVICE_RATE_NEEDED': return `${reason.service_name ?? 'The application'}: set the rate per acre.`;
+    case 'SERVICE_RATE_NEEDED': return reason.payers?.length
+      ? `${reason.service_name ?? 'The application'}: no rate per acre for ${reason.payers.join(' and ')}. Set one rate for everyone on the job, or have an admin add theirs on the application service, then refresh.`
+      : `${reason.service_name ?? 'The application'}: set the rate per acre. It is for everyone on the job.`;
     case 'FIELD_PAYER_MISSING': return `${reason.field_name ?? 'A sprayed field'}: nobody is set to pay for it. Set who pays on the field.`;
     case 'AMOUNT_NOT_SETTLED': return `${product}: its amount is unknown, or too large for an invoice line. Check its rate and its tanks.`;
     case 'NOTHING_TO_BILL': return 'Nothing to bill: everything on this job is $0.';
@@ -311,7 +313,10 @@ export interface PickDraft { choice: string | null; typed: string; reason: strin
 export function pickFacts(preview: BillPreview, productId: string | null): PickFacts | null {
   const { state, service } = preview;
   if (productId === null) {
-    return service && { state, id: service.service_id, name: service.name ?? 'the application', amount: quantity(service.acres, 'ac'), price: priceText(service.rate_cents, 'acre') };
+    const line = preview.lines.find((l) => l.kind === 'service' && l.amount_cents !== null);
+    // One payer may pay all the spraying, at a rate that is not the job's.
+    const cents = line?.unit_price_cents ?? service?.rate_cents ?? null;
+    return service && { state, id: service.service_id, name: service.name ?? 'the application', amount: quantity(service.acres, 'ac'), price: line?.one_price === false ? "Each payer's own" : priceText(cents, 'acre') };
   }
   const price = preview.prices.find((p) => p.product_id === productId);
   if (!price) return null;

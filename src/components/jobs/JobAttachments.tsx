@@ -125,7 +125,8 @@ export default function JobAttachments({ jobId, canEdit = true }: JobAttachments
           Sentry.captureException(toSentryError(err), {
             extra: { context: 'Upload job attachment' },
           });
-          toast('error', (await attachmentRefusal(err)) ?? `Upload failed for "${file.name}".`);
+          const reason = await attachmentRefusal(err);
+          toast('error', `Upload failed for "${file.name}".${reason ? ` ${reason}` : ''}`);
         }
       }
       if (ok > 0) {

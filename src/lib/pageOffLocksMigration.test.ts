@@ -27,18 +27,13 @@ describe('page off locks migration', () => {
     for (const { alias, page } of aliases) expect(normalizeDeniedPages([alias])).toEqual([page]);
   });
 
-  if (ours.length === 0) {
-    it('NO OTHER NAME APPLIES YET: Season Reports, which the database already counts as Job Schedule, is not on this branch', () => {
-      expect(migration).toContain("WHEN 'jobs' THEN ARRAY['jobs', 'field-season-reports']");
-      // It comes with commit 595a250067, page and name together. The page without the name would be a switch the database ignores.
-      expect(PAGE_PERMISSIONS.map((page) => page.key)).not.toContain('field-season-reports');
-      expect(app).not.toContain('field-season-reports');
-    });
-  } else {
-    it.each(ours)('counts $alias as the same switch as $page', ({ alias, page }) => {
-      expect(migration).toContain(`WHEN '${page}' THEN ARRAY['${page}', '${alias}']`);
-    });
-  }
+  it.each(ours)('counts $alias as the same switch as $page', ({ alias, page }) => {
+    expect(migration).toContain(`WHEN '${page}' THEN ARRAY['${page}', '${alias}']`);
+  });
+
+  it('has the one other name these pages have today', () => {
+    expect(ours).toEqual([{ alias: 'field-season-reports', page: 'jobs' }]);
+  });
 
   it('the notice email asks for the same pages as the notice itself', () => {
     expect(migration).toContain("PERFORM public.require_my_page(ARRAY['jobs']);");

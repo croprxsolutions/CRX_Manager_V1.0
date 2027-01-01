@@ -82,7 +82,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     : ['document-uploads', 'supplier-price-evidence'].includes(bucket) ? `${who}/${name}.jpg`
       : bucket === 'customer-documents' ? `${CUST}/${name}-${who}.pdf`
         : `kept/${bucket === 'team-note-attachments' ? who : DELIVERY}/${name}-${who}.jpg`);
-  psql('GRANT USAGE ON SCHEMA storage TO authenticated; GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated;', { user: 'supabase_admin' });
+  psql('GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role; GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated, service_role;', { user: 'supabase_admin' });
   const photo = container(`${rulesHeld ? '' : cut}
     INSERT INTO storage.objects(bucket_id,name,owner_id) VALUES ('job-attachments','${AHEAD}/mine.pdf','${APP}'),('job-attachments','${AHEAD}/theirs.pdf','${ADMIN}'),
     ${BUCKETS.flatMap((b) => [ADMIN, REP, APP, DRIVER].map((u) => `('${b}','${inBucket(b, u, 'a')}','${u}')`)).join(',')};`);
@@ -95,10 +95,12 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const list = (pages) => (pages === null ? 'NULL' : `ARRAY[${pages.map((p) => `'${p}'`).join(',')}]::text[]`);
   const pagesOff = (who, pages) => `SET LOCAL session_replication_role=replica;
     UPDATE public.profiles SET denied_pages=${list(pages)} WHERE id='${who}'; SET LOCAL session_replication_role=origin;`;
+  /** Signed in, or one of the API's other two roles, whose claims name nobody. */
+  const as = (role) => `${role === 'authenticated' ? '' : `PERFORM set_config('request.jwt.claims', '{"role":"${role}"}', true);`} SET LOCAL ROLE ${role};`;
   /** "saved N" (rows) or "refused: why", and whether anything stored changed. */
-  function save(who, pages, statement, { before = '' } = {}) {
+  function save(who, pages, statement, { before = '', role = 'authenticated' } = {}) {
     const raw = attempt(who, `${before}${pagesOff(who, pages)} ${snapshot('f0')}
-      BEGIN SET LOCAL ROLE authenticated; ${statement}; GET DIAGNOSTICS n = ROW_COUNT; RESET ROLE; t := 'saved ' || n;
+      BEGIN ${as(role)} ${statement}; GET DIAGNOSTICS n = ROW_COUNT; RESET ROLE; t := 'saved ' || n;
       EXCEPTION WHEN OTHERS THEN t := 'refused: ' || SQLERRM; END;
       ${snapshot('f1')} v := t || CASE WHEN f0 = f1 THEN ', nothing changed' ELSE ', stored' END;`);
     assert.ok(raw.startsWith('ok|'), raw);
@@ -311,12 +313,13 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   /** Every other bucket: what each person may add, change, remove and read, every page of theirs off in each of the four. */
   function otherBuckets() {
     const out = {};
-    for (const bucket of BUCKETS) for (const [label, who] of Object.entries({ admin: ADMIN, rep: REP, applicator: APP, driver: DRIVER })) {
+    const people = { admin: [ADMIN], rep: [REP], applicator: [APP], driver: [DRIVER], office: [OFFICE], 'not signed in': [OFFICE, 'anon'], 'the service key': [OFFICE, 'service_role'] };
+    for (const bucket of BUCKETS) for (const [label, [who, role = 'authenticated']] of Object.entries(people)) {
       out[`${bucket} ${label}`] = [
-        save(who, ALL, `INSERT INTO storage.objects(bucket_id,name,owner_id) VALUES ('${bucket}','${inBucket(bucket, who, 'b')}','${who}')`),
-        save(who, ALL, `UPDATE storage.objects SET metadata='{"pl":1}'::jsonb WHERE bucket_id='${bucket}'`),
-        save(who, ALL, `DELETE FROM storage.objects WHERE bucket_id='${bucket}'`),
-        attempt(who, `${pagesOff(who, ALL)} SET LOCAL ROLE authenticated; v := 'reads ' || (SELECT count(*) FROM storage.objects WHERE bucket_id='${bucket}'); RESET ROLE;
+        save(who, ALL, `INSERT INTO storage.objects(bucket_id,name,owner_id) VALUES ('${bucket}','${inBucket(bucket, who, 'b')}','${who}')`, { role }),
+        save(who, ALL, `UPDATE storage.objects SET metadata='{"pl":1}'::jsonb WHERE bucket_id='${bucket}'`, { role }),
+        save(who, ALL, `DELETE FROM storage.objects WHERE bucket_id='${bucket}'`, { role }),
+        attempt(who, `${pagesOff(who, ALL)} ${as(role)} v := 'reads ' || (SELECT count(*) FROM storage.objects WHERE bucket_id='${bucket}'); RESET ROLE;
           v := v || ' with off: ' || (SELECT array_to_string(denied_pages,'+') FROM public.profiles WHERE id='${who}');`)].join(' / ');
     }
     return out;
@@ -354,6 +357,10 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   const start = { rest: catalog(false), all: catalog(true) };
   const buckets = otherBuckets();
+  /** A job attachment added with no person behind the request: by nobody, and by the service key. */
+  const noPerson = () => ['anon', 'service_role'].map((role) => save(OFFICE, ALL, `INSERT INTO storage.objects(bucket_id,name) VALUES ('job-attachments','${AHEAD}/nobody.pdf')`, { role })).join(' / ');
+  const noPersonBefore = noPerson();
+  same('Before: a job attachment from nobody is refused, from the service key it is saved', `refused: new row violates row-level security, nothing changed / ${OK()}`, noPersonBefore);
   matrix('BEFORE', false);
   const runSmoke = () => container(lf(smoke('smoke-field-page-locks.sql'))).stderr;
   same('SMOKE: says the migration is missing before it is applied', true, /SMOKE_PREREQ: 20270505160000/.test(runSmoke()));
@@ -366,6 +373,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const wrongBody = applyAsOneMessage(file, { allowFailure: true });
   same('APPLY: refused over another lot-save body, nothing added', 'refused, no functions', `${/PAGE_LOCKS_PREFLIGHT: a function is not the reviewed body: public.set_application_record_lots/.test(wrongBody.stderr) ? 'refused' : 'NOT REFUSED'}, ${val("SELECT CASE WHEN to_regprocedure('public.my_page_is_on(text[])') IS NULL THEN 'no functions' ELSE 'functions' END;")}`);
   psql(`${original};`);
+  // A login that new functions are given to by default, as a reporting login is.
+  psql('CREATE ROLE proof_reporting NOLOGIN; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO proof_reporting;');
   const apply = () => { const r = applyAsOneMessage(file, { allowFailure: true }); assert.equal(r.status, 0, `apply failed: ${r.stderr.slice(0, 900)}`); };
   apply();
   same('APPLY: a second apply is refused', true, /PAGE_LOCKS_PREFLIGHT: this migration was already applied/.test(applyAsOneMessage(file, { allowFailure: true }).stderr));
@@ -382,6 +391,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   matrix('AFTER', true);
   const after = otherBuckets();
   for (const [name, before] of Object.entries(buckets)) same(`Other files unchanged, every page off: ${name}`, before, after[name]);
+  same('The same after it: nobody is refused, the service key saves', noPersonBefore, noPerson());
   same('The assigned driver may still add a delivery photo', true, after['delivery-photos driver'].startsWith(OK()));
   same('An admin may still change blend ticket images in place', true, /^[^/]+ \/ saved [1-9]\d*, stored \//.test(after['blend-ticket-images admin']));
   same('Every one of those reads had every page off', true, Object.values(after).every((v) => v.endsWith(` with off: ${ALL.join('+')}`)));
@@ -397,6 +407,9 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('my_page_is_on: an inactive admin', 'ok|false', ask(IDLE_ADMIN, [], "ARRAY['jobs']"));
   same('my_page_is_on: nobody signed in', 'ok|false', ask(nid(), [], "ARRAY['jobs']"));
   same('The new functions are for signed-in people only', '2 signed-in, 0 anon, 0 service', val(`SELECT count(*) FILTER (WHERE has_function_privilege('authenticated',oid,'EXECUTE')) || ' signed-in, ' || count(*) FILTER (WHERE has_function_privilege('anon',oid,'EXECUTE')) || ' anon, ' || count(*) FILTER (WHERE has_function_privilege('service_role',oid,'EXECUTE')) || ' service' FROM pg_proc WHERE proname IN (${MADE});`));
+
+  same('A login that gets every new function by default cannot run them', '2 functions, extra logins: none', val(`SELECT count(DISTINCT p.oid) || ' functions, extra logins: ' || COALESCE(string_agg(DISTINCT x.login, ', ') FILTER (WHERE x.login IS NOT NULL), 'none')
+    FROM pg_proc p LEFT JOIN LATERAL (SELECT a.grantee::regrole::text AS login FROM aclexplode(p.proacl) a WHERE a.grantee NOT IN (p.proowner,'authenticated'::regrole)) x ON true WHERE p.proname IN (${MADE});`));
 
   // Cost: the page is read once for the whole statement.
   const calls = attempt(REP, `INSERT INTO public.job_tags(name) SELECT '[PL] many ' || g FROM generate_series(1,200) g; SET LOCAL track_functions='all';

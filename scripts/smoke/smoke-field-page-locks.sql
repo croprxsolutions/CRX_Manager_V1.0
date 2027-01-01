@@ -1,5 +1,5 @@
 -- 20270505160000 (page off means off, five job items). Invented rep, customer, product, job and spray record; a real active admin.
--- The rep saves a tag, a worksheet, an attachment row, lot numbers and a notice with their pages on; with the page off each is
+-- The rep saves a tag, a tag on a job, a worksheet, an attachment row, lot numbers and a notice with their pages on; with the page off each is
 -- refused with the page message and nothing changes; the notice after spraying still goes with one of its two pages on; the
 -- admin is never stopped. The full matrix is in prove-field-page-locks-real-schema.mjs. Terminal rollback.
 DO $smoke$
@@ -61,6 +61,10 @@ BEGIN
       UNION ALL SELECT 14, v_rep, '{jobs}', format('SELECT public.record_job_post_notifications(%L, ''Smoke'', ''Smoke'', NULL, %L)', v_done, 'smk-post-on-' || v_tag), NULL
       UNION ALL SELECT 15, v_rep, '{jobs,field-invoices}', format('SELECT public.confirm_job_notification_sent(n.id, NULL, NULL, NULL, %L) FROM public.job_notifications n WHERE n.job_id = %L', 'smk-sent-off-' || v_tag, v_done), 'jobs, field-invoices'
       UNION ALL SELECT 16, v_rep, '{jobs}', format('SELECT public.confirm_job_notification_sent(n.id, NULL, NULL, NULL, %L) FROM public.job_notifications n WHERE n.job_id = %L', 'smk-sent-on-' || v_tag, v_done), NULL
+      UNION ALL SELECT 17, v_rep, '{}', format('INSERT INTO public.job_tags (name) VALUES (%L)', 'link-' || v_tag), NULL
+      UNION ALL SELECT 18, v_rep, '{jobs}', format('INSERT INTO public.job_tag_assignments (job_id, tag_id) SELECT %L, t.id FROM public.job_tags t WHERE t.name = %L', v_ahead, 'link-' || v_tag), 'jobs'
+      UNION ALL SELECT 19, v_rep, '{}', format('INSERT INTO public.job_tag_assignments (job_id, tag_id) SELECT %L, t.id FROM public.job_tags t WHERE t.name = %L', v_ahead, 'link-' || v_tag), NULL
+      UNION ALL SELECT 20, v_rep, '{jobs}', format('DELETE FROM public.job_tag_assignments WHERE job_id = %L', v_ahead), 'jobs'
     ) s ORDER BY s.n
   LOOP
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -83,6 +87,7 @@ BEGIN
 
   IF (SELECT count(*) FROM public.job_loader_worksheets WHERE job_id = v_ahead AND capacity_gal = 500) <> 1
      OR (SELECT count(*) FROM public.job_attachments WHERE job_id = v_ahead) <> 1
+     OR (SELECT count(*) FROM public.job_tag_assignments WHERE job_id = v_ahead) <> 1
      OR (SELECT count(*) FROM public.application_record_lots WHERE application_record_id = v_record) <> 1
      OR (SELECT count(*) FROM public.job_notifications WHERE job_id IN (v_ahead, v_done)) <> 2
      OR (SELECT count(*) FROM public.job_notifications WHERE job_id = v_done AND status = 'sent') <> 1

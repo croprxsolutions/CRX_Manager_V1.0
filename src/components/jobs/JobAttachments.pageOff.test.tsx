@@ -27,6 +27,7 @@ vi.mock('../../lib/db', async (importOriginal) => ({
 import JobAttachments from './JobAttachments';
 
 const SAYS = 'You do not have access to this page. Ask an administrator if you need access';
+const NOT_UPLOADED = `Upload failed for "new.pdf". ${SAYS}`;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -56,7 +57,7 @@ describe('JobAttachments with Job Schedule switched off', () => {
     await screen.findByText('log.pdf');
     fireEvent.change(screen.getByLabelText('Attach log files'), { target: { files: [new File(['x'], 'new.pdf', { type: 'application/pdf' })] } });
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', SAYS));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', NOT_UPLOADED));
     expect(row).not.toHaveBeenCalled();
   });
 
@@ -69,7 +70,7 @@ describe('JobAttachments with Job Schedule switched off', () => {
     await screen.findByText('log.pdf');
     fireEvent.change(screen.getByLabelText('Attach log files'), { target: { files: [new File(['x'], 'new.pdf', { type: 'application/pdf' })] } });
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', SAYS));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', NOT_UPLOADED));
     expect(remove).toHaveBeenCalledExactlyOnceWith([upload.mock.calls[0][0]]);
     expect(screen.queryByText('new.pdf')).not.toBeInTheDocument();
   });

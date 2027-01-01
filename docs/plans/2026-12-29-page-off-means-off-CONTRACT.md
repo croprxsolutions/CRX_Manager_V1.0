@@ -1,6 +1,6 @@
 # Page off means off: the saves behind five job items
 
-Status: built locally on `claude/field-page-locks-2`; not applied, not deployed. Mason's rule (2026-12-26): when an admin switches a page off for a person, that person cannot do that page's work, also not through the database. He named lot numbers (Record Book), job tags, loader worksheets, job attachments and customer notices.
+Status: built on `claude/field-page-off-locks`, for Dev; not applied or deployed anywhere else. Mason's rule (2026-12-26): when an admin switches a page off for a person, that person cannot do that page's work, also not through the database. He named lot numbers (Record Book), job tags, loader worksheets, job attachments and customer notices.
 
 ## Today
 
@@ -22,7 +22,7 @@ The app already hides a switched-off page and sends the person to their home scr
 - **Active admins** keep all they have, whatever their list says. An inactive account is refused, admin or not, as today.
 - The office and driver roles do none of these six today, and still do not. Applicators can open the Record Book but not save lots; that stays.
 - An empty list, or one with only unrelated pages, switches nothing off here. The database does not store a missing list; the check would read one as empty.
-- The Season Reports page shares the Job Schedule switch, so the database counts its name (`field-season-reports`) as Job Schedule too. That page, and its name in the app's Page Access, come with the season reports work (commit `595a250067`, on the combined field branch), not with this branch. Until then no list holds the name and it changes nothing. A test says so in its title while that is the case, fails if the page arrives without the name, and fails if the app gives one of these three pages another name the database does not know.
+- The Season Reports page shares the Job Schedule switch, so the database counts its name (`field-season-reports`) as Job Schedule too. The app reads that older name as Job Schedule as well. A test fails if the app gives one of these three pages another name the database does not know.
 - A refused request changes nothing itself. Four saves are more than one request; see "Half-done changes". A retry by someone whose page has since been switched off is refused too, also when the first try was saved. A page switched off while a notice or lot save is running waits for that save.
 - A person refused with a screen still open sees "You do not have access to this page. Ask an administrator if you need access". A refused delete is never shown as done.
 
@@ -32,6 +32,8 @@ The app already hides a switched-off page and sends the person to their home scr
 
 **Decided (Mason, 2026-12-29).** Filing a spray record from a blend ticket keeps filing that ticket's own lot numbers with it, also when the person's Record Book page is off. It follows the Blend Tickets page. This is how it is built.
 
+**The same for a job correction.** Finishing a correction that changes a filed spray record clears that record's typed lots, with a copy in the record's history, as it does today. It is part of the correction, so it follows Job Schedule and not the Record Book.
+
 ## Half-done changes
 
 The screens send some saves as more than one request, and the database can only judge each request by itself. With the page off from the start, every request is refused and nothing changes. If an admin switches the page off in the moment between two requests, the first stays done and the second is refused. That is exactly what happens today when the connection drops at that moment; the lock adds a second, rare way to get there.
@@ -39,7 +41,7 @@ The screens send some saves as more than one request, and the database can only 
 | Save | What is left | What the person sees |
 |---|---|---|
 | Selecting a worksheet | No worksheet is selected, and printing uses the job's own numbers | The page message, and the list read again |
-| Uploading an attachment | The file is stored but on no list. The clean-up is refused too | The page message |
+| Uploading an attachment | The file is stored but on no list. The clean-up is refused too | Which file failed, and the page message |
 | Deleting an attachment | The row is still listed but its file is gone | The page message |
 | The bulk tag window | The tags already added or removed stay so | The page message, not which tags were saved |
 | Sending a notice | The notice is recorded; if its email went out, it stays marked as failed | The page message |
@@ -84,7 +86,7 @@ With the page off, both requests of selecting a worksheet are refused, and so ar
 
 ## Proof
 
-- `scripts/smoke/prove-field-page-locks-real-schema.mjs` (Docker, network off, real schema): every case before the migration, after it and after its undo, then applied again; every kind of write; the four on/off pairs; retries; inactive accounts; page lists; what is left when the page goes off between two requests; adding, changing, deleting and reading in every other bucket; the undo and its refusals; the undo chain down to `20270505070000`.
+- `scripts/smoke/prove-field-page-locks-real-schema.mjs` (Docker, network off, real schema): every case before the migration, after it and after its undo, then applied again; every kind of write; the four on/off pairs; retries; inactive accounts; page lists; what is left when the page goes off between two requests; adding, changing, deleting and reading in every other bucket, by each role, with nobody signed in and with the service key; the undo and its refusals; the undo chain down to `20270505070000`.
 - **What that proof cannot show:** the `customer-documents` bucket under its production rules: the shared harness skips `20260914100700`, so that bucket is compared under its older rules.
 - Deno tests for `send-email`: each on/off pair, no answer from the check, and every other email a rep may send never asks.
 - Screen tests: worksheets, attachments, tags, lots, both notice screens.

@@ -544,7 +544,7 @@ export function sanitizeError(error: unknown): string {
     return message.slice(jobLine.length).replace(/^:\s*/, '')
       .replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim()
       || (jobLine === 'JOB_LINE_BELOW_COST'
-        ? "A farm's price for a chemical on this job is below cost. Nothing was invoiced; invoice this job from the field-application editor, at a price that covers the cost."
+        ? "A farm's price for a chemical on this job is below cost. Nothing was invoiced; bill this job in Split Billing: choose it there as the source job and type a price that covers the cost."
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.

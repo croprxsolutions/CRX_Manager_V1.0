@@ -900,6 +900,9 @@ const jobPricePlaceholder = (row: ChemRow) => (row.product_id ? undefined : 'Pic
 
 /** Locked until there is a product, so picking one never replaces a typed price or cost (Mason, 2026-12-23). */
 const moneyLocked = (row: ChemRow, canEdit: boolean) => !canEdit || !row.product_id;
+/** Not for a line we do not bill, or a job already billed or called off. */
+const estimateHint = (row: ChemRow, status: JobStatus) => (row.customer_supplied || status === 'invoiced' || status === 'cancelled'
+  ? undefined : 'An estimate. Each farm is billed its own Firm quote or price level.');
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
   if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
@@ -6037,7 +6040,7 @@ export default function JobDetail() {
                       )}
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
-                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" hint={c.customer_supplied || status === 'invoiced' || status === 'cancelled' ? undefined : 'An estimate. Each farm is billed its own Firm quote or price level.'} unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
+                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" hint={estimateHint(c, status)} unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
                           placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
                       </div>
                       )}

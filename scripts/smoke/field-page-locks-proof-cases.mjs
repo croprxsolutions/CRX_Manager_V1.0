@@ -347,10 +347,12 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const writers = val(`SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text),'none') FROM pg_proc p
     WHERE p.pronamespace='public'::regnamespace AND (has_function_privilege('authenticated',p.oid,'EXECUTE') OR has_function_privilege('anon',p.oid,'EXECUTE'))
       AND p.prosrc ~* '(insert\\s+into|update|delete\\s+from)\\s+(only\\s+)?(public\\.)?(job_tags|job_tag_assignments|job_loader_worksheets|job_loader_worksheet_weights|job_attachments|job_notifications|application_record_lots)\\M';`);
-  say(`functions people can call that write these tables themselves: ${writers}`);
+  // Filing a blend ticket's own record and reversing a record: both keep their own rules (see the contract). A new name here needs its own answer.
+  same('Only these functions people can call write these tables themselves', 'create_application_record_from_blend_ticket(uuid,uuid,text), reverse_application_record(uuid,text,uuid)', writers);
   const direct = val(`SELECT string_agg(c.relname || '=' || (SELECT coalesce(string_agg(x.p, '+' ORDER BY x.p),'none') FROM unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE']) x(p) WHERE has_table_privilege('authenticated',c.oid,x.p)), ', ' ORDER BY c.relname)
     FROM pg_class c WHERE c.oid IN ('public.job_loader_worksheet_weights'::regclass,'public.job_notifications'::regclass,'public.application_record_lots'::regclass);`);
-  say(`table writes granted to signed-in people on the tables without a new rule: ${direct}`);
+  const openRules = val("SELECT count(*) FROM pg_policies WHERE schemaname='public' AND tablename IN ('job_loader_worksheet_weights','job_notifications','application_record_lots') AND cmd <> 'SELECT';");
+  same('The three tables without a new rule: the grants people hold, and no rule that lets anyone use them', 'application_record_lots=DELETE+INSERT+UPDATE, job_loader_worksheet_weights=none, job_notifications=DELETE+INSERT+UPDATE; rules 0', `${direct}; rules ${openRules}`);
   const inner = () => val(`SELECT count(*) FROM pg_proc p WHERE p.proname IN ('_set_application_record_lots_replay_impl_20261015','_confirm_job_notification_sent_replay_impl_20261015','_record_job_pre_notifications_replay_impl_20261015','_record_job_post_notifications_replay_impl_20261015')
     AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND NOT has_function_privilege('anon',p.oid,'EXECUTE');`);
   same('The four inner save functions can be called by nobody signed in', '4', inner());

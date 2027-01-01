@@ -15,6 +15,8 @@ One migration, `20270505230000_lot_trace_marks_zero_fields`, with its own undo. 
 
 A first version left a field filed at 0 acres out when another field of the record had more. That could hide a field that was sprayed and whose acres were left blank, so it is not used.
 
+Two names are compared as they are typed, without regard to capitals and spaces at the ends, as everywhere else in the app. So these still read alike, and Field Setup is where to change them: a name with another kind of blank pasted in, and a field that is itself named `Home (Miller Farm)` beside Miller Farm's `Home`.
+
 ## Proof
 
 `node scripts/smoke/prove-lot-trace-marks-zero-fields-real-schema.mjs` (Docker, network off), on jobs finished with the app's own Complete Job, a blend ticket filed by its own function, and older, tank and corrected records:
@@ -22,4 +24,4 @@ A first version left a field filed at 0 acres out when another field of the reco
 - each rule before the apply, after it, after the undo and after applying it again, with every other column and the order of the rows compared;
 - who may read it;
 - the apply and the undo refuse, and change nothing, when the function's body, mode, owner, setting or grants are not as expected; the undo also refuses while a later migration is in the ledger;
-- the time of a search that finds 400 of 4,400 records with 4,000 corrections on file, beside the earlier body.
+- the time of a search that finds 400 of 4,400 records with 4,000 corrections on file, beside the earlier body. That includes farms with two fields of one name, which took 6.3 seconds while each name was still looked up in the correction history.

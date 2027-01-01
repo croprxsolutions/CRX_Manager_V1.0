@@ -89,6 +89,12 @@ try {
   trace('two of one farm', filed(MILLER, [[T1, 30], [T2, 20]]), 'Home, Home', `${HOME1}, ${HOME2}`);
   trace('one field whose owner has another of its name', filed(MILLER, [[T1, 30]]), 'Home', HOME1);
   trace('two of one farm, one of them at 0', filed(MILLER, [[T1, 30], [T2, 0]]), 'Home, Home', `${HOME1}, ${HOME2} (0 ac)`);
+  // Every detail Field Setup can hold, in the order and words of a tank job's record; and a twin that holds fewer.
+  const [POND1, POND2] = [field(MILLER, 'Pond', 40), field(MILLER, ' pond', 42)];
+  seedSql(`UPDATE public.fields SET legal_description = 'NE 1/4 Sec 9', fsa_farm_number = '12', fsa_tract_number = '3', fsa_field_number = '4', county = 'Lake' WHERE id = '${POND1}';`);
+  const PONDS = [POND1, POND2].map((f) => scalar(`SELECT public._field_trace_name('${f}', NULL, '${MILLER}');`));
+  assert.deepEqual(PONDS, ['Pond (NE 1/4 Sec 9, FSA farm 12, tract 3, field 4, Lake County, IA, 40 ac field)', 'pond (IA, 42 ac field)']);
+  trace('two of one farm with other details', filed(MILLER, [[POND1, 30], [POND2, 20]]), 'Pond,  pond', PONDS.join(', '));
   // A blend ticket's record, filed by the app's own function; its third field has 0 typed as its acres.
   const plane = randomUUID(), ticket = randomUUID();
   seedSql(`INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, category, status, registration) VALUES ('${plane}', 'Plane ${TAG}', 'air', 'spray', 'active', 'N1LTF');

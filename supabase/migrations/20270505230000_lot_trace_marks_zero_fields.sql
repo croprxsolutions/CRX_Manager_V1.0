@@ -27,7 +27,7 @@ BEGIN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_PREFLIGHT: run this file as one transaction';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '14030617fd0a454b4ea520e74c49df3d' AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = '14030617fd0a454b4ea520e74c49df3d' AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_PREFLIGHT: Lot Trace is not the body, mode, owner, setting or grants 20270505070000 left. Apply that first, or find out what changed it.';
@@ -73,14 +73,22 @@ BEGIN
     -- when that copy was archived (a record keeps no name when it is filed). A batch job's record (job_applied_record_id) also tells
     -- same-named fields of one customer apart. Any other record does so for the fields of one owner, and names the farm beside
     -- a field when the record has another farm's field of that name.
-    -- Fields alike in every printed detail get no number there: a later job on another farm's field of the name could move it.
+    -- The details are in _field_trace_name's words, read here from the owner's own fields: that function reads the whole correction
+    -- history for each field, and numbers fields alike in every detail, which a later job on another farm's field of the name could move.
     -- A field filed at 0 acres beside other fields stays named and is marked: the 0 can mean "not sprayed" or "left blank".
     COALESCE(
       CASE WHEN arl.lot_cleared THEN (SELECT string_agg(public._field_trace_name(o.field_id, o.field_name, ar.customer_id), ', ' ORDER BY o.sort_order)
          FROM jsonb_to_recordset(arl.old_fields) AS o(field_id uuid, field_name text, sort_order integer)) END,
       (SELECT string_agg(CASE WHEN ar.job_applied_record_id IS NOT NULL THEN public._field_trace_name(f.id, NULL, ar.customer_id)
-                 ELSE CASE WHEN EXISTS (SELECT 1 FROM fields twin WHERE twin.customer_id = f.customer_id AND twin.id <> f.id AND lower(btrim(twin.field_name)) = lower(btrim(f.field_name)))
-                             THEN regexp_replace(public._field_trace_name(f.id, NULL, f.customer_id), 'no\. [0-9]+ in setup order\)$', 'another field has the same name and details)') ELSE btrim(f.field_name) END
+                 ELSE btrim(f.field_name) || COALESCE((SELECT ' (' || CASE WHEN a.same > 1 THEN concat_ws(', ', NULLIF(a.details, ''), 'another field has the same name and details')
+                                                                   ELSE COALESCE(NULLIF(a.details, ''), 'another field has this name') END || ')'
+                        FROM (SELECT o.id, d.details, count(*) OVER (PARTITION BY d.details) AS same, count(*) OVER () AS named
+                                FROM fields o CROSS JOIN LATERAL (SELECT concat_ws(', ', NULLIF(btrim(o.legal_description), ''), 'FSA farm ' || NULLIF(btrim(o.fsa_farm_number), ''),
+                                       'tract ' || NULLIF(btrim(o.fsa_tract_number), ''), 'field ' || NULLIF(btrim(o.fsa_field_number), ''),
+                                       NULLIF(btrim(o.county), '') || ' County', NULLIF(btrim(o.state::text), ''),
+                                       trim_scale(COALESCE(o.override_acres, o.measured_acres, o.total_acres))::text || ' ac field') AS details) d
+                               WHERE o.customer_id = f.customer_id AND lower(btrim(o.field_name)) = lower(btrim(f.field_name))) a
+                       WHERE a.id = f.id AND a.named > 1), '')
                    || CASE WHEN EXISTS (SELECT 1 FROM application_record_fields other JOIN fields twin ON twin.id = other.field_id
                                          WHERE other.application_record_id = ar.id AND twin.customer_id <> f.customer_id AND lower(btrim(twin.field_name)) = lower(btrim(f.field_name)))
                              THEN COALESCE(' (' || owner.farm_name || ')', '') ELSE '' END
@@ -164,7 +172,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_lot_application_trace(text)')
-       AND md5(replace(p.prosrc, chr(13), '')) = 'f9c2ec7cf9b2d37b2cf15be824e957ba' AND p.prosecdef AND NOT p.proisstrict AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
+       AND md5(replace(p.prosrc, chr(13), '')) = '7d5bdae5b28d14126983e4cb1b017e38' AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN
     RAISE EXCEPTION 'LOT_TRACE_FIELDS_POSTFLIGHT: Lot Trace has another body, mode, owner, setting or grant';

@@ -19,11 +19,11 @@ The chosen farm is the one picked on the tab. A record is **shared** when that f
    - the farm's own acres are 0. That can mean "not sprayed" or "left blank", and the app does not guess. The record stays listed with 0 acres.
 
    The screen shows a dash for the gallons, the files a blank, and "(amount not known)" stands beside the product's name.
-7. **Invoice.** Only invoices made out to this farm, by the earlier rules (same bill, still counting, and which numbers the reader may open). None of its own, no number. This goes for a record of one farm too, when somebody else pays part of its bill or all of it.
+7. **Invoice of a shared record.** Only invoices made out to this farm, by the earlier rules (same bill, still counting, and which numbers the reader may open). None of its own, no number. A record that is not shared keeps its numbers as before, whoever pays: a number names nobody, and it is only on the office's screen, not in the files.
 8. **Fields sold since.** Nothing filed says who owned a field on the day. A job keeps its fields without an owner. A blend ticket keeps a farm beside each field, but the screen fills it in, also from the ticket's own customer, and nothing checks it.
-   - A record whose customer is the farm, which owns none of its fields now: it stays, with every field and the whole record's acres and amounts as before. Only the customer and invoice follow rules 2 and 7.
+   - A record whose customer is the farm, which owns none of its fields now: it stays, with every field, the whole record's acres and amounts and its invoice numbers as before. Only the customer follows rule 2.
    - A farm that sold one of several fields: the sold field counts as the neighbor's, so the farm's list leaves it out and the new owner's list has it.
-9. **A record of one farm**, or one from before the field list, reads exactly as before, apart from rule 7.
+9. **A record of one farm**, or one from before the field list, reads exactly as before, without exception.
 10. **The tab says so.** Under the table, and at the end of the PDF: "On a spray shared with another farm, acres and amounts are this farm's part, by acres. A part that cannot be worked out is not shown." The CSV heads Acres, Volume and Products "(this farm's part)". By Customer only.
 
 By Field, By Applicator, FAA, the Record Book, Lot Trace, the Field Dashboard and the filed record do not change.
@@ -36,9 +36,9 @@ After `20270506100000`. Undo: `scripts/smoke/logbook-one-farm-reverse.sql`, with
 
 ## Known gaps
 
-- Rule 8: a farm's list can miss a field it owned on the day and sold since, and the new owner's list shows a spray from before the sale. To fix this, the filing would have to keep each field's owner.
+- **A field sold since:** the spray moves from the old owner's list to the new owner's, even when it was done before the sale, because the record does not keep who owned the field that day.
+- **The neighbor's field left blank and filed as 0 acres:** this farm then gets all the gallons and product, which is too much if the neighbor's field was sprayed.
 - A record whose customer owns none of its fields now still names those fields, without the farm that owns them.
-- When the neighbor's field was filed at 0 acres, the farm with all the filed acres gets the whole amounts. If that 0 was a blank, they are too high. They match the filed rate.
 - A record number, and the sentence in rule 10, still show that a spray can be shared.
 - Crews that close a job pass by pass file one record for each field. Those amounts are already exact for each field and are never split here. No other record keeps amounts by field.
 - Other papers that can go to one farmer still name the other one, such as the Record Book's file and the Chemical Application Report. They are not part of this decision.
@@ -50,7 +50,8 @@ After `20270506100000`. Undo: `scripts/smoke/logbook-one-farm-reverse.sql`, with
 - shared by two and by three farms, a farm with one and with two of the fields, a ticket with every field's acres, acres rounded one by one: each row holds only the farm's own, and the parts add up to what was filed;
 - a field filed at 0, all at 0, a ticket field nobody entered acres for (the neighbor's, and the farm's own), and acres that do not add up: nothing is made up;
 - a sold field, all fields sold, and a record without a field list;
-- rows of one farm compared as text before and after, the other logbooks and the Field Dashboard too; no row shows another farm's name, field or invoice, except the field names of rule 8;
+- rows of one farm compared as text before and after, also when two payers share the bill and when somebody else pays all of it; the other logbooks and the Field Dashboard too;
+- no row shows another farm's name, and no shared one its fields or invoices, also when the neighbor alone is billed;
 - an admin and a rep may read it; a driver, an applicator, a rep with Reports hidden and a caller who is not signed in are refused;
 - the time on 5,000 shared records beside the earlier body; what the apply and the undo refuse; the undo, and applying again.
 

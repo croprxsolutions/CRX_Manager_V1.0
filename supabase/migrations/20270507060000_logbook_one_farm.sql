@@ -12,9 +12,9 @@
 --   3. Such a part is NULL, never the whole record's, when it cannot be worked out: nobody entered acres for a field of the blend
 --      ticket, the field acres do not add up to the record's total, or the farm's own acres are 0 (not sprayed, or left blank).
 --      planned_quantity is always NULL there: the record does not keep the plan of each field.
---   4. invoice_number: this farm's invoices only. None of its own, no number.
---   5. A farm that owns none of the record's fields now (one was sold) keeps the record with every field, as before. So do a record of
---      one farm and one with no field rows: nothing else in those rows changes.
+--   4. invoice_number of a shared record: this farm's invoices only. None of its own, no number.
+--   5. A record that is not shared keeps everything but the other farm's name, its invoice numbers too, whoever pays: a record of one
+--      farm, one with no field rows, and one whose customer owns none of its fields now (sold), which keeps every field.
 -- rls: no table, policy or function is added. It still runs as the caller and keeps its arguments, columns, page check, search_path,
 --   owner and grants. The other logbooks, the Field Dashboard and every stored row stay.
 -- NEEDS FIRST: 20270506100000. Without its body this refuses and changes nothing.
@@ -72,7 +72,7 @@ BEGIN
                 WHERE line.product ? amount) ORDER BY line.place)
         FROM jsonb_array_elements(ar.product_data) WITH ORDINALITY line(product, place)), ar.product_data)
       ELSE ar.product_data END,
-    COALESCE(billed.numbers, CASE WHEN inv.customer_id = p_customer_id THEN inv.invoice_number END),
+    COALESCE(billed.numbers, CASE WHEN inv.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE THEN inv.invoice_number END),
     ar.season, ar.source_type, ar.created_at, ar.being_corrected
   FROM public.application_records ar
   LEFT JOIN public.customers c ON c.id = p_customer_id
@@ -118,11 +118,11 @@ BEGIN
   LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
   LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
   LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
-  -- This farm's invoices of the same bill that still count. The bill's other payers are other farms.
+  -- Every invoice of the same bill that still counts. On a shared record only this farm's.
   LEFT JOIN LATERAL (
     SELECT string_agg(i.invoice_number, ', ' ORDER BY i.invoice_number) AS numbers
       FROM public.invoices i
-     WHERE i.invoice_group_id = inv.invoice_group_id AND i.customer_id = p_customer_id
+     WHERE i.invoice_group_id = inv.invoice_group_id AND (i.customer_id = p_customer_id OR sprayed.shared IS NOT TRUE)
        AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
   ) billed ON true
   WHERE (ar.customer_id = p_customer_id
@@ -137,7 +137,7 @@ $function$;
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_logbook_by_customer(uuid,date,date)')
-       AND md5(replace(p.prosrc, chr(13), '')) = '79b5662c86303cff1471a1c02088fd25'
+       AND md5(replace(p.prosrc, chr(13), '')) = 'db170d97f4611d35c250f1212e55fe36'
        AND NOT p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile = 's' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres') THEN

@@ -83,7 +83,7 @@ try {
   const D1 = invoice(HAYES, `D1-${TAG}`, null);
   // Shared, and every part is known.
   record('three', MILLER, 180.1, [[NORTH, 75.1], [SOUTH, 41.2], [EAST, 63.8]], { invoiceId: A1 }); // two of Miller's fields, one of Olson's
-  record('trio', MILLER, 75.5, [[NORTH, 40], [EAST, 25.5], [WEST, 10]]); // three farms
+  record('trio', MILLER, 75.5, [[NORTH, 40], [EAST, 25.5], [WEST, 10]], { invoiceId: D1 }); // three farms, billed to Hayes alone
   record('thirds', OLSON, 30.02, [[NORTH, 10.01], [EAST, 10.01], [WEST, 10.01]]); // rounded one by one: 30.03 against 30.02
   record('entered', MILLER, null, [[NORTH, 40], [EAST, 20]], { entered: [40, 20] }); // a ticket with no total of its own
   record('partSold', MILLER, 50, [[NORTH, 30], [RIVER, 20]]); // Miller sold one of its two fields since
@@ -94,14 +94,14 @@ try {
   record('oneBlank', MILLER, 200, [[NORTH, 80], [SOUTH, 100], [EAST, 20]], { entered: [80, null, 20] }); // the same for one of Miller's two
   record('off', MILLER, 100, [[NORTH, 40], [EAST, 30]]); // 70 of 100
   // The record's customer owns none of its fields now.
-  record('sold', MILLER, 50, [[RIVER, 50]]);
+  record('sold', MILLER, 50, [[RIVER, 50]], { invoiceId: A1 });
   record('soldTwo', MILLER, 50, [[RIVER, 30], [EAST, 20]]);
   // One farm.
   record('single', MILLER, 40, [[SOUTH, 40]], { invoiceId: B1 });
   record('both', MILLER, 99, [[NORTH, 10], [SOUTH, 12.5]]); // does not add up either, and nothing is shared
   record('ownTicket', MILLER, 80, [[NORTH, 80], [SOUTH, 100]], { entered: [80, null] });
   record('old', OLSON, 60, null, { first: EAST });
-  // One farm, and a bill another farm pays too or alone.
+  // One farm, and a bill another payer shares (oldBill, bill) or pays alone (elsewhere).
   record('oldBill', OLSON, 60, null, { first: EAST, invoiceId: C1 });
   record('bill', MILLER, 20, [[SOUTH, 20]], { invoiceId: A1 });
   record('elsewhere', MILLER, 20, [[SOUTH, 20]], { invoiceId: D1 });
@@ -182,22 +182,28 @@ try {
   assert.deepEqual(labels(after), LISTED);
   assert.deepEqual(elsewhere(), wasElsewhere);
 
-  // Rows of one farm, with a bill of its own or none: the same text.
-  const SAME = { 'Miller Farm': ['both', 'ownTicket', 'single'], 'Olson Farm': ['old'] };
+  // Rows of one farm: the same text, whoever pays.
+  const SAME = { 'Miller Farm': ['both', 'ownTicket', 'single', 'bill', 'elsewhere'], 'Olson Farm': ['old', 'oldBill'] };
   for (const [name, list] of Object.entries(SAME)) for (const label of list) assert.equal(after[name][label], before[name][label], `${name}: ${label}`);
   say(`[after] the same records in each logbook; ${Object.values(SAME).flat().join(', ')} (one farm) the same text; the other three logbooks and the Field Dashboard as before`);
+  const numberOf = (name, label) => JSON.parse(after[name][label]).invoice_number;
+  const KEPT = [numberOf('Miller Farm', 'bill'), numberOf('Miller Farm', 'elsewhere'), numberOf('Miller Farm', 'sold')];
+  assert.deepEqual(KEPT, [`A1-${TAG}, A2-${TAG}`, `D1-${TAG}`, `A1-${TAG}, A2-${TAG}`]);
+  say(`[after] Miller's one-farm record billed to Miller and Olson keeps "${KEPT[0]}", the one billed to Hayes alone "${KEPT[1]}", the one on the field sold since "${KEPT[2]}"`);
 
   // Every other row, worked out here from what was filed.
   const PART_UNKNOWN = ['zero of Olson Farm', 'blank', 'ticket', 'oneBlank', 'off'];
-  const INVOICE = { 'three of Miller Farm': `A1-${TAG}`, 'three of Olson Farm': `A2-${TAG}`, 'oldBill of Olson Farm': `C1-${TAG}`, 'bill of Miller Farm': `A1-${TAG}`, 'single of Miller Farm': `B1-${TAG}` };
+  /** The farm's own invoices of a shared record. */
+  const INVOICE = { 'three of Miller Farm': `A1-${TAG}`, 'three of Olson Farm': `A2-${TAG}`, 'trio of Hayes Farm': `D1-${TAG}` };
   /** Numbers to nine decimals, so that a third is a third on both sides. */
   const near = (value) => JSON.parse(JSON.stringify(value, (_, x) => (typeof x === 'number' ? Number(x.toFixed(9)) : x)));
   const shown = {};
   for (const who of FARMS) for (const [label, text] of Object.entries(after[who.name])) {
     const row = JSON.parse(text), was = JSON.parse(before[who.name][label]), at = `${label} of ${who.name}`, lines = FILED[label].lines ?? [];
     const own = lines.filter(([f]) => f.owner === who), isShared = own.length > 0 && own.length < lines.length;
-    const want = { ...was, customer_name: who.name, invoice_number: INVOICE[at] ?? null };
+    const want = { ...was, customer_name: who.name };
     if (isShared) {
+      want.invoice_number = INVOICE[at] ?? null;
       const unknown = PART_UNKNOWN.includes(label) || PART_UNKNOWN.includes(at);
       const acres = own.reduce((sum, [, a]) => sum + a, 0), filed = lines.reduce((sum, [, a]) => sum + a, 0);
       const part = (amount) => (unknown ? null : (amount * acres) / filed);
@@ -209,10 +215,10 @@ try {
       shown[at] = `"${row.field_name}" ${row.total_acres ?? 'not known'} ac, ${row.total_volume ?? 'not known'} gal, ${row.product_data.map((p) => p.quantity ?? 'not known').join(' and ')}`;
     }
     assert.deepEqual(near(row), near(want), at);
-    // Nothing in the row can show another farm: its name, its fields (but for a record whose own customer has none left) or its invoices.
+    // No row shows another farm's name, and a shared one not its fields or invoices either.
     const others = FARMS.filter((other) => other !== who).map((other) => other.name.split(' ')[0]);
     const theirs = lines.filter(([f]) => own.length > 0 && f.owner !== who).flatMap(([f]) => [f.name, f.legal]).filter(Boolean);
-    const numbers = ['A1', 'A2', 'B1', 'C1', 'C2', 'D1'].map((n) => `${n}-${TAG}`).filter((n) => n !== INVOICE[at]);
+    const numbers = ['A1', 'A2', 'B1', 'C1', 'C2', 'D1'].map((n) => `${n}-${TAG}`).filter((n) => isShared && n !== INVOICE[at]);
     for (const word of [...others, ...theirs, ...numbers]) assert.ok(!text.includes(word), `${at} shows ${word}`);
   }
   for (const label of ['three', 'trio', 'thirds', 'entered', 'partSold', 'zero', 'blank', 'ticket', 'oneBlank', 'off']) {

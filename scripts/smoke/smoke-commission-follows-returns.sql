@@ -22,16 +22,15 @@
 --      on $400.00
 --   J  Replay: the same issue_return_credit retry key again changes nothing
 --   K  Control: a sale with no return is never touched (no row history)
---   L  Invoice price (Taha, 8 Dec, Sol r2 HIGH 2): 60 billed at $12 on the $10 booking, 20 returned: the P&L earned
---      $288.00 ($720 of $1,000) and takes back $96.00 ($240 of $1,000) at the same price: $192.00; the rows drop by
---      the same $240 of $1,000: $182.40 / $121.60 on $304.00
+--   L  60 billed at $12 on the $10 booking, 20 returned: 20 of 100 gal off the rows at any invoice price, $192.00 / $128.00
+--      on $320.00; the P&L earned $288.00 ($720 of $1,000) and takes back a third of it (20 of 60 gal): $192.00
 --   M  The 60% row paid before 20 of 100 come back: it keeps $240.00, the other goes to $128.00; the P&L earns $320.00
 --   N  Cents: 5 gal at $6.01 (5¢ profit) split 56/33/11, 4 returned: 1¢ left, no row below zero
 --   O  A report range that ends before it starts earns nothing
 --   Q  The 40% row cancelled (the live set is 60%), 100 billed, 50 returned: the 60% row goes to $120.00, its own share
 --      of the $200.00 left
---   R  Billing and returns net before the cap: 60 billed at $20, all 60 credited, the last 40 billed at
---      $10: the customer kept $400 of product, so $96.00 / $64.00 on $160.00 and the P&L earns $160.00, not $0
+--   R  60 billed at $20, all 60 credited, the last 40 billed at
+--      $10: the customer kept 40 gal, so $96.00 / $64.00 on $160.00 and the P&L earns $160.00, not $0
 --   S  A row an older writer left off M4's base (60% at $120.00 on $200.00, unmarked), 20 of 100 returned: it keeps its
 --      own amount less the 20%, $96.00, never rebased to $192.00; the 40% row $128.00
 --   T  80 billed, 20 returned ($192.00 / $128.00), Cancel Remaining: it writes the same $192.00 / $128.00 as the new
@@ -45,6 +44,10 @@
 --   X  Cents: the reports move by exactly what the rows moved, and a sale returned in parts to nothing leaves nothing
 --   Y  Part-billed and everything billed back: the P&L earns nothing
 --   Z  S's row keeps its writer's base through the return and its void
+--   AA Billed in full below the booking (100 at $8): 50 returned, $120.00 / $80.00 on $200.00, P&L $160.00 (half of the
+--      $320.00 it earned); the other 50 returned: nothing left on the rows or in the P&L
+--   AB Billed in full above the booking (100 at $12): 16 returned, $201.60 / $134.40 on $336.00, P&L $336.00
+--   AC Three reps at 70/15/15 on 68¢, an eighth returned: 41¢ / 9¢ / 9¢, and the P&L earns their 59¢ exactly
 --
 -- CONTAINER ONLY: it delivers, invoices, pays, closes a month and credits. Tax is written at commit (deferred
 -- triggers), so each step ends with SET CONSTRAINTS ALL IMMEDIATE / DEFERRED.
@@ -419,7 +422,7 @@ BEGIN
     v_fails := v_fails || ' (K) setup failed: ' || SQLERRM || ';';
   END;
 
-  -- L: 60 billed at $12 on the $10 booking, 20 back: billing and the return at the same (invoice) price.
+  -- L: 60 billed at $12 on the $10 booking, 20 back: 20 of 100 gal off the rows, a third of the earned part off the P&L.
   BEGIN
     v_p0 := pg_temp.cr_pnl(v_month);
     v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'l-' || v_suffix);
@@ -438,8 +441,8 @@ BEGIN
     v_got := pg_temp.cr_return(v_admin, v_customer, v_order, 20, 'l-' || v_suffix);
     IF v_got IS DISTINCT FROM 'credited/24000/memo' THEN RAISE EXCEPTION 'setup: the return closed %', v_got; END IF;
     v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
-    IF v_got IS DISTINCT FROM '182.40/121.60|304.00 earned 19200' THEN
-      v_fails := v_fails || ' (L) 60 billed at $12, 20 returned: want 182.40/121.60|304.00 earned 19200, got ' || v_got || ';';
+    IF v_got IS DISTINCT FROM '192.00/128.00|320.00 earned 19200' THEN
+      v_fails := v_fails || ' (L) 60 billed at $12, 20 returned: want 192.00/128.00|320.00 earned 19200, got ' || v_got || ';';
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (L) setup failed: ' || SQLERRM || ';';
@@ -517,7 +520,7 @@ BEGIN
     v_fails := v_fails || ' (Q) setup failed: ' || SQLERRM || ';';
   END;
 
-  -- R: 60 billed at $20, all 60 credited, then the last 40 billed at $10: billing and returns net before the booked cap.
+  -- R: 60 billed at $20, all 60 credited, then the last 40 billed at $10: the 40 kept gallons keep their commission.
   BEGIN
     v_p0 := pg_temp.cr_pnl(v_month);
     v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'r-' || v_suffix);
@@ -779,9 +782,88 @@ BEGIN
     v_fails := v_fails || ' (Z) setup failed: ' || SQLERRM || ';';
   END;
 
+  -- AA: every gallon billed, below the booked price, then half and then all of it back.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'aa-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'aa-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', 800,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: repriced',
+          'extended_cents', round(ii.quantity * 800)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-aa-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'aa-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 50, 'aa-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '120.00/80.00|200.00 earned 16000' THEN
+      v_fails := v_fails || ' (AA) 100 at $8, 50 back: want 120.00/80.00|200.00 earned 16000, got ' || v_got || ';';
+    END IF;
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 50, 'aa2-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '0.00/0.00|0.00 earned 0' THEN
+      v_fails := v_fails || ' (AA) 100 at $8, all back: want 0.00/0.00|0.00 earned 0, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AA) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- AB: every gallon billed, above the booked price: what was billed over the booking never absorbs a return.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    v_order := pg_temp.cr_sale(v_admin, v_product, v_customer, NULL, pg_temp.cr_split(v_rep1, 60, v_rep2, 40), 'ab-' || v_suffix);
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 100, 'ab-' || v_suffix);
+    v_inv := pg_temp.cr_draft(v_order);
+    PERFORM save_invoice(
+      (SELECT jsonb_build_object('id', i.id, 'customer_id', i.customer_id, 'invoice_type', i.invoice_type) FROM invoices i WHERE i.id = v_inv),
+      (SELECT jsonb_agg(jsonb_build_object('id', ii.id, 'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+          'description', ii.description, 'quantity', ii.quantity, 'unit_price_cents', 1200,
+          'loaded_price_cents', ii.unit_price_cents, 'price_change_reason', 'Rolled-back smoke: repriced',
+          'extended_cents', round(ii.quantity * 1200)::bigint, 'cost_cents', ii.cost_cents, 'unit_size', ii.unit_size))
+         FROM invoice_items ii WHERE ii.invoice_id = v_inv AND ii.product_id IS NOT NULL AND ii.charge_type IS NULL),
+      'smk-crt-ab-price-' || v_suffix);
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_post(v_inv, 'ab-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 16, 'ab-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '201.60/134.40|336.00 earned 33600' THEN
+      v_fails := v_fails || ' (AB) 100 at $12, 16 back: want 201.60/134.40|336.00 earned 33600, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AB) setup failed: ' || SQLERRM || ';';
+  END;
+
+  -- AC: three reps, where one row's cents sit more than a cent from its own share: the reports still earn the rows.
+  BEGIN
+    v_p0 := pg_temp.cr_pnl(v_month);
+    UPDATE customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_rep1), 'recipient_user_id', v_rep1, 'percentage', 70),
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_rep2), 'recipient_user_id', v_rep2, 'percentage', 15),
+        jsonb_build_object('recipient', (SELECT full_name FROM profiles WHERE id = v_admin), 'recipient_user_id', v_admin, 'percentage', 15)))
+     WHERE id = v_customer;
+    v_order := (create_direct_order(v_customer, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] CRT ac-' || v_suffix, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_product, 'product_name', '[SMOKE] Commission follows returns',
+        'quantity', 2, 'price_per_unit', 6.34, 'unit_cost', 6, 'unit_size', 'Gal')),
+      v_admin, 'smk-crt-order-ac-' || v_suffix) ->> 'order_id')::uuid;
+    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.cr_deliver(v_admin, v_order, 2, 'ac-' || v_suffix);
+    PERFORM pg_temp.cr_post(pg_temp.cr_draft(v_order), 'ac-' || v_suffix);
+    PERFORM pg_temp.cr_return(v_admin, v_customer, v_order, 0.25, 'ac-' || v_suffix);
+    v_got := pg_temp.cr_rows(v_order) || ' earned ' || (pg_temp.cr_pnl(v_month) - v_p0);
+    IF v_got IS DISTINCT FROM '0.41/0.09/0.09|0.59 earned 59' THEN
+      v_fails := v_fails || ' (AC) an eighth back: want 0.41/0.09/0.09|0.59 earned 59, got ' || v_got || ';';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || ' (AC) setup failed: ' || SQLERRM || ';';
+  END;
+
   IF v_fails IS NULL OR v_fails <> '' THEN  -- NULL: a case concatenated a NULL, never a pass
     RAISE EXCEPTION 'SMOKE_FAIL:%', COALESCE(v_fails, ' a case wrote NULL into the failures');
   END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-Z)';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: commission follows credited returns (A-AC)';
 END
 $smoke$;

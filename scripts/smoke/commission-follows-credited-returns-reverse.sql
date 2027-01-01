@@ -31,7 +31,7 @@ BEGIN
                      AND attname = 'returned_cents' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: 20270507070000 is not applied';
   END IF;
-  -- The ten bodies exactly as 20270507070000 wrote them, so this never overwrites a later change.
+  -- The eleven bodies exactly as 20270507070000 wrote them, so this never overwrites a later change.
   IF (SELECT string_agg(md5(replace(prosrc, chr(13), '')), ',' ORDER BY oid::regprocedure::text COLLATE "C") FROM pg_proc
        WHERE oid IN ('public._settle_order_commission_20270306(uuid)'::regprocedure,
                      'public._report_commission_cents_20270203(date,date)'::regprocedure,
@@ -39,11 +39,12 @@ BEGIN
                      'public._commission_split_cents_20270420(numeric,uuid[],numeric[],numeric)'::regprocedure,
                      'public._commission_return_ledger_20270420(uuid)'::regprocedure,
                      'public._order_billed_cents_20270420(uuid,date)'::regprocedure,
+                     'public._order_billed_booked_cents_20270420(uuid,date)'::regprocedure,
                      'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
                      'public._credit_settles_source_sales_20270420()'::regprocedure,
                      'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
                      'public._commission_returned_cents_follows_writer_20270420()'::regprocedure))
-     IS DISTINCT FROM 'f2a8fabfd5e934fa0b9cb982d6f5fb60,765a291a152c67c3f656584342ad4242,49d36fb192ef410e42369c451a89ef4a,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,21085898342ebe19e837cabbe23fb084,9e626d96b931c8b34c4da7aafd0b8a0f,5dc422b288720529cffb8e9a49da6b4b,dd460299a198450663876573163a3ebf,69e73f17c8ee66b6c17a6a7d687ce864' THEN
+     IS DISTINCT FROM '2d6794e3fd0158cf6cc5b4c362bbe7c2,765a291a152c67c3f656584342ad4242,8688cff3fbbc6f17b8113f967a8479de,abae4c9b28481978be520eb3be4a2c4a,99c7519caa2ca4b9b54a81eaffa23d6f,21085898342ebe19e837cabbe23fb084,674eb00e2ced20aaa132a56f2f546219,9e626d96b931c8b34c4da7aafd0b8a0f,75d7ab5e04adeac8ca3d250d49a95397,dd460299a198450663876573163a3ebf,eece92d34cb1129d4ff0c41e60c503fb' THEN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PREFLIGHT: a body changed after 20270507070000';
   END IF;
   -- A closed month whose take-backs do not net to zero would get that commission back in the reports once the ledger
@@ -57,15 +58,16 @@ BEGIN
     RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_CLOSED_MONTH: these closed months have commission take-backs: %', v_bad;
   END IF;
   -- A row paid or batched after a return carries the cents it gave up; dropping them would move the months it was billed
-  -- in. Void that payout first.
-  IF EXISTS (SELECT 1 FROM public.commissions c
+  -- in. Void that payout first. A cancelled or hidden row (only by hand) is never settled again: put it back by hand first.
+  SELECT string_agg(c.id::text, ', ' ORDER BY c.id) INTO v_bad FROM public.commissions c
               WHERE c.returned_cents <> 0
                 AND (c.status <> 'pending' OR c.deleted_at IS NOT NULL
                      OR EXISTS (SELECT 1 FROM public.commission_payment_items cpi
                                   JOIN public.commission_payments cp ON cp.id = cpi.commission_payment_id
                                  WHERE cpi.commission_id = c.id AND cp.status <> 'voided'))
-                AND NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id)) THEN
-    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: a paid, batched, cancelled or deleted commission row still carries a return; settle it first';
+                AND NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id);
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'COMMISSION_FOLLOWS_RETURNS_REVERSE_PAID_ROW: these commission rows still carry a return: %. Void the payout of a paid or batched row; set a cancelled or hidden row back to pending and visible', v_bad;
   END IF;
 END
 $preflight$;
@@ -327,6 +329,7 @@ DROP FUNCTION public._commission_takeback_refuses_delete_20270420();
 DROP FUNCTION public._commission_returned_cents_follows_writer_20270420();
 DROP FUNCTION public._commission_return_ledger_20270420(uuid);
 DROP FUNCTION public._order_billed_cents_20270420(uuid, date);
+DROP FUNCTION public._order_billed_booked_cents_20270420(uuid, date);
 DROP FUNCTION public._order_returned_cents_20270420(uuid);
 DROP TABLE public.commission_return_takebacks;
 DROP FUNCTION public._commission_return_takebacks_append_only_20270420();

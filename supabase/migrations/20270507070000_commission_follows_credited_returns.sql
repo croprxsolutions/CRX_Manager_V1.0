@@ -11,19 +11,22 @@
 -- returned product's commission. 20 gal at $7.91 (cost $6.96), 2.5 gal credited: $19.00 stayed pending and charged.
 --
 -- WHAT:
---   1. _order_returned_cents_20270420: what each posted return credit takes back, at the price of the exact invoice line
---      it reverses (product cents only), as the P&L earned it. A credit's own cents carry tax and discount; never used.
+--   1. _order_returned_cents_20270420 and _order_billed_booked_cents_20270420: the units credited back and the units
+--      billed, each at the price they were booked at, which is what the commission was worked out on. So the share taken is
+--      the share of the product that came back, whatever the invoice charged (billed below or above the booked price). A
+--      credit's own cents carry tax, discount and the invoice price; never used.
 --   2. commissions.returned_cents: what returns took off the row, so commission_amount + returned_cents is always the
 --      row before returns, and voiding the credit puts it back.
 --   3. _settle_order_commission_20270306 (M4's settle, where every order commission writer and posting already ends):
 --      M4's arithmetic unchanged on the amounts before returns, then the returned share of the sale comes off: the cents
 --      taken are rounded once and split by largest remainder. Paid or batched rows never move (M4; recovering commission
 --      already paid is M16's).
---   4. commission_return_takebacks: append-only, what the reports take back and when. Each change is a new row dated the
---      day it happens, in an open month, so a closed month's take-backs never change (Mason, M7).
+--   4. commission_return_takebacks: append-only, what the reports take back and when. Each change is a new row, dated with
+--      the billing or credit it belongs to while that month is open, else the day it happens, so a closed month's
+--      take-backs never change (Mason, M7) and a credit and its void meet in one month.
 --   5. _report_commission_cents_20270203 (Bottom Line P&L, Monthly Summary, the Close receipt): an order commission
 --      earns its billed share of the row before returns, less its take-backs dated in the period. Paid rows too.
---   6. Sales that already have a credited return are settled once, their take-backs dated the day this runs.
+--   6. Sales that already have a credited return are settled once, by the same dates.
 --
 -- EXAMPLES: the sale above: $16.62 on a $16.62 base, and the P&L earns $16.62. 100 gal at $10 (cost $6), 60/40, 60
 -- billed, 20 returned: $240 / $160 becomes $192 / $128 and the P&L earns $160 (commission on 40 gal).
@@ -144,16 +147,18 @@ CREATE FUNCTION public._order_returned_cents_20270420(p_order_id uuid)
  STABLE
  SET search_path TO 'public', 'pg_temp'
 AS $function$
-  -- Each posted return credit line, on the exact posted sale line it reverses (A2), valued at that line's own price
-  -- (its product cents per unit) for the units it credits back, as the P&L earned it and A2 credits it (Taha, 8 Dec:
-  -- "H2 invoice price"), never the credit's own cents (tax, discount; KI-184). Only lines the P&L counts as billed. A
-  -- return's value is fixed by its line, so later billing never changes it.
+  -- Each posted return credit line, on the exact posted sale line it reverses (A2): the units it credits back at the
+  -- price they were booked at (the order line's; a line with no order line, at its own), as the commission was worked
+  -- out. Never the credit's own cents (tax, discount; KI-184). Only lines the P&L counts as billed. Later billing never
+  -- changes it.
   -- p_order_id NULL: every sale.
-  SELECT si.order_id, ci.invoice_date, sum(s.extended_cents::numeric * (-cl.quantity) / s.quantity)
+  SELECT si.order_id, ci.invoice_date,
+         sum(-cl.quantity * COALESCE(oi.price_per_unit * 100, s.extended_cents::numeric / s.quantity))
     FROM public.invoice_items cl
     JOIN public.invoices ci ON ci.id = cl.invoice_id
     JOIN public.invoice_items s ON s.id = cl.return_credit_source_item_id
     JOIN public.invoices si ON si.id = s.invoice_id
+    LEFT JOIN public.order_items oi ON oi.id = s.order_item_id AND oi.order_id = si.order_id
    WHERE cl.quantity < 0
      AND ci.invoice_type = 'credit_memo' AND ci.status IN ('posted', 'overdue', 'paid') AND ci.deleted_at IS NULL
      AND s.quantity > 0 AND s.product_id IS NOT NULL AND s.charge_type IS NULL AND s.is_application_fee IS NOT TRUE
@@ -163,6 +168,25 @@ AS $function$
    GROUP BY si.order_id, ci.invoice_date
 $function$;
 REVOKE ALL ON FUNCTION public._order_returned_cents_20270420(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- The sale's posted units through a day at the price they were booked at, on the same lines and by the same rule, so what
+-- came back is always measured against what was billed.
+CREATE FUNCTION public._order_billed_booked_cents_20270420(p_order_id uuid, p_through date)
+ RETURNS numeric
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT COALESCE(sum(CASE WHEN oi.id IS NOT NULL THEN ii.quantity * oi.price_per_unit * 100 ELSE ii.extended_cents END), 0)
+    FROM public.invoices i
+    JOIN public.invoice_items ii ON ii.invoice_id = i.id AND ii.charge_type IS NULL
+                                AND ii.is_application_fee IS NOT TRUE AND ii.product_id IS NOT NULL
+    LEFT JOIN public.order_items oi ON oi.id = ii.order_item_id AND oi.order_id = i.order_id
+   WHERE i.order_id = p_order_id AND i.invoice_type IN ('chemical_sale', 'misc_charge')
+     AND i.status IN ('posted', 'overdue', 'paid') AND i.deleted_at IS NULL
+     AND i.invoice_date <= p_through
+$function$;
+REVOKE ALL ON FUNCTION public._order_billed_booked_cents_20270420(uuid, date) FROM PUBLIC, anon, authenticated, service_role;
 
 -- p_total_cents split over the rows in proportion to their weights, in whole cents, by largest remainder (ties by row id).
 -- p_weight_sum is what a full set weighs (100 for percentages), so a set that weighs less gets its share, rounded once.
@@ -194,8 +218,8 @@ CREATE FUNCTION public._commission_returned_cents_follows_writer_20270420()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
-  -- the settle's own write (it runs as the owner; the flag alone is not enough)
-  IF current_setting('crx.commission_return_settle', true) IS NOT DISTINCT FROM 'on'
+  -- the settle's own write of this sale (it runs as the owner; the flag alone is not enough)
+  IF current_setting('crx.commission_return_settle', true) = NEW.order_id::text
      AND current_user = (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p
                           WHERE p.oid = 'public._settle_order_commission_20270306(uuid)'::regprocedure) THEN
     RETURN NEW;
@@ -208,6 +232,8 @@ BEGIN
     ELSE
       NEW.returned_cents := 0;
     END IF;
+  ELSIF NEW.returned_cents IS DISTINCT FROM OLD.returned_cents THEN
+    RAISE EXCEPTION 'COMMISSION_RETURNED_CENTS_BY_SETTLE_ONLY: what returns took off a commission row is worked out, never typed in';
   ELSE
     -- any write of the amount, even of the same dollars (Cancel Remaining can write what a return left)
     NEW.returned_cents := 0;
@@ -217,7 +243,7 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public._commission_returned_cents_follows_writer_20270420() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER commissions_returned_cents_follows_writer_20270420
-  BEFORE INSERT OR UPDATE OF commission_amount ON public.commissions
+  BEFORE INSERT OR UPDATE OF commission_amount, returned_cents ON public.commissions
   FOR EACH ROW EXECUTE FUNCTION public._commission_returned_cents_follows_writer_20270420();
 
 -- The append-only take-back ledger the reports read, and what it is worked out from ------------------------------------
@@ -249,10 +275,11 @@ CREATE TABLE public.commission_return_takebacks (
   commission_id uuid NOT NULL,  -- no foreign key: a take-back outlives its row (see the delete guard below)
   recognized_on date NOT NULL,
   cents bigint NOT NULL CHECK (cents <> 0),
+  created_by uuid DEFAULT auth.uid(),  -- who issued, voided or posted what moved it; empty for the apply's backfill
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 COMMENT ON TABLE public.commission_return_takebacks IS
-  'Append-only. Each change to what credited returns take back from an order commission row, in cents, dated the day it is written (America/Chicago, in an open month). A void, Fix Delivery, a deleted or replaced row, a rebase or the apply''s backfill is a new row, never an edit, so a closed month''s total never changes. Written only by _commission_return_ledger_20270420; the profit reports sum it by date.';
+  'Append-only. Each change to what credited returns take back from an order commission row, in cents, dated with the billing or credit it belongs to while that month is open, else the day it is written (America/Chicago). A void, Fix Delivery, a deleted or replaced row, a rebase or the apply''s backfill is a new row, never an edit, so a closed month''s total never changes. Written only by _commission_return_ledger_20270420; the profit reports sum it by date.';
 CREATE INDEX commission_return_takebacks_commission_day ON public.commission_return_takebacks (commission_id, recognized_on);
 CREATE INDEX commission_return_takebacks_order ON public.commission_return_takebacks (order_id);
 CREATE INDEX commission_return_takebacks_day ON public.commission_return_takebacks (recognized_on);
@@ -280,17 +307,18 @@ CREATE TRIGGER commission_return_takebacks_no_truncate BEFORE TRUNCATE ON public
 
 -- Brings every order commission row of the sale to its take-back, writing each change as a new row. What a row's
 -- take-back is:
---   * once the sale is fully billed: its amount before returns x the share the returns take. Where that is what the row
---     already gave up (returned_cents, within the cent its split was rounded by), exactly that, so the reports earn the
---     row to the cent, and go on earning it once it is paid. A row paid before the return gave up nothing, so the whole
---     share is taken back here;
---   * while it is part-billed: the billed share the returns undo, in the reports' own rounding, so a sale with everything
---     billed returned earns zero;
+--   * once the sale is fully billed: exactly the cents the row gave up (returned_cents), so the reports earn the row to
+--     the cent, and go on earning it once it is paid. A row paid before the return gave up nothing, so its share of what
+--     came back is taken back here;
+--   * otherwise: the billed part the reports earn on the row, times the share of the billed units that came back, in the
+--     reports' own rounding, so a sale with everything billed returned earns zero;
 --   * a row they no longer count (deleted, replaced by Fix Delivery): zero.
--- It is worked out as of each day, from billing and credits dated through that day. A change is dated today; a sale with
--- billing, a credit or a take-back dated later gets the rest of the change on that later day, so billing dated next month
--- never releases a take-back this month. Today is read from the clock, not the transaction start, and each day is checked
--- open under the month lock a close takes: a change that belongs in a closed month is refused. Callers hold the sale lock.
+-- It is worked out as of each day that has billing, a credit or a take-back, from what is dated through that day: days in
+-- a month that is still open, today, and later days. So a credit dated last month and voided this month meets its
+-- take-back in last month, as the sale's own figures do, while that month is open; billing dated next month never releases
+-- a take-back this month; and what a closed month can no longer take lands on the next of these days, at the latest today.
+-- Today is read from the clock, not the transaction start, and each day is checked open under the month lock a close
+-- takes, so a change is never written into a closed month. Callers hold the sale lock.
 CREATE FUNCTION public._commission_return_ledger_20270420(p_order_id uuid)
  RETURNS void
  LANGUAGE plpgsql
@@ -302,6 +330,8 @@ DECLARE
   v_all_returned numeric;
   v_billed numeric;
   v_returned numeric;
+  v_part numeric;  -- the billed units at their booked price, capped at the booked total
+  v_left numeric;  -- the same, less what came back
   v_settled boolean;
   v_ids uuid[];
   v_cents bigint[];
@@ -319,21 +349,28 @@ BEGIN
   FOR v_day IN
     SELECT v_today
     UNION
-    SELECT i.invoice_date FROM public.invoices i
-     WHERE i.order_id = p_order_id AND i.invoice_date > v_today AND i.deleted_at IS NULL
-       AND i.invoice_type IN ('chemical_sale', 'misc_charge') AND i.status IN ('posted', 'overdue', 'paid')
-    UNION
-    SELECT r.credit_date FROM public._order_returned_cents_20270420(p_order_id) r WHERE r.credit_date > v_today
-    UNION
-    SELECT t.recognized_on FROM public.commission_return_takebacks t
-     WHERE t.order_id = p_order_id AND t.recognized_on > v_today
+    SELECT e.day
+      FROM (SELECT i.invoice_date AS day FROM public.invoices i
+             WHERE i.order_id = p_order_id AND i.deleted_at IS NULL
+               AND i.invoice_type IN ('chemical_sale', 'misc_charge') AND i.status IN ('posted', 'overdue', 'paid')
+            UNION
+            SELECT r.credit_date FROM public._order_returned_cents_20270420(p_order_id) r
+            UNION
+            SELECT t.recognized_on FROM public.commission_return_takebacks t WHERE t.order_id = p_order_id) e
+     WHERE e.day > v_today
+        OR NOT EXISTS (SELECT 1 FROM public.accounting_periods ap
+                        WHERE ap.status = 'closed' AND e.day BETWEEN ap.period_start AND ap.period_end)
     ORDER BY 1
   LOOP
     v_billed := public._order_billed_cents_20270420(p_order_id, v_day);
     SELECT COALESCE(sum(r.returned_cents), 0) INTO v_returned
       FROM public._order_returned_cents_20270420(p_order_id) r WHERE r.credit_date <= v_day;
+    v_part := public._order_billed_booked_cents_20270420(p_order_id, v_day);
+    v_left := LEAST(GREATEST(v_part - v_returned, 0), v_booked);
+    v_part := LEAST(v_part, v_booked);
     -- fully billed, with nothing dated later still to count: the day the settle's own cents answer for
-    v_settled := v_booked > 0 AND v_billed >= v_booked AND v_billed = v_all_billed AND v_returned = v_all_returned;
+    v_settled := v_booked > 0 AND v_billed >= v_booked AND v_part >= v_booked
+                 AND v_billed = v_all_billed AND v_returned = v_all_returned;
     v_ids := NULL;
     SELECT array_agg(k.id ORDER BY k.id), array_agg((COALESCE(x.target, 0) - COALESCE(l.done, 0))::bigint ORDER BY k.id)
       INTO v_ids, v_cents
@@ -344,16 +381,18 @@ BEGIN
       LEFT JOIN public.commissions c
         ON c.id = k.id AND c.order_id = p_order_id AND c.invoice_id IS NULL AND c.deleted_at IS NULL
        AND (c.status <> 'cancelled' OR NOT EXISTS (SELECT 1 FROM public.commissions r WHERE r.replaces_commission_id = c.id))
-      LEFT JOIN LATERAL (SELECT (c.commission_amount * 100 + c.returned_cents)
-                                * (v_booked - LEAST(GREATEST(v_billed - v_returned, 0), v_booked)) / NULLIF(v_booked, 0) AS share) s ON true
+      LEFT JOIN LATERAL (SELECT c.commission_amount * 100 + c.returned_cents AS whole) w ON true
       LEFT JOIN LATERAL (
         SELECT CASE
-                 WHEN v_returned <= 0 OR COALESCE(v_booked, 0) <= 0 THEN 0
-                 WHEN v_settled THEN CASE WHEN abs(s.share - c.returned_cents) < 1 THEN c.returned_cents ELSE round(s.share) END
-                 -- billed, less billed net of returns, each capped at the booked total as the reports cap it
-                 ELSE public._report_billed_part_cents_20270203(c.commission_amount * 100 + c.returned_cents, v_billed, v_booked)
-                    - public._report_billed_part_cents_20270203(c.commission_amount * 100 + c.returned_cents,
-                                                                GREATEST(v_billed - v_returned, 0), v_booked)
+                 WHEN v_returned <= 0 OR COALESCE(v_booked, 0) <= 0 OR v_part <= 0 THEN 0
+                 -- A split row can sit up to a cent and a half from its own share (the pool's rounding and the row's). A
+                 -- row no longer pending that never gave a cent up was paid before the return: its own share, rounded.
+                 WHEN v_settled AND (c.status = 'pending' OR c.returned_cents > 0)
+                      AND abs(w.whole * (v_part - v_left) / v_booked - c.returned_cents) < 1.5 THEN c.returned_cents
+                 WHEN v_settled THEN round(w.whole * (v_part - v_left) / v_booked)
+                 -- what the reports earn on the billed part, less the same on the part the customer kept
+                 ELSE public._report_billed_part_cents_20270203(w.whole, v_billed, v_booked)
+                    - public._report_billed_part_cents_20270203(w.whole, LEAST(v_billed, v_booked) * v_left / v_part, v_booked)
                END AS target
          WHERE c.id IS NOT NULL) x ON true
       LEFT JOIN LATERAL (SELECT sum(t.cents) AS done FROM public.commission_return_takebacks t
@@ -432,10 +471,10 @@ BEGIN
             OR EXISTS (SELECT 1 FROM commissions c WHERE c.order_id = p_order_id AND c.returned_cents <> 0);
   v_base := v_gross;
   IF v_touched THEN
-    -- What returns take, of the booked total: min(billed, booked) - min(billed - returned, booked). Netting before the
-    -- cap means returning over-billed product takes nothing off product the customer kept and was billed for.
+    -- What returns take, of the booked total: the billed units less the units that came back, at their booked price, each
+    -- capped at the booked total. 10 ordered, 6 billed, 2 returned takes 2 of 10, at any invoice price.
     v_booked := round(v_price * 100);
-    v_billed := public._order_billed_cents_20270420(p_order_id, 'infinity');
+    v_billed := public._order_billed_booked_cents_20270420(p_order_id, 'infinity');
     SELECT COALESCE(sum(r.returned_cents), 0) INTO v_returned FROM public._order_returned_cents_20270420(p_order_id) r;
     IF v_returned > 0 AND v_booked > 0 THEN
       v_take := LEAST(v_billed, v_booked) - LEAST(GREATEST(v_billed - v_returned, 0), v_booked);
@@ -488,7 +527,10 @@ BEGIN
       -- share what is left of the set's exact total by largest remainder, never more, so a frozen row on the same base
       -- or a tie with a pending row can't make the set a cent over; otherwise each moving row is its own share (the
       -- edit paths' rule).
-      SELECT CASE WHEN bool_and(o.order_profit = v_gross)
+      -- (returns) A row paid after a return keeps the base it was paid on; it still sits on this one.
+      SELECT CASE WHEN bool_and(o.order_profit = v_gross
+                                OR (o.returned_cents <> 0 AND abs(o.commission_amount + o.returned_cents / 100.0
+                                      - public.compute_commission_amount(v_gross, o.split_percentage)) < 0.05))
                THEN round(v_gross_cents * (SELECT sum(a.split_percentage) FROM commissions a
                                             WHERE a.order_id = p_order_id AND a.deleted_at IS NULL AND a.status <> 'cancelled') / 100)
                     - sum(round(o.commission_amount * 100) + o.returned_cents)
@@ -563,7 +605,7 @@ BEGIN
     v_locked := v_locked || ARRAY(SELECT unnest(v_moving) EXCEPT SELECT unnest(v_locked));
   END LOOP;
 
-  PERFORM set_config('crx.commission_return_settle', 'on', true);  -- (returns) this write keeps returned_cents
+  PERFORM set_config('crx.commission_return_settle', p_order_id::text, true);  -- (returns) this write keeps returned_cents
   UPDATE commissions c
      SET order_profit = CASE WHEN r.gov OR abs(r.before / 100.0 - public.compute_commission_amount(v_gross, r.pct)) < 0.05
                           THEN v_base ELSE c.order_profit END,
@@ -758,8 +800,8 @@ AS $function$
    WHERE p_start IS NOT NULL AND p_end IS NOT NULL;
 $function$;
 
--- 5. Sales that already have a credited return: settled once, in sale order; their take-backs are dated today, in the
--- open month, so no closed month changes (Taha, 8 Dec, option A) ---------------------
+-- 5. Sales that already have a credited return: settled once, in sale order. A take-back lands in its credit's month while
+-- that is open, else today, so no closed month changes ---------------------
 DO $existing$
 DECLARE
   v_order uuid;
@@ -786,6 +828,7 @@ BEGIN
                     'public._commission_return_ledger_20270420(uuid)'::regprocedure,
                     'public._order_returned_cents_20270420(uuid)'::regprocedure,
                     'public._order_billed_cents_20270420(uuid,date)'::regprocedure,
+                    'public._order_billed_booked_cents_20270420(uuid,date)'::regprocedure,
                     'public._commission_return_takebacks_append_only_20270420()'::regprocedure,
                     'public._credit_settles_source_sales_20270420()'::regprocedure,
                     'public._commission_takeback_refuses_delete_20270420()'::regprocedure,
@@ -803,8 +846,14 @@ BEGIN
                                       ('public.commission_return_takebacks'::regclass, 'commission_return_takebacks_no_truncate'))) <> 8
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.commission_return_takebacks'::regclass AND contype = 'f')
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.commission_return_takebacks'::regclass)
-     OR has_table_privilege('anon', 'public.commission_return_takebacks', 'SELECT')
-     OR has_table_privilege('metabase_ro', 'public.commission_return_takebacks', 'SELECT')
+     OR has_table_privilege('anon', 'public.commission_return_takebacks', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+     OR has_table_privilege('metabase_ro', 'public.commission_return_takebacks', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+     OR (SELECT string_agg(polcmd::text || ':' || (polroles = ARRAY['authenticated'::regrole::oid])::text
+                           || ':' || (position('admin' IN pg_get_expr(polqual, polrelid)) > 0)::text, ',')
+           FROM pg_policy WHERE polrelid = 'public.commission_return_takebacks'::regclass) IS DISTINCT FROM 'r:true:true'
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) AS r(role_name)
+                 WHERE has_column_privilege(r.role_name, 'public.commissions', 'returned_cents', 'INSERT,UPDATE'))
+     OR has_column_privilege('anon', 'public.commissions', 'returned_cents', 'SELECT')
      OR EXISTS (SELECT 1 FROM unnest(ARRAY['authenticated', 'service_role']) AS r(role_name)
                  WHERE has_table_privilege(r.role_name, 'public.commission_return_takebacks', 'INSERT,UPDATE,DELETE,TRUNCATE'))
      OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role', 'metabase_ro']) AS r(role_name)

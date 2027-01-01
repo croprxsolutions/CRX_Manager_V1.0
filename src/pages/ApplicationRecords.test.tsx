@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 import { correctionStatusColumn } from '../lib/beingCorrected';
@@ -238,75 +238,31 @@ it('puts one customer\'s own acres in that customer\'s file, and the whole recor
 });
 
 describe('records of a job closed pass by pass, in one customer\'s file', () => {
-  const pass = (id: string, job: string, field_name: string, owner: string) => ({
-    ...records[0], id, record_number: `Record ${id}`, source_type: 'job', source_id: job, job_applied_record_id: `pass-${id}`, total_acres: 25,
-    application_record_fields: [{ id, sort_order: 0, acres: 25, field: { field_name, customer_id: owner, customer: { farm_name: `Farm ${owner.toUpperCase()}` } } }],
+  // Every pass is filed under the job's customer, Farm A, also on Farm B's field.
+  const pass = (id: string, field_name: string, owner: string | null) => ({
+    ...records[0], id, record_number: `Record ${id}`, source_type: 'job', source_id: 'job-1', job_applied_record_id: `pass-${id}`, total_acres: 25,
+    application_record_fields: [{ id, sort_order: 0, acres: 25, field: owner && { field_name, customer_id: owner, customer: { farm_name: `Farm ${owner.toUpperCase()}` } } }],
   });
-  const exportFor = async (rows: unknown[], jobFields: unknown[] | Error) => {
-    from.mockImplementation((table: string) => {
-      if (table === 'job_fields' && jobFields instanceof Error) {
-        const query = buildInMemoryQuery([]);
-        const failed = Promise.resolve({ data: null, error: jobFields, count: null });
-        query.then = failed.then.bind(failed);
-        return query;
-      }
-      return buildInMemoryQuery(table === 'customers_crew' ? customers : table === 'job_fields' ? jobFields as never[] : rows as never[]);
-    });
+  const exportFor = async (rows: unknown[]) => {
+    from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : rows as never[]));
     render(<ApplicationRecords />);
     await screen.findByRole('option', { name: 'Farm A' });
     selectCustomer('a');
     await screen.findAllByText(/^Record /);
     await act(async () => { fireEvent.click(exportButton()); });
   };
-  // Every pass is filed under the job's customer, Farm A. Job 1 has a field of each farm; job 2 has none of Farm A's.
-  const jobFields = [{ id: '1', job_id: 'job-1', field: { customer_id: 'a' } }, { id: '2', job_id: 'job-1', field: { customer_id: 'b' } }, { id: '3', job_id: 'job-2', field: { customer_id: 'b' } }];
 
-  it('leaves out the passes on the neighbor\'s field, and keeps a job sprayed for a customer who owns none of its fields', async () => {
-    await exportFor([pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b'), pass('rented', 'job-2', 'West', 'b')], jobFields);
+  it('leaves out the passes on a field the customer does not own, or that this person may not read, and says how many', async () => {
+    await exportFor([pass('own', 'North', 'a'), pass('theirs', 'East', 'b'), pass('hidden', 'West', null)]);
     const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
-    expect(rows.map((r) => [r.id, r.customer_name, r.field_name]).sort()).toEqual([['own', 'Farm A', 'North'], ['rented', 'Farm A', 'West']]);
+    expect(rows.map((r) => [r.id, r.customer_name, r.field_name])).toEqual([['own', 'Farm A', 'North']]);
     expect(screen.getByText('Record theirs')).toBeInTheDocument();
-    expect(toast).toHaveBeenLastCalledWith('success', "Application records exported, without 1 on another farm's fields");
+    expect(toast).toHaveBeenLastCalledWith('success', 'Application records exported, without 2 on fields this customer does not own');
   });
 
-  it('knows the customer\'s own field also when the crew added it while spraying', async () => {
-    await exportFor([pass('own', 'job-2', 'North', 'a'), pass('theirs', 'job-2', 'West', 'b')], jobFields);
-    const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
-    expect(rows.map((r) => r.id)).toEqual(['own']);
-  });
-
-  it('exports nothing when that leaves no record, or when it cannot be checked', async () => {
-    await exportFor([pass('theirs', 'job-1', 'East', 'b')], jobFields);
+  it('exports nothing when that leaves no record', async () => {
+    await exportFor([pass('theirs', 'East', 'b')]);
     expect(exportToCSV).not.toHaveBeenCalled();
     expect(toast).toHaveBeenLastCalledWith('info', expect.stringContaining('nothing to export'));
-    cleanup();
-    // A failed read; rows a crew member may no longer read, which come back as none; and a field they may not read.
-    for (const answer of [new Error('offline'), [], [{ id: '2', job_id: 'job-1', field: null }]]) {
-      await exportFor([pass('own', 'job-9', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')], answer);
-      expect(exportToCSV).not.toHaveBeenCalled();
-      expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('nothing was exported'));
-      toast.mockClear();
-      cleanup();
-    }
-  });
-
-  it('exports nothing when another customer is picked while it is being checked', async () => {
-    let answer!: (reply: unknown) => void;
-    const pending = new Promise((resolve) => { answer = resolve; });
-    const rows = [pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')];
-    from.mockImplementation((table: string) => {
-      const query = buildInMemoryQuery(table === 'customers_crew' ? customers : rows as never[]);
-      if (table === 'job_fields') query.then = pending.then.bind(pending) as typeof query.then;
-      return query;
-    });
-    render(<ApplicationRecords />);
-    await screen.findByRole('option', { name: 'Farm A' });
-    selectCustomer('a');
-    await screen.findByText('Record theirs');
-    await act(async () => { fireEvent.click(exportButton()); });
-    expect(from).toHaveBeenCalledWith('job_fields');
-    selectCustomer('b');
-    await act(async () => { answer({ data: jobFields, error: null, count: jobFields.length }); });
-    expect(exportToCSV).not.toHaveBeenCalled();
   });
 });

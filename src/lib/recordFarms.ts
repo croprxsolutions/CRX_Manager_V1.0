@@ -53,11 +53,15 @@ export function recordFarms(customer: { id: string | null | undefined; name: str
  * How a record reads in a file made for one farm (Mason, 2027-01-01): no other farm's name and, when others own some of its fields, only
  * this farm's fields and acres. Acres are blank when one of its fields has none on file. A record whose customer is this farm but whose
  * fields it does not own (any longer) is shown whole, as in the By Customer logbook.
+ *
+ * Null: the record stays out of the file. A job closed pass by pass files one record for each field under the job's customer, also on
+ * the neighbor's field, and nothing on the record tells that from a field sprayed for somebody who does not own it.
  */
 export function recordForFarm<T extends number | null | undefined>(
-  record: { fields: RecordField[]; total_acres: T }, farm: { id: string; name: string },
-): { customer_name: string; field_name: string; total_acres: T | number | null } {
+  record: { fields: RecordField[]; total_acres: T; passId?: string | null }, farm: { id: string; name: string },
+): { customer_name: string; field_name: string; total_acres: T | number | null } | null {
   const own = record.fields.filter((field) => field.customer_id === farm.id);
+  if (record.passId && own.length === 0) return null;
   const isPart = own.length > 0 && own.length < record.fields.length;
   const acres = own.some((field) => field.acres == null) ? null
     : Math.round(own.reduce((sum, field) => sum + Number(field.acres), 0) * 10000) / 10000;
@@ -66,33 +70,6 @@ export function recordForFarm<T extends number | null | undefined>(
     field_name: recordFieldNames(isPart ? own : record.fields) || '-',
     total_acres: isPart ? acres : record.total_acres,
   };
-}
-
-/**
- * Which of these jobs have a field of this farm. A job closed pass by pass files one record for each field, all under the job's
- * customer. On such a job a record of a field the farm does not own is the neighbor's. Throws when that cannot be told:
- * the row rules leave out what this person may not read (crew, once the job's time is over) without an error.
- */
-export async function jobsWithFieldOf(farmId: string, jobIds: string[]): Promise<Set<string>> {
-  const { data, error } = await fetchAllRowsForIds([...new Set(jobIds)], (ids, from, to) => pageWithList(supabase
-    .from('job_fields').select('id, job_id, field:fields(customer_id)', { count: 'exact' }).in('job_id', ids).order('id').range(from, to)));
-  if (error) throw error;
-  const rows = (data ?? []) as unknown as Array<{ job_id: string; field: { customer_id: string } | null }>;
-  // A field the crew added while spraying is not on the job, only on its filed pass.
-  const { data: filed, error: filedError } = await fetchAllRowsForIds([...new Set(jobIds)], (ids, from, to) => pageWithList(supabase
-    .from('application_records').select('id, source_id, application_record_fields(field:fields(customer_id))', { count: 'exact' })
-    .eq('source_type', 'job').in('source_id', ids).order('id').range(from, to)));
-  if (filedError) throw filedError;
-  const passes = (filed ?? []) as unknown as Array<{ source_id: string; application_record_fields: Array<{ field: { customer_id: string } | null }> | null }>;
-  const withOwn = new Set([
-    ...rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id),
-    ...passes.filter((pass) => pass.application_record_fields?.some(({ field }) => field?.customer_id === farmId)).map((pass) => pass.source_id),
-  ]);
-  for (const jobId of jobIds) {
-    const owners = rows.filter((row) => row.job_id === jobId).map((row) => row.field?.customer_id);
-    if (!withOwn.has(jobId) && (owners.length === 0 || owners.includes(undefined))) throw new Error('The fields of a job could not be read');
-  }
-  return withOwn;
 }
 
 /** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */

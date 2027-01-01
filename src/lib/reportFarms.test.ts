@@ -109,8 +109,11 @@ describe('farmPartOfSheet', () => {
     expect(farmPartOfSheet(data, alder).products[0].total_applied).toBe(150);
     expect(farmPartOfSheet(data, birch).products[0].total_applied).toBe(0);
     // Nothing sprayed at all is a 0 too, as on the whole job's report.
-    const none = sprayedFields({ fieldAcres: new Map(), plannedAcres: 100, sprayedAcres: 0 }, [field('1', 60), field('2', 25), field('3', 15)]);
+    const none = sprayedFields({ fieldAcres: new Map([['1', 0], ['2', 0], ['3', 0]]), plannedAcres: 100, sprayedAcres: 0 }, [field('1', 60), field('2', 25), field('3', 15)]);
     expect(farmPartOfSheet(sheet({ fields: none, products: [product({ total_quantity: 0 })] }), alder).products[0].total_applied).toBe(0);
+    // A field put on the job after the record was filed: nothing says it was not sprayed.
+    const later = sprayedFields({ fieldAcres: new Map([['1', 60], ['3', 15], ['9', 0]]), plannedAcres: 75, sprayedAcres: 75 }, [field('1', 60), field('2', 25), field('3', 15)]);
+    expect(farmPartOfSheet(sheet({ fields: later, filedAcres: 75 }), birch).products[0].total_applied).toBeNull();
     // Without planned acres, the 0 on file says only that nobody entered them.
     const blank = sprayedFields({ fieldAcres: new Map([['1', 60], ['2', 0], ['3', 15]]), plannedAcres: 75, sprayedAcres: 75 },
       [field('1', 60), field('2', 0), field('3', 15)]);

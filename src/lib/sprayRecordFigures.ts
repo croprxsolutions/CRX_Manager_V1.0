@@ -378,7 +378,7 @@ export function sprayedFields(figures: SprayedFigures | null, fields: RawSheetFi
   }
   const planned = fields.map((f) => {
     const acres = sprayedAcres(figures, f.field_id, f.acres);
-    return { ...f, crop: extraOnlyIds.has(f.field_id) ? null : f.crop, acres, ...(acres === 0 && f.acres > 0 ? { notSprayed: true } : {}) };
+    return { ...f, crop: extraOnlyIds.has(f.field_id) ? null : f.crop, acres, ...(acres === 0 && f.acres > 0 && figures.fieldAcres.has(f.field_id) ? { notSprayed: true } : {}) };
   });
   const plannedIds = new Set(fields.map((f) => f.field_id));
   const extra = [...(figures.batch?.fields.values() ?? [])].filter((f) => !plannedIds.has(f.field_id));

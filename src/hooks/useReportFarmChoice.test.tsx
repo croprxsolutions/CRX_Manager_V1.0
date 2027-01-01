@@ -61,6 +61,16 @@ it('prints nothing when the page is left before the farms are known, also for a 
   expect(await late).toBeNull();
 });
 
+it('shows no late error when the page was left', async () => {
+  let fail!: (error: Error) => void;
+  readReportFarms.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+  const { unmount } = render(<Page />);
+  const late = choose(sheet('J1'));
+  unmount();
+  fail(new Error('offline'));
+  expect(await late).toBeNull();
+});
+
 it('answers every waiting report with nothing when the page is left', async () => {
   const { unmount } = render(<Page />);
   const answers: unknown[] = [];

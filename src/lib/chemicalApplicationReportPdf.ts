@@ -52,9 +52,9 @@ function filedSourceLabel(product: { source: FiledProductSource; split?: { crx: 
 /** On one farm's report of a shared job. It names no other farm. */
 const ONE_FARM_NOTE = 'This job also covers land of another farm. This report shows only this farm\'s fields and acres and, where known, its part of each product.';
 
-/** The download's name. One farm's report carries the farm, so the files of one job do not get mixed up. */
+/** The download's name. One farm's report carries the farm and its account number, or else its first field, so the files of one job do not get mixed up. */
 function reportFilename(data: ChemicalApplicationReportData): string {
-  const farm = data.oneFarmOfSeveral ? data.customers.map((c) => `${c.customer_name} ${c.account_number ?? ''}`).join(' ').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
+  const farm = data.oneFarmOfSeveral ? data.customers.map((c) => `${c.customer_name} ${c.account_number ?? data.fields[0]?.field_name ?? ''}`).join(' ').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
   return `chemical-application-report-${data.job_number}${farm ? `-${farm}` : ''}.pdf`;
 }
 

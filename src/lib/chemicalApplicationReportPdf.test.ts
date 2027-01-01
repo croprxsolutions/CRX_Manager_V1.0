@@ -143,6 +143,9 @@ describe('generateChemicalApplicationReportPdf', () => {
     expect(renderedText().filter((value) => value.startsWith('This job also covers land of another farm.'))).toHaveLength(1);
     expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-Sons-Öst-1002.pdf');
 
+    await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, customers: [{ customer_name: 'Smith', account_number: null }] }));
+    expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-North-120.pdf');
+
     // Its fields got no pass: that is not the whole job ending unsprayed.
     await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, filedPasses: [] }));
     expect(renderedText()).toContain('No spray pass is filed on this farm\'s fields');

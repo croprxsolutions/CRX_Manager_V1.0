@@ -39,8 +39,12 @@ export function useReportFarmChoice() {
   }, []);
 
   const choose = useCallback(async (sheet: ApplicatorSheetData): Promise<ApplicatorSheetData | null> => {
-    const { shared, farms, unnamed } = await readReportFarms(sheet);
-    if (left.current) return null;
+    const read = await readReportFarms(sheet).catch((error: unknown) => {
+      if (left.current) return null;
+      throw error;
+    });
+    if (!read || left.current) return null;
+    const { shared, farms, unnamed } = read;
     if (!shared) return sheet;
     const question = lastQuestion.current.then(() => new Promise<ApplicatorSheetData | null>((resolve) => {
       if (left.current) { resolve(null); return; }

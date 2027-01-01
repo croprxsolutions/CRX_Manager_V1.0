@@ -13,7 +13,7 @@ subtracted before its own load is compared, so 114 on hand, 80 held for this ord
 
 ## Rules, per product (lines of one product are one need)
 
-- **On hand** = sum of `inventory.quantity_available` over all locations, as today. No row or a bad value counts as 0.
+- **On hand** = sum of `inventory.quantity_available` over all locations, as today. No row counts as 0; negative stock counts as negative.
 - **Live commitment** = `order_items.quantity_remaining` > 0 on orders that are `confirmed` or `partially_fulfilled`
   and not deleted: the same set the database's reservation invariant uses (`20261007150200` postflight).
   Read fresh together with the stock, never from the page's earlier load.

@@ -53,7 +53,7 @@ import {
   buildLoaderVesselOptions,
   capacityForLoaderVesselSelection,
 } from '../lib/loaderVesselOptions';
-import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice, anySelectedFieldSharesLoading } from '../lib/jobSaveHelpers';
+import { overrideSaveApplicatorId, shouldReassignApplicatorAfterSave, canGenerateWpsNotice } from '../lib/jobSaveHelpers';
 import { useFieldCentroid } from '../components/jobs/useFieldCentroid';
 import { useLastPassDay } from '../components/jobs/useLastPassDay';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -82,6 +82,13 @@ import { getStatedTierPriceCents } from '../lib/quoteCalc';
 import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type CropProgram } from '../lib/cropProgramHelpers';
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
+import {
+  baselineWithFilledIn, boxOptions, differsFromFieldSetup, filledInShares, jobSplitCanChange, namedFields, payersNotReadMessage,
+  readFieldPayers, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
+} from '../lib/jobFieldPayers';
+import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
+import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
+import { FieldSetupDiffers, FieldSharesHeader, PayersNotReadBar } from '../components/jobs/JobFieldPayerNotices';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
 import { completionAcresInfo, confirmAcresMessage } from '../components/jobs/completionAcres';
@@ -269,6 +276,8 @@ interface JobDbRow {
     customer_id: string;
     split_pct?: number;
     is_primary: boolean;
+    /** Office read only. */
+    payer?: { farm_name: string; is_active: boolean } | null;
   }>;
   applied_info?: Array<{
     wind_speed?: number | null;
@@ -385,6 +394,8 @@ interface ChemRow {
   driver?: 'rate' | 'qty';
 }
 
+const NO_FIELD_NAME = 'Field (name not loaded)';
+
 interface FieldRow {
   field_id: string;
   field_name: string;
@@ -397,15 +408,6 @@ interface FieldRow {
   sort_order: number;
 }
 
-/** One customer's share of a single field (per-field customer share %). */
-interface ShareRow {
-  field_id: string;
-  customer_id: string;
-  split_pct: string;
-  is_primary: boolean;
-  payerLabel?: string;
-}
-
 const JOB_DETAIL_COLUMNS = `
   ${JOB_COLUMNS},
   customer:customers(farm_name),
@@ -414,7 +416,7 @@ const JOB_DETAIL_COLUMNS = `
   quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
   job_fields(*, field:fields(field_name)),
   job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name, product_form)),
-  job_field_shares(*),
+  job_field_shares(*, payer:customers!job_field_shares_customer_id_fkey(farm_name, is_active)),
   job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
   applied_info:job_applied_info(*)
 `;
@@ -511,20 +513,26 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
     customer_id: share.customer_id,
     split_pct: share.split_pct?.toString() || '',
     is_primary: share.is_primary,
+    payerLabel: savedPayerName(share.payer),
   }));
   const fieldsWithShares = new Set(shares.map((share) => share.field_id));
   const fieldsNeedingSeed = (job.job_fields || [])
     .map((field) => field.field_id)
     .filter((fieldId) => fieldId && !fieldsWithShares.has(fieldId));
-  if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null };
+  if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null, unreadFieldIds: [] };
 
-  // Older jobs may lack saved shares. Use defaults for those fields, with the
-  // primary customer as the fallback when a field has no defaults.
-  const query = office
-    ? supabase.from('field_billing_defaults').select('field_id, customer_id, split_pct, is_primary')
-    : supabase.from('field_billing_defaults_crew').select(FIELD_BILLING_DEFAULT_CREW_COLUMNS);
-  const { data: defaults, error: defaultsError } = await query.in('field_id', fieldsNeedingSeed);
-  if (defaultsError && !office) return { shares, defaultsError };
+  if (office) {
+    // A field with no saved split: Field Setup's split, else its owner. Never the job's customer.
+    const { payers, error } = await readFieldPayers(fieldsNeedingSeed);
+    const canChange = jobSplitCanChange(job.status, !!job.deleted_at);
+    for (const [fieldId, answer] of payers) shares.push(...filledInShares(fieldId, answer, canChange));
+    return { shares, defaultsError: error, unreadFieldIds: fieldsNeedingSeed.filter((fieldId) => !payers.has(fieldId)) };
+  }
+
+  // Crew see names only: Field Setup's payers, else the job's customer.
+  const { data: defaults, error: defaultsError } = await supabase.from('field_billing_defaults_crew')
+    .select(FIELD_BILLING_DEFAULT_CREW_COLUMNS).in('field_id', fieldsNeedingSeed);
+  if (defaultsError) return { shares, defaultsError, unreadFieldIds: [] };
   type FieldDefault = { field_id: string; customer_id: string; split_pct?: number; is_primary: boolean };
   const defaultsByField = new Map<string, FieldDefault[]>();
   const entries: FieldDefault[] = defaults ?? [];
@@ -541,10 +549,10 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
         split_pct: entry.split_pct?.toString() ?? '', is_primary: entry.is_primary,
       }));
     } else if (job.customer_id) {
-      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: office ? '100' : '', is_primary: true });
+      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true });
     }
   }
-  return { shares, defaultsError };
+  return { shares, defaultsError, unreadFieldIds: [] };
 }
 
 function sourceReadCoversJobChemicalRows(
@@ -602,6 +610,7 @@ async function fetchJobDetailSupplementalReads(
   return {
     shares: sharesRead.shares,
     defaultsError: sharesRead.defaultsError,
+    unreadPayerFieldIds: sharesRead.unreadFieldIds,
     sourceRead,
     sourceReadCoversRows,
     chemicalSourcesRead: chemicalSourcesFullyRead(sourceReadCoversRows, vendorDisplay),
@@ -2238,6 +2247,8 @@ export default function JobDetail() {
   // Sub-collections
   const [fieldRows, setFieldRows] = useState<FieldRow[]>([]);
   const [fieldPickerOpen, setFieldPickerOpen] = useState(false);
+  /** Each map-picked field's owner, only shown: the page's own field list can be older than the map. */
+  const [pickedOwners, setPickedOwners] = useState<Record<string, { id: string; name?: string }>>({});
   // Field-app parity #5: index of the field row currently being dragged to set
   // the applicator route order (null when no drag is in progress).
   const [dragFieldIndex, setDragFieldIndex] = useState<number | null>(null);
@@ -2403,14 +2414,33 @@ export default function JobDetail() {
     });
   }, []);
   // Per-field customer shares, keyed by field. Empty until a field is added /
-  // shares are loaded — then defaulted from field_billing_defaults.
+  // shares are loaded — then filled in from Field Setup, else the field's owner.
   const [shareRows, setShareRows] = useState<ShareRow[]>([]);
-  // FIX 3 (Wave 2b): field_ids whose customer-share defaults are still being looked
-  // up (async seedSharesForField). A save while a selected field is still loading
-  // would see an EMPTY shareRows for it, pass sharesValid (no shares = OK), and send
-  // an empty field_shares array — so save_job persists NO frozen split snapshot for a
-  // split-billed field. Block save until every selected field's shares have resolved.
-  const [sharesLoading, setSharesLoading] = useState<Set<string>>(new Set());
+  // While a field's payer is unread its shares are empty, which a save would take as "no split": so a save waits for
+  // every selected field (loading) and is refused when one could not be read (failed).
+  const jobCanStillChange = isNew || jobSplitCanChange(status, deletedAt !== null);
+  // Tank jobs bill the split of the day sprayed, so only an ordinary job is compared with Field Setup, until it is invoiced.
+  const { splits: fieldSetupSplits, learn: learnFieldSetup } = useFieldSetupSplits(
+    fieldRows.map((f) => f.field_id),
+    isEditable && jobStockPath.path === 'at_completion' && deletedAt === null && (jobCanStillChange || status === 'completed'),
+    baselineSettleTick,
+  );
+  const fieldPayerReads = useFieldPayerReads((fieldId: string, payers: FieldPayers) => {
+    learnFieldSetup(fieldId, payers);
+    const filled = filledInShares(fieldId, payers, jobCanStillChange);
+    baselineRef.current = baselineWithFilledIn(baselineRef.current, fieldId, filled);
+    setShareRows((prev) => [...prev.filter((s) => s.field_id !== fieldId), ...filled]);
+  });
+  const { read: readPayers, forget: forgetPayerRead, restart: restartPayerReads, stop: stopPayerReads } = fieldPayerReads;
+  // "Use the field's split" reads the field again and applies that answer, as an unsaved edit of this field only. A failed
+  // read changes nothing and blocks nothing; Save, Start and Complete wait for a running one.
+  const splitToUseReads = useFieldPayerReads((fieldId: string, payers: FieldPayers) => {
+    learnFieldSetup(fieldId, payers);
+    setShareRows((prev) => (differsFromFieldSetup(prev.filter((s) => s.field_id === fieldId), payers.setupSplit)
+      ? withFieldShares(prev, fieldId, filledInShares(fieldId, payers, true)) : prev));
+  });
+  const { read: readSplitToUse, forget: forgetSplitToUse, restart: restartSplitsToUse } = splitToUseReads;
+  const splitToUseLoading = [...splitToUseReads.states.values()].includes('loading');
 
   // Applied info (completion)
   const [showCompleteModal, setShowCompleteModal] = useState(false);
@@ -2487,7 +2517,7 @@ export default function JobDetail() {
     callDate, dateProposed, timeProposed, scheduleDate, dateExpires, consultantId, groundCrewId,
     loaderComment, additionalInfo, internalMemo, carrierRateGpa, tankCapacity,
     fieldRows, chemRows, shareRows,
-  }), [customerId, jobDate, scheduledTime, applicatorId, vehicleId, applicationServiceId, notes, batchId,
+  }, withoutPayerNames), [customerId, jobDate, scheduledTime, applicatorId, vehicleId, applicationServiceId, notes, batchId,
        callDate, dateProposed, timeProposed, scheduleDate, dateExpires, consultantId, groundCrewId,
        loaderComment, additionalInfo, internalMemo, carrierRateGpa, tankCapacity,
        fieldRows, chemRows, shareRows]);
@@ -3003,6 +3033,8 @@ export default function JobDetail() {
     // settle guard defers adoption until this fetch's state has actually rendered.
     baselineSettleGuardRef.current = true;
     baselineRef.current = null;
+    stopPayerReads();
+    restartSplitsToUse([]);
     // The version is read before the job select, so a change landing in between can only refuse a Save, never be
     // overwritten. A failed read leaves no version, and Save then asks for a reload.
     const readVersion = async (): Promise<JobEditVersion | null> => {
@@ -3103,6 +3135,7 @@ export default function JobDetail() {
     const {
       shares: savedShares,
       defaultsError,
+      unreadPayerFieldIds,
       sourceRead,
       sourceReadCoversRows,
       vendorDisplay,
@@ -3111,9 +3144,9 @@ export default function JobDetail() {
       billingColumnsError,
     } = detailReads;
     if (!isCurrentLoad()) return false;
-    if (defaultsError) Sentry.captureException(defaultsError, { tags: { source: 'fetch', page: 'job-detail', context: 'field_billing_defaults' } });
+    if (defaultsError) Sentry.captureException(defaultsError, { tags: { source: 'fetch', page: 'job-detail', context: 'field_payers' } });
     if (billingColumnsError) Sentry.captureException(toSentryError(billingColumnsError), { tags: { source: 'fetch', page: 'job-detail', context: 'application_service_billing' } });
-    if (crewPayerLabels === null || defaultsError) toast('error', 'Could not load payer names');
+    if (crewPayerLabels === null || (isCrew && defaultsError)) toast('error', 'Could not load payer names');
     if (crewPayerLabels) {
       for (const share of savedShares) share.payerLabel = crewPayerLabels.get(share.customer_id);
     }
@@ -3197,6 +3230,8 @@ export default function JobDetail() {
         }))
     );
     setShareRows(savedShares);
+    restartPayerReads(unreadPayerFieldIds);
+    restartSplitsToUse([]);
 
     // F06 (2026-09-03): the stored `driver` comes back with the row, so a reloaded line
     // follows the side the operator actually typed when the acreage changes. A line with
@@ -3231,7 +3266,7 @@ export default function JobDetail() {
     setBaselineSettleTick((t) => t + 1);
     // initialLoadDone is armed by the loading-settle effect (rAF after loading=false).
     return true;
-  }, [id, toast, navigate, isAdmin, isEditable, isCrew, forgetFetchedWeather]);
+  }, [id, toast, navigate, isAdmin, isEditable, isCrew, forgetFetchedWeather, stopPayerReads, restartPayerReads, restartSplitsToUse]);
 
   // Route invalidation runs in a LAYOUT effect, not the passive one below. Passive
   // effects are deferred: React commits the new route's render and can yield to the
@@ -3531,27 +3566,12 @@ export default function JobDetail() {
     resetPostNoticeKey();
   }, [id, resetPreNoticeKey, resetPostNoticeKey]);
 
-  // ── Per-field customer-share validation: each field's shares must total 100% ──
-  const fieldShareTotals = (() => {
-    const byField: Record<string, number> = {};
-    shareRows.forEach((s) => {
-      byField[s.field_id] = (byField[s.field_id] || 0) + (parseFloat(s.split_pct) || 0);
-    });
-    return byField;
-  })();
-  const sharesValid = fieldRows
-    .filter((f) => f.field_id)
-    .every((f) => {
-      const fieldShares = shareRows.filter((s) => s.field_id === f.field_id);
-      // No explicit shares = single-owner field (server defaults to 100% owner). OK.
-      if (fieldShares.length === 0) return true;
-      return Math.abs((fieldShareTotals[f.field_id] || 0) - 100) < 0.01;
-    });
-
-  // FIX 3: a selected field whose share defaults are still loading is NOT yet
-  // save-ready (an empty shareRows for it would slip past sharesValid and persist
-  // no split snapshot). Block the save until those lookups resolve.
-  const selectedFieldSharesLoading = anySelectedFieldSharesLoading(fieldRows, sharesLoading);
+  // ── Per-field customer-share validation: the rows a save sends must total 100% for each field, and none is half-filled ──
+  const fieldSplitProblem = (fieldId: string) => splitProblem(shareRows.filter((s) => s.field_id === fieldId));
+  const badSplitField = fieldRows.find((f) => f.field_id && fieldSplitProblem(f.field_id))?.field_id;
+  const payersLoadingFields = namedFields(fieldRows, (fieldId) => fieldPayerReads.states.get(fieldId) === 'loading'
+    || splitToUseReads.states.get(fieldId) === 'loading');
+  const payersNotReadFields = namedFields(fieldRows, (fieldId) => fieldPayerReads.states.get(fieldId) === 'failed');
 
   // §5: the save gate. WARN mode (default) is a straight pass-through — an over-label rate
   // is flagged on the grid but NEVER blocks the save. BLOCK mode (owner opt-in) opens the
@@ -3713,12 +3733,17 @@ export default function JobDetail() {
     }
     if (!customerId) { toast('error', 'Customer is required'); return; }
     if (!jobDate) { toast('error', 'Job date is required'); return; }
-    if (selectedFieldSharesLoading) {
-      toast('error', 'Field shares are still loading — try again in a moment.');
+    if (payersLoadingFields.length > 0) {
+      toast('error', `Loading billing information for ${payersLoadingFields.join(', ')}. Please wait before saving.`);
       return;
     }
-    if (!sharesValid) {
-      toast('error', "Each field's customer shares must total 100%. Open the Locations tab to fix.");
+    if (payersNotReadFields.length > 0) {
+      toast('error', payersNotReadMessage(payersNotReadFields, true));
+      return;
+    }
+    const badSplit = badSplitField && fieldSplitProblem(badSplitField);
+    if (badSplit) {
+      toast('error', splitProblemMessage(namedFields(fieldRows, (fieldId) => fieldId === badSplitField)[0], badSplit));
       return;
     }
 
@@ -3951,8 +3976,7 @@ export default function JobDetail() {
         additional_info: additionalInfo || null,
         internal_memo: internalMemo || null,
         // Per-field customer shares (only fields that have explicit shares).
-        field_shares: shareRows
-          .filter((s) => s.field_id && s.customer_id && (parseFloat(s.split_pct) || 0) > 0)
+        field_shares: sharesToSend(shareRows)
           .map((s) => ({
             field_id: s.field_id,
             customer_id: s.customer_id,
@@ -4407,13 +4431,13 @@ export default function JobDetail() {
   };
 
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
-  const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean) => {
+  const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean): Promise<unknown> | undefined => {
     if ((err instanceof CompletionReviewChangedError && err.closed) || (sentAndRefused && repeated)) {
       closeCompleteForm();
-      fetchJob();
-    } else if (sentAndRefused) {
-      void completionAcres.load();
+      return fetchJob();
     }
+    if (sentAndRefused) void completionAcres.load();
+    return undefined;
   };
 
   const closeCompleteForm = () => {
@@ -4479,18 +4503,21 @@ export default function JobDetail() {
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the modal and reload so a completion an earlier attempt already committed shows.
       const refused = isDefinitiveRpcRejection(err);
+      let reload: Promise<unknown> | undefined;
       if (getIdempotencyBindingRejection(err)) {
         completeJobIdem.resetKeyFor(completeScope);
         if (stillOnThisJob()) {
           setShowCompleteModal(false);
-          fetchJob();
+          reload = fetchJob();
           setUnansweredCompletion(null);
         }
       } else if (stillOnThisJob()) {
         setUnansweredCompletion(refused ? null : sent);
-        showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
+        reload = showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
       reportCompletionFailure(err, attempt, stillOnThisJob(), sent !== null && !refused);
+      // The page's buttons stay off until the reload lands, so none of them acts on the job it is about to replace.
+      await reload;
     } finally {
       completionInFlight.current = false;
       setCompleting(false);
@@ -4869,43 +4896,12 @@ export default function JobDetail() {
     setChemRows(prev => prev.map(c => recomputeChemRowForAcres(c, acres, productFormFor(c.product_id))));
   };
 
-  /** Default a field's customer shares from field_billing_defaults (the canonical
-   *  per-field owner shares); fall back to the field owner at 100%. */
-  const seedSharesForField = async (fieldId: string) => {
-    if (!isEditable || !fieldId) return;
-    // Don't clobber shares already set for this field.
-    if (shareRows.some((s) => s.field_id === fieldId)) return;
-    // FIX 3: mark this field as "shares loading" so handleSave/sharesValid block a
-    // save that would otherwise race ahead of the async lookup and persist an empty
-    // split snapshot. Cleared in finally regardless of success/error.
-    setSharesLoading((prev) => new Set(prev).add(fieldId));
-    try {
-      const { data } = await supabase
-        .from('field_billing_defaults')
-        .select('customer_id, split_pct, is_primary')
-        .eq('field_id', fieldId);
-      let seeded: ShareRow[];
-      if (data && data.length > 0) {
-        seeded = (data as { customer_id: string; split_pct: number; is_primary: boolean }[]).map((d) => ({
-          field_id: fieldId,
-          customer_id: d.customer_id,
-          split_pct: d.split_pct.toString(),
-          is_primary: d.is_primary,
-        }));
-      } else {
-        // Fall back to the field's owner at 100%.
-        const fld = allFields.find((f) => f.id === fieldId);
-        const ownerId = fld?.customer_id || customerId;
-        seeded = ownerId ? [{ field_id: fieldId, customer_id: ownerId, split_pct: '100', is_primary: true }] : [];
-      }
-      if (seeded.length > 0) setShareRows((prev) => [...prev, ...seeded]);
-    } finally {
-      setSharesLoading((prev) => {
-        const next = new Set(prev);
-        next.delete(fieldId);
-        return next;
-      });
-    }
+  /** A field left the job, or left this row: its shares and any read for it go, unless another row still has it. */
+  const dropFieldPayers = (fieldId: string, rowsLeft: FieldRow[]) => {
+    if (!fieldId || rowsLeft.some((row) => row.field_id === fieldId)) return;
+    forgetPayerRead(fieldId);
+    forgetSplitToUse(fieldId);
+    setShareRows((prev) => prev.filter((s) => s.field_id !== fieldId));
   };
 
   const addFieldRow = () => {
@@ -4931,7 +4927,9 @@ export default function JobDetail() {
     }));
     const updatedRows = [...fieldRows, ...newRows];
     setFieldRows(updatedRows);
-    newSelections.forEach((selection) => seedSharesForField(selection.field_id));
+    setPickedOwners((known) => ({ ...known,
+      ...Object.fromEntries(newSelections.map((selection) => [selection.field_id, { id: selection.customer_id, name: selection.customer_name?.trim() }])) }));
+    void readPayers(newSelections.map((selection) => selection.field_id));
     recomputeChemQtyFromAcres(updatedRows);
     setFieldPickerOpen(false);
   };
@@ -4939,12 +4937,14 @@ export default function JobDetail() {
     const removed = fieldRows[i];
     const updated = fieldRows.filter((_, idx) => idx !== i);
     setFieldRows(updated);
-    if (removed?.field_id) setShareRows((prev) => prev.filter((s) => s.field_id !== removed.field_id));
+    if (removed) dropFieldPayers(removed.field_id, updated);
     recomputeChemQtyFromAcres(updated);
   };
   const updateFieldRow = (i: number, key: keyof FieldRow, value: string) => {
+    const prevFieldId = fieldRows[i].field_id;
+    // Picking the field the row already has changes nothing, so its split stays.
+    if (key === 'field_id' && value === prevFieldId) return;
     const updated = [...fieldRows];
-    const prevFieldId = updated[i].field_id;
     updated[i] = { ...updated[i], [key]: value };
     if (key === 'field_id') {
       const f = allFields.find(af => af.id === value);
@@ -4956,19 +4956,9 @@ export default function JobDetail() {
       if (f && f.crop_type && !updated[i].crop) {
         updated[i].crop = f.crop_type;
       }
-      // Re-seed shares for the newly chosen field; drop the old field's shares.
-      if (prevFieldId) {
-        setShareRows((prev) => prev.filter((s) => s.field_id !== prevFieldId));
-        // FIX 3: also clear any in-flight loading flag for the field being replaced,
-        // so a stale flag can't permanently block save after a field swap.
-        setSharesLoading((prev) => {
-          if (!prev.has(prevFieldId)) return prev;
-          const next = new Set(prev);
-          next.delete(prevFieldId);
-          return next;
-        });
-      }
-      if (value) seedSharesForField(value);
+      // Drop the old field's shares, then read who pays for the new one unless another row already has it.
+      dropFieldPayers(prevFieldId, updated);
+      if (value && !fieldRows.some((row) => row.field_id === value)) void readPayers([value]);
     }
     setFieldRows(updated);
     if (key === 'acres_to_treat' || key === 'field_id') {
@@ -5010,13 +5000,46 @@ export default function JobDetail() {
   const handleFieldDragEnd = () => setDragFieldIndex(null);
 
   // ── Per-field customer share handlers ───────────────────────────────────
+  // Each one ends a running "Use the field's split" for the field, so its reply never replaces what was typed after it.
   const addShareRow = (fieldId: string) => {
+    forgetSplitToUse(fieldId);
     setShareRows([...shareRows, { field_id: fieldId, customer_id: '', split_pct: '', is_primary: false }]);
   };
-  const removeShareRow = (idx: number) => setShareRows(shareRows.filter((_, i) => i !== idx));
+  /** The listed customers, and this row's own payer first: by the name its read gave, which is newer than the list, else by its listed name. */
+  const payerOptions = (customerId: string, payerLabel?: string) => {
+    const listed = customers.map((c) => ({ value: c.id, name: c.farm_name, account: c.account_number }));
+    const own = listed.find((c) => c.value === customerId);
+    return boxOptions(listed, { value: customerId, name: payerLabel || own?.name, account: own?.account }, 'Customer (name not loaded)');
+  };
+  /** Whose a field is, when it is not the job customer's. Crew see just the field's name. */
+  const otherOwnerOf = (fieldId: string, listedOwnerId: string | undefined) => {
+    const picked = pickedOwners[fieldId];
+    // The map's pick speaks only for a field the page's list does not have.
+    const ownerId = listedOwnerId ?? picked?.id;
+    if (isCrew || !ownerId || !customerId || ownerId === customerId) return null;
+    const ownerName = (picked?.id === ownerId && picked?.name?.trim()) || customers.find((c) => c.id === ownerId)?.farm_name?.trim();
+    return ownerName ? payerOptions(ownerId, ownerName)[0].label : null;
+  };
+  /** The job customer's fields, and this row's own field first. Another customer's field shows the office whose it is. */
+  const fieldOptions = (row: FieldRow) => {
+    const loaded = allFields.find((field) => field.id === row.field_id);
+    const name = loaded?.field_name?.trim() || row.field_name.trim() || NO_FIELD_NAME;
+    const otherOwner = otherOwnerOf(row.field_id, loaded?.customer_id);
+    return boxOptions(customerFields.map((cf) => ({ value: cf.id, name: cf.field_name })),
+      { value: row.field_id, name: otherOwner ? `${name} (${otherOwner})` : name }, NO_FIELD_NAME);
+  };
+  const removeShareRow = (idx: number) => {
+    forgetSplitToUse(shareRows[idx].field_id);
+    setShareRows(shareRows.filter((_, i) => i !== idx));
+  };
   const updateShareRow = (idx: number, key: keyof ShareRow, value: string | boolean) => {
+    // Picking the payer the row already has changes nothing.
+    if (key === 'customer_id' && value === shareRows[idx].customer_id) return;
+    forgetSplitToUse(shareRows[idx].field_id);
     const updated = [...shareRows];
     updated[idx] = { ...updated[idx], [key]: value } as ShareRow;
+    if (key === 'customer_id') updated[idx].payerLabel = customers.find((c) => c.id === value)?.farm_name;
+    if (key === 'customer_id' || key === 'split_pct') delete updated[idx].owner_filled_in;
     setShareRows(updated);
   };
 
@@ -5269,6 +5292,7 @@ export default function JobDetail() {
   // at-completion job (the office from the jobs row, crew through get_field_job_work): while that read loads or fails,
   // neither shows, so no one fills the Complete form for a batch job only to have it refused. A scheduled batch job
   // shows where it starts instead.
+  const billedFrom = isBatchJob ? 'spray day' : startsAtCompletion ? 'job' : null;
   const fieldActionAllowedHere = !isNew && !isDeleted && (isEditable || isAssignedApplicator || hasActiveDispatch);
   const canStart = fieldActionAllowedHere && status === 'scheduled' && startsAtCompletion;
   const batchStartHint = fieldActionAllowedHere && status === 'scheduled' && startStockPath.available && startStockPath.path === 'batch';
@@ -5365,7 +5389,7 @@ export default function JobDetail() {
                 // U3 (Codex R2 P1): starting refetches the job and resets the dirty
                 // baseline — an unsaved Application Service (or any edit) would be
                 // silently lost and the later invoice would under-bill. Save first.
-                if (isDirty) {
+                if (isDirty || splitToUseLoading) {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then start the job.');
                   return;
                 }
@@ -5386,7 +5410,7 @@ export default function JobDetail() {
                 // U3 (Codex P1): completion reads billing-impacting fields (e.g. the
                 // Application Service) from the DATABASE — unsaved edits would be
                 // silently lost and the invoice would under-bill. Save first.
-                if (isDirty) {
+                if (isDirty || splitToUseLoading) {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then complete the job.');
                   return;
                 }
@@ -5445,6 +5469,11 @@ export default function JobDetail() {
         </div>
       )}
 
+      {isEditable && (
+        <PayersNotReadBar fieldNames={payersNotReadFields} canChange={jobCanStillChange} retryOffered={!saving && !starting && !completing && !cancelling}
+          onRetry={() => { void readPayers(fieldRows.map((f) => f.field_id).filter((fieldId) => fieldPayerReads.states.get(fieldId) === 'failed')); }} />
+      )}
+
       {/* §2 Watchdog — inline advisory flags for this job (auto-refreshes on open) */}
       {/* A deleted job has no work left to flag, so its watchdog flags are neither shown nor dismissable (Sol MED). */}
       {!isNew && !isDeleted && id && <WatchdogFlagBanner jobId={id} autoRefresh />}
@@ -5478,6 +5507,8 @@ export default function JobDetail() {
                 setCustomerId(newCustomerId);
                 setFieldRows([]);
                 setShareRows([]);
+                restartPayerReads([]);
+                restartSplitsToUse([]);
                 // New jobs only: prefill the application service from the
                 // customer's default. A MANUAL pick is never clobbered, but an
                 // AUTO-FILLED one is re-evaluated on every customer change
@@ -5721,8 +5752,7 @@ export default function JobDetail() {
                   const fieldShares = shareRows
                     .map((s, idx) => ({ ...s, idx }))
                     .filter((s) => f.field_id && s.field_id === f.field_id);
-                  const shareSum = fieldShares.reduce((sum, s) => sum + (parseFloat(s.split_pct) || 0), 0);
-                  const shareOk = fieldShares.length === 0 || Math.abs(shareSum - 100) < 0.01;
+                  const payerRead = fieldPayerReads.states.get(f.field_id);
                   const isDragging = dragFieldIndex === i;
                   const isDropTarget = dragFieldIndex !== null && dragFieldIndex !== i;
                   return (
@@ -5786,7 +5816,7 @@ export default function JobDetail() {
                         <div className="col-span-2 md:col-span-2">
                           <label className="block text-xs font-medium text-secondary mb-1">Field</label>
                           <SearchableSelect
-                            options={customerFields.map((cf) => ({ value: cf.id, label: cf.field_name }))}
+                            options={fieldOptions(f)}
                             value={f.field_id}
                             onChange={(value) => updateFieldRow(i, 'field_id', value)}
                             disabled={!canEdit}
@@ -5830,14 +5860,12 @@ export default function JobDetail() {
                       {/* Per-field customer shares */}
                       {f.field_id && (
                         <div className="bg-gray-50 rounded-lg p-2.5">
-                          <div className="flex items-center justify-between mb-1.5">
-                            <span className="text-xs font-semibold text-nav-dark">Customer Shares</span>
-                            {!isCrew && (
-                              <span className={`text-xs font-medium ${shareOk ? 'text-secondary' : 'text-red-600'}`}>
-                                Total: {shareSum.toFixed(1)}%{!shareOk && ' — must equal 100%'}
-                              </span>
-                            )}
-                          </div>
+                          <FieldSharesHeader fieldName={namedFields(fieldRows, (fieldId) => fieldId === f.field_id)[0]} shares={fieldShares}
+                            read={payerRead} crew={isCrew} canChange={jobCanStillChange} completed={status === 'completed'}
+                            billedFrom={billedFrom} />
+                          <FieldSetupDiffers setup={payerRead ? undefined : fieldSetupSplits.get(f.field_id)} shares={fieldShares}
+                            completed={status === 'completed'} disabled={!canEdit || completing || cancelling}
+                            read={splitToUseReads.states.get(f.field_id)} onUse={() => { void readSplitToUse([f.field_id]); }} />
                           <div className="space-y-1.5">
                             {fieldShares.map((s) => (
                               <div key={s.idx} className="flex items-center gap-2">
@@ -5845,7 +5873,7 @@ export default function JobDetail() {
                                   <span className="text-sm">{s.payerLabel ?? 'Customer'}</span>
                                 ) : (
                                   <SearchableSelect
-                                    options={customers.map((c) => ({ value: c.id, label: c.farm_name }))}
+                                    options={payerOptions(s.customer_id, s.payerLabel)}
                                     value={s.customer_id}
                                     onChange={(value) => updateShareRow(s.idx, 'customer_id', value)}
                                     disabled={!canEdit}
@@ -5874,7 +5902,7 @@ export default function JobDetail() {
                               </div>
                             ))}
                           </div>
-                          {canEdit && (
+                          {canEdit && !payerRead && (
                             <button onClick={() => addShareRow(f.field_id)} className="mt-1.5 text-xs font-medium text-crx-green hover:underline inline-flex items-center gap-0.5">
                               <Plus className="w-3 h-3" /> Add customer share
                             </button>

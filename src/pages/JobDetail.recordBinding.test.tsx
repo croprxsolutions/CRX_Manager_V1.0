@@ -182,7 +182,7 @@ function makeJob(overrides: Record<string, unknown>) {
   };
 }
 
-/** Job A carries a field, so fetchJob's field_billing_defaults reads actually run. */
+/** Job A carries a field whose split is saved, so its saves need no payer read. */
 const JOB_A = makeJob({
   id: 'job-a',
   job_number: 'J-AAAA-1001',
@@ -198,6 +198,7 @@ const JOB_A = makeJob({
     pests: '',
     sort_order: 0,
   }],
+  job_field_shares: [{ field_id: 'field-1', customer_id: 'cust-1', split_pct: 100, is_primary: true }],
 });
 const JOB_B = makeJob({ id: 'job-b', job_number: 'J-BBBB-2002', job_date: '2026-07-15', notes: 'B notes' });
 
@@ -250,29 +251,33 @@ beforeEach(() => {
 describe('JobDetail cross-record binding', () => {
   it('does not strand job A\'s values on the blank /jobs/new form', async () => {
     // The `jobs` read answers immediately, so the OLD ordering had already installed job A
-    // onto the form. The follow-up field_billing_defaults read is held open, which is the
+    // onto the form. The follow-up read of who pays for its field is held open, which is the
     // window the operator navigates inside. The new-job branch resets only four pieces of
     // state, so anything installed before this point survives onto the blank form and is
     // INSERTED as a new job on the next save.
-    const gateDefaults = deferred();
-    let defaultsCalls = 0;
+    const gatePayers = deferred();
+    let payerReads = 0;
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'jobs') return buildChain({ data: JOB_A, error: null });
-      if (table === 'field_billing_defaults') {
-        defaultsCalls += 1;
-        return defaultsCalls === 1
-          ? buildGatedChain({ data: [], error: null }, gateDefaults.promise)
-          : buildChain({ data: [], error: null });
+      if (table === 'jobs') return buildChain({ data: { ...JOB_A, job_field_shares: [] }, error: null });
+      if (table === 'fields') {
+        // Only the payer read is held; the page's general list of fields answers at once.
+        const query = buildChain({ data: [], error: null });
+        query.select = (columns: unknown) => {
+          if (!String(columns).includes('billing_defaults')) return query;
+          payerReads += 1;
+          return buildGatedChain({ data: null, error: { message: 'late failure' } }, gatePayers.promise);
+        };
+        return query;
       }
       return buildChain({ data: [], error: null });
     });
 
     const router = mountAt('/jobs/job-a');
-    await waitFor(() => expect(defaultsCalls).toBe(1));
+    await waitFor(() => expect(payerReads).toBe(1));
 
     // Navigate to a brand-new job while that second read is still outstanding.
     await act(async () => { await router.navigate('/jobs/new'); });
-    await act(async () => { gateDefaults.release(); await gateDefaults.promise; });
+    await act(async () => { gatePayers.release(); await gatePayers.promise; });
 
     // The blank form must carry TODAY's date, not job A's.
     await waitFor(() => {
@@ -281,6 +286,9 @@ describe('JobDetail cross-record binding', () => {
     });
     expect((screen.getByLabelText(/Job Date/) as HTMLInputElement).value).not.toBe('2026-03-01');
     expect(screen.queryByDisplayValue('A notes')).toBeNull();
+    // Nor job A's field, its payer, or its failed read.
+    expect(screen.queryByText('Customer Shares')).toBeNull();
+    expect(screen.queryByText(/couldn't load the billing split/)).toBeNull();
   });
 
   it('reads a new job stock path once and ignores its reply after leaving the route', async () => {

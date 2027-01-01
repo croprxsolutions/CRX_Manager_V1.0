@@ -3250,6 +3250,20 @@
         "regression"
       ]
     },
+    "tank_lists_show_added_products": {
+      "chain": "smoke-tank-lists-show-added-products.sql",
+      "container_only": true,
+      "container_prover": "prove-tank-lists-show-added-products-real-schema.mjs",
+      "description": "REQUIRES 20270507000000. An invented tank for two jobs, one product planned on each, one added at the tank and one added and taken out again: each job's tank list and last mix name its own product and the added one. Self-seeding, terminal rollback. The prover mixes and corrects a real shared tank, reads it as an admin, a sales rep and an applicator, compares everything else both reads say, and the undo.",
+      "covers": [
+        "get_job_field_loads",
+        "get_mixable_jobs"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "field_before_stock_switch": {
       "chain": "smoke-field-before-stock-switch.sql",
       "container_only": true,

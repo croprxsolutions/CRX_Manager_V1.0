@@ -2309,19 +2309,22 @@ export function solRoundsLedgerPath(root) {
 // { round, counted }. round: how many distinct branch commits the ledger names; reruns of one head count once
 // (Mason, 2026-11-17, #1929; on #1916 four runs of one head had counted as four rounds). counted: the ones the
 // stop below counts, every round that did not end clean (Mason, 2027-01-01). A run writes one line when it starts
-// and a second with its verdict when it ends with one; a head's newest line decides, so a run that is blocked,
-// times out, cannot be read or is still going counts, and so does an old line with no verdict. Unreadable lines are skipped.
+// and a second with its verdict when it ends with one, both with the run's own id. The newest run to start on a head
+// decides, so one that is blocked, times out, cannot be read or is still going counts, and so does an old line with no
+// verdict. An older run's late verdict changes nothing, also from another folder (the ledger is shared). Unreadable lines are skipped.
 export function countSolRounds(ledgerText, branchCommits) {
   const commits = new Set([...(branchCommits || [])].map((sha) => String(sha).toLowerCase()));
-  const endedClean = new Map();
+  const newest = new Map();
   for (const line of String(ledgerText || "").split(/\r?\n/)) {
     try {
       const entry = JSON.parse(line);
       const sha = String(entry?.head_sha || "").toLowerCase();
-      if (commits.has(sha)) endedClean.set(sha, entry.verdict === "clean");
+      if (!commits.has(sha)) continue;
+      if (entry.verdict === undefined || !newest.has(sha)) newest.set(sha, { run: entry.run, clean: false });
+      else if (newest.get(sha).run === entry.run) newest.get(sha).clean = entry.verdict === "clean";
     } catch { /* not a ledger line */ }
   }
-  return { round: endedClean.size, counted: [...endedClean.values()].filter((clean) => !clean).length };
+  return { round: newest.size, counted: [...newest.values()].filter(({ clean }) => !clean).length };
 }
 
 // The round this run would be, counted as not clean until it ends: a head already in the ledger keeps its round number.
@@ -2628,10 +2631,10 @@ function preprUnlockFacts(root, { counted, prNumber, decisionLog, today, headSha
 
 // Once with no verdict before Sol runs, then once with "clean" (this run wrote the proof) or "blockers". Only those fixed
 // words are stored, never text from the review, so nothing in a reviewed diff can mark its own round clean.
-export function recordSolRound(ledger, headSha, prNumber, verdict) {
+export function recordSolRound(ledger, headSha, prNumber, run, verdict) {
   try {
     mkdirSync(path.dirname(ledger), { recursive: true });
-    appendFileSync(ledger, `${JSON.stringify({ head_sha: headSha, pr: prNumber ?? null, at: new Date().toISOString(), verdict })}\n`, "utf8");
+    appendFileSync(ledger, `${JSON.stringify({ head_sha: headSha, pr: prNumber ?? null, at: new Date().toISOString(), run, verdict })}\n`, "utf8");
   } catch (error) {
     // A count that cannot be written never blocks the review itself.
     process.stderr.write(`Could not record this Sol round in ${ledger}: ${error.message}\n`);
@@ -3858,16 +3861,12 @@ function solCarryCandidates(root, headSha, pr, { target, releaseRules }) {
 
 // The newest full Sol run on a head owns its findings record; an older overlapping run never overwrites it.
 const runOwnerFile = (root, headSha) => path.join(root, ".claude", "session-state", `codex-review-run-${headSha}.txt`);
-export function writeRunOwner(root, headSha, token) {
+function writeRunOwner(root, headSha, token) {
   mkdirSync(path.dirname(runOwnerFile(root, headSha)), { recursive: true });
   writeFileSync(runOwnerFile(root, headSha), token, "utf8");
 }
 function readRunOwner(root, headSha) {
   try { return readFileSync(runOwnerFile(root, headSha), "utf8").trim(); } catch { return null; }
-}
-// Only the newest run on a head records how it ended: an older one that finishes later says nothing about the round.
-export function recordSolVerdict({ root, ledger, headSha, prNumber, runToken, verdict }) {
-  if (readRunOwner(root, headSha) === runToken) recordSolRound(ledger, headSha, prNumber, verdict);
 }
 
 // A BLOCKERS run with well-formed SOL_FINDING lines leaves its BLOCKER/HIGH list,
@@ -4176,7 +4175,7 @@ export function run(argv = process.argv.slice(2)) {
     return 1;
   }
   process.stdout.write(`${solRoundLine({ round, counted, prNumber: gatePr })}\n`);
-  recordSolRound(ledger, headBefore, gatePr);
+  recordSolRound(ledger, headBefore, gatePr, runToken);
   let reviewWorkspace;
   let result;
   let codexRun = { codexBin, fallbackUsed: false, primaryResult: null };
@@ -4256,7 +4255,7 @@ export function run(argv = process.argv.slice(2)) {
 
   if (verdict && proofBase) {
     const proofPath = writeCodexPushProof({ root, headSha: headAfter, baseSha: proofBase, verdict, appliedHistory, reviewRef: target, releaseRules });
-    recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict });
+    recordSolRound(ledger, headBefore, gatePr, runToken, verdict);
     process.stdout.write(
       `Codex push proof written to ${proofPath} (verdict: ${verdict}, head ${headAfter}, base ${proofBase}, ` +
       `reviewer binary ${codexRun.codexBin}${codexRun.fallbackUsed ? " — sandbox-startup fallback" : ""}).\n`,
@@ -4281,7 +4280,7 @@ export function run(argv = process.argv.slice(2)) {
   }
   clearCodexPushProof({ root, headSha: headBefore });
   const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });
-  if (blocked) recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict: "blockers" });
+  if (blocked) recordSolRound(ledger, headBefore, gatePr, runToken, "blockers");
   if (blocked && proofBase) {
     saveBlockersRecord(root, headAfter, proofBase, result.stdout, { reviewRef: target, releaseRules, carryCandidates });
   }

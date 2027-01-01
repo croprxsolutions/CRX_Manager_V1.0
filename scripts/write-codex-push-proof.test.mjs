@@ -32,8 +32,6 @@ import {
   countSolRounds,
   nextSolRound,
   recordSolRound,
-  recordSolVerdict,
-  writeRunOwner,
   solRoundLine,
   solRoundGate,
   solRoundStatusLine,
@@ -2584,11 +2582,13 @@ not json
         const shas = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(40));
         let files = 0;
         // Each run is [sha, verdict]; no verdict is a run that started and never ended with one (timeout, unreadable reply, killed).
-        const ledgerOf = (...runs) => {
+        let runs = 0;
+        const ledgerOf = (...list) => {
           const ledger = path.join(stateDir, `rounds-${files += 1}.jsonl`);
-          for (const [sha, verdict] of runs) {
-            recordSolRound(ledger, sha, 1);
-            if (verdict) recordSolRound(ledger, sha, 1, verdict);
+          for (const [sha, verdict] of list) {
+            const run = `run-${files}-${runs += 1}`;
+            recordSolRound(ledger, sha, 1, run);
+            if (verdict) recordSolRound(ledger, sha, 1, run, verdict);
           }
           return readFileSync(ledger, "utf8");
         };
@@ -2600,13 +2600,13 @@ not json
         assert.equal(count([a, "blockers"], [a, "clean"]).counted, 0, "clean rounds: a head blocked, then clean, does not count");
         assert.equal(count([a, "clean"], [a, "blockers"]).counted, 1, "clean rounds: a head clean, then blocked, counts");
         assert.equal(count([a, "clean"], [a]).counted, 1, "clean rounds: a rerun that timed out counts again");
-        // Two runs overlap on one head: the older one's late result is not recorded, so the newer one decides.
+        // Two runs overlap on one head, from one folder or two: the newer one decides, whichever ends last.
         const overlap = (newer, older) => {
-          const run = { root: stateDir, ledger: path.join(stateDir, `rounds-${files += 1}.jsonl`), headSha: a, prNumber: 1 };
-          for (const token of ["older", "newer"]) { writeRunOwner(stateDir, a, token); recordSolRound(run.ledger, a, 1); }
-          if (newer) recordSolVerdict({ ...run, runToken: "newer", verdict: newer });
-          recordSolVerdict({ ...run, runToken: "older", verdict: older });
-          return countSolRounds(readFileSync(run.ledger, "utf8"), shas).counted;
+          const ledger = path.join(stateDir, `rounds-${files += 1}.jsonl`);
+          for (const run of ["older", "newer"]) recordSolRound(ledger, a, 1, run);
+          if (newer) recordSolRound(ledger, a, 1, "newer", newer);
+          recordSolRound(ledger, a, 1, "older", older);
+          return countSolRounds(readFileSync(ledger, "utf8"), shas).counted;
         };
         assert.equal(overlap("blockers", "clean"), 1, "clean rounds: an older run's late clean does not hide the newer run's blockers");
         assert.equal(overlap(null, "clean"), 1, "clean rounds: an older run's clean does not clear a newer run still going");
@@ -2633,13 +2633,13 @@ not json
       const source = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8").replace(/\r\n/g, "\n");
       const body = source.slice(source.indexOf("export function run("));
       const at = (text) => { const i = body.indexOf(text); assert.ok(i > 0 && body.indexOf(text, i + 1) < 0, `clean rounds: run() has one ${text}`); return i; };
-      const started = at("recordSolRound(ledger, headBefore, gatePr);");
+      const started = at("recordSolRound(ledger, headBefore, gatePr, runToken);");
       const proofWritten = at("const proofPath = writeCodexPushProof(");
-      const clean = at("recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict });");
+      const clean = at("recordSolRound(ledger, headBefore, gatePr, runToken, verdict);");
       assert.ok(started < at("codexRun = runCodexWithSandboxFallback("), "clean rounds: the round is counted before Sol runs");
       assert.ok(at("if (verdict && proofBase) {") < proofWritten && proofWritten < clean && clean < at("askTahaAfterCleanSol("), "clean rounds: clean is recorded only once the proof is written");
-      assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolVerdict({ root, ledger, headSha: headBefore, prNumber: gatePr, runToken, verdict: \"blockers\" });"), "clean rounds: a blocked run records blockers");
-      assert.deepEqual(["recordSolRound(", "recordSolVerdict("].map((call) => body.split(call).length - 1), [1, 2], "clean rounds: run() records nowhere else");
+      assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolRound(ledger, headBefore, gatePr, runToken, \"blockers\");"), "clean rounds: a blocked run records blockers");
+      assert.equal(body.split("recordSolRound(").length - 1, 3, "clean rounds: run() records nowhere else");
     }
     // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";

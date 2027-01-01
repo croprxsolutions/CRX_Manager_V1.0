@@ -14,6 +14,10 @@ const SLOW_FILE_SECONDS: Record<string, number> = {
   'src/components/field-invoices/FieldInvoices.paging.test.tsx': 37,
   'src/pages/ApplicatorPhone.test.tsx': 37,
   'src/pages/ChecksAndNotifications.paging.test.tsx': 36,
+  // Only on Dev, median of CI runs 53049797073 and 53095206938 (2026-12-31).
+  'src/pages/JobDetail.completeDialog.test.tsx': 43,
+  'src/pages/JobDetail.recipeTier.test.tsx': 32,
+  'src/components/field-app/MixerCorrectionForm.test.tsx': 14,
   'src/pages/QuoteBuilder.acresPrefill.test.tsx': 28,
   'src/pages/InvoiceDetail.test.tsx': 27,
   'src/pages/Products.active-flow.test.tsx': 25,

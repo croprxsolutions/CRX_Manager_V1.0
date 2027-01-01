@@ -17,7 +17,7 @@ function Page() {
 }
 
 beforeEach(() => {
-  readReportFarms.mockReset().mockResolvedValue({ shared: true, farms: [
+  readReportFarms.mockReset().mockResolvedValue({ shared: true, unnamed: false, farms: [
     { id: 'a', name: 'Smith', account_number: '1001' }, { id: 'b', name: 'Smith', account_number: '1002' }, { id: 'c', name: 'Jones', account_number: null },
     { id: 'd', name: 'Hill', account_number: null, fieldIds: new Set(['1', '3']) }, { id: 'e', name: 'Hill', account_number: null, fieldIds: new Set(['2']) },
   ] });
@@ -40,6 +40,27 @@ it('asks about one report at a time, tells farms of one name apart, and answers 
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
+it('sends a crew member to the office for a farm they may not see, and says so only then', async () => {
+  render(<Page />);
+  readReportFarms.mockResolvedValueOnce({ shared: true, unnamed: true, farms: [] });
+  await act(async () => { void choose(sheet('J1')); });
+  expect(screen.getByText(/Ask the office/)).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); });
+  await act(async () => { void choose(sheet('J2')); });
+  expect(screen.getByText(/^Job J2 covers/)).toBeInTheDocument();
+  expect(screen.queryByText(/Ask the office/)).not.toBeInTheDocument();
+});
+
+it('prints nothing when the page is left before the farms are known, also for a job of one farm', async () => {
+  let reply!: (farms: unknown) => void;
+  readReportFarms.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  const { unmount } = render(<Page />);
+  const late = choose(sheet('J1'));
+  unmount();
+  reply({ shared: false, farms: [], unnamed: false });
+  expect(await late).toBeNull();
+});
+
 it('answers every waiting report with nothing when the page is left', async () => {
   const { unmount } = render(<Page />);
   const answers: unknown[] = [];
@@ -54,7 +75,7 @@ it('answers every waiting report with nothing when the page is left', async () =
 it('does not ask about a job of one farm, and passes a failed read on', async () => {
   render(<Page />);
   const one = sheet('J3');
-  readReportFarms.mockResolvedValueOnce({ shared: false, farms: [] });
+  readReportFarms.mockResolvedValueOnce({ shared: false, farms: [], unnamed: false });
   await act(async () => { expect(await choose(one)).toBe(one); });
   readReportFarms.mockRejectedValueOnce(new Error('offline'));
   await act(async () => { await expect(choose(one)).rejects.toThrow('offline'); });

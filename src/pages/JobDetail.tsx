@@ -45,6 +45,7 @@ import {
 } from '../lib/applicatorSheetData';
 import { generateChemicalApplicationReportPdf } from '../lib/chemicalApplicationReportPdf';
 import { useReportFarmChoice } from '../hooks/useReportFarmChoice';
+import { farmOfReport } from '../lib/reportFarms';
 import { fetchJobBilledCustomerRows, resolveBilledCustomers } from '../lib/billedCustomersResolver';
 import { generateLoaderWorksheetPdf } from '../lib/loaderWorksheetPdf';
 import { fetchLoaderWorksheetData } from '../lib/loaderWorksheetFetch';
@@ -1765,6 +1766,7 @@ export default function JobDetail() {
       vehicle_name: vehicles.find((v) => v.id === vehicleId)?.vehicle_name || null,
       loader_comment: loaderComment || null,
       filedPasses: sprayed?.batch?.passes,
+      filedAcres: sprayed?.sprayedAcres,
       filedApplication,
       fields: sprayedFields(sprayed, fieldRows
         .filter((f) => f.field_id)
@@ -1920,7 +1922,7 @@ export default function JobDetail() {
       if (!isNew && id) {
         try { await stampJobPrinted(id); } catch { /* non-blocking */ }
       }
-      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
+      if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${jobNumber}${farmOfReport(reportData)}`, performedBy: profile.id, entityType: 'job', entityId: id });
     } catch (err) {
       const failure = describeApplicatorPrintFailure(err, 'Failed to generate chemical report');
       if (failure.report) Sentry.captureException(toSentryError(err), { extra: { context: 'chemical_application_report_pdf' } });

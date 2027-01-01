@@ -54,7 +54,7 @@ const ONE_FARM_NOTE = 'This job also covers land of another farm. This report sh
 
 /** The download's name. One farm's report carries the farm, so the files of one job do not get mixed up. */
 function reportFilename(data: ChemicalApplicationReportData): string {
-  const farm = data.oneFarmOfSeveral ? data.customers[0]?.customer_name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
+  const farm = data.oneFarmOfSeveral ? data.customers.map((c) => `${c.customer_name} ${c.account_number ?? ''}`).join(' ').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
   return `chemical-application-report-${data.job_number}${farm ? `-${farm}` : ''}.pdf`;
 }
 

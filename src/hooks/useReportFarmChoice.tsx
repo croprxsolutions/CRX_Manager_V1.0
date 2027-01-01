@@ -19,7 +19,7 @@ type Answer = (sheet: ApplicatorSheetData | null) => void;
  * or null when the question was closed without an answer. A job of one farm is not asked about.
  */
 export function useReportFarmChoice() {
-  const [asking, setAsking] = useState<{ sheet: ApplicatorSheetData; farms: ReportFarm[] } | null>(null);
+  const [asking, setAsking] = useState<{ sheet: ApplicatorSheetData; farms: ReportFarm[]; unnamed: boolean } | null>(null);
   const waiting = useRef<Answer | null>(null);
   // Questions take turns: a second report waits until the first is answered.
   const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
@@ -39,12 +39,13 @@ export function useReportFarmChoice() {
   }, []);
 
   const choose = useCallback(async (sheet: ApplicatorSheetData): Promise<ApplicatorSheetData | null> => {
-    const { shared, farms } = await readReportFarms(sheet);
+    const { shared, farms, unnamed } = await readReportFarms(sheet);
+    if (left.current) return null;
     if (!shared) return sheet;
     const question = lastQuestion.current.then(() => new Promise<ApplicatorSheetData | null>((resolve) => {
       if (left.current) { resolve(null); return; }
       waiting.current = resolve;
-      setAsking({ sheet, farms });
+      setAsking({ sheet, farms, unnamed });
     }));
     lastQuestion.current = question;
     return question;
@@ -58,6 +59,9 @@ export function useReportFarmChoice() {
             Job {asking.sheet.job_number} covers fields of more than one farm. One farm&apos;s report names only that farm, with its own
             fields and acres and its part of each product.
           </p>
+          {asking.unnamed && (
+            <p className="text-sm text-secondary">You cannot see every farm on this job. Ask the office for the report of a farm that is not listed.</p>
+          )}
           <div className="flex flex-col gap-2">
             {asking.farms.map((farm) => (
               <Button key={farm.id} variant="secondary" showChevron={false} onClick={() => answer(farmPartOfSheet(asking.sheet, farm))}>

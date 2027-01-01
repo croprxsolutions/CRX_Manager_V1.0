@@ -139,9 +139,9 @@ describe('generateChemicalApplicationReportPdf', () => {
   });
 
   it('says on one farm\'s report of a shared job that it is a part, and puts the farm in the file name', async () => {
-    await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, customers: [{ customer_name: 'Smith & Sons (Öst)', account_number: null }] }));
+    await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, customers: [{ customer_name: 'Smith & Sons (Öst)', account_number: '1002' }] }));
     expect(renderedText().filter((value) => value.startsWith('This job also covers land of another farm.'))).toHaveLength(1);
-    expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-Sons-Öst.pdf');
+    expect(mockDoc.save).toHaveBeenLastCalledWith('chemical-application-report-JOB-2026-0042-Smith-Sons-Öst-1002.pdf');
 
     // Its fields got no pass: that is not the whole job ending unsprayed.
     await generateChemicalApplicationReportPdf(makeReport({ oneFarmOfSeveral: true, filedPasses: [] }));

@@ -42,7 +42,7 @@ beforeEach(() => {
 describe('readReportFarms', () => {
   it('lists each farm with its own fields, and only then calls the job shared', async () => {
     db.reply.data = [owner('3', 'a', 'Alder Farm'), owner('2', 'b', 'Birch Farm'), owner('1', 'a', 'Alder Farm')];
-    expect(await readReportFarms(sheet())).toEqual({ shared: true, farms: [
+    expect(await readReportFarms(sheet())).toEqual({ shared: true, unnamed: false, farms: [
       { id: 'a', name: 'Alder Farm', account_number: 'a-acct', fieldIds: new Set(['1', '3']) },
       { id: 'b', name: 'Birch Farm', account_number: 'b-acct', fieldIds: new Set(['2']) },
     ] });
@@ -52,9 +52,10 @@ describe('readReportFarms', () => {
 
   it('still calls a job shared when this person may not read the other farm or its field', async () => {
     db.reply.data = [owner('1', 'a', 'Alder Farm'), owner('3', 'a', 'Alder Farm'), owner('2', 'b', null)];
-    expect(await readReportFarms(sheet())).toMatchObject({ shared: true, farms: [{ name: 'Alder Farm' }] });
+    const alone = { shared: true, unnamed: true, farms: [{ name: 'Alder Farm' }] };
+    expect(await readReportFarms(sheet())).toMatchObject(alone);
     db.reply.data.pop();
-    expect(await readReportFarms(sheet())).toMatchObject({ shared: true, farms: [{ name: 'Alder Farm' }] });
+    expect(await readReportFarms(sheet())).toMatchObject(alone);
   });
 
   it('stops when no owner comes back at all, which the row rules give without an error', async () => {
@@ -65,7 +66,7 @@ describe('readReportFarms', () => {
     db.reply = { data: null, error: new Error('offline') };
     await expect(readReportFarms(sheet())).rejects.toThrow('offline');
     db.from.mockClear();
-    expect(await readReportFarms(sheet({ fields: [field('1', 60)] }))).toEqual({ shared: false, farms: [] });
+    expect(await readReportFarms(sheet({ fields: [field('1', 60)] }))).toEqual({ shared: false, farms: [], unnamed: false });
     expect(db.from).not.toHaveBeenCalled();
   });
 });
@@ -93,6 +94,12 @@ describe('farmPartOfSheet', () => {
       const part = farmPartOfSheet(sheet({ fields: [field('1', 60), field('2', 0), field('3', 15)] }), one);
       expect(buildChemicalApplicationReportData(part).chemicals[0]).toMatchObject({ rate_per_acre_display: '2 pt/ac', total_applied_display: '—', gl_lb_display: '—' });
     }
+  });
+
+  it('shows no amount when the job lost a field since its record was filed: the totals still hold that field', () => {
+    const data = { fields: [field('1', 60), field('3', 15)], products: [product({ total_quantity: 200 })] };
+    expect(farmPartOfSheet(sheet({ ...data, filedAcres: 100 }), alder).products[0].total_applied).toBeNull();
+    expect(farmPartOfSheet(sheet({ ...data, filedAcres: 75 }), alder).products[0].total_applied).toBe(200);
   });
 
   it('gives a field that was planned and not sprayed no part: the other farm got all of it', () => {

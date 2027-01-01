@@ -78,7 +78,16 @@ export async function jobsWithFieldOf(farmId: string, jobIds: string[]): Promise
     .from('job_fields').select('id, job_id, field:fields(customer_id)', { count: 'exact' }).in('job_id', ids).order('id').range(from, to)));
   if (error) throw error;
   const rows = (data ?? []) as unknown as Array<{ job_id: string; field: { customer_id: string } | null }>;
-  const withOwn = new Set(rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id));
+  // A field the crew added while spraying is not on the job, only on its filed pass.
+  const { data: filed, error: filedError } = await fetchAllRowsForIds([...new Set(jobIds)], (ids, from, to) => pageWithList(supabase
+    .from('application_records').select('id, source_id, application_record_fields(field:fields(customer_id))', { count: 'exact' })
+    .eq('source_type', 'job').in('source_id', ids).order('id').range(from, to)));
+  if (filedError) throw filedError;
+  const passes = (filed ?? []) as unknown as Array<{ source_id: string; application_record_fields: Array<{ field: { customer_id: string } | null }> | null }>;
+  const withOwn = new Set([
+    ...rows.filter((row) => row.field?.customer_id === farmId).map((row) => row.job_id),
+    ...passes.filter((pass) => pass.application_record_fields?.some(({ field }) => field?.customer_id === farmId)).map((pass) => pass.source_id),
+  ]);
   for (const jobId of jobIds) {
     const owners = rows.filter((row) => row.job_id === jobId).map((row) => row.field?.customer_id);
     if (!withOwn.has(jobId) && (owners.length === 0 || owners.includes(undefined))) throw new Error('The fields of a job could not be read');

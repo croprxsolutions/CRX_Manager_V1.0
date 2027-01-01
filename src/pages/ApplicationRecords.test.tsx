@@ -88,7 +88,7 @@ it('clears the previous farm while loading and after failure, then exports only 
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await screen.findByText('Record B');
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records_Farm-B');
 });
 
 it('ignores a preceding filter response that arrives after the selected farm loads', async () => {
@@ -103,7 +103,7 @@ it('ignores a preceding filter response that arrives after the selected farm loa
 
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records_Farm-B');
 });
 
 it('reads the records again for an export, so a correction started since the list loaded is marked in the file and on screen', async () => {
@@ -199,7 +199,7 @@ it('names every field and every farm of a record, finds it under each farm, and 
   await screen.findByText('Record A');
   expect(screen.queryByText('Record C')).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenLastCalledWith([expect.objectContaining({ customer_name: 'Farm B', field_name: 'Olson East' })], expect.arrayContaining([{ key: 'total_acres', header: 'Acres (part, if shared)' }]), 'application_records');
+  expect(exportToCSV).toHaveBeenLastCalledWith([expect.objectContaining({ customer_name: 'Farm B', field_name: 'Olson East' })], expect.arrayContaining([{ key: 'total_acres', header: 'Acres (part, if shared)' }]), 'application_records_Farm-B');
   expect(await row('Record A')).toHaveTextContent(everyone.customer_name);
 
   await screen.findByText('Record A');
@@ -239,7 +239,7 @@ it('puts one customer\'s own acres in that customer\'s file, and the whole recor
 
 describe('records of a job closed pass by pass, in one customer\'s file', () => {
   const pass = (id: string, job: string, field_name: string, owner: string) => ({
-    ...records[0], id, record_number: `Record ${id}`, source_id: job, job_applied_record_id: `pass-${id}`, total_acres: 25,
+    ...records[0], id, record_number: `Record ${id}`, source_type: 'job', source_id: job, job_applied_record_id: `pass-${id}`, total_acres: 25,
     application_record_fields: [{ id, sort_order: 0, acres: 25, field: { field_name, customer_id: owner, customer: { farm_name: `Farm ${owner.toUpperCase()}` } } }],
   });
   const exportFor = async (rows: unknown[], jobFields: unknown[] | Error) => {
@@ -266,6 +266,13 @@ describe('records of a job closed pass by pass, in one customer\'s file', () => 
     const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
     expect(rows.map((r) => [r.id, r.customer_name, r.field_name]).sort()).toEqual([['own', 'Farm A', 'North'], ['rented', 'Farm A', 'West']]);
     expect(screen.getByText('Record theirs')).toBeInTheDocument();
+    expect(toast).toHaveBeenLastCalledWith('success', "Application records exported, without 1 on another farm's fields");
+  });
+
+  it('knows the customer\'s own field also when the crew added it while spraying', async () => {
+    await exportFor([pass('own', 'job-2', 'North', 'a'), pass('theirs', 'job-2', 'West', 'b')], jobFields);
+    const rows = exportToCSV.mock.lastCall![0] as Array<Record<string, unknown>>;
+    expect(rows.map((r) => r.id)).toEqual(['own']);
   });
 
   it('exports nothing when that leaves no record, or when it cannot be checked', async () => {
@@ -275,7 +282,7 @@ describe('records of a job closed pass by pass, in one customer\'s file', () => 
     cleanup();
     // A failed read; rows a crew member may no longer read, which come back as none; and a field they may not read.
     for (const answer of [new Error('offline'), [], [{ id: '2', job_id: 'job-1', field: null }]]) {
-      await exportFor([pass('own', 'job-1', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')], answer);
+      await exportFor([pass('own', 'job-9', 'North', 'a'), pass('theirs', 'job-1', 'East', 'b')], answer);
       expect(exportToCSV).not.toHaveBeenCalled();
       expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('nothing was exported'));
       toast.mockClear();

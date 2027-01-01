@@ -285,6 +285,8 @@ export interface ApplicatorSheetData {
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
   filedApplication?: FiledApplication;
+  /** The acres an ordinary job's spray record holds for all its fields, which its product totals go by. */
+  filedAcres?: number;
   /** One farm's part of a job that covers several farms' fields (reportFarms.ts). */
   oneFarmOfSeveral?: boolean;
   /** Optional static satellite maps fetched by the print caller for saved jobs. */
@@ -347,6 +349,7 @@ export interface BuildSheetInput {
   loader_comment: string | null;
   filedPasses?: FiledBatchPass[];
   filedApplication?: FiledApplication;
+  filedAcres?: number;
   billingSplits?: ApplicatorSheetBillingSplit[];
 }
 
@@ -445,6 +448,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     loader_comment: input.loader_comment,
     ...(input.filedPasses ? { filedPasses: input.filedPasses } : {}),
     ...(input.filedApplication ? { filedApplication: input.filedApplication } : {}),
+    ...(input.filedAcres != null ? { filedAcres: input.filedAcres } : {}),
     ...(input.billingSplits ? { billingSplits: input.billingSplits } : {}),
   };
 }

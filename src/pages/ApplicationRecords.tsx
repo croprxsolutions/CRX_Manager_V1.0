@@ -222,6 +222,7 @@ export default function ApplicationRecords() {
       try {
         shared = await jobsWithFieldOf(farm.id, fresh.filter(passElsewhere).flatMap((r) => r.source_id ?? []));
       } catch (error) {
+        if (seq !== fetchSeq.current) return;
         Sentry.captureException(error, { tags: { source: 'fetch', action: 'export_application_records' } });
         toast('error', 'Could not check which records belong to this customer, so nothing was exported. Ask the office for this file.');
         return;
@@ -249,9 +250,12 @@ export default function ApplicationRecords() {
         { key: 'vehicle_name', header: 'Vehicle' },
         { key: 'source_type', header: 'Source' },
       ],
-      'application_records'
+      farm ? `application_records_${farm.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}` : 'application_records'
     );
-    toast('success', 'Application records exported');
+    const leftOut = fresh.length - rows.length;
+    toast('success', leftOut > 0
+      ? `Application records exported, without ${leftOut} on another farm's fields`
+      : 'Application records exported');
   };
 
   const columns: Column<AppRecordRow>[] = [

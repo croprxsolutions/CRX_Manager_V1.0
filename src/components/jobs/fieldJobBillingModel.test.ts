@@ -159,11 +159,11 @@ describe('field billing words', () => {
       expect(reasonText({ code, product_name: 'Weedout', field_name: 'North', service_name: 'Ground', why: ['quote'] })).not.toMatch(/[A-Z]_[A-Z]|undefined|null/);
     }
     expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['quote', 'job_unit'] }))
-      .toBe("Weedout: choose the price, because the customer was quoted a different price; the job's price does not come to whole cents in the unit it is stocked in.");
+      .toBe("Weedout: choose one price for everyone on the job, because the customer was quoted a different price; the job's price does not come to whole cents in the unit it is stocked in.");
     expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['payer_quotes'], payers: ['Lake Farm'] }))
-      .toBe('Weedout: choose the price, because the Firm quotes of Lake Farm do not give one price.');
+      .toBe('Weedout: fix the quote, or choose one price for everyone on the job, because the Firm quotes of Lake Farm do not give one price.');
     expect(reasonText({ code: 'PRICE_PICK_NEEDED', product_name: 'Weedout', why: ['payer_no_price'], payers: ['Lake Farm'] }))
-      .toBe('Weedout: choose the price, because there is no price for Lake Farm.');
+      .toBe('Weedout: choose one price for everyone on the job, because there is no price for Lake Farm.');
     // Every reason the preview can give is one of these.
     const sent = new Set(codesOf(/'code',\s*'([A-Z_]+)'/g));
     expect([...sent].filter((code) => !codes.includes(code))).toEqual([]);

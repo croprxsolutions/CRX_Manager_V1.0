@@ -24,6 +24,7 @@ import { logActivity } from '../lib/activityLogger';
 import { Sentry } from '../lib/sentry';
 import { centsTimesQuantity, formatCents as fmt } from '../lib/money';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { belowCostRefusal } from '../lib/belowCostApproval';
 import { changedPricesMessage, lookedUpPrices, type LookedUpPrices } from '../lib/fieldInvoicePrices';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
@@ -381,7 +382,7 @@ function fieldAppError(err: unknown): string {
   if (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP)) return 'This job was invoiced as a multi-owner split. To return it to scheduling, void each owner’s invoice — voiding the last one reopens the job.';
   // check_period_open() raises a plain-English sentence ("Date X falls in closed
   // accounting period (...)"), which sanitizeError passes through readably — no token to match.
-  return fieldAppPricingError(err) ?? sanitizeError(err);
+  return fieldAppPricingError(err) ?? belowCostRefusal(err) ?? sanitizeError(err);
 }
 
 /** The days the proof states. A failed read stops the preview and the send, so nobody is told a guessed day. */

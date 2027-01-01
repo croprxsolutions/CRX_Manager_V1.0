@@ -10,6 +10,7 @@ import { LoadFailedState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, supabaseUntyped, assertRpcResult, sanitizeError, hasRpcCode, RpcErrorCodes } from '../lib/db';
+import { belowCostRefusal } from '../lib/belowCostApproval';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { checkSplitGroupBeforePost } from '../lib/splitGroupPostChecks';
 import { Sentry } from '../lib/sentry';
@@ -195,11 +196,11 @@ export function splitBackendError(err: unknown): string {
     return 'The growers on a line no longer match the fields on this split. Press Resolve default split, check the lines, then save again. Nothing was saved.';
   }
   // A named refusal can quote user text (a blend ticket number, a field name), so it never reads as a missing backend.
-  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE/.test(msg)
+  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE|SPLIT_CHEMICAL_PRICE_UNRESOLVED|BELOW_COST_CONTEXT_REQUIRED/.test(msg)
     && /does not exist|schema cache|could not find|PGRST202|42883|find the function/i.test(msg)) {
     return 'Split billing backend not enabled yet.';
   }
-  return sanitizeError(err);
+  return belowCostRefusal(err) ?? sanitizeError(err);
 }
 
 export default function FieldAppSplitInvoiceEditor() {

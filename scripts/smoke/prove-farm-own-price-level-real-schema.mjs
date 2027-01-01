@@ -324,6 +324,14 @@ try {
   const two37 = [sharedField(), product()]; quote(NORTH, two37[0], two37[1], 22.5); quote(NORTH, two37[0], two37[1], 23);
   const says37 = (way) => otherBills[way](...two37).replace(/Mix \d+ \S+/, 'Mix');
   for (const way of ['preview by hand', 'invoice by hand', 'split bill']) { assert.match(says37(way), /Type the agreed price on that line, then save again/); checks += 1; say(`PASS before, case 37 ${way}: says to type a price, which is for every farm on the invoice`); }
+  // Case 39. North's price, and the one of Home's quote a ticket's job was made from, changed since they were sent. Case 40. North is quoted, Home has no price.
+  const late39 = [sharedField(), product()]; quote(NORTH, late39[0], late39[1], 22.5, { sent: { price: 24 } });
+  const own39 = [sharedField(), product()]; const from39 = quote(HOME, own39[0], own39[1], 22.5, { sent: { price: 24 } });
+  const none40 = [sharedField(), product({ from: [null, null, null] })]; quote(NORTH, none40[0], none40[1], 22.5);
+  const plain = (text) => text.replace(/Mix \d+ \S+/, 'Mix').replaceAll(` Farm ${TAG}`, '');
+  const says39 = { 'invoice by hand': () => otherBills['invoice by hand'](...late39), 'split bill': () => otherBills['split bill'](...late39), 'blend ticket': () => otherBills['blend ticket'](...own39, from39) };
+  for (const [way, run] of Object.entries(says39)) { assert.match(run(), /or rewind it to V1/); checks += 1; say(`PASS before, case 39 ${way}: says to rewind the quote, which takes Firm off it`); }
+  assert.match(otherBills['split bill'](...none40), /or enter a manual override/); checks += 1; say('PASS before, case 40: says to enter an override, which is for every farm');
   const low34 = [sharedField(), product({ cost: 24 })]; quote(NORTH, low34[0], low34[1], 22.5);
   same('before, case 34 preview by hand: below cost, a price the save refuses', otherBills['preview by hand'](...low34), 'Home 3000, North 2250');
   same('before, case 34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
@@ -569,10 +577,13 @@ try {
   same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
   same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
   same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
-  for (const [way, fix] of [['preview by hand', 'Fix the quotes for North, then try again.'], ['invoice by hand', 'Fix or resend the quote for North, then save again.'],
-    ['split bill', 'Fix or resend the quote for North, then save again.'], ['blend ticket', 'Fix or resend the quote for North, then create this invoice again.']]) {
+  for (const [way, fix] of [['preview by hand', "Fix the quotes for North, then try again. If they can't be changed any more, ask an admin."], ['invoice by hand', "Fix or resend the quote for North, then save again. If it can't be changed any more, ask an admin."],
+    ['split bill', "Fix or resend the quote for North, then save again. If it can't be changed any more, ask an admin."], ['blend ticket', "Fix or resend the quote for North, then create this invoice again. If it can't be changed any more, ask an admin."]]) {
     same(`37 ${way}: two Firm prices, whose quote to fix`, says37(way).replace(`North Farm ${TAG}`, 'North'), `FIELD_APP_QUOTE_PRICE_CONFLICT: Mix is quoted at more than one price for these fields. ${fix}`); }
-  same('37 nothing in the database says to type a price on an invoice line', scalar("SELECT COALESCE(string_agg(proname, ', '), 'none') FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prosrc ~* 'type the (agreed )?price on';"), 'none');
+  for (const [way, farm, then] of [['invoice by hand', 'North', 'save'], ['split bill', 'North', 'save'], ['blend ticket', 'Home', 'create this invoice']]) {
+    same(`39 ${way}: a price changed since it was sent, whose quote to fix`, plain(says39[way]()), `QUOTE_RESEND_REQUIRED: Mix has a price or line the customer was not sent in V1. Fix or resend the quote for ${farm}, then ${then} again. If it can't be changed any more, ask an admin.`); }
+  same('40 split bill: a farm without a price is named', plain(otherBills['split bill'](...none40)), "SPLIT_CHEMICAL_PRICE_UNRESOLVED: Mix has no price for Home. Correct the quote there, or ask an admin to set the product's list price, then save again.");
+  same('37 nothing in the database offers a way around the quote', scalar("SELECT COALESCE(string_agg(proname, ', '), 'none') FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prosrc ~* 'type the (agreed )?price on|or enter a manual override|from the field-application editor';"), 'none');
   // Case 33: a try sent again after the page is switched off answers what it made. Completing a job needs Job Schedule, so its automatic drafts are made.
   { const J = HALVES([line(P33, 3000)])('ordinary'); const key = `fp-again-${randomUUID()}`; const send = () => attempt(REP, `${asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J.id}', '${REP}', '${key}'));`)} v := r::text;`, { commit: true });
     const first = ok(send()); pages(['jobs', 'field-invoices']); same('33 Create Invoice sent again after the page is switched off: the same answer', ok(send()), first);

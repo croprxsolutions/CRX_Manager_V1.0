@@ -1,7 +1,7 @@
 -- 20270507240000_farm_own_price_level
 -- Every farm that pays for a field job is billed the price in a Firm section of its own sent quote, else its own price level on the first spray
 -- day. Maybe and Just quoting set no price and ask nothing. The price on the job screen is an estimate and sets no bill (Mason, 2026-12-30).
--- Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md (P1 to P14). It replaces "one price per product per job" and "the job
+-- Contract: docs/plans/2026-12-30-farm-own-price-level-CONTRACT.md (P1 to P15). It replaces "one price per product per job" and "the job
 -- screen's price" in R2 of docs/plans/field-application/CONTRACT-field-billing.md.
 --
 -- Each payer is billed what today's sharing gives them if the whole line were at their price. Quotes that do not give one price are never guessed.
@@ -20,7 +20,7 @@
 -- only (20260727174805_acl_lockdown, the captured defaults), and each is revoked from all four; the reporting login gets new tables only. No function's arguments or grants change.
 --
 -- NEEDS FIRST: 20270507023000 (field job invoices), 20270506200000 (require_my_page), 20270501220000 (_require_blend_tickets_page) and the bodies pinned below. Otherwise this refuses and changes nothing.
--- caller-analysis: _field_app_quote_eligible :: called by _field_app_sent_quote_price_cents and _preview_field_app_invoice_split_impl_20260908, both here; same arguments
+-- caller-analysis: _field_app_quote_eligible :: called by _field_app_sent_quote_price_cents, _preview_field_app_invoice_split_impl_20260908, _farm_quote_prices and _field_job_price_options, all here; same arguments
 -- caller-analysis: _field_app_sent_quote_price_cents :: called by _save_field_app_invoice_impl_20260714, resolve_field_app_chemical_price and create_invoice_from_blend_ticket; same arguments
 -- caller-analysis: _preview_field_app_invoice_split_impl_20260908 :: called only by preview_field_app_invoice_split (grants unchanged)
 -- caller-analysis: create_invoice_from_blend_ticket :: called by the blend ticket screens; same arguments, and signed-in staff keep EXECUTE as before
@@ -181,7 +181,7 @@ BEGIN
   IF p_product_id IS NULL OR p_field_ids IS NULL OR p_customer_ids IS NULL THEN
     RETURN NULL;
   END IF;
-  v_fix := format('Fix or resend the quote for %s, then save again.', COALESCE((SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM customers c WHERE c.id = ANY (p_customer_ids)), 'that farm'));
+  v_fix := format('Fix or resend the quote for %s, then save again. If it can''t be changed any more, ask an admin.', COALESCE((SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM customers c WHERE c.id = ANY (p_customer_ids)), 'that farm'));
   -- One answer per transaction for the same inputs: the split save asks once per grower, and a quote sent by
   -- another session between those calls must not price one grower and not the other. The first answer is
   -- recorded transaction-locally; every later call recomputes and refuses if it differs, so the record can
@@ -212,8 +212,10 @@ BEGIN
     BEGIN
       PERFORM public._assert_quote_prices_as_sent(v_quote);
     EXCEPTION WHEN raise_exception THEN
-      -- The sent-price check's own words, and whose quote it is.
+      -- What is wrong, in the sent-price check's words, and whose quote it is. Its own advice is left out: a rewind takes Firm off the quote,
+      -- and this farm would then be billed its level.
       GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
+      v_msg := regexp_replace(v_msg, ' Send the quote to the customer again.*$', '');
       IF v_msg LIKE 'QUOTE_RESEND_REQUIRED:%' THEN
         RAISE EXCEPTION '% %', v_msg, v_fix USING ERRCODE = 'P0001';
       END IF;
@@ -336,7 +338,7 @@ BEGIN
                                  CROSS JOIN LATERAL jsonb_array_elements(s9.value->'items') i9(value)
                                  WHERE jsonb_typeof(s9.value->'items') = 'array'
                                    AND (jsonb_typeof(i9.value) IS DISTINCT FROM 'object'
-                                        OR NOT (i9.value ? 'product_id')
+                                        OR NOT (i9.value ? 'product_id') OR i9.value->>'product_id' IS NULL
                                         OR (i9.value->>'product_id' = p_product_id::text AND NOT (i9.value ? 'quote_item_id')))))) THEN
     RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: a sent quote for this grower can''t be read, so it can''t show the price that was sent for %. %',
       COALESCE((SELECT pr.product_name FROM products pr WHERE pr.id = p_product_id), 'this product'), v_fix
@@ -711,7 +713,7 @@ BEGIN
           -- Where the save refuses that price, the preview does too, and shows none (_farm_quote_prices runs the save's own checks).
           IF (SELECT COALESCE(bool_or(o.unclear), false) OR COALESCE(bool_or(cardinality(o.prices) = 0) AND bool_or(cardinality(o.prices) > 0), false)
                 FROM public._farm_quote_prices((v_chem->>'product_id')::uuid, v_customer_id, v_price_fields, v_quote_price_date) o) THEN
-            RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: the quote price of % for % can''t be billed as it is. The quote may have changed since it was sent, be in another unit, not be in whole cents, or be for only some of these fields. Fix or resend the quote, then try again.',
+            RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: the quote price of % for % can''t be billed as it is. The quote may have changed since it was sent, be in another unit, not be in whole cents, or be for only some of these fields. Fix or resend the quote, then try again. If it can''t be changed any more, ask an admin.',
               COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'a product'), COALESCE((SELECT farm_name FROM customers WHERE id = v_customer_id), 'a farm')
               USING ERRCODE = 'P0001';
           END IF;
@@ -726,7 +728,7 @@ BEGIN
              AND qi.product_id = (v_chem->>'product_id')::uuid
              AND qi.price_per_unit >= 0;
           IF cardinality(v_qi_prices) > 1 THEN
-            RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Fix the quotes for %, then try again.',
+            RAISE EXCEPTION 'FIELD_APP_QUOTE_PRICE_CONFLICT: % is quoted at more than one price for these fields. Fix the quotes for %, then try again. If they can''t be changed any more, ask an admin.',
               COALESCE((SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), 'A product'), COALESCE((SELECT farm_name FROM customers WHERE id = v_customer_id), 'that farm')
               USING ERRCODE = 'P0001';
           END IF;
@@ -1304,8 +1306,17 @@ BEGIN
     PERFORM 1 FROM quotes q
      WHERE q.id = (SELECT qs.quote_id FROM quote_sections qs WHERE qs.id = v_quote_section_id)
        FOR UPDATE OF q;
-    PERFORM public._assert_quote_prices_as_sent(
-      (SELECT qs.quote_id FROM quote_sections qs WHERE qs.id = v_quote_section_id));
+    BEGIN
+      PERFORM public._assert_quote_prices_as_sent(
+        (SELECT qs.quote_id FROM quote_sections qs WHERE qs.id = v_quote_section_id));
+    EXCEPTION WHEN raise_exception THEN
+      -- The same words as for a grower's own quote below: whose quote it is, and no rewind.
+      GET STACKED DIAGNOSTICS v_own_msg = MESSAGE_TEXT;
+      IF v_own_msg NOT LIKE 'QUOTE_RESEND_REQUIRED:%' THEN RAISE; END IF;
+      RAISE EXCEPTION '% Fix or resend the quote for %, then create this invoice again. If it can''t be changed any more, ask an admin.', regexp_replace(v_own_msg, ' Send the quote to the customer again.*$', ''),
+        COALESCE((SELECT c.farm_name FROM quote_sections qs JOIN quotes q ON q.id = qs.quote_id JOIN customers c ON c.id = q.customer_id WHERE qs.id = v_quote_section_id), 'that grower')
+        USING ERRCODE = 'P0001';
+    END;
     PERFORM 1 FROM quote_sections WHERE id = v_quote_section_id FOR UPDATE;
     PERFORM 1 FROM quote_items WHERE section_id = v_quote_section_id FOR SHARE;
   END IF;
@@ -1360,10 +1371,10 @@ BEGIN
       IF v_own_msg LIKE 'QUOTE_RESEND_REQUIRED:%' OR v_own_msg LIKE 'FIELD_APP_QUOTE_PRICE_CONFLICT:%' THEN
         -- Taha's re-review: name the grower, so the office knows whose quote to fix.
         RAISE EXCEPTION '%', regexp_replace(v_own_msg,
-          ' Fix or resend the quote for .*, then save again[.]$', '')
+          ' Fix or resend the quote for .*$', '')
           || ' Fix or resend the quote for '
           || COALESCE((SELECT c.farm_name FROM customers c WHERE c.id = v_own_row.customer_id), 'that grower')
-          || ', then create this invoice again.' USING ERRCODE = 'P0001';
+          || ', then create this invoice again. If it can''t be changed any more, ask an admin.' USING ERRCODE = 'P0001';
       END IF;
       RAISE;
     END;
@@ -1509,7 +1520,7 @@ BEGIN
       v_unit_msg := 'The job''s quote is for a different field than some of this ticket''s fields, so its price can''t be billed for them.';
     END IF;
     IF v_unit_msg IS NOT NULL THEN
-      RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Fix or resend the quote for %, then create this invoice again.', v_unit_msg,
+      RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Fix or resend the quote for %, then create this invoice again. If it can''t be changed any more, ask an admin.', v_unit_msg,
         COALESCE((SELECT c.farm_name FROM customers c WHERE c.id = v_ticket.customer_id), 'that grower')
         USING ERRCODE = 'P0001';
     END IF;
@@ -2799,7 +2810,10 @@ BEGIN
            WHERE COALESCE((v_chem_price_map->>m.cust)::bigint, 0) <= 0
              AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))  -- KI-81: their typed price bills
         ) THEN
-          RAISE EXCEPTION 'SPLIT_CHEMICAL_PRICE_UNRESOLVED: chemical line % has no resolvable price (no field quote and no tier price) for one or more co-owners — set the product''s tier pricing / a field quote, or enter a manual override, before saving', v_idx
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_PRICE_UNRESOLVED: % has no price for %. Correct the quote there, or ask an admin to set the product''s list price, then save again.',
+            COALESCE((SELECT p.product_name FROM products p WHERE p.id = v_product_id), 'A product'),
+            (SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM unnest(v_members) AS m(cust) JOIN customers c ON c.id = m.cust::uuid
+              WHERE COALESCE((v_chem_price_map->>m.cust)::bigint, 0) <= 0 AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
             USING ERRCODE = 'invalid_parameter_value';
         END IF;
 
@@ -3534,7 +3548,7 @@ BEGIN
   ), unreadable AS (
     -- A sent version that cannot be read cannot show what was sent. An old one can lack the line's id: that matters for this product's lines only.
     SELECT EXISTS (SELECT 1 FROM sent t WHERE jsonb_typeof(t.sections) IS DISTINCT FROM 'array') OR EXISTS (SELECT 1 FROM section s WHERE jsonb_typeof(s.items) IS DISTINCT FROM 'array')
-        OR EXISTS (SELECT 1 FROM item i WHERE jsonb_typeof(i.value) IS DISTINCT FROM 'object' OR NOT (i.value ? 'product_id')
+        OR EXISTS (SELECT 1 FROM item i WHERE jsonb_typeof(i.value) IS DISTINCT FROM 'object' OR NOT (i.value ? 'product_id') OR i.value->>'product_id' IS NULL
              OR (i.value->>'product_id' = p_product_id::text AND NOT (i.value ? 'quote_item_id'))) AS yes
   ), lost AS MATERIALIZED (
     -- Sent with this product on a quote that sets a price, but the line was moved, removed or swapped since.
@@ -4719,7 +4733,7 @@ BEGIN
                  OR abs(v_owner_ext - v_line.o_exact_cents * v_acre_pcts[v_oidx] / 100) > 50
                  OR abs(safe_cents_qty(v_line.o_cost_cents, v_qtys[v_oidx])
                         - v_line.o_exact_cost_cents * v_acre_pcts[v_oidx] / 100) > 50) THEN
-              RAISE EXCEPTION 'JOB_LINE_ROUNDING: % can''t be split between this job''s owners to 4 decimals in % without an owner''s amount changing by more than $0.50. Nothing was invoiced; record this product in a smaller sold unit, or invoice the owners from the field-application editor.', v_chem.product_name, v_line.o_unit USING ERRCODE = 'P0001';
+              RAISE EXCEPTION 'JOB_LINE_ROUNDING: % can''t be split between this job''s owners to 4 decimals in % without an owner''s amount changing by more than $0.50. Nothing was invoiced; record this product in a smaller sold unit first.', v_chem.product_name, v_line.o_unit USING ERRCODE = 'P0001';
             END IF;
             v_owners_ext := v_owners_ext + v_owner_ext;
             v_owners_cost := v_owners_cost + safe_cents_qty(v_line.o_cost_cents, v_qtys[v_oidx]);
@@ -4744,7 +4758,7 @@ BEGIN
         -- Sol round 4: nested, so a customer-supplied line never reads v_line (unassigned when it is the job's first line).
         IF NOT v_chem.customer_supplied THEN
           IF abs(v_owners_ext - v_line.o_exact_cents) > 50 OR abs(v_owners_cost - v_line.o_exact_cost_cents) > 50 THEN
-            RAISE EXCEPTION 'JOB_LINE_ROUNDING: % can''t be split between this job''s owners to 4 decimals in % without the line''s total or cost changing by more than $0.50. Nothing was invoiced; record this product in a smaller sold unit, or invoice the owners from the field-application editor.', v_chem.product_name, v_line.o_unit USING ERRCODE = 'P0001';
+            RAISE EXCEPTION 'JOB_LINE_ROUNDING: % can''t be split between this job''s owners to 4 decimals in % without the line''s total or cost changing by more than $0.50. Nothing was invoiced; record this product in a smaller sold unit first.', v_chem.product_name, v_line.o_unit USING ERRCODE = 'P0001';
           END IF;
         END IF;
       END LOOP;
@@ -5215,18 +5229,18 @@ BEGIN
       ('public._quote_line_units_agree(uuid,numeric,text)', 'c64c5f5ded40f03a0581f4fc6da09a77', false, 's', '{postgres=X/postgres}'),
       ('public._sent_quote_sets_price(uuid,date)', '5982427fdb6676c6df616d8ec436b9ad', false, 's', '{postgres=X/postgres}'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b', false, 'i', '{postgres=X/postgres}'),
-      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '979bbe68c61e96972856daec60f3c8a9', true, 's', '{postgres=X/postgres}'),
+      ('public._farm_quote_prices(uuid,uuid,uuid[],date)', '27537488e93e19d4213f79702d79c3c1', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_share_basis(uuid)', 'b1806492f00965ed4999108e7f694209', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda', true, 's', '{postgres=X/postgres}'),
       ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124', true, 's', '{postgres=X/postgres}'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771', false, 's', '{postgres=X/postgres}'),
-      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '8759c2a9a35b8c93d2f71027bfdc4951', false, 'v', '{postgres=X/postgres}'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '1019b3475c4b46be7ff4afe165e26830', false, 'v', '{postgres=X/postgres}'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '74cd183e04d89e17708c66f27ccf3f2b', true, 's', '{postgres=X/postgres}'),
-      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', 'cc66225a736b8a415661895e58559851', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '624bc7c433beccc4e477a7e5820d581a', true, 'v', '{postgres=X/postgres}'),
+      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', 'a4d692c855f970197ac4002fc314324d', true, 's', '{postgres=X/postgres}'),
+      ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '5ad9962dc30cc267bcd2ae0641155282', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '4a7c752f340a6839aa0514bf1bce9775', true, 'v', '{postgres=X/postgres}'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_prices(uuid)', '818cce66f394ee0bdb329709fcf344dc', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_usage_lines(uuid)', '3042e947824b2990967c59c9febdc68b', true, 's', '{postgres=X/postgres}'),
@@ -5236,7 +5250,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'e9b0ccdacd32c86af7a0efc6f02d30a3', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'ab2fa791175fa9421bd875e9ff3cf3a8', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

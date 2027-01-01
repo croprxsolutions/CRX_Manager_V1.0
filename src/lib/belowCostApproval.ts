@@ -122,6 +122,14 @@ export function parseBelowCostApprovalError(error: unknown): BelowCostApprovalEr
   return null;
 }
 
+/** In words, a save that no below-cost approval is offered for: a field invoice made by hand, or Split Billing. Null for any other error. */
+export function belowCostRefusal(error: unknown): string | null {
+  const refusal = parseBelowCostApprovalError(error);
+  if (refusal?.kind !== 'context') return null;
+  const product = refusal.detail?.product_name?.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim() || 'a product';
+  return `Nothing was saved. The price of ${product} is below cost. Correct the farm's quote or price, or the product's cost if that is wrong, then save again.`;
+}
+
 const APPROVAL_NOTE_PREFIX = 'Below-cost approved:';
 
 function addReasonToJson(value: unknown, reason: string): unknown {

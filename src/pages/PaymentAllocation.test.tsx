@@ -12,6 +12,7 @@ vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 const { mockReport } = vi.hoisted(() => ({ mockReport: vi.fn() }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockReport } }));
 
+const mockCredits = vi.hoisted(() => ({ reply: { data: [], error: null, count: 0 } as { data: unknown; error: unknown; count?: number } }));
 const { mockFrom, mockRpc, mockToast, mockAuth, mockSession, idemKeyGeneration } = vi.hoisted(() => ({
   mockSession: vi.fn((): Promise<unknown> => Promise.resolve({ data: { session: { user: { id: 'user-1' } } }, error: null })),
   mockAuth: { id: 'user-1', role: 'admin', deniedPages: [] as string[], signedOut: false },
@@ -30,6 +31,8 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
     'order', 'limit', 'offset', 'single', 'maybeSingle', 'csv',
     'rollback', 'returns', 'textSearch', 'overlaps', 'abortSignal'];
   for (const m of methods) self[m] = method;
+  // The open credit memo read is its own list, empty unless a test fills it: never the open invoices.
+  self.eq = (column: unknown, value: unknown) => (column === 'invoice_type' && value === 'credit_memo' ? buildChain(mockCredits.reply) : self);
   const promise = Promise.resolve(result);
   self.then = promise.then.bind(promise);
   self.catch = promise.catch.bind(promise);
@@ -882,8 +885,92 @@ describe('Record Payments: faster entry', () => {
   it('shows the prepay balance with a link to where prepay is applied', async () => {
     renderPayments();
     await chooseByKeyboard();
-    expect(screen.getByText('$25.00')).toBeInTheDocument();
+    expect(screen.getByText(/^Prepay on account:/)).toHaveTextContent('$25.00');
     expect(screen.getByRole('link', { name: 'Apply prepay to invoices' })).toHaveAttribute('href', '/prepay?tab=workspace&customer=cust-1');
+  });
+
+  describe('money already on file', () => {
+    const memo = (cents: number) => ({ id: `cm-${cents}`, balance_cents: -cents });
+    const creditReply = (...cents: number[]) => ({ data: cents.map(memo), error: null, count: cents.length });
+    const account = () => screen.findByRole('region', { name: 'Account balance' });
+    afterEach(() => { mockCredits.reply = { data: [], error: null, count: 0 }; });
+
+    it('shows an open credit and the net beside the invoices, and never applies it to the check', async () => {
+      mockCredits.reply = creditReply(1500, 478);
+      mockRpc.mockImplementation(() => Promise.resolve({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null }));
+      renderPayments();
+      await chooseByKeyboard();
+      expect(await account()).toHaveTextContent(/Open invoices:\$80\.00.*Unapplied prepay:\$25\.00.*Open credit memos:\$19\.78.*Net account balance:\$35\.22/);
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80.00' } });
+      fireEvent.click(screen.getByRole('button', { name: /Pay full balance/ }));
+      expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$80.00');
+      fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+        p_total_cents: 8000, p_allocations: [{ invoice_id: 'i1', amount_cents: 5000 }, { invoice_id: 'i2', amount_cents: 3000 }],
+      })));
+    });
+
+    it('a failed credit read is said and can be tried again, and the check can still be allocated', async () => {
+      mockCredits.reply = { data: null, error: { message: 'connection reset' } };
+      renderPayments();
+      await chooseByKeyboard();
+      expect(await account()).toHaveTextContent('Open credit memos:Not loaded');
+      fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80.00' } });
+      expect(screen.getByRole('button', { name: /Pay full balance/ })).toBeEnabled();
+      mockCredits.reply = creditReply(1978);
+      // Another clerk used $20.00 of credit on INV-OLD meanwhile: Try again reads the invoices too.
+      const since = [{ ...openInvoices[0], balance_cents: 3000 }, openInvoices[1]];
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers' ? { data: { prepay_balance_cents: 2500 }, error: null }
+        : { data: since, error: null, count: 2 } as { data: unknown; error: unknown }));
+      fireEvent.click(within(await account()).getByRole('button', { name: 'Try again' }));
+      await waitFor(async () => expect(await account()).toHaveTextContent('Net account balance:$15.22'));
+    });
+
+    it('counts for a sales rep only the memos Apply Credit would let them use', async () => {
+      mockAuth.role = 'sales_rep';
+      mockCredits.reply = { data: [
+        { id: 'own', balance_cents: -700, salesman_id: 'user-1', created_by: 'x' },
+        { id: 'moved', balance_cents: -1978, salesman_id: 'rep-2', created_by: 'user-1' },
+      ], error: null, count: 2 };
+      try {
+        renderPayments();
+        await chooseByKeyboard();
+        expect(await account()).toHaveTextContent('Open credit memos:$7.00');
+        expect(await account()).not.toHaveTextContent('Net account balance');
+      } finally {
+        mockAuth.role = 'admin';
+      }
+    });
+
+    it("a late credit read for the first payer never shows on the second payer's account", async () => {
+      const second = { ...customer, id: 'cust-2', farm_name: 'Small Farm', account_number: 'A-2', prepay_balance_cents: 0 };
+      let finishFirst: (result: unknown) => void = () => {};
+      const held = new Promise((resolve) => { finishFirst = resolve; });
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'customers') return buildChain({ data: [customer, second], error: null });
+        const chain = buildChain({ data: openInvoices, error: null, count: 2 } as { data: unknown; error: unknown });
+        let payer: unknown;
+        chain.eq = (column: unknown, value: unknown) => {
+          if (column === 'customer_id') payer = value;
+          if (column !== 'invoice_type') return chain;
+          const credits = buildChain(creditReply(700));
+          if (payer === 'cust-1') credits.then = held.then.bind(held);
+          return credits;
+        };
+        return chain;
+      });
+      renderPayments();
+      const box = screen.getByRole('combobox', { name: 'Customer' });
+      fireEvent.change(box, { target: { value: 'Big' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+      expect(await screen.findByText('Checking for prepay and open credits…')).toBeInTheDocument();
+      fireEvent.change(box, { target: { value: 'Small' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Small Farm/ }));
+      expect(await account()).toHaveTextContent('Open credit memos:$7.00');
+      await act(async () => { finishFirst(creditReply(1978)); });
+      expect(await account()).toHaveTextContent('Open credit memos:$7.00');
+      expect(await account()).toHaveTextContent('Net account balance:$73.00');
+    });
   });
 
   it('asks before leaving with a typed amount, and Keep editing stays', async () => {
@@ -1034,7 +1121,7 @@ describe('Record Payments: faster entry', () => {
 
     expect(box).toHaveValue('Big Farm');
     // A fresh read, so an invoice posted since shows up (Sol, 2026-11-27).
-    expect(mockFrom.mock.calls.filter(([t]) => t === 'invoices')).toHaveLength(invoiceReads + 1);
+    expect(mockFrom.mock.calls.filter(([t]) => t === 'invoices')).toHaveLength(invoiceReads + 2); // the open invoices and the open credit memos
     await screen.findByText('INV-POSTED');
     // The older invoice posted since: the old amounts would skip it, so they clear (Mason, 2026-11-27).
     expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00');
@@ -1269,7 +1356,7 @@ describe('Record Payments: faster entry', () => {
     try {
       renderPayments();
       await chooseByKeyboard();
-      expect(screen.getByText('$25.00')).toBeInTheDocument();
+      expect(screen.getByText(/^Prepay on account:/)).toHaveTextContent('$25.00');
       expect(screen.queryByRole('link', { name: 'Apply prepay to invoices' })).not.toBeInTheDocument();
     } finally {
       mockAuth.role = 'admin';
@@ -1350,9 +1437,9 @@ describe('Record Payments: faster entry', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Next Check/ }));
 
       await switchToSmallFarm();
-      expect(screen.getByText('$9.00')).toBeInTheDocument();
+      expect(screen.getByText(/^Prepay on account:/)).toHaveTextContent('$9.00');
       await act(async () => { finishPrepayRead({ data: { prepay_balance_cents: 7777 }, error: null }); });
-      expect(screen.getByText('$9.00')).toBeInTheDocument();
+      expect(screen.getByText(/^Prepay on account:/)).toHaveTextContent('$9.00');
       expect(screen.queryByText('$77.77')).not.toBeInTheDocument();
     });
   });
@@ -2109,7 +2196,7 @@ describe('Record Payments: payment date and check number', () => {
     apply();
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/open invoices changed since you allocated/)));
     await waitFor(() => expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00'));
-    expect(await screen.findByText('$200.00')).toBeInTheDocument();
+    expect((await screen.findAllByText('$200.00')).length).toBeGreaterThan(0);
     expect((screen.getByLabelText('Check Amount') as HTMLInputElement).value).toBe('500.00');
     expect((screen.getByLabelText('Check #') as HTMLInputElement).value).toBe('777');
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());

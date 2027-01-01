@@ -23,12 +23,17 @@ function renderWith(openAr: number | null) {
 describe('CustomerPrepCard amount owed', () => {
   it('shows AR when the server sends it', async () => {
     renderWith(80000);
-    expect(await screen.findByText('AR $800.00')).toBeInTheDocument();
-    expect(screen.getByText('Prepay $150.00')).toBeInTheDocument();
+    expect(await screen.findByText('AR after credit memos $800.00')).toBeInTheDocument();
+    expect(screen.getByText('Unapplied prepay $150.00')).toBeInTheDocument();
+  });
+  it('calls the limit a limit, so a customer with none is not read as having $0 of credit on file', async () => {
+    renderWith(2730);
+    expect(await screen.findByText('No credit limit')).toBeInTheDocument();
+    expect(screen.queryByText(/^Credit \$/)).not.toBeInTheDocument();
   });
   it("leaves AR out (never $0.00) on another rep's customer; prepay stays", async () => {
     renderWith(null);
-    expect(await screen.findByText('Prepay $150.00')).toBeInTheDocument();
+    expect(await screen.findByText('Unapplied prepay $150.00')).toBeInTheDocument();
     expect(screen.queryByText(/^AR /)).not.toBeInTheDocument();
   });
 });

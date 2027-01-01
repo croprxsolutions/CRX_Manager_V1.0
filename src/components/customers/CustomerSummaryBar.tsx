@@ -77,7 +77,8 @@ export default function CustomerSummaryBar({ customerId, onCardClick }: Customer
 
   const cards: { label: string; value: string; icon: React.ReactNode; color: string; tab?: string }[] = [
     {
-      label: 'AR Balance',
+      // get_customer_summary adds the open invoices and open credit memos together; prepay is not in it.
+      label: 'AR after credit memos',
       // null: a rep's view of another rep's customer (amount owed is shown on own customers only, Mason Q9).
       value: summary.ar_balance_cents === null ? 'Not shown' : formatCents(summary.ar_balance_cents),
       icon: <DollarSign className="w-4 h-4" />,

@@ -51,6 +51,23 @@ describe('deliveryEntryDraft', () => {
     expect(restoreDeliveryEntry('u1', 'd1', LINES).quantities).toEqual(FULL);
   });
 
+  it('ignores a copy dated far in the future, but allows a phone clock set back by hours', () => {
+    const now = Date.now();
+    vi.useFakeTimers({ now });
+    keepDeliveryEntry('u1', 'd1', LINES, entry({ a: 40, b: 10 }));
+    vi.setSystemTime(now - 5 * 60 * 60 * 1000);
+    expect(restoreDeliveryEntry('u1', 'd1', LINES).quantities.a).toBe(40);
+    vi.setSystemTime(now - 3 * 24 * 60 * 60 * 1000);
+    expect(restoreDeliveryEntry('u1', 'd1', LINES).quantities).toEqual(FULL);
+  });
+
+  it('says when it could not keep the entry', () => {
+    expect(keepDeliveryEntry('u1', 'd1', LINES, entry({ a: 40, b: 10 }))).toBe(true);
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(keepDeliveryEntry('u1', 'd1', LINES, entry({ a: 38, b: 10 }))).toBe(false);
+    full.mockRestore();
+  });
+
   it('ignores a stored copy it cannot read', () => {
     for (const bad of ['{', '[]', '"x"', JSON.stringify({ savedAt: Date.now(), lines: { a: { planned: 45, delivered: 'x' } }, issueType: 'nope' })]) {
       localStorage.setItem('crx_delivery_entry_u1_d1', bad);

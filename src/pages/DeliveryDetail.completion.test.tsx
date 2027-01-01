@@ -134,7 +134,7 @@ vi.mock('react-router-dom', async () => {
 });
 
 import DeliveryDetail from './DeliveryDetail';
-import { ENTRY_KEPT_MESSAGE, ENTRY_PLAN_CHANGED_MESSAGE } from '../lib/deliveryEntryDraft';
+import { ENTRY_KEPT_MESSAGE, ENTRY_NOT_KEPT_MESSAGE, ENTRY_OTHER_TAB_MESSAGE, ENTRY_PLAN_CHANGED_MESSAGE } from '../lib/deliveryEntryDraft';
 import { signatureImagePathFor } from '../lib/deliveryEvidence';
 
 const OPEN_DELIVERY = {
@@ -312,6 +312,63 @@ describe('a page reload in the middle of a delivery', () => {
     await reload();
     expect(await amount()).toHaveValue(3);
     expect(mockToast).toHaveBeenCalledWith('warning', ENTRY_PLAN_CHANGED_MESSAGE);
+  });
+
+  it('tells the driver once when the phone cannot keep the amounts', async () => {
+    setRole('driver');
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      await renderPage();
+      fireEvent.change(await amount(), { target: { value: '1.5' } });
+      fireEvent.change(await amount(), { target: { value: '1' } });
+      expect(mockToast.mock.calls.filter(([, message]) => message === ENTRY_NOT_KEPT_MESSAGE)).toHaveLength(1);
+      expect(await amount()).toHaveValue(1);
+    } finally { full.mockRestore(); }
+  });
+
+  // The other tab is played by writing its kept copy and firing the browser's storage event.
+  const entryKey = () => Object.keys(window.localStorage).find((key) => key.startsWith('crx_delivery_entry_'))!;
+  const otherTabSaves = (delivered: number) => {
+    const kept = JSON.parse(window.localStorage.getItem(entryKey())!);
+    kept.lines['item-1'].delivered = delivered;
+    window.localStorage.setItem(entryKey(), JSON.stringify(kept));
+    return window.localStorage.getItem(entryKey());
+  };
+
+  it('follows a change made in another tab, and never writes the older amount back', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    const saved = otherTabSaves(1);
+    act(() => { window.dispatchEvent(new Event('storage')); });
+    expect(await amount()).toHaveValue(1);
+    expect(mockToast).toHaveBeenCalledWith('warning', ENTRY_OTHER_TAB_MESSAGE);
+    expect(window.localStorage.getItem(entryKey())).toBe(saved);
+  });
+
+  it('looks again when the tab is shown, and stays quiet when nothing changed', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', ENTRY_OTHER_TAB_MESSAGE);
+    otherTabSaves(0.5);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(await amount()).toHaveValue(0.5);
+  });
+
+  it('keeps the amounts being saved when another tab changes them', async () => {
+    setRole('driver');
+    mockRpc.mockImplementation(() => new Promise(() => {}));
+    await renderPage();
+    fireEvent.change(await amount(), { target: { value: '1.5' } });
+    await signAndFillSigner();
+    fireEvent.click(screen.getByRole('button', { name: /^Complete \(Partial\)$|^Complete Delivery$/ }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Complete/ }));
+    await waitFor(() => expect(screen.getByLabelText('Quantity for Test Chem')).toBeDisabled());
+    otherTabSaves(1);
+    act(() => { window.dispatchEvent(new Event('storage')); });
+    expect(await amount()).toHaveValue(1.5);
   });
 
   it('drops the kept amounts once the delivery is completed', async () => {

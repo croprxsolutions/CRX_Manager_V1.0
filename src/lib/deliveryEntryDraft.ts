@@ -6,9 +6,12 @@ import { ISSUE_TYPE_LABELS } from './deliveryIssueTypes';
  * reload never turns a short delivery back into a full one. One entry per person and delivery.
  */
 const PREFIX = 'crx_delivery_entry_';
-const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KEEP_MS = 7 * DAY_MS;
 
 export const ENTRY_KEPT_MESSAGE = 'The page reloaded. The amounts and issue you entered were kept. Check them before you complete.';
+export const ENTRY_OTHER_TAB_MESSAGE = 'This delivery was changed in another tab. Check the amounts before you complete.';
+export const ENTRY_NOT_KEPT_MESSAGE = 'This phone could not keep what you entered. Check the amounts and any issue again just before you complete.';
 export const ENTRY_PLAN_CHANGED_MESSAGE = 'The planned amounts changed since you entered yours. Enter the amounts you delivered again.';
 
 interface EntryLine { id: string; quantity: number }
@@ -33,36 +36,55 @@ export function clearDeliveryEntry(userId: string | undefined, deliveryId: strin
   }
 }
 
-/** Keeps the entry, or removes it when every line is full and no issue is reported. */
-export function keepDeliveryEntry(userId: string | undefined, deliveryId: string, lines: ReadonlyArray<EntryLine>, entry: DeliveryEntry): void {
-  if (!userId) return;
+/** What would be kept for this entry, as text. Null when every line is full and no issue is reported. */
+export function deliveryEntryText(lines: ReadonlyArray<EntryLine>, entry: DeliveryEntry): string | null {
   const short: Record<string, KeptLine> = {};
   for (const { id, quantity } of lines) {
     const delivered = entry.quantities[id] ?? quantity;
     if (delivered < quantity) short[id] = { planned: quantity, delivered };
   }
-  if (Object.keys(short).length === 0 && entry.issueType === 'none' && !entry.issueNotes.trim()) {
+  if (Object.keys(short).length === 0 && entry.issueType === 'none' && !entry.issueNotes.trim()) return null;
+  return JSON.stringify({ lines: short, issueType: entry.issueType, issueNotes: entry.issueNotes });
+}
+
+function readRow(userId: string | undefined, deliveryId: string): Record<string, unknown> | null {
+  if (!userId) return null;
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(entryKey(userId, deliveryId)) ?? 'null');
+    return isRow(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The kept entry in the form deliveryEntryText gives, to tell whether another tab changed it. */
+export function keptDeliveryEntryText(userId: string | undefined, deliveryId: string): string | null {
+  const row = readRow(userId, deliveryId);
+  return row && JSON.stringify({ lines: row.lines, issueType: row.issueType, issueNotes: row.issueNotes });
+}
+
+/** Keeps the entry, or removes the kept one when there is nothing to keep. False: it could not be kept. */
+export function keepDeliveryEntry(userId: string | undefined, deliveryId: string, lines: ReadonlyArray<EntryLine>, entry: DeliveryEntry): boolean {
+  if (!userId) return true;
+  const text = deliveryEntryText(lines, entry);
+  if (text === null) {
     clearDeliveryEntry(userId, deliveryId);
-    return;
+    return true;
   }
   try {
-    localStorage.setItem(entryKey(userId, deliveryId), JSON.stringify({
-      savedAt: Date.now(), lines: short, issueType: entry.issueType, issueNotes: entry.issueNotes,
-    }));
+    localStorage.setItem(entryKey(userId, deliveryId), JSON.stringify({ savedAt: Date.now(), ...JSON.parse(text) }));
+    return true;
   } catch {
-    // storage full or unavailable: the page works as before, without the kept copy
+    return false; // storage full or unavailable
   }
 }
 
 function readStored(userId: string | undefined, deliveryId: string): Record<string, unknown> | null {
-  if (!userId) return null;
-  try {
-    const stored: unknown = JSON.parse(localStorage.getItem(entryKey(userId, deliveryId)) ?? 'null');
-    if (!isRow(stored)) return null;
-    return typeof stored.savedAt === 'number' && Date.now() - stored.savedAt <= KEEP_MS ? stored : null;
-  } catch {
-    return null;
-  }
+  const stored = readRow(userId, deliveryId);
+  if (typeof stored?.savedAt !== 'number') return null;
+  const age = Date.now() - stored.savedAt;
+  // A day of slack for a phone clock set back: dropping a fresh entry would turn a short line full again.
+  return age >= -DAY_MS && age <= KEEP_MS ? stored : null;
 }
 
 /**

@@ -352,9 +352,9 @@ export default function DeliveryDetail() {
   const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
   // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
   const { loadAmounts, clear: clearEntry } = useDeliveryEntryDraft({
-    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
+    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, busy: completing, items, notify: toast,
     entry: { quantities: deliveryQtys, issueType: driverIssueType, issueNotes: driverIssueNotes },
-    onRestored: (kept, notice) => { setDriverIssueType(kept.issueType); setDriverIssueNotes(kept.issueNotes); toast(notice.type, notice.message); },
+    onRestored: (kept) => { setDeliveryQtys(kept.quantities); setDriverIssueType(kept.issueType); setDriverIssueNotes(kept.issueNotes); },
   });
   // A sales rep edits, takes or cancels only on their own order or one with no rep (Mason, 2026-12-22; the server
   // refuses the rest with DELIVERY_OTHER_REP). Unknown while the order has not loaded: the server decides.

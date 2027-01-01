@@ -224,9 +224,9 @@ export default function FieldStop() {
   const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
   // The entered amounts and issue survive a page reload (a phone reloads a page it put aside).
   const { loadAmounts, clear: clearEntry } = useDeliveryEntryDraft({
-    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, items,
+    deliveryId: id, userId: profile?.id, open: isOpen && delivery?.id === id, busy: completing, items, notify: toast,
     entry: { quantities: deliveryQtys, issueType, issueNotes },
-    onRestored: (kept, notice) => { setIssueType(kept.issueType); setIssueNotes(kept.issueNotes); toast(notice.type, notice.message); },
+    onRestored: (kept) => { setDeliveryQtys(kept.quantities); setIssueType(kept.issueType); setIssueNotes(kept.issueNotes); },
   });
   // Brand PR B (B-2): which brand went off the truck, saved before completion. Never blocks a completion.
   const brandState = useDeliveryBrands(id, !!delivery && delivery.id === id && (delivery.status === 'scheduled' || delivery.status === 'in_progress'));

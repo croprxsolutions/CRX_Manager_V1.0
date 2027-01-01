@@ -48,6 +48,16 @@ export interface ApplicationServiceSaveArgs {
   p_vehicle_id: string | null;
   p_cost_per_acre_cents: number | null;
   p_service_id: string | null;
+  /** The version the form was opened on; the database refuses the save when the service changed since. Edits only. */
+  p_expected_updated_at?: string;
+}
+
+export interface ApplicationServiceSaveResult {
+  success: boolean;
+  service_id: string;
+  created: boolean;
+  /** Missing only on a repeated answer saved before 20270506040000. */
+  updated_at?: string;
 }
 
 function rowsFrom(value: unknown): Record<string, unknown>[] | null {
@@ -177,7 +187,7 @@ export async function saveApplicationService(
   billing: ApplicationServiceBillingWrite | null,
   idempotencyKey: string,
   databaseReady = APPLICATION_SERVICE_BILLING_DB_READY,
-): Promise<{ success: boolean; service_id: string; created: boolean }> {
+): Promise<ApplicationServiceSaveResult> {
   const rpcArgs: Record<string, unknown> = {
     ...args,
     p_idempotency_key: idempotencyKey,
@@ -204,7 +214,7 @@ export async function saveApplicationService(
 
   const { data, error } = await supabaseUntyped.rpc('admin_save_application_service', rpcArgs);
   if (error) throw error;
-  return assertRpcResult<{ success: boolean; service_id: string; created: boolean }>(
+  return assertRpcResult<ApplicationServiceSaveResult>(
     data,
     'admin_save_application_service',
   );

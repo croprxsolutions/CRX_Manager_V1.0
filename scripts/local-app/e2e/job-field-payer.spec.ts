@@ -317,17 +317,16 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
     await page.goto(`/jobs/${j.job}?tab=billing`);
     const panel = page.locator('#job-billing');
     await expect(panel).toHaveAttribute('aria-busy', 'false', { timeout: 30_000 });
-    // All Jones, but a tank job has one spray rate, the job customer's: 40 gal at Jones's $12.34 and 40 acres at Smith's
-    // $5.00, 49,360 + 20,000 cents.
-    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$693.60');
+    // All Jones, at Jones's own price and spray rate: 40 gal at $12.34 and 40 acres at $6.13, 49,360 + 24,520 cents.
+    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$738.80');
     await expect(panel.getByRole('listitem').filter({ hasText: `Smith ${j.tag}` })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: `Use the job's split on ${j.field}` })).toBeVisible();
     await panel.getByRole('button', { name: 'Make invoice', exact: true }).click();
     const confirm = page.getByRole('dialog');
-    await expect(confirm.getByText('$693.60').first()).toBeVisible();
+    await expect(confirm.getByText('$738.80').first()).toBeVisible();
     await confirm.getByRole('button', { name: 'Make invoice', exact: true }).click();
     await expect(page.getByText(/^Invoice \S+ made\.$/)).toBeVisible();
-    expect(bills(j)).toBe('Jones|40|1234|49360|20000|69360');
+    expect(bills(j)).toBe('Jones|40|1234|49360|24520|73880');
   } finally {
     setRole(role);
     restoreSetting('field_batch_stock_enabled', batch);

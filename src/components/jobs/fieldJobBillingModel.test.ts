@@ -12,7 +12,7 @@ vi.mock('../../lib/sentry', () => ({ Sentry: { captureException } }));
 
 import {
   billingProblem, cannotCompareText, gateText, makeFieldJobInvoices, postBlockedText, priceOptions, readFieldJobBilling, readProblem, reasonText,
-  noChargeReason, pickChanges, sendBackBlockedText, sendWithRetryKey, typedPrice, type BillPrice,
+  noChargeReason, pickChanges, pickFacts, sendBackBlockedText, sendWithRetryKey, typedPrice, type BillPrice,
 } from './fieldJobBillingModel';
 import { formatCents } from '../../lib/money';
 import { billLine, billPreview, billPrice } from './fieldJobBilling.fixtures';
@@ -83,9 +83,14 @@ describe('field billing refusals', () => {
     expect(pickChanges(seen, { ...seen, state: 's2', amount: '4 gal', price: '$2.00 per gal' }))
       .toBe('The job changed while this was open: the amount went from 2 gal to 4 gal, and the price went from $1.00 per gal to $2.00 per gal.');
     expect(pickChanges(seen, { ...seen, state: 's2' })).toMatch(/^Something else on the job changed/);
-    // Two readings of "each payer's own" can hide a payer's new price, so nothing is said to be the same.
-    const own = { ...seen, price: "Each payer's own" };
-    expect(pickChanges(own, { ...own, state: 's2' })).toMatch(/can be a payer's own price/);
+    expect(pickChanges({ ...seen, price: "Each payer's own" }, { ...seen, state: 's2', price: "Each payer's own" })).toMatch(/one of those may be what changed/);
+  });
+
+  it('still says each payer has their own spray rate while one farm has none', () => {
+    const service = { service_id: 'S1', name: 'Ground', billed: true, acres: 40, stored_rate_cents: 800, rate_cents: 800, source: 'spray_day' as const, pick: null, pick_lapsed: false };
+    const spraying = (over = {}) => billPreview({ service, lines: [billLine({ kind: 'service', product_id: null, unit_price_cents: null, amount_cents: null, ...over })] });
+    expect(pickFacts(spraying({ one_price: false }), null)?.price).toBe("Each payer's own");
+    expect(pickFacts(spraying({ one_price: true }), null)?.price).toBe('$8.00 per acre');
   });
 
   it('prints every total exactly up to $70 trillion, far past what one line can hold ($10 trillion)', () => {

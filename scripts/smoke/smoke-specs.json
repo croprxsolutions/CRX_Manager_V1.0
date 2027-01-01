@@ -3360,6 +3360,19 @@
         "regression"
       ]
     },
+    "farm_own_spray_rate": {
+      "chain": "smoke-farm-own-spray-rate.sql",
+      "container_only": true,
+      "container_prover": "prove-farm-own-spray-rate-real-schema.mjs",
+      "description": "REQUIRES 20270508170000. An invented closed tank job on two farms' fields, each farm with its own spray rate: the bill preview shows each farm its own. Self-seeding, terminal rollback. The prover shows the version before billing the other farm the job customer's rate, then makes the invoices: a split field, the standard rate, one farm paying all of another's job, rates changed after spraying and after the preview, an office rate set, clicked and dropped, no rate, below cost, bills made before and after with Usage changed, send back and bill again, every column unchanged at one rate, and the undo.",
+      "covers": [
+        "preview_field_job_invoices"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "watchdog_reads_the_spray_record": {
       "chain": "smoke-watchdog-reads-the-spray-record.sql",
       "container_only": true,

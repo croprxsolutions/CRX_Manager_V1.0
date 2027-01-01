@@ -104,10 +104,12 @@ function LineName({ line, belowCost }: { line: { name: string; customer_supplied
 function PriceFrom({ line, preview }: { line: JobBillLine; preview: BillPreview }) {
   const priced = line.kind === 'service' ? preview.service : preview.prices.find((p) => p.product_id === line.product_id);
   if (line.customer_supplied || !priced) return null;
-  const source = sourceText(line.price_source, 'source_quote_number' in priced ? priced.source_quote_number : null, line.kind === 'service');
+  // The spraying at one payer's own rate, when that payer is not the job's customer.
+  const ownRate = line.kind === 'service' && line.price_source === null && line.unit_price_cents !== null;
+  const source = ownRate ? "The payer's own or the standard rate" : sourceText(line.price_source, 'source_quote_number' in priced ? priced.source_quote_number : null, line.kind === 'service');
   return (
     <span className="text-sm text-secondary">
-      {line.one_price === false && line.amount_cents !== null && <span className="block text-nav-dark">Each payer&apos;s own price, shown below.</span>}
+      {line.one_price === false && line.amount_cents !== null && <span className="block text-nav-dark">Each payer&apos;s own {line.kind === 'service' ? 'rate, or the standard one' : 'price'}, shown below.</span>}
       {source}
       {priced.pick && <>{source && '. '}Chosen by {priced.pick.by_name ?? 'the office'}, {when(priced.pick.at)}{priced.pick.reason ? `: ${priced.pick.reason}` : ''}</>}
       {priced.pick_lapsed && <span className="block text-nav-dark">An earlier choice no longer applies, because the job changed after it.</span>}
@@ -250,8 +252,9 @@ function AskedDialog({ asked, preview, usage, usageWaiting, names, waiting, send
   const { service } = preview;
   if (!service) return null;
   const rate = service.stored_rate_cents;
+  const everyone = shareJob || now.price === "Each payer's own";
   return (
-    <FieldJobPickDialog key={service.service_id} {...shared} title={`Rate: ${service.name ?? 'application'}`} unit="acre" unusable={[]}
+    <FieldJobPickDialog key={service.service_id} {...shared} title={`Rate${everyone ? ' for everyone on the job' : ''}: ${service.name ?? 'application'}`} unit="acre" unusable={[]}
       options={rate ? [{ key: 'spray_day', cents: rate, source: 'spray_day', label: `${priceText(rate, 'acre')}: ${sourceText('spray_day', null, true)}` }] : []}
       canGoBack={service.pick !== null} onSave={(answer, draft) => onPick({ kind: 'service_rate', target: null }, answer, draft)} />
   );

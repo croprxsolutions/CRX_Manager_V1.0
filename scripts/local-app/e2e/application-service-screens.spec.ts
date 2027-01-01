@@ -308,3 +308,24 @@ test('sales rep: changes the service on their own job, and sees it locked with a
   await save(page, /^Save Changes$/);
   expect(savedRow(othersJob)).toBe(`${otherRig}|none|${service}|true|${vendor}`);
 });
+
+test('admin: a new job fills in the customer\'s default service, and leaves it out once it is switched off (#2908)', async ({ page }) => {
+  const asOwner = (change: string) => sql(`BEGIN; SET LOCAL session_replication_role = replica; ${change} COMMIT;`);
+  asOwner(`UPDATE public.customers SET default_application_service_id = '${plainService}' WHERE id = '${customer}';`);
+  const pickCustomer = async () => {
+    await page.goto('/jobs/new');
+    await expect(picker(page).locator(`option[value="${service}"]`)).toHaveCount(1);
+    await select(page, 'Customer *').selectOption(customer);
+  };
+  await asAdmin(page);
+  await pickCustomer();
+  await expect(picker(page)).toHaveValue(plainService);
+
+  asOwner(`UPDATE public.application_services SET is_active = false WHERE id = '${plainService}';`);
+  await pickCustomer();
+  await expect(picker(page)).toHaveValue('');
+  await expect(picker(page).locator('option:checked')).toHaveText('No service fee');
+  await page.locator('#job-details').screenshot({ path: test.info().outputPath('default-switched-off.png') });
+  const job = await save(page, /^Save Job/);
+  expect(sql(`SELECT coalesce(application_service_id::text, 'none') FROM public.jobs WHERE id = '${job}';`)).toBe('none');
+});

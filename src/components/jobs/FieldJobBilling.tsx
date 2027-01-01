@@ -28,7 +28,7 @@ export default function FieldJobBilling({ usage, ...props }: BillingProps) {
 }
 
 function Billing({ jobId, usage, usageWaiting, names, isAdmin, hasUnsavedEdits, sendWork, onWritten, goTo = 0, ...host }: BillingProps) {
-  const { reading, waiting, recheck, send } = useFieldJobBilling(jobId, host);
+  const { reading, waiting, recheck, send, saving, savePrices } = useFieldJobBilling(jobId, host);
   const { refusal, setRefusal } = host;
 
   const section = useRef<HTMLElement>(null);
@@ -52,7 +52,8 @@ function Billing({ jobId, usage, usageWaiting, names, isAdmin, hasUnsavedEdits, 
         </div>
       )}
       {reading?.view && reading.preview && (
-        <FieldJobBillPreview {...shared} preview={reading.preview} view={reading.view} usage={usage} usageWaiting={usageWaiting} sendWork={sendWork} />
+        <FieldJobBillPreview {...shared} preview={reading.preview} view={reading.view} usage={usage} usageWaiting={usageWaiting} sendWork={sendWork}
+          saving={saving} savePrices={savePrices} />
       )}
       {reading?.view && <FieldJobBilledSet {...shared} view={reading.view} />}
       {!reading?.preview && <BillingRefusal refusal={refusal} />}

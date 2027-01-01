@@ -2,7 +2,7 @@
 // shows the database's state. A write whose answer never came reloads nothing: its dialog stays, to press again safely.
 import { useEffect, useRef, useState } from 'react';
 import type { FieldJobInvoicesView } from '../../types';
-import { neverBilled, readFieldJobBilling, readProblem, sendWithRetryKey, type Asked, type BillingProblem, type BillPreview, type PickDraft } from './fieldJobBillingModel';
+import { chooseFieldJobBilling, neverBilled, readFieldJobBilling, readProblem, saveShownPrices, sendWithRetryKey, type Asked, type BillingProblem, type BillPreview, type PickDraft } from './fieldJobBillingModel';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 import { useAskOtherRep } from './useAskedFieldWork';
 
@@ -31,9 +31,19 @@ export const isProblem = (answer: unknown): answer is BillingProblem => typeof a
 
 export function useFieldJobBilling(jobId: string, { work, actorId, busy, setBusy, load, setRefusal, setNeverBilled }: BillingHost) {
   const [reading, setReading] = useState<Reading | null>(null);
-  const { allowed } = useAskOtherRep();
   /** Set for the one extra read, so that it is not followed by another. */
   const extraRead = useRef(false);
+  /** The product Save all prices is at, of how many. */
+  const [saving, setSaving] = useState<[number, number] | null>(null);
+  /** From the press on, before the buttons are held: a second press starts nothing. */
+  const running = useRef(false);
+  const { allowed } = useAskOtherRep(() => { running.current = false; });
+  /** Another job, another person or a page that was left ends a run of saves. */
+  const visit = useRef<object | null>(null);
+  useEffect(() => {
+    visit.current = {};
+    return () => { visit.current = null; };
+  }, [jobId, actorId]);
   useEffect(() => {
     let current = true;
     const extra = extraRead.current;
@@ -65,9 +75,9 @@ export function useFieldJobBilling(jobId: string, { work, actorId, busy, setBusy
   };
   const recheck = async () => { await reload(); };
 
+  // Every set so far keeps a request new when a job sent back is billed again just as it was.
+  const sets = (reading?.view?.earlier_sets.length ?? 0) + (reading?.view?.set ? 1 : 0);
   const send: SendBilling = async (action, sent, call, typed) => {
-    // Every set so far keeps this a new request when a job sent back is billed again just as it was.
-    const sets = (reading?.view?.earlier_sets.length ?? 0) + (reading?.view?.set ? 1 : 0);
     await allowed(JSON.stringify([action, ...sent]));
     setBusy(true);
     setRefusal(null);
@@ -81,5 +91,22 @@ export function useFieldJobBilling(jobId: string, { work, actorId, busy, setBusy
     } finally { setBusy(false); }
   };
 
-  return { reading, waiting: busy || reading?.work !== work, recheck, send };
+  /** Every price the job screen gave this rep to save, as they are on screen now: one send, so one question, one wait and one reload. */
+  const savePrices = async () => {
+    const { view, preview } = reading ?? {};
+    const mine = visit.current;
+    if (!view || !preview || running.current) return;
+    running.current = true;
+    const answer = await send('save_shown_prices', [preview.state], () => saveShownPrices({ view, preview }, {
+      // The key of a single Save price: after a lost answer either button repeats the same request.
+      save: (state, pick) => sendWithRetryKey(actorId, 'choose_field_job_billing', [jobId, sets, state, pick], (key) => chooseFieldJobBilling(jobId, state, pick, key)),
+      read: () => readFieldJobBilling(jobId), goOn: () => mine !== null && visit.current === mine, onStep: (number, of) => setSaving([number, of]),
+    }), { typed: null, of: preview.state }).finally(() => { running.current = false; });
+    setSaving(null);
+    if (isProblem(answer) || answer.stopped === null) return;
+    const unread = answer.job_status_now === null ? ' The job could not be read again, so refresh it before going on.' : '';
+    setRefusal({ action: 'save_shown_prices', text: answer.stopped + unread, typed: null, of: preview.state });
+  };
+
+  return { reading, waiting: busy || reading?.work !== work, recheck, send, saving, savePrices };
 }

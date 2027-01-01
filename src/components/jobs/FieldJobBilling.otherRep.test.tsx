@@ -16,7 +16,7 @@ vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import { OtherRepWarningContext, useOtherRepWarning } from '../../hooks/useOtherRepWarning';
 import FieldJobBilling from './FieldJobBilling';
-import { billedSet, billPreview, jobInvoices } from './fieldJobBilling.fixtures';
+import { billedSet, billLine, billPreview, billPrice, jobInvoices } from './fieldJobBilling.fixtures';
 import type { BillPreview } from './fieldJobBillingModel';
 import type { FieldJobUsage } from './fieldJobUsageModel';
 import type { FieldJobWork } from './fieldWorkReviewModel';
@@ -98,6 +98,26 @@ describe("billing another rep's job", () => {
     await press('Send back');
     await waitFor(() => expect(sent('return_field_job_invoices')).toHaveLength(1));
     expect(question()).toBeNull();
+  });
+
+  it('Save all prices: Go back sends nothing and leaves the button working; Go ahead saves every price, asked once', async () => {
+    const products = [['P1', 'Weedout'], ['P2', 'Wetter']];
+    const bill = (saved: string[]) => billPreview({ state: `s${saved.length}`, costs: undefined, lines: products.map(([id, name]) => billLine({ product_id: id, name, below_cost: saved.includes(id) ? false : null })),
+      prices: products.map(([id, name]) => billPrice({ product_id: id, product_name: name, options: [], pick: saved.includes(id) ? { id: `c-${id}`, reason: null, by: 'rep-b', by_name: 'Rep B', at: '2026-12-02T15:00:00Z' } : null })) });
+    preview = bill([]);
+    const saves = (id: string, done: string[]) => () => { preview = bill(done); return { data: { success: true, choice_id: `c-${id}` }, error: null }; };
+    answers = [saves('P1', ['P1']), saves('P2', ['P1', 'P2'])];
+    render(<Page />);
+    await strip();
+    await press('Save all prices');
+    expect(question()).toHaveTextContent("This is Rep A's job. Go ahead anyway?");
+    await press('Go back');
+    expect(sent('choose_field_job_billing')).toHaveLength(0);
+    await press('Save all prices');
+    await press('Go ahead');
+    await waitFor(() => expect(sent('choose_field_job_billing').map((a) => a.p_target_id)).toEqual(['P1', 'P2']));
+    expect(question()).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save all prices' })).not.toBeInTheDocument());
   });
 
   it('Send back keeps the typed reason on Go back, and sends it on Go ahead', async () => {

@@ -155,6 +155,15 @@ const creditSavedText = (saved: AppliedCredit | null, cents: number, where: stri
 const CREDIT_START_OVER_WAIT_MS = 60_000;
 const PRICE_REASON_TOAST = 'Add a reason for each price that differs from the booked or ordered price. Nothing was saved.';
 
+/** What the Post question adds for a split: posting one of its invoices posts them all. */
+function alsoPostsText(others: Array<{ number: string | null; farm: string | undefined }>): string {
+  if (others.length === 0) return '';
+  const names = others.every((o) => o.number)
+    ? others.map((o) => (o.farm ? `${o.number} (${o.farm})` : o.number)).join(', ')
+    : 'the other invoices of this split';
+  return ` This also posts ${names}: the invoices of a split are posted together.`;
+}
+
 /** Whole cents from a stored dollar amount, or null when there is none (never 0 for a missing price). */
 function dollarsToCents(value: unknown): number | null {
   if (value == null || value === '') return null;
@@ -531,6 +540,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [rupPostWarning, setRupPostWarning] = useState<string | null>(null);
   // Brand PR B-3: brand warnings on the same confirm ("Post anyway"); never a gate.
   const [brandPostWarning, setBrandPostWarning] = useState<string | null>(null);
+  // The other unposted invoices of a split, which the same press posts.
+  const [alsoPosts, setAlsoPosts] = useState('');
 
   // ── Post binds the saved, reviewed invoice (Goal 3, migration 20261022022000) ──────────────
   // post_invoice / post_invoice_group post what is SAVED, and refuse if the saved invoice (or a
@@ -615,6 +626,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const checkedFor = activeInvoiceIdRef.current;
     postIdem.resetKey();
     let warning: string | null = null;
+    let others = '';
     // Brand PR B-3: the saved lines' delivered brands. With no unsaved edits (checked above) `items` is the saved copy.
     let brandLines: BrandWarningLine[] = items.map((it) => ({
       label: it.product_name || it.description || 'line',
@@ -655,6 +667,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
+        others = alsoPostsText((grp as Array<{ id: string; invoice_number: string | null; customer_id: string | null }>)
+          .filter((m) => m.id !== id && ['draft', 'unposted'].includes(groupStatuses[m.id]))
+          .map((m) => ({ number: m.invoice_number, farm: customers.find((c) => c.id === m.customer_id)?.farm_name })));
         const parts: string[] = [];
         for (const inv of grp as GroupMemberRupInput[]) {
           // Missing lines, products with no customer, or a failed read: the check did not run.
@@ -719,6 +734,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (activeInvoiceIdRef.current !== checkedFor) return;
     setRupPostWarning(warning);
     setBrandPostWarning(brandWarning);
+    setAlsoPosts(others);
     setShowPostConfirm(true);
   };
 
@@ -1937,7 +1953,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         fetchInvoice(id);
       }
       Sentry.captureException(toSentryError(err), { extra: { context: 'transfer_invoice_to_job' } });
-      toast('error', sanitizeError(err));
+      // One of several farms' invoices from the same job: the server refuses each of them, so say what does work.
+      toast('error', invoice.invoice_group_id && (hasRpcCode(err, RpcErrorCodes.JOB_BILLED_AS_GROUP) || /no longer points at this invoice/.test(String((err as Error)?.message)))
+        ? 'This job was billed to more than one farm, so one invoice cannot go back on its own. Change the amounts here, or have an admin post the invoices and void each one. Voiding the last one opens the job again.'
+        : sanitizeError(err));
     }
     setTransferringToScheduling(false);
   };
@@ -2522,7 +2541,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       bill_split_on_load: isBillSplitInvoice(invoice),
       items: groupReturnCreditDisplayItems(invoice.invoice_type, enrichedItems.map(mapInvoicePdfItem)),
       total_amount_cents: printedTotalCents,
-      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : Math.round(i.cost_cents * i.quantity)), 0),
+      total_cost_cents: invoice.total_cost_cents ?? items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : centsTimesQuantity(i.cost_cents, i.quantity)), 0),
       paid_amount_cents: invoice.paid_amount_cents ?? 0,
       prepay_applied_cents: invoice.prepay_applied_cents ?? 0,
       // Review #1873: the PDF's rows add up to the balance only with the write-off and the credit applied.
@@ -2709,6 +2728,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // - Otherwise mirror save_invoice DELTA-E: a machine-fee line stores its EXACT extended cost
   //   (its quantity is acres, not a multiplier), so add it as-is; product lines store a per-unit
   //   cost -> x quantity. Using x quantity for the fee line would inflate Total Cost by acres.
+  //   A field invoice (a job's bill) saves each line rounded to a whole cent before adding them (safe_cents_qty),
+  //   so this adds the same rounded lines: adding first and rounding last is a cent off on two half cents.
+  const lineCostCents = (i: LineItem) => (i.is_application_fee ? i.cost_cents
+    : invoice.invoice_type === 'field_application' ? centsTimesQuantity(i.cost_cents, i.quantity) : i.cost_cents * i.quantity);
   const isProtectedReturnCredit = invoice.invoice_type === 'credit_memo'
     && !editable
     && items.some((item) => item.return_credit_source_item_id != null || item.return_credit_cogs_cents != null);
@@ -2716,7 +2739,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     ? Number(storedTotalCostCents ?? 0)
     : isProtectedReturnCredit && storedTotalCostCents != null
       ? Number(storedTotalCostCents)
-      : items.reduce((s, i) => s + (i.is_application_fee ? i.cost_cents : i.cost_cents * i.quantity), 0);
+      : items.reduce((s, i) => s + lineCostCents(i), 0);
   const displayItems = editable
     ? items
     : groupReturnCreditDisplayItems(invoice.invoice_type, items);
@@ -3908,8 +3931,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         onConfirm={() => { setShowPostConfirm(false); handlePost(); }}
         title="Post this invoice?"
         message={rupPostWarning || brandPostWarning
-          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.`
-          : 'Post this invoice? This will lock amounts and start AR aging.'}
+          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.${alsoPosts}`
+          : `Post this invoice? This will lock amounts and start AR aging.${alsoPosts}`}
         confirmLabel={rupPostWarning || brandPostWarning ? 'Post anyway' : 'Post Invoice'}
         variant={rupPostWarning || brandPostWarning ? 'danger' : 'warning'}
         icon={AlertTriangle}

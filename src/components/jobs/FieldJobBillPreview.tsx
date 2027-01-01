@@ -10,7 +10,7 @@ import { formatCents } from '../../lib/money';
 import { formatSharePct } from '../../lib/statusLabel';
 import type { FieldJobInvoicesView, JobStatus } from '../../types';
 import {
-  alwaysFree, belowCostLines, billingGate, chooseFieldJobBilling, gateText, lineKey, neverBilled, pickFacts, priceOptions, pricesToSave, priceText, reasonText, sourceText,
+  alwaysFree, belowCostLines, billingGate, chooseFieldJobBilling, gateText, jobPricePick, jobPriceSaved, lineKey, neverBilled, pickFacts, priceOptions, pricesToSave, priceText, reasonText, sourceText,
   type Asked, type Asking, type BillingPick, type BillingProblem, type BillPayer, type BillPreview, type BillReason, type BillSplit, type JobBillLine, type PickDraft, type PickFacts,
 } from './fieldJobBillingModel';
 import FieldJobMakeInvoices from './FieldJobMakeInvoices';
@@ -33,6 +33,8 @@ export interface BillPreviewProps extends DialogHost {
   usageWaiting: boolean;
   /** Field work's own write, for the amount to bill. */
   sendWork: Send; send: SendBilling;
+  /** Save all prices: the product it is at, of how many. */
+  saving: [number, number] | null; savePrices: () => Promise<void>;
 }
 
 const factsOf = (preview: BillPreview, what: Asking) => (what.kind === 'amount' ? null : pickFacts(preview, what.kind === 'price' ? what.productId : null));
@@ -56,12 +58,20 @@ function QuestionAction({ reason, usage, usageWaiting, waiting, onAsk }: Pick<Bi
   }
 }
 
+/** For two prices or more; one has its own button. */
+function SaveAllPrices({ count, saving, waiting, onSave }: Pick<BillPreviewProps, 'saving' | 'waiting'> & { count: number; onSave: () => void }) {
+  if (count < 2) return null;
+  return <Button size="sm" className={smallButton} disabled={waiting} onClick={onSave}>{saving ? `Saving ${saving[0]} of ${saving[1]}` : 'Save all prices'}</Button>;
+}
+
 /** `open` is false when nothing here can be answered: the job is on an invoice, or nothing was sprayed. */
-function Questions({ rows, open }: { rows: { key: string; text: string; action: ReactNode }[]; open: boolean }) {
+function Questions({ rows, open, all }: { rows: { key: string; text: string; action: ReactNode }[]; open: boolean; all: ReactNode }) {
   if (rows.length === 0) return null;
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-nav-dark">
-      {open && <p className="mb-1 font-medium">Before this job can be billed</p>}
+      {open && (
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2"><p className="font-medium">Before this job can be billed</p>{all}</div>
+      )}
       <ul className="divide-y divide-amber-200">
         {rows.map((row) => (
           <li key={row.key} className="flex flex-col items-start gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
@@ -266,12 +276,19 @@ const NOT_BILLABLE = new Set(['ALREADY_INVOICED', 'ENDED_UNSPRAYED']);
 /** An office answer as it was given, to show again if it was refused. */
 const answerText = ({ value, source, reason }: BillingPick) => [source === null && /^\d+$/.test(value) ? formatCents(Number(value)) : null, reason].filter(Boolean).join(', ') || null;
 
+/** A one-click choice whose answer never came; it has no dialog to say so in. A later reading that shows a price did get
+ * saved ends its warning, because there is nothing left to press again. */
+function useLostChoice(preview: BillPreview) {
+  const [lost, setLost] = useState<{ text: string; sent: BillingPick } | null>(null);
+  if (lost && jobPriceSaved(preview, lost.sent)) setLost(null);
+  return [lost, setLost] as const;
+}
+
 export default function FieldJobBillPreview(props: BillPreviewProps) {
-  const { jobId, preview, view, usage, usageWaiting, names, isAdmin, waiting, sendWork, send, recheck, refusal, forget } = props;
+  const { jobId, preview, view, usage, usageWaiting, names, isAdmin, waiting, sendWork, send, saving, savePrices, recheck, refusal, forget } = props;
   // A price dialog that was refused comes back after a reload that took it off the screen.
   const [asked, setAsked] = useState<Asked | null>(refusal?.pick?.asked ?? null);
-  /** A one-click choice whose answer never came. It has no dialog to say so in. */
-  const [lost, setLost] = useState<string | null>(null);
+  const [lost, setLost] = useLostChoice(preview);
   const [unanswered, setUnanswered] = useState(false);
   const billable = preview.status === 'completed' && !preview.reasons.some((r) => NOT_BILLABLE.has(r.code));
   const gate = billable ? billingGate(view, preview) : view.blocked_by;
@@ -293,7 +310,7 @@ export default function FieldJobBillPreview(props: BillPreviewProps) {
   };
   const pickHere = async (choice: BillingPick) => {
     const failed = await pick(choice);
-    if (failed?.unanswered) setLost(failed.text);
+    if (failed?.unanswered) setLost({ text: failed.text, sent: choice });
   };
   const pickInDialog = async (target: Pick<BillingPick, 'kind' | 'target'>, answer: PickAnswer, draft: PickDraft) => {
     const failed = await pick({ ...target, ...answer }, asked ? { asked, draft } : undefined);
@@ -309,23 +326,24 @@ export default function FieldJobBillPreview(props: BillPreviewProps) {
   };
 
   const keyOf = (reason: BillPreview['reasons'][number]) => `${reason.code}:${reason.product_id ?? reason.field_id ?? ''}`;
+  const toSave = never ? [] : pricesToSave(preview, isAdmin);
   const rows = [
     // A product on the job as the customer's own and as ours can have the same question twice: it is asked once.
     ...preview.reasons.filter((reason, n, all) => (!never || reason.code === 'ENDED_UNSPRAYED') && all.findIndex((r) => keyOf(r) === keyOf(reason)) === n).map((reason) => ({
       key: keyOf(reason), text: reasonText(reason),
       action: <QuestionAction reason={reason} usage={usage} usageWaiting={usageWaiting} waiting={waiting} onAsk={ask} />,
     })),
-    ...(never ? [] : pricesToSave(preview, isAdmin)).map((line) => ({
+    ...toSave.map((line) => ({
       key: `save:${line.product_id}`, text: `${line.name}: save the job's price, ${priceText(line.unit_price_cents, line.unit)}, as the price to bill.`,
       action: <Button size="sm" variant="secondary" className={smallButton} disabled={waiting} aria-label={`Save price: ${line.name}`}
-        onClick={() => { void pickHere({ kind: 'price', target: line.product_id, value: String(line.unit_price_cents), reason: null, source: 'job' }); }}>Save price</Button>,
+        onClick={() => { void pickHere(jobPricePick(line)); }}>Save price</Button>,
     })),
   ];
   return (
     <div className="space-y-4">
-      {lost && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-nav-dark">{lost}</p>}
+      {lost && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-nav-dark">{lost.text}</p>}
       <Gate code={gate} isAdmin={isAdmin} />
-      <Questions rows={rows} open={canPick} />
+      <Questions rows={rows} open={canPick} all={<SaveAllPrices count={toSave.length} saving={saving} waiting={waiting} onSave={() => { setLost(null); void savePrices(); }} />} />
       {preview.lines.length > 0 && (
         <>
           <JobLines preview={preview} canPick={canPick} waiting={waiting} onAsk={ask} />

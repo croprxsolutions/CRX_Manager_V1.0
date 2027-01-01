@@ -18,13 +18,14 @@ const list = (values: string[]) => values.map((v) => `'${v}'`).join(',');
 // Invented posted rows are written with triggers off, like walkthrough-payment-fixtures.sql.
 const asFixture = (sql: string) => localSql(`BEGIN; SET LOCAL session_replication_role = replica; ${sql} COMMIT;`);
 const remove = () => asFixture(`
+  DELETE FROM public.receiving_records WHERE purchase_order_id IN ('${id(51)}', '${id(53)}');
   DELETE FROM public.invoice_items WHERE invoice_id IN ('${id(41)}', '${id(42)}');
   DELETE FROM public.invoices WHERE id IN ('${id(41)}', '${id(42)}');
   DELETE FROM public.order_item_shares WHERE order_item_id = '${id(32)}';
   DELETE FROM public.order_items WHERE order_id IN (${list([21, 22, 23].map(id))});
   DELETE FROM public.orders WHERE id IN (${list([21, 22, 23].map(id))});
-  DELETE FROM public.purchase_order_items WHERE purchase_order_id = '${id(51)}';
-  DELETE FROM public.purchase_orders WHERE id = '${id(51)}';
+  DELETE FROM public.purchase_order_items WHERE purchase_order_id IN ('${id(51)}', '${id(53)}');
+  DELETE FROM public.purchase_orders WHERE id IN ('${id(51)}', '${id(53)}');
   DELETE FROM public.customers WHERE id IN (${list(farms.map((f) => f.id))});`);
 const removeProducts = () => {
   if (localSql(`SELECT count(*) FROM public.products WHERE id IN ('${SPRAY.id}', '${DRY.id}');`) !== '0') deleteLocalProducts([SPRAY.id, DRY.id]);
@@ -82,9 +83,16 @@ test.beforeAll(() => {
              ('${id(34)}', '${id(23)}', '${DRY.id}', '${DRY.name}', 2, 1, 50, 'lb', 100);
     INSERT INTO public.order_item_shares (order_item_id, customer_id, split_percentage) VALUES ('${id(32)}', '${PAYER_40.id}', 40);
     INSERT INTO public.purchase_orders (id, po_number, vendor, created_by, submitted_date)
-      SELECT '${id(51)}', 'BASIS-PO', 'Basis Vendor (invented)', p.id, CURRENT_DATE FROM public.profiles p WHERE p.role = 'admin' ORDER BY p.created_at LIMIT 1;
+      SELECT v.id::uuid, v.po, 'Basis Vendor (invented)', p.id, v.submitted::date
+        FROM (VALUES ('${id(51)}', 'BASIS-PO', '2026-12-15'), ('${id(53)}', 'BASIS-PO-2', '2026-12-18')) AS v(id, po, submitted)
+        CROSS JOIN (SELECT id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1) AS p;
     INSERT INTO public.purchase_order_items (id, purchase_order_id, product_id, product_name, quantity_ordered, quantity_received, unit_cost, unit_size)
-      VALUES ('${id(52)}', '${id(51)}', '${SPRAY.id}', '${SPRAY.name}', 25, 25, 7.20, 'gal');`);
+      VALUES ('${id(52)}', '${id(51)}', '${SPRAY.id}', '${SPRAY.name}', 25, 25, 7.20, 'gal'),
+             ('${id(54)}', '${id(53)}', '${SPRAY.id}', '${SPRAY.name}', 10, 10, 7.20, 'gal');
+    INSERT INTO public.receiving_records (purchase_order_id, po_item_id, product_id, quantity_received, received_by, received_at, condition)
+      SELECT v.po::uuid, v.item::uuid, '${SPRAY.id}', v.qty, p.id, v.at::timestamptz, 'good'
+        FROM (VALUES ('${id(51)}', '${id(52)}', 25, '2027-01-05 12:00-06'), ('${id(53)}', '${id(54)}', 10, '2026-12-20 12:00-06')) AS v(po, item, qty, at)
+        CROSS JOIN (SELECT id FROM public.profiles WHERE role = 'admin' ORDER BY created_at LIMIT 1) AS p;`);
   bill(41, 61, 'BASIS-INV-60', 60, 49140, 1);
 });
 test.afterAll(() => { remove(); removeProducts(); });
@@ -157,16 +165,23 @@ test('88 gal and 50 lb stay apart on the customer, month and rep tabs and in dow
   }
 });
 
-test('Purchases shows 25 gal at $7.20 for $180.00', async ({ page }) => {
+test('Purchases shows 25 gal at $7.20 for $180.00, by submitted date, with a sortable received date', async ({ page }) => {
   await signIn(page);
   await page.goto('/reports?report=chemical_history');
   await page.getByRole('button', { name: 'Purchases', exact: true }).click();
   const product = page.getByPlaceholder(/product/i).first();
   await product.fill('Basis Spray');
   await page.getByText(SPRAY.name).first().click();
-  const row = page.getByRole('row').filter({ hasText: 'BASIS-PO' });
+  const rows = page.getByRole('row').filter({ hasText: 'BASIS-PO' });
+  const row = rows.filter({ hasText: '25 gal' });
+  await expect(row).toContainText('12/15/2026');
+  await expect(row).toContainText('1/5/2027');
   await expect(row).toContainText('$7.20');
   await expect(row).toContainText('$180.00');
   expect(await saved(page, 'Export CSV')).toContain('"$7.20","$180.00"');
+  await page.getByRole('button', { name: 'Sort by Received' }).click();
+  await expect(rows.first()).toContainText('12/20/2026');
+  await page.getByRole('button', { name: 'Sort by Received' }).click();
+  await expect(rows.first()).toContainText('1/5/2027');
   await shot(page, 'purchases');
 });

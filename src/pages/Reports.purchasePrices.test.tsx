@@ -3,16 +3,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const H = vi.hoisted(() => ({ auth: { role: 'admin', profile: { id: 'a1', role: 'admin' }, deniedPages: [] as string[] }, purchases: [] as unknown[], toast: vi.fn() }));
+const H = vi.hoisted(() => ({ auth: { role: 'admin', profile: { id: 'a1', role: 'admin' }, deniedPages: [] as string[] }, purchases: [] as unknown[], receipts: [] as unknown[], receiptsFail: false, toast: vi.fn() }));
 vi.mock('../lib/db', () => {
-  const read = (rows: unknown[]) => {
+  const read = (rows: unknown[], fails = false) => {
     const b: Record<string, unknown> = {};
     for (const m of ['select', 'eq', 'in', 'not', 'is', 'gte', 'lte', 'limit', 'order', 'range', 'abortSignal']) b[m] = () => b;
-    b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: rows, error: null, count: rows.length }).then(ok);
+    b.then = (ok: (v: unknown) => unknown) => Promise.resolve(fails ? { data: null, error: { message: 'timed out' }, count: null } : { data: rows, error: null, count: rows.length }).then(ok);
     return b;
   };
   return {
-    supabase: { from: () => read([]), rpc: (name: string) => read(name === 'get_chemical_history' ? H.purchases : []) },
+    supabase: { from: (table: string) => (table === 'receiving_records' ? read(H.receipts, H.receiptsFail) : read([])), rpc: (name: string) => read(name === 'get_chemical_history' ? H.purchases : []) },
     assertRpcResult: <T,>(data: T) => data,
     sanitizeError: String,
   };
@@ -59,4 +59,36 @@ it('opens from the Sales Reports link and shows 25 gal at $7.20 for $180.00, wit
   expect(await cells('PO-0.5')).toEqual(['0.5 gal', '$7.21', '$3.61']);
   expect(csv).toContain('0.5,"gal","$7.21","$3.61"');
   expect(csv).toContain('9,"gal","",""');
+});
+
+const openPurchases = async () => {
+  render(<MemoryRouter initialEntries={['/reports?report=chemical_history']}><Reports /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Purchases' }));
+  fireEvent.click(screen.getByRole('button', { name: 'pick product' }));
+};
+
+it('keeps the submitted date and shows a sortable received date beside it', async () => {
+  H.receiptsFail = false;
+  H.purchases = [{ ...purchase(7.2, 25, 180), transaction_date: '2026-12-15' }, { ...purchase(7, 10, 70), transaction_date: '2026-12-18' }];
+  H.receipts = [
+    { id: 'r1', received_at: '2027-01-05T18:00:00Z', purchase_orders: { po_number: 'PO-25' } },
+    { id: 'r2', received_at: '2026-12-20T18:00:00Z', purchase_orders: { po_number: 'PO-10' } },
+  ];
+  await openPurchases();
+  const cells = [...(await screen.findByText('PO-25')).closest('tr')!.children].map((c) => c.textContent);
+  expect(cells.slice(0, 2)).toEqual(['12/15/2026', '1/5/2027']);
+  expect(screen.getByRole('columnheader', { name: /Submitted/ })).toBeVisible();
+  const order = () => screen.getAllByText(/^PO-/).map((c) => c.textContent);
+  fireEvent.click(screen.getByRole('button', { name: 'Sort by Received' }));
+  expect(order()).toEqual(['PO-10', 'PO-25']);
+  fireEvent.click(screen.getByRole('button', { name: 'Sort by Received' }));
+  expect(order()).toEqual(['PO-25', 'PO-10']);
+});
+
+it('fails the report rather than show orders as unreceived when the receipts cannot be read', async () => {
+  H.receiptsFail = true;
+  H.purchases = [purchase(7.2, 25, 180)];
+  await openPurchases();
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'Chemical history failed: timed out'));
+  expect(screen.queryByText('PO-25')).not.toBeInTheDocument();
 });

@@ -124,7 +124,7 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
       const token = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
       return json({ id: token, aud: "authenticated", role: "authenticated" });
     }
-    // The database's own page check (20270505160000), asked as the signed-in sender.
+    // The database's own page check (20270506160000), asked as the signed-in sender.
     if (url.pathname === "/rest/v1/rpc/my_page_is_on") {
       const caller = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
       const { p_pages: pages } = await req.json() as { p_pages: string[] };
@@ -255,7 +255,7 @@ Deno.test("a sales rep may still send a quote for the quote's customer", async (
   assertEquals(world.resendCalls.length, 1, "Resend calls");
 });
 
-// --- Page Access and job notices (20270505160000) ----------------------------
+// --- Page Access and job notices (20270506160000) ----------------------------
 
 const noticeEmail = (when: "pre" | "post") => ({
   to: "farmer@example.com", email_type: `${when}_application_notice`, customer_id: CUSTOMER,

@@ -489,7 +489,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   // Newest first, down to the migration this one starts from: every migration this checkout has, so one that is not listed here fails.
   const REVERSES = {
-    '20270506160000': 'field-page-locks', '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
+    '20270506160000': 'field-page-locks', '20270506100000': 'logbooks-name-every-farm',
+    '20270505100000': 'split-billing-sprayed-fields-and-farm-acres',
     '20270505080000': 'field-rig-carry-in', '20270505070000': 'field-before-stock-switch',
   };
   const chain = val("SELECT string_agg(left(name,14),',' ORDER BY left(name,14) DESC) FROM supabase_migrations.schema_migrations WHERE left(name,14) BETWEEN '20270505070000' AND '20270506160000';").split(',');
@@ -498,6 +499,8 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     const text = lf(smoke(`${REVERSES[stamp]}-reverse.sql`));
     const r = container(/^BEGIN;$/m.test(text) ? text : `BEGIN;\n${text}\nCOMMIT;`);
     if (r.status !== 0) return `${stamp}: ${r.stderr.slice(0, 300)}`;
+    // Some undo files leave their own row in the list of applied migrations as a second step, and the next undo is refused until it is gone.
+    psql(`DELETE FROM supabase_migrations.schema_migrations WHERE left(name,14)='${stamp}';`);
     return `${stamp} done`;
   });
   same('ORDER: undone newest first, down to 20270505070000', chain.map((stamp) => `${stamp} done`).join(', '), steps.join(', '));

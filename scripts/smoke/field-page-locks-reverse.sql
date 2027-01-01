@@ -5,9 +5,10 @@
 -- migration wrote and end as the body before it (md5 both ways). Each rule must still say exactly what the migration wrote, not only
 -- carry its name. Anything else stops the whole file.
 -- FIRST put the earlier send-email function back: the newer one asks my_page_is_on and sends no job notice without an answer.
--- Then undo newest first: any later migration, this file, split-billing-sprayed-fields-and-farm-acres-reverse.sql (20270505100000),
--- field-rig-carry-in-reverse.sql (20270505080000),
--- field-before-stock-switch-reverse.sql (20270505070000), and so on.
+-- Then undo newest first: any later migration, this file, logbooks-name-every-farm-reverse.sql (20270506100000),
+-- split-billing-sprayed-fields-and-farm-acres-reverse.sql (20270505100000), field-rig-carry-in-reverse.sql (20270505080000),
+-- field-before-stock-switch-reverse.sql (20270505070000), and so on. Where a file leaves its own ledger row, take that row out
+-- before the next one: field-rig-carry-in-reverse.sql is refused while a later row is there.
 -- Never undo 20270505070000 or 20270504130000 before this one. The first refuses by itself; the second does not, so mind the order.
 -- It takes the migration's own row out of the ledger, so the migration can be applied again.
 -- Run as the migration owner (postgres). The file is its own transaction.

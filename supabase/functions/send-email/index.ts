@@ -65,7 +65,7 @@ import {
 //      (_shared/pdf/); a PDF the caller attaches to those is refused (KI-98).
 //  10. A job notice goes only while the sender's Page Access has the page it is
 //      sent from: Job Schedule before spraying, Job Schedule or Field Invoices
-//      after. Needs migration 20270505160000 first; no other email asks.
+//      after. Needs migration 20270506160000 first; no other email asks.
 // =============================================================================
 
 function assertRpcResult<T>(data: unknown, rpcName: string): T {
@@ -125,7 +125,7 @@ const JOB_NOTICE_TYPE_BY_EMAIL_TYPE: Record<string, string> = {
   post_application_notice: "post",
 };
 // The page a job notice is sent from; one of them must not be switched off for the sender. The same pages
-// record_job_pre_notifications and record_job_post_notifications ask for (20270505160000).
+// record_job_pre_notifications and record_job_post_notifications ask for (20270506160000).
 const PAGES_BY_JOB_NOTICE: Record<string, string[]> = {
   pre_application_notice: ["jobs"],
   post_application_notice: ["jobs", "field-invoices"],

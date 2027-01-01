@@ -211,13 +211,15 @@ const otherBills = {
   'split bill': (spot, p) => answered(attempt(ADMIN, `${asUser(`r := public.save_field_app_split_invoice(NULL, NULL, '{"invoice_date":"${ago(0)}"}'::jsonb, '[{"field_id":"${spot}","applied_acres":10}]'::jsonb,
       '[{"line_kind":"chemical","product_id":"${p}","description":"x","source_quantity":1,"rate_unit":"Gal","manual_override":false}]'::jsonb, '${ADMIN}', NULL, 'fp-sb-${randomUUID()}');`)}
     v := ${itemsOf("i.invoice_group_id = (r->>'invoice_group_id')::uuid", p)};`)),
-  'blend ticket': (spot, p, from = null) => { made += 1; const [J, T] = [randomUUID(), randomUUID()];
+  'blend ticket': (spot, p, from = null, pick = null) => { made += 1; const [J, T] = [randomUUID(), randomUUID()];
     seedSql(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres) VALUES ('${J}', 'FPB-${TAG}-${made}', '${HOME}', '${ago(0)}', 'scheduled', ${from ? `'${from}', (SELECT id FROM public.quote_sections WHERE quote_id = '${from}' AND section_name = 'S')` : 'NULL, NULL'}, 10);
       INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, customer_id, status, review_status, payment_status, order_link_status, season, total_acres, source, job_id)
         VALUES ('${T}', 'FPT-${TAG}-${made}', '${ADMIN}', '${HOME}', 'completed', 'approved', 'unbilled', 'unlinked', public.current_season(), 10, 'manual', '${J}');
       INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres) VALUES ('${T}', '${spot}', '${HOME}', 10);
       INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order) VALUES ('${T}', '${p}', 'x', 20, 'Gal', 2, 'gal/ac', 1);`);
-    return answered(attempt(ADMIN, `${asUser(`r := public.create_invoice_from_blend_ticket('${T}', '${ADMIN}', 'fp-bt-${T}');`)} v := ${itemsOf(`i.blend_ticket_id = '${T}'`, p)};`)); },
+    const picked = pick === null ? '' : `PERFORM public.set_blend_ticket_product_quote_price((SELECT id FROM public.blend_ticket_products WHERE blend_ticket_id = '${T}'),
+      (SELECT id FROM public.quote_items WHERE quote_id = '${from}' AND price_per_unit = ${pick}), '${ADMIN}', 'fp-pick-${T}'); `;
+    return answered(attempt(ADMIN, `${asUser(`${picked}r := public.create_invoice_from_blend_ticket('${T}', '${ADMIN}', 'fp-bt-${T}');`)} v := ${itemsOf(`i.blend_ticket_id = '${T}'`, p)};`)); },
 };
 
 const HALVES = (lines, more = {}) => (kind) => job(kind, { fields: [{ acres: 60, pays: { [HOME]: 100 } }, { acres: 40, pays: { [NORTH]: 100 } }], lines, ...more });
@@ -551,6 +553,17 @@ try {
     same('15 blend ticket: the section its job was made from, beside another one', otherBills['blend ticket'](spot, p, own), 'Home 2800, North 2400');
     seedSql(`UPDATE public.quotes SET expires_at = '${ago(5)}' WHERE id = '${own}';`);
     same('15 blend ticket: the same after the expiry date', otherBills['blend ticket'](spot, p, own), 'Home 2800, North 2400');
+    seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${own}';`);
+  }
+  // Case 42. The Firm section a ticket's job was made from lists the product at 28.00 and 31.00: staff pick one of the two (Mason, 2026-10-15 and 2027-01-01). It bills the quote's own farm only.
+  for (const when of ['before its expiry date', 'after its expiry date']) {
+    const [p, spot] = [product(), sharedField()]; const own = quote(HOME, null, p, 28); const other = randomUUID();
+    seedSql(`INSERT INTO public.quote_items (id, quote_id, section_id, product_id, price_per_unit, unit_size, price_unit) SELECT '${other}', quote_id, section_id, product_id, 31, 'Gal', 'Gal' FROM public.quote_items WHERE quote_id = '${own}';
+      UPDATE public.quote_versions SET snapshot_data = jsonb_insert(snapshot_data, '{sections,0,items,0}', '{"quote_item_id":"${other}","product_id":"${p}","price_per_unit":31,"unit_size":"Gal"}'::jsonb) WHERE quote_id = '${own}';
+      ${when.startsWith('after') ? `UPDATE public.quotes SET expires_at = '${ago(5)}' WHERE id = '${own}';` : ''}`);
+    same(`42 blend ticket: two prices in its section, ${when}, nothing picked`, otherBills['blend ticket'](spot, p, own).split(':')[0], 'BLEND_TICKET_QUOTE_PRICE_CHOICE_REQUIRED');
+    same(`42 blend ticket: 28.00 picked, ${when}`, otherBills['blend ticket'](spot, p, own, 28), 'Home 2800, North 2400');
+    same(`42 blend ticket: 31.00 picked, ${when}`, otherBills['blend ticket'](spot, p, own, 31), 'Home 3100, North 2400');
     seedSql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${own}';`);
   }
   // A quote line with two units, 28.00 per gallon and per quart, stops every one of them, and a blend ticket of a job made from that quote.

@@ -28,10 +28,11 @@ interface EntityOption {
   label: string;
 }
 
-/** To four decimals: some spray records hold a long one, such as 7.974999999999999. */
+/** To four decimals: some spray records hold a long one, such as 7.974999999999999. One that would round to 0 stays as filed. */
 function plainAmount(value: unknown): string {
+  if (value == null || value === '') return '';
   const n = Number(value);
-  return value == null || value === '' || !Number.isFinite(n) ? '' : String(Number(n.toFixed(4)));
+  return Number.isFinite(n) ? String(Number(n.toFixed(4)) || n) : String(value);
 }
 
 function formatProducts(products: ApplicationProduct[]): string {

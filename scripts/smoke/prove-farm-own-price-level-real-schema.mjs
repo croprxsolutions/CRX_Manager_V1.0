@@ -78,7 +78,7 @@ function job(kind, { customer = HOME, fields, lines, madeOn = 30, sprayed = 10, 
   seedSql(`INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active, state) VALUES
       ${fields.map((f, i) => `('${spots[i]}', '${Object.keys(f.pays)[0]}', 'Field ${made}-${i + 1}', ${f.acres}, true, 'IA')`).join(', ')};
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, created_at, applicator_id, vehicle_id, total_acres, carrier_rate_gpa, season, stock_path, application_service_id, commission_split)
-      VALUES ('${id}', 'FP-${TAG}-${made}', '${customer}', '${ago(sprayed)}', '${kind === 'tank' ? 'scheduled' : 'in_progress'}', '${ADMIN}', ${noon(madeOn)}, '${APP}', '${RIG}', ${total}, 10, 2026,
+      VALUES ('${id}', 'FP-${TAG}-${made}', '${customer}', '${ago(sprayed)}', '${kind === 'tank' ? 'scheduled' : 'in_progress'}', '${by}', ${noon(madeOn)}, '${APP}', '${RIG}', ${total}, 10, 2026,
         '${kind === 'tank' ? 'batch' : 'at_completion'}', ${serviced ? `'${service}'` : 'NULL'}, ${SPLIT(REP)});
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ${fields.map((f, i) => `('${id}', '${spots[i]}', ${f.acres}, ${i})`).join(', ')};
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied, warehouse, source_vendor_id)
@@ -562,16 +562,18 @@ try {
   same('34 invoice by hand: below cost', otherBills['invoice by hand'](...low34).split(':')[0], 'BELOW_COST_CONTEXT_REQUIRED');
   same('32 split bill saved on the version before, saved again', splitJob(again32, P32, ADMIN, was32.billing_set_id), 'Home 3000, North 2250');
   same('36 ordinary: a field of 0 acres bills nobody, and its farm is asked for no price', linesOf(bill(J36)), 'Home 10 x 3000 = 30000');
-  // Case 33: a try sent again after the page is switched off answers what it made, and a job the rep completes is completed without a draft.
+  // Case 33: a try sent again after the page is switched off answers what it made. Completing a job needs Job Schedule, so its automatic drafts are made.
   { const J = HALVES([line(P33, 3000)])('ordinary'); const key = `fp-again-${randomUUID()}`; const send = () => attempt(REP, `${asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J.id}', '${REP}', '${key}'));`)} v := r::text;`, { commit: true });
     const first = ok(send()); pages(['jobs', 'field-invoices']); same('33 Create Invoice sent again after the page is switched off: the same answer', ok(send()), first);
     same('33 and no second invoice', scalar(`SELECT count(*) FROM public.invoices WHERE job_id = '${J.id}';`), '2');
     const wasOn = scalar("SELECT setting_value FROM public.app_settings WHERE setting_key = 'auto_draft_invoice_on_job_completion';");
     seedSql("INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('auto_draft_invoice_on_job_completion', 'true') ON CONFLICT (setting_key) DO UPDATE SET setting_value = 'true';");
     const made33 = (D) => scalar(`SELECT j.status || ', ' || (SELECT count(*) FROM public.invoices i WHERE i.job_id = j.id) || ' drafts, ' || COALESCE((SELECT string_agg(a.event_type, ' ') FROM public.activity_feed a WHERE a.related_entity_id = j.id AND a.event_type LIKE 'auto_draft%'), 'no line') FROM public.jobs j WHERE j.id = '${D.id}';`);
-    const off = HALVES([line(P33, 3000)], { by: REP })('ordinary'); pages([]); const on = HALVES([line(P33, 3000)], { by: REP })('ordinary');
+    const complete = () => HALVES([line(P33, 3000)], { by: REP })('ordinary');
+    assert.throws(complete, /with Jobs access/); checks += 1; say('PASS 33 a rep with Job Schedule off completes no job');
+    pages(['field-invoices', 'split-billing', 'blend-tickets']); const mine = complete(); pages([]);
     seedSql(`UPDATE public.app_settings SET setting_value = '${wasOn || 'false'}' WHERE setting_key = 'auto_draft_invoice_on_job_completion';`);
-    same('33 a job completed by a rep with both pages off', made33(off), 'completed, 0 drafts, auto_draft_failed'); same('33 and with them on', made33(on), 'completed, 2 drafts, no line'); }
+    same('33 a job completed by a rep with only Job Schedule on', made33(mine), 'completed, 2 drafts, no line'); }
   assert.match(otherBills['preview by hand'](hidden34[0][1], hidden34[0][2]), new RegExp(`for North Farm ${TAG} can't be billed`)); checks += 1; say('PASS 34 the preview names the farm');
   // A line that comes to no cents at anybody's price, and whose cost does too, is on no bill, so nobody is asked for a below-cost reason.
   {

@@ -133,7 +133,7 @@ try {
   // Three lots: 400 records of fields whose names do not repeat, 400 where a farm has two fields of the name, and 400 tank records.
   seedSql(`CREATE TEMP TABLE bigc AS SELECT gen_random_uuid() AS id, n FROM generate_series(0, 299) n;
     CREATE TEMP TABLE bigf AS SELECT gen_random_uuid() AS id, c.id AS customer_id, c.n, k FROM bigc c, generate_series(0, 9) k;
-    CREATE TEMP TABLE bigr AS SELECT gen_random_uuid() AS id, c.id AS customer_id, n, n % 300 AS farm FROM generate_series(0, 4399) n JOIN bigc c ON c.n = n.n % 300;
+    CREATE TEMP TABLE bigr AS SELECT gen_random_uuid() AS id, c.id AS customer_id, s.n, s.n % 300 AS farm FROM generate_series(0, 4399) s(n) JOIN bigc c ON c.n = s.n % 300;
     INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) SELECT id, 'Big farm ' || n, 1, true FROM bigc;
     INSERT INTO public.fields (id, customer_id, field_name, total_acres, state) SELECT id, customer_id, CASE WHEN k < 2 THEN 'Home' ELSE 'Field ' || k END, 80, 'IA' FROM bigf;
     INSERT INTO public.application_records (id, record_number, source_type, source_id, job_applied_record_id, customer_id, application_date, total_acres)

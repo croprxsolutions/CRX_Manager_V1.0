@@ -4431,13 +4431,13 @@ export default function JobDetail() {
   };
 
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
-  const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean) => {
+  const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean): Promise<unknown> | undefined => {
     if ((err instanceof CompletionReviewChangedError && err.closed) || (sentAndRefused && repeated)) {
       closeCompleteForm();
-      fetchJob();
-    } else if (sentAndRefused) {
-      void completionAcres.load();
+      return fetchJob();
     }
+    if (sentAndRefused) void completionAcres.load();
+    return undefined;
   };
 
   const closeCompleteForm = () => {
@@ -4513,10 +4513,10 @@ export default function JobDetail() {
         }
       } else if (stillOnThisJob()) {
         setUnansweredCompletion(refused ? null : sent);
-        showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
+        reload = showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
       reportCompletionFailure(err, attempt, stillOnThisJob(), sent !== null && !refused);
-      // Locked until the reload lands, so an edit made meanwhile is not lost to it.
+      // The page's buttons stay off until the reload lands, so none of them acts on the job it is about to replace.
       await reload;
     } finally {
       completionInFlight.current = false;
@@ -5470,7 +5470,7 @@ export default function JobDetail() {
       )}
 
       {isEditable && (
-        <PayersNotReadBar fieldNames={payersNotReadFields} canChange={jobCanStillChange} retryOffered={!saving && !starting}
+        <PayersNotReadBar fieldNames={payersNotReadFields} canChange={jobCanStillChange} retryOffered={!saving && !starting && !completing && !cancelling}
           onRetry={() => { void readPayers(fieldRows.map((f) => f.field_id).filter((fieldId) => fieldPayerReads.states.get(fieldId) === 'failed')); }} />
       )}
 

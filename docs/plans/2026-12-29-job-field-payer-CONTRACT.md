@@ -1,6 +1,6 @@
 # Job page: a field with no split is paid by its owner
 
-Facts read at `794cb891ab` (2026-12-29). Invented names. Line numbers are `src/pages/JobDetail.tsx` unless named.
+Facts read at `794cb891ab` (2026-12-29); moved onto `Dev` on 2027-01-01, where line numbers differ. Invented names. Line numbers are `src/pages/JobDetail.tsx` unless named.
 **Approved (Mason, 2026-12-29, "Yes, fix it"):** "fill in the field's owner, as the page already does when you add a field by hand, and don't allow a save until Field Setup has loaded." Nothing more.
 **Also approved the same day ("Yes, add it"):** on an ordinary job, say when the job's split is no longer Field Setup's, with a button that uses Field Setup's. See "When Field Setup has changed".
 **His rule for who pays, same day, his words:** "field is billed at whaterver % split we have setup on that field". This piece does not fully meet it: **an ordinary job still bills the copy of the split stored by its last save.** A Field Setup change after that save does not reach it. A tank-stock job bills the split of the day sprayed. Not storing the copy was checked and dropped: it breaks crew reports on tank jobs and would let the payer change after spraying.
@@ -131,7 +131,7 @@ Two fields with the same name are told apart by their stop number. "Add customer
 
 ## Database
 
-Screens only. `runJobSave` is the one way the job page saves, and no other screen writes a job's split. Whether anything else may write `job_field_shares` directly depends on the migrations at the target: `20270503020000`, on the combined branch, leaves `save_job` as the only writer. Two limits:
+Screens only. `runJobSave` is the one way the job page saves, and no other screen writes a job's split. Whether anything else may write `job_field_shares` directly depends on the migrations at the target: `20270505030000`, in `Dev`, leaves `save_job` as the only writer. Two limits:
 
 - `save_job` cannot tell a payer the office chose from one the page filled in, so a tab opened before the release keeps sending Smith until it is reloaded. Refusing Smith there would also refuse a payer the office chose on purpose.
 - No data repair: production had no jobs on 2026-12-29 (read-only count by the coordinator).
@@ -184,7 +184,7 @@ One PR with no migration, so no database step. `JobDetail.tsx` is on the Sol lis
 
 ## Follow-ups, not built
 
-- Different rules for what adds up to 100%: the Field Setup screen takes exactly 100, its database rule 99.99 to 100.01, the job page less than 0.01 off, `save_job` 100.00 after rounding. A split of 99.994%, typed on a job or brought in from Field Setup, passes the page and is refused by `save_job`.
+- Different rules for what adds up to 100%: the Field Setup screen takes exactly 100, its database rule 99.99 to 100.01. Settled for the job page on 2027-01-01: it now rounds as `save_job` does, so 99.994% is refused with the field named.
 - A payer taken off a field and added back goes to the end of the list, so the job counts as changed and asks for one extra save.
 - A tank job prices every farm at the job customer's price level and spray rate.
 - While a completed or cancelled job reloads, the other boxes on the page can still be typed in, and the reload drops what was typed. Only the new button is locked then.
@@ -230,3 +230,5 @@ Second read by `gpt-6.3-astra` of `1d7e4b0e13`, 2026-12-29: 11 findings (7 MED, 
 Plan for "Boxes keep their value", `gpt-6.3-astra`, 2026-12-29: 16 findings (1 BLOCKER, 4 HIGH, 10 MED, 1 LOW). Fourteen settled in that section and its tests; two are the "Later" line.
 
 Third read by `gpt-6.3-astra`, `1d7e4b0e13` to `f3e117f23c`, 2026-12-29: 6 findings (3 MED, 3 LOW), each checked against the code. Fixed: 1 (the job's read decides that a payer is inactive), 2 (the map's owner is kept for the label), 3 (failure words and button also stay when there is no difference left to show), 5 (crew see the plain field name), 6 (the test ends on a job that really is completed or cancelled). Follow-up: 4 (account number for a payer not on the list). What it lists as older than this change is in the follow-ups.
+
+**Moved onto `Dev`, 2027-01-01.** A security and money read (Opus) and `gpt-6-luna` on `ddcc8b31a8`: 0 BLOCKER, 0 HIGH. Fixed: the page adds up to 100% as `save_job` does; **Try again** waits while completing or cancelling; the button also stays off through the reload after somebody else finished the job. Not changed: a payer whose farm name is blank still counts as read, because the payer is known and refusing would leave the office stuck; the name beside a field can be older than its payer row, and only the row is saved; the browser walk leaves its tagged rows in the local test database, as the other walks do. Older than this change: Create Invoice uses the job's own chemical price for every payer until each farm's own price lands as its own piece; the notices of an unsaved job are settled by the notice pieces that follow.

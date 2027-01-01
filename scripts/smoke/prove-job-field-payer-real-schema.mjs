@@ -14,7 +14,7 @@
  *   not through PostgREST; the browser walk job-field-payer.spec.ts does that); a save from a second tab
  *   is refused; a payer linked to a crop program keeps the link after a date-only save, and cannot be taken off.
  *   A saved payer who is inactive: both office roles read the name, and a date-only save keeps the split.
- * Not here: the tank-stock case, whose billing is on another branch.
+ * Not here: the tank-stock case; its billing has its own proofs (prove-field-billing-*).
  *
  * Run: node scripts/smoke/prove-job-field-payer-real-schema.mjs   (needs Docker)
  * Prints JOB_FIELD_PAYER_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container.

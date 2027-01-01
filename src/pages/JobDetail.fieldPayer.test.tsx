@@ -59,6 +59,7 @@ vi.mock('../components/jobs/JobFieldPickerModal', () => ({
 
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import JobDetail from './JobDetail';
+import { splitProblem } from '../lib/jobFieldPayers';
 
 type Split = { customer_id: string; split_pct: number; is_primary: boolean; payer?: { farm_name: string } };
 type PayerRow = { id: string; customer_id: string | null; owner: { farm_name: string } | null; billing_defaults: Split[] | null };
@@ -603,6 +604,18 @@ describe('the rows a save really sends', () => {
   });
 });
 
+describe('adding up to 100%', () => {
+  const of = (...percents: string[]) => percents.map((split_pct, i) => ({ field_id: 'north', customer_id: `c${i}`, split_pct, is_primary: i === 0 }));
+  it('goes by the same rounding as the database: 100.00 after hundredths', () => {
+    expect(splitProblem(of('100'))).toBeNull();
+    expect(splitProblem(of('33.33', '33.33', '33.34'))).toBeNull();
+    expect(splitProblem(of('33.333333', '33.333333', '33.333333'))).toBeNull();
+    expect(splitProblem(of('99.996'))).toBeNull();
+    expect(splitProblem(of('99.994'))).toBe('not 100');
+    expect(splitProblem(of('60', '40.006'))).toBe('not 100');
+  });
+});
+
 describe("Field Setup's split is no longer the one on the job", () => {
   const LINE = 'Field Setup now says Smith Farm 25%, Jones Farm 75%.';
   const now = (smith = 25): Split[] => [{ ...pays('smith', smith, false), payer: { farm_name: 'Smith Farm' } },
@@ -911,6 +924,38 @@ describe("Field Setup's split is no longer the one on the job", () => {
       expect(useIt()).toBeNull();
       expect(screen.queryAllByText(/Field Setup now says .* This job is completed, so its split can't be changed here\./)).toHaveLength(status === 'completed' ? 1 : 0);
       if (status === 'cancelled') expect(screen.queryByText(/Field Setup now says/)).toBeNull();
+    });
+
+    it('is locked while the job reloads because somebody else finished it', async () => {
+      await openJob({ status: 'in_progress', total_acres: 40, job_field_shares: saved.map((share, i) => ({ id: `share-${i}`, ...share })) });
+      await press('Complete Job');
+      const form = within(screen.getByRole('dialog', { name: 'Complete Job' }));
+      fireEvent.change(form.getByLabelText(/North 40/), { target: { value: '40' } });
+      await act(async () => { fireEvent.click(form.getByRole('button', { name: 'Complete Job' })); });
+      job = { ...job, status: 'completed' };
+      // The check before completing reads the job as it is now; only the page's own reload after it waits.
+      let finish: () => void = () => {};
+      const reload = new Promise<void>((resolve) => { finish = resolve; });
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const query = serve(table);
+        if (table === 'jobs') {
+          const select = query.select;
+          query.select = (columns: unknown) => {
+            if (String(columns).includes('payer:customers')) jobHeld = reload;
+            return select(columns);
+          };
+        }
+        return query;
+      });
+      await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Complete Job' })); });
+      await settled();
+      expect(mockRpc.mock.calls.filter(([fn]) => fn === 'complete_job')).toHaveLength(0);
+      expect(screen.queryByRole('dialog', { name: 'Complete Job' })).toBeNull();
+      expect(useIt()).toBeDisabled();
+      await act(async () => { finish(); });
+      await settled();
+      expect(useIt()).toBeNull();
     });
 
     it("keeps the field's place and payer order, so the old split typed back leaves the job unchanged", async () => {

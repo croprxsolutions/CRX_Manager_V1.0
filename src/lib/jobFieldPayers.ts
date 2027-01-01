@@ -161,7 +161,9 @@ export function splitProblem(shares: ShareRow[]): SplitProblem | null {
   if (listsACustomerTwice(shares)) return 'twice';
   if (shares.some((share) => share.customer_id && !(percent(share) > 0))) return 'no percent';
   if (shares.some((share) => !share.customer_id && share.split_pct.trim() !== '')) return 'no customer';
-  return Math.abs(sharesToSend(shares).reduce((sum, share) => sum + percent(share), 0) - 100) >= 0.01 ? 'not 100' : null;
+  // As save_job has it: 100.00 after rounding to hundredths. Counted in millionths, as the table stores them.
+  const millionths = sharesToSend(shares).reduce((sum, share) => sum + Math.round(percent(share) * 1e6), 0);
+  return Math.round(millionths / 1e4) === 10_000 ? null : 'not 100';
 }
 
 /** Said when Save is pressed. */

@@ -529,7 +529,7 @@ These RPCs are called from `src/` but had no entry in this file. Each purpose wa
 | `list_commission_recipients` | `20260722174029` | → table(id, full_name). Recipients for the commission split editor, keyed by immutable profile id. |
 | `reject_supplier_price_import` | `20260720230000` | `(p_import_id, p_reason, p_performed_by, p_idempotency_key)` → jsonb. Admin-only rejection of a staged supplier price import. |
 | `reactivate_vendor` | `20260726212043` | `(p_vendor_id, p_idempotency_key)` → jsonb. Admin-only undo of a vendor soft-delete (the UI calls it Reactivate); an active vendor with the same identity blocks it. |
-| `get_field_profitability` | `20260722092928`; body `20270507100000` (local candidate, not applied) | `(p_season DEFAULT NULL)`. Read-only margin per acre by field/customer/season from posted field-application invoices (the `/field-profitability` page). A bill made from a job is on the fields and acres its farm was billed for; only a bill whose fields are not certain is "(unassigned field)". `margin_per_acre_cents` leaves out a bill that shows no acres on the field (only the chemical), so it can differ from `margin_cents` over `total_acres_applied`. |
+| `get_field_profitability` | `20260722092928` | `(p_season DEFAULT NULL)`. Read-only margin per acre by field/customer/season from posted field-application invoices (the `/field-profitability` page). |
 
 ### Jobs, dispatch, and inventory
 

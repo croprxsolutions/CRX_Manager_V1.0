@@ -10,7 +10,8 @@ import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { billableChanges, when, type FieldJobUsage, type UsageCorrection } from './fieldJobUsageModel';
 import type { FieldJobWork } from './fieldWorkReviewModel';
-import { replyOf, type LotsToEnter, type Ok, type Send } from './useFieldWork';
+import { replyOf, type JobWritten, type LotsToEnter, type Ok, type Send } from './useFieldWork';
+import type { JobStatus } from '../../types';
 
 const finishMessage = (work: FieldJobWork, invoiced: boolean) => [
   work.applied_acres > 0
@@ -24,10 +25,10 @@ const fixHint = (isAdmin: boolean) => (isAdmin
   : 'Fix the passes or closed acres below, then finish. Only an admin can correct a tank.');
 
 /** The banner while a correction is open: why, what can be changed, what still stops Finish, and Finish itself. */
-export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdits, busy, onRecheck, send }: {
+export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdits, busy, onRecheck, onWritten, send }: {
   work: FieldJobWork; usage: FieldJobUsage | null; isAdmin: boolean; canFinish: boolean; hasUnsavedEdits: boolean; busy: boolean;
   /** Reads the job again; resolves to a mark of its passes, or null when it could not be read or can no longer finish. */
-  onRecheck: () => Promise<string | null>; send: Send;
+  onRecheck: () => Promise<string | null>; onWritten: JobWritten; send: Send;
 }) {
   const { toast } = useToast();
   const [seen, setSeen] = useState<string | null>(null);
@@ -46,7 +47,11 @@ export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdit
     const now = await onRecheck();
     if (now === null || now !== seen) { setSeen(null); notFinished(); return; }
     await send('finish_field_job_correction', async (key) => { const r = await supabaseUntyped.rpc('finish_field_job_correction',
-      { p_job_id: usage.job_id, p_correction_id: correction.id, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'finish_field_job_correction'); },
+      { p_job_id: usage.job_id, p_correction_id: correction.id, p_idempotency_key: key }); replyOf(r);
+      const answer = assertRpcResult<Ok & { ended_unsprayed: boolean }>(r.data, 'finish_field_job_correction');
+      // Finish keeps the status. Taking out the last sprayed acres, or putting some back, changes who there is to tell.
+      if (answer.success) onWritten(usage.job_id, work.status as JobStatus, answer.ended_unsprayed);
+      return answer; },
       ['finish_field_job_correction', usage.job_id, correction.id], 'Correction finished.');
     setSeen(null);
   };

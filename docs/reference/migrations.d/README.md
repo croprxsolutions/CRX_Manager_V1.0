@@ -34,6 +34,15 @@ When the migration goes live, edit the same file. Replace the status and keep th
 **APPLIED LIVE 2026-11-02 14:36:42 UTC (9:36 AM Central)**, ledger version `20261102143642` carrying name `20261102090000_example_change`. PR #1234: `20261102090000_example_change.sql`. One or two plain sentences on what it does.
 ```
 
+If the migration creates, changes or drops database functions, describe each one after the first
+paragraph and a blank line. Add nothing to `rpc-functions.md` (Mason, 2027-01-01):
+
+```markdown
+**Functions**
+
+- `example_function(p_id uuid, p_idempotency_key text DEFAULT NULL)` returns `uuid`: new. One line on what it does and who may call it.
+```
+
 Anything after the first blank line is free notes for people, such as live captures: read-only
 ledger evidence with its UTC time. The gates read only the first paragraph, so a note may
 name other migrations. A capture with no single migration goes in the PR's

@@ -1,7 +1,8 @@
 -- SMOKE TEST (rolled back by design) for 20270506100000_logbooks_name_every_farm.
 -- One invented aerial record on the fields of two farms, billed to both on one bill, read as a real active admin under RLS:
--- it is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each, with both farms and both invoice
--- numbers. Every logbook but By Field puts each field's acres beside its name. Before the migration the second farm's is empty.
+-- it is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each. All but the farms' name both farms and
+-- both invoice numbers, and the last two put each field's acres beside its name. Before the migration the second farm's is empty.
+-- What a farm's own logbook says is in smoke-logbook-one-farm.sql, since 20270507110000 changed it.
 -- Run as ONE statement; it ALWAYS ends with SMOKE_PASS_ROLLBACK (pass) or another error (fail). Nothing is kept.
 DO $smoke$
 DECLARE
@@ -30,13 +31,11 @@ BEGIN
 
   v_names := 'One (20 ac), Two (10.5 ac) | One: SW 1; Two: NE 2 | 30.5';
   SET LOCAL ROLE authenticated;
+  IF (SELECT count(*) FROM public.get_logbook_by_customer(v_farm, v_day, v_day) l WHERE l.record_id = v_record) <> 1
+     OR (SELECT count(*) FROM public.get_logbook_by_customer(v_other, v_day, v_day) l WHERE l.record_id = v_record) <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a farm''s logbook does not have the record once';
+  END IF;
   FOR v_book IN
-    SELECT 'the first farm''s' AS book, v_names AS says, string_agg(concat_ws(' | ', l.customer_name, l.invoice_number, l.field_name, l.field_legal_description, trim_scale(l.total_acres)), ' & ') AS said
-      FROM public.get_logbook_by_customer(v_farm, v_day, v_day) l WHERE l.record_id = v_record
-    UNION ALL
-    SELECT 'the second farm''s' AS book, v_names AS says, string_agg(concat_ws(' | ', l.customer_name, l.invoice_number, l.field_name, l.field_legal_description, trim_scale(l.total_acres)), ' & ') AS said
-      FROM public.get_logbook_by_customer(v_other, v_day, v_day) l WHERE l.record_id = v_record
-    UNION ALL
     SELECT 'the applicator''s' AS book, v_names AS says, string_agg(concat_ws(' | ', l.customer_name, l.invoice_number, l.field_name, l.field_legal_description, trim_scale(l.total_acres)), ' & ') AS said
       FROM public.get_logbook_by_applicator(v_admin, v_day, v_day) l WHERE l.record_id = v_record
     UNION ALL
@@ -56,6 +55,6 @@ BEGIN
   SELECT field_county || ' | ' || COALESCE(field_state, 'no state') INTO v_said FROM public.get_logbook_faa(v_day, v_day) WHERE record_id = v_record;
   IF v_said IS DISTINCT FROM 'Adams IL, Clay IL | no state' THEN RAISE EXCEPTION 'SMOKE_FAIL: the aerial logbook''s county and state are %', v_said; END IF;
   RESET ROLE;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: every logbook names both farms, their acres and both invoices';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: each farm has the record, and the other logbooks name both farms, their acres and both invoices';
 END
 $smoke$;

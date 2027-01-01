@@ -3,7 +3,7 @@
  * JobDetail.deletedJob.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, dirty } = vi.hoisted(() => ({
   dirty: { value: false },
@@ -36,10 +36,11 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
 }
 
 // The page reads the job's edit version before Save (save_job checks it).
-// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here.
+// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here, but for the tank-stock one.
+const sourced = vi.hoisted(() => ({ value: false }));
 vi.mock('../lib/jobSourcedFrom', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
-  FIELD_SOURCED_FROM_DB_READY: false,
+  get FIELD_SOURCED_FROM_DB_READY() { return sourced.value; },
 }));
 vi.mock('../lib/jobStaleEdit', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
@@ -82,6 +83,11 @@ vi.mock('../lib/dateUtils', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
   return { ...actual, todayInBusinessTz: () => '2026-08-19' };
 });
+
+/** What the page gives the field work panel of a tank-stock job. The panel has its own tests. */
+interface Panel { onRead: (jobId: string, status: string, endedUnsprayed?: boolean) => void; onWritten: (jobId: string, status: string, endedUnsprayed?: boolean) => void }
+const panel = vi.hoisted(() => ({ props: null as Panel | null }));
+vi.mock('../components/jobs/FieldWorkReview', () => ({ default: (props: Panel) => { panel.props = props; return null; } }));
 
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import JobDetail from './JobDetail';
@@ -133,6 +139,7 @@ function serveJob(job: Record<string, unknown>, later: Record<string, unknown> =
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sourced.value = false;
   mockRpc.mockResolvedValue({ data: null, error: null });
 });
 
@@ -172,6 +179,119 @@ describe('JobDetail — editing while a job saves (#4401)', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
     expect(notes().disabled).toBe(false);
     expect(notes().value).toBe('typed');
+  });
+});
+
+describe('JobDetail — what the field work panel tells the page', () => {
+  const CHANGED = 'This job changed while you had it open. Copy anything you typed, then reload.';
+  const notes = () => screen.getByPlaceholderText('Job notes...') as HTMLTextAreaElement;
+  const open = async (status: string, endedUnsprayedAt: string | null = null) => {
+    sourced.value = true;
+    panel.props = null;
+    serveJob(makeJob({ status, stock_path: 'batch', field_ended_unsprayed_at: endedUnsprayedAt }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    await waitFor(() => expect(panel.props).not.toBeNull());
+  };
+
+  it('a read with another status changes nothing: it asks for a reload, and saving, notices and cancelling wait', async () => {
+    await open('in_progress');
+    fireEvent.change(notes(), { target: { value: 'typed' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel Job' }));
+    const loads = jobsCalls;
+    await act(async () => { panel.props!.onRead('job-x', 'in_progress'); });
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send Pre-Notification' })).toBeInTheDocument();
+    await act(async () => { panel.props!.onRead('job-x', 'completed'); });
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    expect(screen.getByText('in progress')).toBeInTheDocument();
+    expect(notes().value).toBe('typed');
+    expect(screen.queryByRole('button', { name: /Save Changes|Cancel Job|Send Pre-Notification/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(jobsCalls).toBe(loads);
+    // A later read that agrees again does not bring back what the page has missed.
+    await act(async () => { panel.props!.onRead('job-x', 'in_progress'); });
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+  });
+
+  it('takes the status over from this person’s own write, and the read after it is no surprise, also before the next render', async () => {
+    await open('in_progress');
+    await act(async () => { panel.props!.onWritten('job-x', 'completed'); panel.props!.onRead('job-x', 'completed'); });
+    expect(screen.getByText('completed')).toBeInTheDocument();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+  });
+
+  const notice = () => screen.queryByRole('button', { name: 'Send Post-Notification' });
+
+  it.each([['Close', false], ['End unsprayed', true]])('after this person’s %s the notice button follows at once, without a reload', async (_write, unsprayed) => {
+    await open('in_progress');
+    const loads = jobsCalls;
+    await act(async () => { panel.props!.onWritten('job-x', 'completed', unsprayed); panel.props!.onRead('job-x', 'completed', unsprayed); });
+    expect(screen.getByText('completed')).toBeInTheDocument();
+    expect(notice() === null).toBe(unsprayed);
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    expect(jobsCalls).toBe(loads);
+  });
+
+  it('follows a finished correction that puts acres back or takes the last out; invoices and sending back leave that as it is', async () => {
+    await open('completed', '2026-08-03T15:00:00Z');
+    const write = (status: string, unsprayed: boolean, sent?: boolean) => act(async () => {
+      panel.props!.onWritten('job-x', status, sent); panel.props!.onRead('job-x', status, unsprayed);
+    });
+    expect(notice()).not.toBeInTheDocument();
+    await write('completed', false, false);
+    expect(notice()).toBeInTheDocument();
+    await write('invoiced', false);
+    expect(notice()).toBeInTheDocument();
+    await write('completed', false);
+    expect(notice()).toBeInTheDocument();
+    await write('completed', true, true);
+    expect(notice()).not.toBeInTheDocument();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+  });
+
+  it('someone else’s correction that changed whether anything was sprayed asks for a reload, and no notice goes out', async () => {
+    await open('completed');
+    expect(await screen.findByRole('button', { name: 'Send Post-Notification' })).toBeInTheDocument();
+    // Not known is not a change.
+    await act(async () => { panel.props!.onRead('job-x', 'completed', undefined); });
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    await act(async () => { panel.props!.onRead('job-x', 'completed', true); });
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  it.each([['the same', makeJob({ stock_path: 'batch', status: 'completed' })], ['another day', makeJob({ stock_path: 'batch', status: 'completed', job_date: '2026-08-21' })]])(
+    'the notice after a Close goes out only while the saved job still has the day on screen (%s)', async (what, saved) => {
+      await open('in_progress');
+      await act(async () => { panel.props!.onWritten('job-x', 'completed', false); });
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => (table === 'jobs' ? buildChain({ data: saved, error: null })
+        : table === 'application_records' || table === 'app_settings' ? buildChain({ data: null, error: null }) : serve(table)));
+      const farm = { customer_id: 'cust-1', farm_name: 'Farm Alpha', account_number: null, spray_day: '2026-08-02', day_source: 'spray_record', has_email: false, field_ids: null };
+      mockRpc.mockImplementation((fn: string) => Promise.resolve({ error: null, data: fn === 'preview_job_post_notice' ? { farms: [farm] }
+        : { success: true, recipients_with_email: 0, recipients_without_email: 1, recipients: [{ ...farm, notification_id: 'n-1', email: null, email_idempotency_key: null }] } }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send Post-Notification' })); });
+      const confirm = await screen.findByRole('alertdialog');
+      await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
+      const recorded = () => mockRpc.mock.calls.filter(([fn]) => fn === 'record_job_post_notifications').length;
+      if (what === 'the same') {
+        await waitFor(() => expect(recorded()).toBe(1));
+        expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+      } else {
+        expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+        expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Nothing was sent/));
+        expect(recorded()).toBe(0);
+        expect(notice()).not.toBeInTheDocument();
+      }
+    });
+
+  it('ignores a late answer or read of another job', async () => {
+    await open('in_progress');
+    await act(async () => { panel.props!.onWritten('job-other', 'invoiced'); panel.props!.onRead('job-other', 'completed'); });
+    expect(screen.getByText('in progress')).toBeInTheDocument();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
   });
 });
 

@@ -24,6 +24,8 @@ import {
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
 import { isUnderOwnName } from '../lib/myRecords';
+import TankJobInvoiceNotice from '../components/invoices/TankJobInvoiceNotice';
+import { POSTING_DECIDES, readTankJobPosting } from '../components/invoices/tankJobPosting';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -332,14 +334,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // Field job billing (20270507023000): a tank-stock job's invoice. Its lines are locked and its save carries the loaded version.
   const [tankJobInvoice, setTankJobInvoice] = useState(false);
   // Whose name a tank-stock job's invoice is under, as loaded: the server lets a rep save only their own, and post only a set that is all theirs.
-  const [tankJobOwn, setTankJobOwn] = useState({ save: true, post: true });
+  const [tankJobOwn, setTankJobOwn] = useState(true);
+  const [tankJobPosting, setTankJobPosting] = useState(POSTING_DECIDES);
   // Split-billing invoices are managed only from the Split Billing editor; keep this
   // generic page strictly read-only for them so a save can't cascade away their line
   // shares (Codex P1 #6). Paired with the hard guard in handleSave.
   const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
   // The server refuses office a field invoice's save and post.
   const canEdit = isAdminOrRep || (isOffice && invoice.invoice_type !== 'field_application');
-  const editable = canEdit && tankJobOwn.save && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  const editable = canEdit && tankJobOwn && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
   const linesEditable = editable && !tankJobInvoice;
   // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
   const rowEditable = (item: LineItem) => linesEditable && !isComputedChargeLine(item.charge_type);
@@ -849,8 +852,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       tankJob = !job || job.stock_path === 'batch';
     }
     setTankJobInvoice(tankJob);
-    const ownTankJob = !tankJob || isAdmin || isUnderOwnName(data, profile?.id);
-    let ownSet = ownTankJob;
+    setTankJobOwn(!tankJob || isAdmin || isUnderOwnName(data, profile?.id));
+    const posting = tankJob && isAdminOrRep && ['draft', 'unposted'].includes(data.status || '') ? await readTankJobPosting(data.job_id, invoiceId) : POSTING_DECIDES;
+    if (isStale()) return;
+    setTankJobPosting(posting);
 
     let salesman: { full_name: string } | null = null;
     const salesmanId = (data as { salesman_id?: string | null }).salesman_id;
@@ -993,7 +998,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (data.invoice_group_id) {
       const { data: members, error } = await supabase
         .from(INVOICES_POSTABLE)
-        .select(`id, status, salesman_id, created_by, ${INVOICE_POST_VERSION_COLUMNS}`)
+        .select(`id, status, ${INVOICE_POST_VERSION_COLUMNS}`)
         .eq('invoice_group_id', data.invoice_group_id)
         .is('deleted_at', null);
       if (isStale()) return;
@@ -1004,11 +1009,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       for (const m of members) {
         if (m.id && m.id !== invoiceId) groupVersions[m.id] = m.invoice_post_version ?? null;
         if (m.id && m.status) statuses[m.id] = m.status;
-        if (tankJob && !isAdmin && !isUnderOwnName(m, profile?.id)) ownSet = false;
       }
     }
     setGroupStatuses(statuses);
-    setTankJobOwn({ save: ownTankJob, post: ownSet });
 
     // Fetch items
     const { data: rawItemData, error: itemError } = await supabase
@@ -1157,7 +1160,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     setLoading(false);
     // The screen now matches the saved invoice: take a new unsaved-edit baseline.
     setLoadVersion((v) => v + 1);
-  }, [toast, navigate, routeArea, isAdmin, profile?.id]);
+  }, [toast, navigate, routeArea, isAdmin, isAdminOrRep, profile?.id]);
 
   // Any failed read (or a reply with no list) shows "could not be loaded" with Try again in place
   // of the editor, instead of "Invoice not found", an endless spinner, or a form whose Save could
@@ -2826,12 +2829,12 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         {/* Every action keeps today's condition and handler; the bar only groups them. */}
         <InvoiceActionsBar
           save={editable ? { onClick: handleSave, loading: saving, disabled: addingProduct || postFlowBusy } : undefined}
-          post={!isNew && editable && tankJobOwn.post && (isAdminOrRep || isOffice)
+          post={!isNew && editable && tankJobPosting.canPost && (isAdminOrRep || isOffice)
             ? { onClick: () => void openPostConfirm(), loading: postFlowBusy, dirty: hasUnsavedChanges }
             : undefined}
           // #27: reverse Transfer to Scheduling — only for an editable (draft/unposted) field invoice that came
-          // from a job. Pushes the invoice back to the job.
-          transfer={!isNew && editable && invoice.invoice_type === 'field_application' && invoice.job_id
+          // from a job. Pushes the invoice back to the job. A tank-stock job's is sent back on the job instead.
+          transfer={!isNew && editable && invoice.invoice_type === 'field_application' && invoice.job_id && !tankJobInvoice
             ? { onClick: () => setShowTransferToSchedulingModal(true), loading: transferringToScheduling, disabled: transferringToScheduling }
             : undefined}
           print={!isNew ? { onClick: () => setShowPrintDialog(true) } : undefined}
@@ -3234,17 +3237,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
               Read-only: this per-line split invoice is managed from the Split Billing editor.
             </p>
           )}
-          {tankJobInvoice && canEdit && ['draft', 'unposted'].includes(invoice.status || '') && !tankJobOwn.post && (
-            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {tankJobOwn.save
-                ? 'Another invoice of this job is under another sales rep’s name, so an admin posts the set.'
-                : 'This invoice is under another sales rep’s name, so only they or an admin can change or post it.'}
-            </p>
-          )}
-          {editable && tankJobInvoice && (
-            <p className="mx-5 mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              These lines are billed from a field job and can&apos;t be changed here: to fix one, send the set back, fix the job and bill again.
-            </p>
+          {tankJobInvoice && canEdit && (
+            <TankJobInvoiceNotice jobId={invoice.job_id} open={['draft', 'unposted'].includes(invoice.status || '')} own={tankJobOwn} posting={tankJobPosting} />
           )}
           {editable && isFromScratch && (
             <p className="px-5 pb-3 text-xs text-secondary">

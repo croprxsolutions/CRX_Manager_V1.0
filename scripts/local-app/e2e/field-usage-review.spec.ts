@@ -137,7 +137,8 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
 
     // ---- Admin, before close: a warning about the plan and the label, neither of them a blocker ----
     let panel = await openJob(page, main);
-    const row = (name: string) => panel.getByRole('row', { name: new RegExp(name) });
+    // The usage table; the Billing part below it names the products again.
+    const row = (name: string) => panel.getByRole('row', { name: new RegExp(name) }).first();
     await expect(row(main.weedName)).toContainText('6 Gal');
     await expect(row(main.weedName)).toContainText('8 Gal');
     await expect(row(main.weedName)).toContainText('+33.3%');
@@ -154,11 +155,32 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await noSidewaysScroll(page, 'open job');
 
     // ---- Admin, closed: what still stops billing, the amount to bill, and the no-charge confirmation ----
+    // Someone else closes it while a note is being typed: the panel shows it, and the page asks for a reload and keeps the note to copy.
+    const note = page.getByPlaceholder('Job notes...');
+    await note.fill('Typed and not saved');
     closeJob(actor, main);
+    await panel.getByRole('button', { name: 'Refresh' }).click();
+    await expect(panel.getByText('Closed', { exact: true })).toBeVisible();
+    const bar = page.getByRole('alert').filter({ hasText: 'This job changed while you had it open. Copy anything you typed, then reload.' });
+    await expect(bar).toBeVisible();
+    for (const name of [/^Save Changes/, 'Cancel Job', /-Notification$/]) await expect(page.getByRole('button', { name })).toHaveCount(0);
+    await expect(note).toHaveValue('Typed and not saved');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.evaluate(() => navigator.clipboard.writeText('something else'));
+    await note.scrollIntoViewIfNeeded();
+    const at = (await note.boundingBox())!;
+    await page.mouse.click(at.x + 40, at.y + 18, { clickCount: 3 });
+    await page.keyboard.press('Control+C');
+    expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Typed and not saved');
+    await shoot(page, bar, out, '02a-changed-elsewhere');
+    page.once('dialog', (leave) => { void leave.accept(); });
+    await bar.getByRole('button', { name: 'Reload' }).click();
+    await expect(page.getByText('completed', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect(bar).toHaveCount(0);
     panel = await openJob(page, main);
-    await expect(panel.getByText('Not ready to bill')).toBeVisible();
+    await expect(panel.getByText('Before this job can be billed')).toBeVisible();
     await expect(panel.getByText(`${main.weedName}: choose the amount to bill.`)).toBeVisible();
-    await expect(panel.getByText(`${main.wetName}: no price. Confirm that it is free of charge.`)).toBeVisible();
+    await expect(panel.getByText(`${main.wetName}: no price. Set one, or confirm that there is no charge.`)).toBeVisible();
     await shoot(page, panel, out, '02-admin-closed-not-ready');
     await noSidewaysScroll(page, 'closed job');
 
@@ -185,11 +207,11 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(row(main.weedName)).toContainText('6.25 Gal');
     expect(Number(billable(actor, main, main.weed))).toBe(6.25);
 
-    await panel.getByRole('button', { name: `Confirm ${main.wetName} is free of charge` }).click();
+    await panel.getByRole('button', { name: `Confirm no charge: ${main.wetName}` }).click();
     await page.getByPlaceholder('Reason (required)').fill('Included in the spray price');
     await page.getByRole('dialog').getByRole('button', { name: 'Confirm no charge' }).click();
-    await expect(page.getByText('Confirmed free of charge.')).toBeVisible();
-    await expect(panel.getByText('Ready to bill', { exact: true })).toBeVisible();
+    await expect(page.getByText('No charge confirmed.')).toBeVisible();
+    await expect(panel.getByText('Before this job can be billed')).toHaveCount(0);
     expect(usage(actor, main).ready_reasons).toEqual([]);
     await shoot(page, panel, out, '04-admin-ready-to-bill');
 
@@ -288,12 +310,12 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     panel = await openJob(page, others);
     await expect(panel.getByRole('button', { name: /^Restore pass/ })).toBeVisible();
 
-    // ---- Invoiced (marked directly: batch jobs cannot be invoiced yet): a rep reads, only an admin may correct ----
+    // ---- Invoiced (marked directly: its real billing is walked in field-job-billing.spec.ts): a rep reads, only an admin may correct ----
     asOwner(`UPDATE public.jobs SET status='invoiced' WHERE id='${main.job}';`);
     setRole(actor, 'sales_rep');
     panel = await openJob(page, main);
-    await expect(panel.getByText(/^Already invoiced\./)).toBeVisible();
-    await expect(panel.getByRole('button', { name: /Correct job|Choose the amount|free of charge/ })).toHaveCount(0);
+    await expect(panel.getByText('This job is already on an invoice.')).toBeVisible();
+    await expect(panel.getByRole('button', { name: /Correct job|Choose the amount|Confirm no charge/ })).toHaveCount(0);
     await shoot(page, panel, out, '09-rep-invoiced');
     setRole(actor, 'admin');
     panel = await openJob(page, main);

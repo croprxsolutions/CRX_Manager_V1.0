@@ -8,7 +8,7 @@ const tag = randomUUID().slice(0, 6);
 const id = (name: string) => `md5('other-rep-${tag}-${name}')::uuid`;
 const uuid = (name: string) => localSql(`SELECT ${id(name)}`);
 const [repA, repB, repC, crew] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-const [load, closedLoad] = [randomUUID(), randomUUID()];
+const [load, closedLoad, billLoad] = [randomUUID(), randomUUID(), randomUUID()];
 const mail = (user: string) => `${user}@fixture.example.test`;
 
 const shot = (page: Page, info: TestInfo, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), animations: 'disabled' });
@@ -41,14 +41,14 @@ test.beforeAll(() => {
     UPDATE public.profiles SET full_name = '${name}', role = '${role}' WHERE id = '${who}';`;
   const job = (key: string, number: string, by: string, path: string, quote = 'NULL') =>
     `(${id(key)}, 'OR-${tag}-${number}', ${id('cust')}, 'scheduled', current_date, 40, '${path}', '${by}', ${quote}, 'Saved')`;
-  const jobs = ['a', 'booked', 'mine', 'office', 'ta', 'tb', 'tc', 'closed'];
+  const jobs = ['a', 'booked', 'mine', 'office', 'ta', 'tb', 'tc', 'closed', 'bill'];
   localSql(`BEGIN; SET LOCAL request.jwt.claim.sub = '${admin}';
     ${user(repA, `Rep A ${tag}`)} ${user(repB, `Rep B ${tag}`)} ${user(repC, `Rep C ${tag}`)} ${user(crew, `Sprayer ${tag}`, 'applicator')}
     UPDATE public.profiles SET role = role WHERE id = '${admin}';
     SET LOCAL session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, account_number) VALUES (${id('cust')}, 'Invented Rep Farm ${tag}', 'OR-${tag}');
+    INSERT INTO public.customers (id, farm_name, account_number, assigned_tier) VALUES (${id('cust')}, 'Invented Rep Farm ${tag}', 'OR-${tag}', 1);
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (${id('f1')}, ${id('cust')}, 'North 40 ${tag}', 40);
-    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES (${id('herb')}, 'Herbicide ${tag}', 'liquid', 'Gal');
+    INSERT INTO public.products (id, product_name, product_form, unit_size, inventory_unit, current_cost, tier1_price) VALUES (${id('herb')}, 'Herbicide ${tag}', 'liquid', 'Gal', 'Gal', 5, 12);
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES (${id('herb')}, 'Main Warehouse', 500);
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${id('rig')}, 'Rep Rig ${tag}', 'ground', 'active');
     INSERT INTO public.ground_crews (id, name) VALUES (${id('crew')}, 'Rep Crew ${tag}');
@@ -56,14 +56,31 @@ test.beforeAll(() => {
     INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, tier, status) VALUES (${id('q')}, 'ORQ-${tag}', ${id('cust')}, '${repB}', '${repA}', 1, 'accepted');
     INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, total_acres, stock_path, created_by, quote_id, notes) VALUES
       ${job('a', '1', repA, 'at_completion')}, ${job('booked', '2', repB, 'at_completion', id('q'))}, ${job('mine', '3', repB, 'at_completion')},
-      ${job('office', '4', admin, 'at_completion')}, ${job('ta', '5', repA, 'batch')}, ${job('tb', '6', repB, 'batch')}, ${job('tc', '7', repC, 'batch')}, ${job('closed', '8', repA, 'batch')};
-    UPDATE public.jobs SET applicator_id = '${crew}', vehicle_id = ${id('rig')}, season = public.compute_season(current_date) WHERE id = ${id('closed')};
+      ${job('office', '4', admin, 'at_completion')}, ${job('ta', '5', repA, 'batch')}, ${job('tb', '6', repB, 'batch')}, ${job('tc', '7', repC, 'batch')}, ${job('closed', '8', repA, 'batch')}, ${job('bill', '9', repA, 'batch')};
+    UPDATE public.jobs SET applicator_id = '${crew}', vehicle_id = ${id('rig')}, season = public.compute_season(current_date) WHERE id IN (${id('closed')}, ${id('bill')});
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ${jobs.map((key) => `(${id(key)}, ${id('f1')}, 40, 0)`).join(', ')};
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ${jobs.map((key) => `(${id(key)}, ${id('f1')}, ${id('cust')}, 100, true)`).join(', ')};
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse) VALUES
-      ${['ta', 'tb', 'tc', 'closed'].map((key) => `(${id(`l-${key}`)}, ${id(key)}, ${id('herb')}, 10, 'gal', 0.25, 'gal/ac', 0, 'Main Warehouse')`).join(', ')};
+      ${['ta', 'tb', 'tc', 'closed', 'bill'].map((key) => `(${id(`l-${key}`)}, ${id(key)}, ${id('herb')}, 10, 'gal', 0.25, 'gal/ac', 0, 'Main Warehouse')`).join(', ')};
+    UPDATE public.job_chemicals SET cost_per_unit_cents = 500, price_per_unit_cents = 1200 WHERE job_id = ${id('bill')};
+    UPDATE public.app_settings SET setting_value = '2026-12-05' WHERE setting_key = 'field_billing_start_date' AND setting_value = '';
     COMMIT;`);
 });
+
+const as = (user: string, sql: string) => localSql(`BEGIN; SELECT set_config('request.jwt.claims', '{"sub":"${user}","role":"authenticated"}', true) \\g /dev/null
+  SET LOCAL ROLE authenticated; ${sql} \\g /dev/null
+  COMMIT;`);
+/** Rep A's batch job: a 10 gal tank is mixed, its 40 acres are sprayed, and Rep A closes it. */
+function sprayAndClose(key: string, tank: string) {
+  const line = `jsonb_build_array(jsonb_build_object('product_id', ${id('herb')}, 'amount', 10, 'unit', 'gal', 'job_id', ${id(key)}, 'job_chemical_id', ${id(`l-${key}`)}))`;
+  as(repA, `SELECT public.confirm_field_load('${tank}', ${id('rig')}, 'Pat ${tag}', 400, 390, NULL, NULL, ARRAY[${id(key)}], ${line}, 'confirm-${tank}')`);
+  const revision = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id = '${tank}'`);
+  const pass = JSON.stringify({ field_id: uuid('f1'), applicator_id: crew, vehicle_id: uuid('rig'), carrier_rate_gpa: 10, start_at: '2026-12-08T15:00:00Z', end_at: '2026-12-08T16:00:00Z',
+    segments: [{ load_id: tank, sprayed_revision_id: revision, observed_revision_id: revision, applied_acres: 40 }] });
+  const gauge = JSON.stringify({ load_id: tank, observed_revision_id: revision, leftover_gallons: 0, disposition: 'ran_dry' });
+  as(crew, `SELECT public.save_field_work_pass(${id(key)}, '${pass}'::jsonb, NULL, NULL, '${gauge}'::jsonb, 'pass-${tank}')`);
+  as(repA, `SELECT public.close_field_job(${id(key)}, 'close-${tank}')`);
+}
 
 test("the job page says whose job it is and asks once, and the rep's save goes through", async ({ page }, info) => {
   test.setTimeout(180_000);
@@ -248,17 +265,7 @@ test('Mass Edit and Delete say how many jobs are other reps\'', async ({ page },
 
 test('a closed job asks before Correct job is saved, over its own form, and once for the visit', async ({ page }, info) => {
   test.setTimeout(180_000);
-  const as = (user: string, sql: string) => localSql(`BEGIN; SELECT set_config('request.jwt.claims', '{"sub":"${user}","role":"authenticated"}', true) \\g /dev/null
-    SET LOCAL ROLE authenticated; ${sql} \\g /dev/null
-    COMMIT;`);
-  const line = `jsonb_build_array(jsonb_build_object('product_id', ${id('herb')}, 'amount', 10, 'unit', 'gal', 'job_id', ${id('closed')}, 'job_chemical_id', ${id('l-closed')}))`;
-  as(repA, `SELECT public.confirm_field_load('${closedLoad}', ${id('rig')}, 'Pat ${tag}', 400, 390, NULL, NULL, ARRAY[${id('closed')}], ${line}, 'confirm-${closedLoad}')`);
-  const revision = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id = '${closedLoad}'`);
-  const pass = JSON.stringify({ field_id: uuid('f1'), applicator_id: crew, vehicle_id: uuid('rig'), carrier_rate_gpa: 10, start_at: '2026-12-08T15:00:00Z', end_at: '2026-12-08T16:00:00Z',
-    segments: [{ load_id: closedLoad, sprayed_revision_id: revision, observed_revision_id: revision, applied_acres: 40 }] });
-  const gauge = JSON.stringify({ load_id: closedLoad, observed_revision_id: revision, leftover_gallons: 0, disposition: 'ran_dry' });
-  as(crew, `SELECT public.save_field_work_pass(${id('closed')}, '${pass}'::jsonb, NULL, NULL, '${gauge}'::jsonb, 'pass-${closedLoad}')`);
-  as(repA, `SELECT public.close_field_job(${id('closed')}, 'close-${closedLoad}')`);
+  sprayAndClose('closed', closedLoad);
   const corrections = () => localSql(`SELECT coalesce(string_agg(reason || ' ' || (closed_at IS NOT NULL), ','), 'none') FROM public.field_job_corrections WHERE job_id = ${id('closed')}`);
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -298,4 +305,49 @@ test('a closed job asks before Correct job is saved, over its own form, and once
   await press(page, 'Finish correction');
   await question(page).getByRole('button', { name: 'Finish correction' }).click();
   await expect.poll(corrections, { timeout: 20_000 }).toBe('Wrong acres true');
+});
+
+test("billing another rep's job asks before Make invoices, and makes one bill", async ({ page }, info) => {
+  test.setTimeout(180_000);
+  sprayAndClose('bill', billLoad);
+  // Rep A saved the price, so making the invoice is the first change Rep B can make here.
+  as(repA, `SELECT public.choose_field_job_billing(p_job_id => ${id('bill')}, p_state => public.preview_field_job_invoices(${id('bill')})->>'state', p_kind => 'price',
+    p_target_id => ${id('herb')}, p_value => '1200', p_reason => NULL, p_source => 'job', p_idempotency_key => 'price-${billLoad}')`);
+  const bills = () => localSql(`SELECT count(*) FROM public.invoices WHERE job_id = ${id('bill')} AND status = 'unposted' AND deleted_at IS NULL`);
+  const sent: string[] = [];
+  page.on('request', (request) => { if (request.url().endsWith('/rpc/invoice_field_job')) sent.push(request.postData() ?? ''); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, mail(repB));
+  await page.goto(`/jobs/${uuid('bill')}?tab=billing`);
+  await expect(page.getByText(`This is Rep A ${tag}'s job.`, { exact: true })).toBeVisible({ timeout: 20_000 });
+  const billing = page.locator('#job-billing');
+  const confirm = page.getByRole('dialog');
+  const make = confirm.getByRole('button', { name: 'Make invoice', exact: true });
+  await billing.getByRole('button', { name: 'Make invoice', exact: true }).click({ timeout: 30_000 });
+  await make.click();
+  await expect(question(page)).toContainText(`This is Rep A ${tag}'s job. Go ahead anyway?`);
+  await shot(page, info, '11-billing-question-desktop');
+  await press(page, 'Go back');
+  await expect(question(page)).toHaveCount(0);
+  await expect(make).toBeEnabled();
+  expect(sent).toHaveLength(0);
+  expect(bills()).toBe('0');
+  await make.click();
+  for (const [width, height] of [[820, 1180], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await fits(page);
+    await shot(page, info, `11-billing-question-${width}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await press(page, 'Go ahead');
+  await expect(confirm).toHaveCount(0, { timeout: 20_000 });
+  await expect(billing.getByRole('button', { name: 'Send back' })).toBeVisible({ timeout: 20_000 });
+  expect(sent).toHaveLength(1);
+  expect(bills()).toBe('1');
+  // Asked once for the visit: sending it back is not asked about again.
+  await billing.getByRole('button', { name: 'Send back' }).click();
+  await confirm.getByLabel(/Reason/).fill('Wrong price');
+  await confirm.getByRole('button', { name: 'Send back' }).click();
+  await expect.poll(bills, { timeout: 20_000 }).toBe('0');
+  await expect(question(page)).toHaveCount(0);
 });

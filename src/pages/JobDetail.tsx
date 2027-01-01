@@ -166,6 +166,7 @@ import QuickTaskModal from '../components/team/QuickTaskModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import OtherRepNotice from '../components/jobs/OtherRepNotice';
 import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRepWarning';
+import type { JobRead, JobWritten } from '../components/jobs/useFieldWork';
 import RelatedNotes from '../components/team/RelatedNotes';
 import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
@@ -1117,6 +1118,23 @@ export default function JobDetail() {
   // Job form
   const [jobNumber, setJobNumber] = useState('');
   const [status, setStatus] = useState<JobStatus>('scheduled');
+  /** Field work was read with another status, or another answer to "was anything sprayed", than this page loaded. Nothing here follows it: the page waits for a reload. */
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  // Field work closed with nothing sprayed: there is nobody to tell. A correction can set the mark or take it off.
+  const [endedUnsprayed, setEndedUnsprayed] = useState(false);
+  /** The job, status and mark this page stands for, known at once and not after the next render: set by its own load and by this person's own write. */
+  const standsForRef = useRef<{ id: string; status: string; endedUnsprayed: boolean } | null>(null);
+  const onJobWritten: JobWritten = (jobId, now, unsprayed) => {
+    const stands = standsForRef.current;
+    if (stands?.id !== jobId) return;
+    standsForRef.current = { id: jobId, status: now, endedUnsprayed: unsprayed ?? stands.endedUnsprayed };
+    setStatus(now);
+    setEndedUnsprayed(standsForRef.current.endedUnsprayed);
+  };
+  const onJobRead: JobRead = (jobId, now, unsprayed) => {
+    const stands = standsForRef.current;
+    if (stands?.id === jobId && (stands.status !== now || (unsprayed !== undefined && stands.endedUnsprayed !== unsprayed))) setChangedElsewhere(true);
+  };
   // #2188: a job removed with Delete Jobs (soft delete) opens read-only, marked deleted.
   const [deletedAt, setDeletedAt] = useState<string | null>(null);
   // #23: pre-fill the customer when arriving from a customer page
@@ -1162,10 +1180,6 @@ export default function JobDetail() {
   // The day the job was started (Central), which its spray record is filed under; jobDate is only the day it was planned for.
   // An older record can have another day, so the notice after spraying asks the server for each farm's own (preview_job_post_notice).
   const [sprayedDay, setSprayedDay] = useState<string | null>(null);
-  // Field work closed with nothing sprayed: there is nobody to tell. A correction that adds acres takes the mark off.
-  const [endedUnsprayed, setEndedUnsprayed] = useState(false);
-  /** The saved job is no longer the one on this page: until a reload it saves, sends and cancels nothing. */
-  const [changedElsewhere, setChangedElsewhere] = useState(false);
   // The harvest wait counts from the last of the planned day, the start day and the last pass logged, so it never ends too soon.
   const { lastPassLogged, onPassesRead } = useLastPassDay(isNew ? undefined : id, status);
   const harvestWaitFrom = [jobDate, sprayedDay ?? '', lastPassLogged ?? ''].sort()[2];
@@ -1328,7 +1342,7 @@ export default function JobDetail() {
   /** Asked again after each wait of Send: the person may have left, and the field work on this page may have closed the job. */
   const preNoticeMustStop = (emailed: boolean) => {
     if (!pageOpen.current) toast('error', `Job ${jobNumber}: ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Open the job and check the list before you send it again.`);
-    else if (!['scheduled', 'in_progress'].includes(statusRef.current)) toast('error', PRE_NOTICE_TOO_LATE);
+    else if (!['scheduled', 'in_progress'].includes(standsForRef.current?.status ?? statusRef.current)) toast('error', PRE_NOTICE_TOO_LATE);
     else if (changedElsewhereRef.current) toast('error', `The job was changed somewhere else, so ${emailed ? 'the rest of the notice' : 'the notice'} was not sent. Reload the job and check the list.`);
     else return preNoticeNeedsSave();
     return true;
@@ -3045,6 +3059,7 @@ export default function JobDetail() {
       billing: savedApplicationServiceBilling,
       loadFailed: billingColumnsLoadFailed,
     });
+    standsForRef.current = { id: id!, status: j.status, endedUnsprayed: j.field_ended_unsprayed_at != null };
     setStatus(j.status);
     setEndedUnsprayed(j.field_ended_unsprayed_at != null);
     setChangedElsewhere(false);
@@ -3192,6 +3207,7 @@ export default function JobDetail() {
     loadGenerationRef.current += 1;
     routeEpochRef.current += 1;
     routeIdRef.current = id;
+    standsForRef.current = null;
     if (!isNew && id) setLoading(true);
     // An open license-override prompt must not survive a route change. It is a modal whose
     // confirm SAVES a job, so leaving it standing over the next record invites an admin to
@@ -3429,6 +3445,7 @@ export default function JobDetail() {
   // The page's first field. The Complete Job form reads the job itself, so its weather uses the first field it shows.
   const firstFieldId = fieldRows.find((r) => r.field_id)?.field_id ?? null;
   const jobFieldCentroid = useFieldCentroid(firstFieldId);
+  const [goToBilling, setGoToBilling] = useState(0);
 
   // Codex #40 re-review P1: the pre-notice idempotency key is intentionally KEPT on
   // a failed send (for retry), but useIdempotencyKey stores it in a ref that
@@ -5183,7 +5200,7 @@ export default function JobDetail() {
   // role gate at all before U12 (any of admin/sales_rep/applicator viewing this
   // page could click it), and Transfer's only gate was the job's status.
   const canCancel = !isNew && (status === 'scheduled' || status === 'in_progress') && officeCanChange;
-  // Batch jobs bill through the field flow later; the legacy transfer refuses them (BATCH_JOB_BILLING_FORBIDDEN).
+  // Batch jobs bill in the field work review's Billing part; the legacy transfer refuses them (BATCH_JOB_BILLING_FORBIDDEN).
   const canTransfer = !isNew && status === 'completed' && officeCanChange && !isBatchJob;
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
@@ -5316,6 +5333,15 @@ export default function JobDetail() {
             >
               
               Transfer to Invoice
+            </Button>
+          )}
+          {isBatchJob && isEditable && !isDeleted && (status === 'completed' || status === 'invoiced') && (
+            <Button icon={<FileText className="w-4 h-4" />} variant="secondary" onClick={() => {
+              // Its panel may still be loading: go to the field work now, and on to Billing once it is there.
+              (document.getElementById('job-billing') ?? document.getElementById('job-field-work'))?.scrollIntoView({ block: 'start' });
+              setGoToBilling((n) => n + 1);
+            }}>
+              Billing
             </Button>
           )}
           {!isNew && (
@@ -6269,15 +6295,15 @@ export default function JobDetail() {
               date. This is the Phase-2 foundation that #18 (acres), #19
               (weather), #20 (tach), #21 (crew) extend off each record's id.
               Only available once the job is saved (records reference a job_id). */}
-          <div className="p-4 sm:p-5">
+          <div id="job-field-work" className="scroll-mt-32 p-4 sm:p-5">
             {isNew ? (
               <p className="text-sm text-secondary py-2">
                 Save the job first, then add as-applied entries (applicator, vehicle, date).
               </p>
             ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
               // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
-              <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
-                isAdmin={isAdmin} hasUnsavedEdits={isDirty} chemicalsLoading={loadingRecipe || loadingProgram} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }}
+              <FieldWorkReview key={id} onWritten={onJobWritten} onRead={onJobRead} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} chemicalsLoading={loadingRecipe || loadingProgram} shownCustomerId={customerId} goToBilling={goToBilling}
                 onPassesRead={onPassesRead} onPassSaved={() => setFieldWorkVersion((n) => n + 1)} />
             ) : (
               <AppliedRecordsManager

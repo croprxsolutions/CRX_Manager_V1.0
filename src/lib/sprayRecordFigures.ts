@@ -142,7 +142,7 @@ export function filedDayOfFields({ day, byField }: FiledSprayDays, fieldIds: str
   return fieldIds.flatMap((id) => byField.get(id) ?? []).sort().slice(-1)[0] ?? day;
 }
 
-/** Whether the saved job still has the day and customer the page shows. A field-work job's notice names that day. */
+/** Whether the saved job still has the day and customer the page shows. A field-work job's notice names that day, and closing one no longer reloads the page. */
 export async function savedJobStillShown(jobId: string, shown: { jobDate: string; customerId: string }): Promise<boolean> {
   const { data, error } = await supabase.from('jobs').select('job_date, customer_id').eq('id', jobId).maybeSingle();
   if (error) throw error;

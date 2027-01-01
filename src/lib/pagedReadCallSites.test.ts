@@ -39,6 +39,7 @@ const SHARED_FILES = [
   'lib/epaBatchFill.ts',
   'lib/epaRegistrationSeed.ts',
   'lib/fieldsGeojsonCache.ts',
+  'lib/jobFieldPayers.ts',
   'lib/jobOwners.ts',
   'lib/jobSourcedFrom.ts',
   'lib/loaderWorksheetFetch.ts',

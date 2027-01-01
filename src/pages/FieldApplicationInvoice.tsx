@@ -1561,7 +1561,7 @@ export default function FieldApplicationInvoice() {
       if (groupLinesError) throw groupLinesError;
       pricedLines = groupLines ?? [];
     }
-    const prices = lookedUpPrices(pricedLines, groupFarms);
+    const prices = lookedUpPrices(pricedLines, invoice.customer_id as string, groupFarms);
     const beforeSave = pricesBeforeSaveRef.current;
     pricesBeforeSaveRef.current = null;
     const priceNote = beforeSave?.invoiceId === id ? changedPricesMessage((invoice.invoice_number as string) || '', beforeSave.prices, prices) : null;
@@ -1992,7 +1992,7 @@ export default function FieldApplicationInvoice() {
       setActiveTab('customers');
     } catch (err) {
       Sentry.captureException(err, { tags: { rpc: 'preview_field_app_invoice_split' } });
-      toast('error', `Preview failed: ${fieldAppError(err)}`);
+      toast('error', `Preview failed: ${fieldAppError(err).replace(/^Nothing was saved\. /, '')}`);
     } finally {
       setPreviewing(false);
     }

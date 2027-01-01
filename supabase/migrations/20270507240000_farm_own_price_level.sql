@@ -728,6 +728,11 @@ BEGIN
               USING ERRCODE = 'P0001';
           END IF;
           v_unit_price := v_qi_prices[1];
+          IF EXISTS (SELECT 1 FROM products p WHERE p.id = (v_chem->>'product_id')::uuid AND v_unit_price < ROUND(p.current_cost * 100)) THEN
+            RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: the quote price of % for % is below cost, so this invoice can''t be saved at it. Correct the quote, or the product''s cost if that is wrong.',
+              (SELECT product_name FROM products WHERE id = (v_chem->>'product_id')::uuid), COALESCE((SELECT farm_name FROM customers WHERE id = v_customer_id), 'a farm')
+              USING ERRCODE = 'P0001';
+          END IF;
         END IF;
         IF v_unit_price IS NULL AND (v_chem->>'product_id') IS NOT NULL THEN
           SELECT CASE v_customer_tier
@@ -4199,7 +4204,8 @@ REVOKE ALL ON FUNCTION public._field_job_as_billed(uuid,jsonb) FROM PUBLIC, anon
 
 -- What each payer pays for each CRX line of an ordinary job, in cents per stock unit: the price on their own sent quote for the fields of theirs
 -- that were sprayed, else their level's price, both on the first spray day. NULL when there is none, or (unclear) when their quotes do not give
--- one price. The spray day is the one the invoice shows (_field_invoice_date_sprayed_20270502). A job with no fields is its customer's.
+-- one price. The spray day is the one the invoice shows (_field_invoice_date_sprayed_20270502). A job with no fields is its customer's. A field
+-- without acres bills nobody (an older job can have one), so its payer is not asked for a price, unless no field has any.
 CREATE FUNCTION public._job_farm_prices(p_job_id uuid)
 RETURNS TABLE(job_chemical_id uuid, product_name text, customer_id uuid, price_cents bigint, unclear boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -4209,7 +4215,8 @@ AS $function$
               WHERE ar.source_type = 'job' AND ar.source_id = j.id AND ar.job_applied_record_id IS NULL
               ORDER BY (ar.sprayed_revision IS NULL), ar.created_at, ar.id LIMIT 1), j.job_date) AS sprayed_on
       FROM public.jobs j WHERE j.id = p_job_id
-  ), share AS MATERIALIZED (SELECT * FROM public._job_sprayed_shares_20270418(p_job_id)
+  ), held AS MATERIALIZED (SELECT * FROM public._job_sprayed_shares_20270418(p_job_id)
+  ), share AS (SELECT * FROM held h WHERE h.acres_to_treat > 0 OR NOT EXISTS (SELECT 1 FROM held WHERE acres_to_treat > 0)
   ), payer AS (
     SELECT s.customer_id, array_agg(DISTINCT s.field_id) AS fields FROM share s GROUP BY s.customer_id
     UNION ALL
@@ -4513,7 +4520,7 @@ BEGIN
   PERFORM 1 FROM quotes q
     WHERE q.deleted_at IS NULL AND q.customer_id IN (SELECT v_job.customer_id UNION SELECT s.customer_id FROM public._job_transfer_shares_20270207(p_job_id) s)
     ORDER BY q.id FOR SHARE OF q;
-  SELECT string_agg(o.product_name || ' for ' || c.farm_name || CASE WHEN o.unclear THEN ' (its Firm quotes do not give one price)' ELSE ' (no Firm quote and no list price)' END, ', ' ORDER BY o.product_name, c.farm_name, o.job_chemical_id) FILTER (WHERE o.price_cents IS NULL),
+  SELECT string_agg(o.product_name || ' for ' || c.farm_name || CASE WHEN o.unclear THEN ' (its Firm quotes do not give one price)' ELSE ' (no Firm quote, and no list price in whole cents)' END, ', ' ORDER BY o.product_name, c.farm_name, o.job_chemical_id) FILTER (WHERE o.price_cents IS NULL),
          jsonb_object_agg(o.job_chemical_id || ':' || o.customer_id, o.price_cents)
     INTO v_unpriced, v_farm_prices
     FROM public._job_farm_prices(p_job_id) o JOIN customers c ON c.id = o.customer_id;
@@ -4631,7 +4638,7 @@ BEGIN
       -- Own prices: the whole line is priced, checked and shared once at each price an owner pays, and each owner is billed from the
       -- sharing at theirs. So a line at one price is shared as before.
       v_owner_prices := ARRAY(SELECT (v_farm_prices->>(v_chem.id || ':' || u.id))::bigint FROM unnest(v_owner_ids) WITH ORDINALITY AS u(id, ord) ORDER BY u.ord);
-      FOR v_farm_price IN SELECT DISTINCT u.price FROM unnest(v_owner_prices) AS u(price) ORDER BY u.price NULLS FIRST LOOP
+      FOR v_farm_price IN SELECT DISTINCT u.price FROM unnest(v_owner_prices) WITH ORDINALITY AS u(price, ord) WHERE v_acre_pcts[u.ord] > 0 ORDER BY u.price NULLS FIRST LOOP
         -- 20270207125000 (Mason, 2026-11-22, "Redesign"): the line carries its real quantity in the product's sold unit,
         -- priced and checked once for the whole job line, then the quantity is allocated to the owners by acre share
         -- (largest remainder, so the owners' quantities add up to the line's).
@@ -4643,7 +4650,7 @@ BEGIN
         ELSE
           SELECT * INTO v_line FROM public._job_transfer_line_price_20270207(
             v_chem.product_id,
-            v_chem.product_name || ' for ' || (SELECT string_agg(v_owner_names[u.ord], ' and ' ORDER BY u.ord) FROM unnest(v_owner_prices) WITH ORDINALITY AS u(price, ord) WHERE u.price = v_farm_price),
+            v_chem.product_name || ' for ' || (SELECT string_agg(v_owner_names[u.ord], ' and ' ORDER BY u.ord) FROM unnest(v_owner_prices) WITH ORDINALITY AS u(price, ord) WHERE u.price = v_farm_price AND v_acre_pcts[u.ord] > 0),
             v_chem.quantity, v_chem.job_unit, v_farm_price);
           v_qtys := public._job_transfer_split_qty_20270207(v_line.o_quantity, v_acre_pcts);
           -- Mason, 2026-11-26 ("Job-invoice cents: yes please, fix it before Dec 15"; Taha, 2026-11-27: split by acres):
@@ -5209,11 +5216,11 @@ BEGIN
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda', true, 's', '{postgres=X/postgres}'),
-      ('public._job_farm_prices(uuid)', '1069a9e2cc783ea1e5d5ffbb1d50b983', true, 's', '{postgres=X/postgres}'),
+      ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124', true, 's', '{postgres=X/postgres}'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771', false, 's', '{postgres=X/postgres}'),
       ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '28474a80d2415bea978e6b2930a94b55', false, 'v', '{postgres=X/postgres}'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '26977c9328cdd3af1a6b9af801b88ff2', true, 's', '{postgres=X/postgres}'),
+      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '09de1a76ab98e9ee5f66cc23673ed842', true, 's', '{postgres=X/postgres}'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '4ee160686e355c49c4bdcf2b54d81f27', true, 'v', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '624bc7c433beccc4e477a7e5820d581a', true, 'v', '{postgres=X/postgres}'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442', true, 's', '{postgres=X/postgres}'),
@@ -5225,7 +5232,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd', true, 's', '{postgres=X/postgres}'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d', true, 's', '{postgres=X/postgres}'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a', false, 'v', '{postgres=X/postgres}'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'cac73f2238acb28bf0177bdeed006e90', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'e9b0ccdacd32c86af7a0efc6f02d30a3', true, 'v', '{postgres=X/postgres}')) AS pin(sig, body_md5, definer, volatile, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.prosecdef <> pin.definer OR p.provolatile::text <> pin.volatile
       OR p.proowner <> 'postgres'::regrole OR p.proacl::text IS DISTINCT FROM pin.acl

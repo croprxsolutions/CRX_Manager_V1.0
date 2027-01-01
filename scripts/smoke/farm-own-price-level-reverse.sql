@@ -31,11 +31,11 @@ BEGIN
       ('public._field_job_line_weights(jsonb,uuid)', '54c62da6bd2cb0fba0d0383e1fa73d1b'),
       ('public._field_job_product_payers(uuid)', '5d341a16252dd35ae9f5a5a28193b8c6'),
       ('public._field_job_payer_prices(uuid)', '6d25f73bb34e6a3e3cfd00b64d410bda'),
-      ('public._job_farm_prices(uuid)', '1069a9e2cc783ea1e5d5ffbb1d50b983'),
+      ('public._job_farm_prices(uuid)', '5b1cb16fef7a79dd644532dd1fde5124'),
       ('public._field_app_quote_eligible(public.quotes,uuid,uuid[],date)', '2d451466f5be720c79f4945963e26771'),
       ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '28474a80d2415bea978e6b2930a94b55'),
       ('public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4df258d03814cdab82362202678d2d42'),
-      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '26977c9328cdd3af1a6b9af801b88ff2'),
+      ('public._preview_field_app_invoice_split_impl_20260908(jsonb,jsonb,uuid,uuid,date)', '09de1a76ab98e9ee5f66cc23673ed842'),
       ('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)', '4ee160686e355c49c4bdcf2b54d81f27'),
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '624bc7c433beccc4e477a7e5820d581a'),
       ('public._field_job_price_options(uuid)', '485199e868d71c279c50d0bdf4b7e442'),
@@ -47,7 +47,7 @@ BEGIN
       ('public._field_job_billing_answer(uuid)', '737d6d843baa747496379cdd171f6dfd'),
       ('public._field_job_as_billed(uuid,jsonb)', '479576770520a7631976ec9f30927f7d'),
       ('public._job_transfer_line_price_20270207(uuid,text,numeric,text,bigint)', '804809f4a23e3d65d3700a852545f80a'),
-      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'cac73f2238acb28bf0177bdeed006e90')) AS pin(sig, body_md5)
+      ('public._transfer_job_to_invoice_intent_impl_20260908(uuid,uuid,text)', 'e9b0ccdacd32c86af7a0efc6f02d30a3')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_wrong IS NOT NULL THEN RAISE EXCEPTION 'FARM_PRICE_REVERSE: not as 20270507240000 left it: %. Find out what changed it first.', v_wrong; END IF;

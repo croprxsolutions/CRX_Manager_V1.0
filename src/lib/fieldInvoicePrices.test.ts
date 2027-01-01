@@ -4,7 +4,7 @@ import { changedPricesMessage, lookedUpPrices } from './fieldInvoicePrices';
 const line = (product_id: string | null, unit_price_cents: number, price_source: string | null, more = {}) =>
   ({ invoice_id: 'inv-1', product_id, unit_price_cents, price_source, unit_size: 'Gal', description: `Product ${product_id}`, is_application_fee: false, ...more });
 const message = (before: ReturnType<typeof line>[], after: ReturnType<typeof line>[], farms?: Map<string, { id: string; name: string }>) =>
-  changedPricesMessage('INV-1', lookedUpPrices(before, farms), lookedUpPrices(after, farms));
+  changedPricesMessage('INV-1', lookedUpPrices(before, 'home', farms), lookedUpPrices(after, 'home', farms));
 
 describe('changedPricesMessage', () => {
   it('names the invoice and each looked-up price that came out different, with both prices', () => {
@@ -22,6 +22,14 @@ describe('changedPricesMessage', () => {
     const said = message(both(2250), both(4000), farms);
     expect(said).toContain('Product a for North Farm was $22.50 per Gal and is now $40.00 per Gal.');
     expect(said).not.toContain('Home Farm');
+  });
+
+  it('still compares a farm\'s price when the same save adds another farm, or takes one off', () => {
+    const farms = new Map([['inv-1', { id: 'home', name: 'Home Farm' }], ['inv-2', { id: 'north', name: 'North Farm' }]]);
+    const one = lookedUpPrices([line('a', 2500, 'quoted')], 'home');
+    const two = lookedUpPrices([line('a', 4000, 'tier'), line('a', 900, 'tier', { invoice_id: 'inv-2' })], 'home', farms);
+    expect(changedPricesMessage('INV-1', one, two)).toContain('. Product a for Home Farm was $25.00 per Gal and is now $40.00 per Gal. ');
+    expect(changedPricesMessage('INV-1', two, one)).toContain('. Product a was $40.00 per Gal and is now $25.00 per Gal. ');
   });
 
   it.each([

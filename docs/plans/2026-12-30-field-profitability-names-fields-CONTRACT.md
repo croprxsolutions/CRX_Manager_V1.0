@@ -21,6 +21,14 @@ The first was a choice when the report was written (2026-07-22): a job's fields 
 8. Invoices with field rows of their own, and groups with payers' shares on their field rows, read as before.
 9. Only an admin reads it, as before.
 
+## Known gaps, acres only
+
+The money is right in each of these; only the acres beside it, and so the margin per acre, are off.
+
+- A farm that pays only the chemical on one job and everything on another job of the same field, in one season: its row shares the margin of both jobs over the second job's acres, so its margin per acre reads too high.
+- Three farms at 33.33% each: 600 acres show as 199.98 each, 599.94 together, while each bill says 200.
+- Two farms' bills for one field, where the one that holds the spraying fails rule 4 or 7: the field keeps the other farm's money and shows no acres.
+
 ## Proof
 
 `node scripts/smoke/prove-field-profitability-names-fields-real-schema.mjs` (Docker, network off): each case before and after, each season's and each farm's money against its invoices, who may read it, a season of 8,000 bills within 5 seconds, the undo, and the change applied again.
@@ -30,3 +38,5 @@ The first was a choice when the report was written (2026-07-22): a job's fields 
 An Opus reviewer read the first draft on 2026-12-30. Fixed: a tank bill with one payer has no group on its invoice, so it was read from the job's plan (HIGH); a bill made before payers were locked could be read with a later split (rule 4); the size test had no spray records, Split Billing or tank bills. Accepted: money by field is an estimate by acres (rule 5); a job with a sprayed field without saved payers reads as before (rule 7).
 
 Two Opus reviewers read the version for Dev on 2027-01-01. Fixed: acres counted twice when two farms pay different parts of one field (rule 5), splits of three equal payers (rule 4), the check on the locks. The proof writes its tank bills by hand in the shape `invoice_field_job` saves.
+
+A security review the same day found no access problem and no bill counted twice, dropped or put on the wrong farm. Its three small points are the known gaps above.

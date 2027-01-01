@@ -1369,9 +1369,12 @@ async function cases(x) {
     return `took ${100000 - now}${100000 + moved === now ? '' : ` BUT ITS LEDGER SAYS ${-moved}`}`; };
   const rounds = (J, product) => {
     const now = () => `${writtenTotals(J)}, ${left(product)}`;
-    const bill = () => { const p = preview(J); const made = call(ADMIN, makeExpr(J, p.state), 'make'); return `${now()}${made.total_cents === p.total_cents ? '' : ` BUT THE PREVIEW SAID ${p.total_cents}`}`; };
+    // Billing and sending back write no ledger row at all, not even two that cancel out, and a bill is its preview line by line.
+    const ledger = () => val(`SELECT COALESCE(string_agg(to_jsonb(t)::text,',' ORDER BY t.id),'') FROM public.inventory_transactions t WHERE t.product_id='${product}';`);
+    const still = (act) => { const was = ledger(); const said = act(); return `${now()}${said}${ledger() === was ? '' : ' BUT IT WROTE STOCK ROWS'}`; };
+    const bill = () => still(() => { const p = preview(J); const made = call(ADMIN, makeExpr(J, p.state), 'make'); return made.total_cents === p.total_cents && writtenShape(J) === wantedShape(p) ? '' : ` BUT THE PREVIEW SAID ${wantedShape(p)}`; });
     const fixed = (change) => { const fix = startFix(J); change(); return `marked ${call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${fix}'::uuid,'finish-${nid()}')`, 'finish').usage_changed}`; };
-    return { now, bill, fixed, back: () => { back(J); return now(); } };
+    return { now, bill, fixed, back: () => still(() => { back(J); return ''; }) };
   };
   const tankExpr = (J, load, product, amount) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'read again',${q(JSON.stringify([{ product_id: product, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }]))}::jsonb,'fix-${nid()}')`;
   // The job screen's save with its product line at this price.

@@ -55,11 +55,12 @@ try {
       VALUES ('${id}', '${name} ${TAG}', 'liquid', 'Gal', 'Gal', 'gal', 5, 15, 15, 15, 1, true, 'EPA-${name}');
     INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES ('${id}', 'Main Warehouse', 'Gal', 1000, 0, 0);`); return id; };
   const [MILLER, OLSON] = ['Miller Farm', 'Olson Farm'].map(farm);
-  const [ALPHA, BETA, GAMMA] = ['Alpha', 'Beta', 'Gamma'].map(product);
+  const [ALPHA, BETA, GAMMA, DELTA] = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(product);
   const rig = () => { const id = randomUUID(); psql(`INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${id}', 'Rig ${id.slice(0, 8)}', 'ground', 'active');`); return id; };
   let made = 0;
   /** A tank job with one planned product, and its row for the tank. */
-  const planned = (owner, plannedProduct, rigId) => {
+  const planned = (owner, plannedProduct, rigId, rate = 0.25) => {
+    const unit = rate === null ? null : 'gal/ac';
     made += 1;
     const job = randomUUID(), line = randomUUID(), spot = randomUUID();
     seedSql(`INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active, state) VALUES ('${spot}', '${owner}', 'Field ${made}', 10, true, 'IA');`);
@@ -67,8 +68,8 @@ try {
         VALUES ('${job}', 'TLP-${TAG}-${made}', '${owner}', '${DAY}', 'scheduled', '${APP}', '${rigId}', 10, 10, '${ADMIN}', 2026);
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${spot}', 10, 0);`);
     seedSql(`INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
-      VALUES ('${line}', '${job}', '${plannedProduct}', 1, 'gal', 0.25, 'gal/ac', false, 500, 1250, 0, 'Main Warehouse');`);
-    return { job, row: { product_id: plannedProduct, amount: 2.5, unit: 'gal', warehouse_id: WAREHOUSE, job_id: job, job_chemical_id: line, rate_per_acre: 0.25, rate_unit: 'gal/ac' } };
+      VALUES ('${line}', '${job}', '${plannedProduct}', 1, 'gal', ${rate ?? 'NULL'}, ${unit ? q(unit) : 'NULL'}, false, 500, 1250, 0, 'Main Warehouse');`);
+    return { job, row: { product_id: plannedProduct, amount: 2.5, unit: 'gal', warehouse_id: WAREHOUSE, job_id: job, job_chemical_id: line, rate_per_acre: rate, rate_unit: unit } };
   };
   const added = (amount, id = GAMMA) => ({ product_id: id, amount, unit: 'gal', warehouse_id: WAREHOUSE });
   const json = (list) => `${q(JSON.stringify(list))}::jsonb`;
@@ -79,7 +80,7 @@ try {
   // One tank for two jobs with an added product; a tank where a correction added it; a tank with planned products only; one for two jobs
   // that plan the same product; and one where the product added by hand is one that the other job plans.
   const [sharedRig, laterRig, plainRig, sameRig, alsoRig] = [rig(), rig(), rig(), rig(), rig()];
-  const [one, other, later, plain] = [planned(MILLER, ALPHA, sharedRig), planned(OLSON, BETA, sharedRig), planned(MILLER, ALPHA, laterRig), planned(MILLER, ALPHA, plainRig)];
+  const [one, other, later, plain] = [planned(MILLER, ALPHA, sharedRig), planned(OLSON, BETA, sharedRig), planned(MILLER, ALPHA, laterRig), planned(MILLER, DELTA, plainRig, null)]; // the last one's line has no rate
   const [same1, same2, also1, also2] = [planned(MILLER, ALPHA, sameRig), planned(OLSON, ALPHA, sameRig), planned(MILLER, ALPHA, alsoRig), planned(OLSON, BETA, alsoRig)];
   const ALL = [one, other, later, plain, same1, same2, also1, also2];
   same2.row.amount = 4; // each job's own part of the product both plan
@@ -98,12 +99,12 @@ try {
     const [tank] = JSON.parse(ok(ask(uid, `public.get_job_field_loads('${job}'::uuid)`)));
     return `${tank.revisions.map((r) => names(r.inputs)).join(' then ')} | last mix ${names(jobsOf(uid).find((r) => r.job_id === job).latest_mix)}`;
   });
-  const PLANNED_ONLY = ['Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5', 'Alpha 2.5 then Alpha 2.5 | last mix Alpha 2.5', 'Alpha 2.5 | last mix Alpha 2.5',
+  const PLANNED_ONLY = ['Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5', 'Alpha 2.5 then Alpha 2.5 | last mix Alpha 2.5', 'Delta 2.5 | last mix Delta 2.5',
     'Alpha 2.5 | last mix Alpha 2.5', 'Alpha 4 | last mix Alpha 4', 'Alpha 2.5 | last mix Alpha 2.5', 'Beta 2.5 | last mix Beta 2.5'];
   const WITH_ADDED = ['Alpha 2.5+Gamma 1 | last mix Alpha 2.5+Gamma 1', 'Beta 2.5+Gamma 1 | last mix Beta 2.5+Gamma 1', 'Alpha 2.5 then Alpha 2.5+Gamma 2 | last mix Alpha 2.5+Gamma 2', PLANNED_ONLY[3],
     'Alpha 2.5+Gamma 1 | last mix Alpha 2.5+Gamma 1', 'Alpha 4+Gamma 1 | last mix Alpha 4+Gamma 1', 'Alpha 2.5+Beta 3 | last mix Alpha 2.5+Beta 3', 'Beta 2.5+Beta 3 | last mix Beta 2.5+Beta 3'];
   /** Everything else both reads say, and the whole of each planned product's entry. */
-  const isAdded = (i) => i.rate_per_acre === null; // here every planned line has a rate
+  const isAdded = (i) => i.rate_per_acre === null && !i.product_name.startsWith('Delta'); // Delta is planned without a rate
   const elsewhere = () => JSON.stringify([ALL.map(({ job }) => JSON.parse(ok(ask(ADMIN, `public.get_job_field_loads('${job}'::uuid)`)))
     .map((l) => ({ ...l, revisions: l.revisions.map((r) => ({ ...r, inputs: r.inputs.filter((i) => !isAdded(i)) })) }))),
   jobsOf(ADMIN).map((r) => ({ ...r, latest_mix: r.latest_mix.filter((i) => !isAdded(i)) }))]);
@@ -186,13 +187,14 @@ try {
   }
   say('[who] an admin, a sales rep and the job\'s applicator read the same; a driver, a rep without Job Schedule, a caller who is not signed in, and on the phone\'s list an applicator of another job, are refused');
   // One job of the shared tank billed: the tank as a whole is closed to its applicator, the open job's two lists still name what was added.
+  const wasStatus = scalar(`SELECT status FROM public.jobs WHERE id = '${other.job}';`);
   seedSql(`UPDATE public.jobs SET status = 'invoiced' WHERE id = '${other.job}';`);
   assert.match(ask(APP, `public.get_field_load('${sharedTank}'::uuid)`), /FIELD_LOAD_ALREADY_INVOICED/);
   assert.match(JSON.stringify(JSON.parse(ok(tryLoads(APP)))), /Gamma/);
   const open = jobsOf(APP);
   assert.match(names(open.find((r) => r.job_id === one.job).latest_mix), /Gamma 1/);
   assert.ok(!open.some((r) => r.job_id === other.job));
-  seedSql(`UPDATE public.jobs SET status = 'scheduled' WHERE id = '${other.job}';`);
+  seedSql(`UPDATE public.jobs SET status = '${wasStatus}' WHERE id = '${other.job}';`);
   say('[who] with one job of a shared tank billed, its applicator cannot open the whole tank, and the open job still lists the added product');
 
   // ── The undo ────────────────────────────────────────────────────────────────────────────────────────────────────

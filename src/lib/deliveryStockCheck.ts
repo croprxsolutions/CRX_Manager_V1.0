@@ -67,7 +67,8 @@ export async function fetchDeliveryStock(
   return trusted ? facts : null;
 }
 
-const fmt = (quantity: number) => quantity.toLocaleString('en-US', { maximumFractionDigits: 4 });
+// As fine as the shortage test itself, so a warning never reads "short 0".
+const fmt = (quantity: number) => quantity.toLocaleString('en-US', { maximumFractionDigits: 9 });
 
 /** Plain-words warnings for the load on screen. No line means no shortage. */
 export function deliveryStockWarnings(lines: readonly ProductLineNeed[], facts: Record<string, DeliveryStockFacts>): string[] {

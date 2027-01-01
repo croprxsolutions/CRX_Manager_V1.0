@@ -186,6 +186,13 @@ describe('New Delivery stock warning', () => {
     expect(warnings()).toEqual([]);
   });
 
+  it('a very small shortage never reads as short 0', async () => {
+    H.tables.order_items = [line(1.00001)];
+    H.tables.inventory = [stock(1, 1.00001)];
+    open(); await checked();
+    expect(warnings()).toEqual(['Test Chem: this load is short 0.00001. It needs 1.00001, with 1 available for this order: 1 on hand.']);
+  });
+
   it.each([
     ['a failed read', () => H.failing.set('inventory', 'error')],
     ['a read with no list', () => H.failing.set('inventory', 'nodata')],

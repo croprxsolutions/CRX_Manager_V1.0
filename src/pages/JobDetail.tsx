@@ -99,6 +99,7 @@ import FieldWorkReview from '../components/jobs/FieldWorkReview';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
+import JobVehicleNotice from '../components/jobs/JobVehicleNotice';
 import { ApplicationServiceBillingSummary, RigCarrierSourceHint, SourcedFromControl } from '../components/jobs/JobDetailOfficeAdditions';
 import {
   APPLICATION_SERVICE_BILLING_DB_READY,
@@ -128,12 +129,14 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
-  loadApplicationServiceRigId,
-  serviceRigToFill,
+  JOB_VEHICLE_COLUMNS,
   carrierRateSourceLabel,
+  loadApplicationServiceRig,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
 } from '../lib/vehicleCarrierDefaults';
+import { useChoiceRead } from '../hooks/useChoiceRead';
+import { canChangeJobService, JOB_SERVICE_OWNER_ONLY_MESSAGE, serviceIsNewToJob } from '../lib/jobServiceRules';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
 // U13 (#15-21/#111): job-scoped "Dispatch Locations" — reuses the SAME 3-step
 // wizard the Dispatch Board uses, pre-scoped + pre-selected to this job.
@@ -168,6 +171,8 @@ import type { Database, Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
+import { isJobMoneyKey, jobMoneyEdit, NO_UNREADABLE_MONEY, dollarsTextFromCents, unreadableMoneyDefect } from '../lib/jobPriceEntry';
+import { JobChemicalPriceBox, JobChemicalPriceNotice } from '../components/jobs/JobChemicalPriceBox';
 import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, jobChemicalCostFromRecord, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
@@ -216,6 +221,7 @@ interface JobDbRow {
   recipe_id?: string | null;
   /** U3 (#52): drives the per-acre service fee on transfer_job_to_invoice. */
   application_service_id?: string | null;
+  created_by?: string | null;
   field_ended_unsprayed_at?: string | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN]?: boolean | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN]?: string | null;
@@ -367,6 +373,9 @@ interface ChemRow {
   price_per_unit_cents: string;
   /** The screen filled this price from the catalog: only such a price follows a customer change. Never saved. */
   price_from_catalog?: true;
+  /** Text in the cost or price box that is not a dollar amount; its cents are blank until it is fixed. Never saved. */
+  cost_unreadable?: string;
+  price_unreadable?: string;
   /** The product's form as read with the saved job. Never saved. */
   saved_product_form?: ProductForm | null;
   /** lineNumbers() as loaded, to tell an untouched saved line from an edited one. */
@@ -418,7 +427,8 @@ const JOB_DETAIL_COLUMNS = `
   job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name, product_form)),
   job_field_shares(*, payer:customers!job_field_shares_customer_id_fkey(farm_name, is_active)),
   job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
-  applied_info:job_applied_info(*)
+  applied_info:job_applied_info(*),
+  application_service:application_services(name)
 `;
 function fetchJobDetailRecord(jobId: string, office: boolean) {
   const query = office
@@ -443,6 +453,7 @@ type JobApplicationServiceBillingColumnsRead =
 
 type JobApplicationServiceBillingSnapshot = {
   jobId: string;
+  createdBy: string | null;
   serviceId: string | null;
   billing: ApplicationServiceBilling | null;
   loadFailed: boolean;
@@ -597,15 +608,9 @@ async function fetchJobDetailSupplementalReads(
   const vendorDisplay = await loadJobVendorDisplayData({
     sourceVendorIds: sourceReadCoversRows ? Object.values(sourceRead.sourcesByChemicalId) : [],
     includeSourceVendors: sourceReadCoversRows && FIELD_SOURCED_FROM_DB_READY && !isCrew,
-    outsideVendorId: billingColumnsRead?.available ? billingColumnsRead.outsideVendorId : null,
-    includeOutsideVendor: billingColumnsRead?.available === true,
   });
   const savedApplicationServiceBilling = billingColumnsRead?.available
-    ? {
-      billsCustomer: billingColumnsRead.billsCustomer,
-      outsideVendorId: vendorDisplay.outsideVendorId,
-      outsideCompanyName: vendorDisplay.outsideCompanyName,
-    }
+    ? { billsCustomer: billingColumnsRead.billsCustomer, outsideVendorId: billingColumnsRead.outsideVendorId }
     : null;
   return {
     shares: sharesRead.shares,
@@ -666,6 +671,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 const BLANK_PRODUCT_FIELDS = {
   product_name: '', quantity: '', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
   cost_per_unit_cents: '0', price_per_unit_cents: '0', price_from_catalog: undefined, rei_hours: '', phi_days: '', vendor: '',
+  ...NO_UNREADABLE_MONEY,
   customer_supplied: false, source_vendor_id: null,
 } satisfies Partial<ChemRow>;
 
@@ -766,7 +772,7 @@ function costWhenBillableAgain(
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pricingTier: unknown): string {
-  if (!row.product_id || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
+  if (!row.product_id || row.price_unreadable !== undefined || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
   if (!product) return '';
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
@@ -865,17 +871,16 @@ function showsSavedCatalogCost(row: ChemRow): boolean {
   return row.catalog_cost_per_line_unit_dollars != null && !row.cost_from_catalog;
 }
 
-function jobCostInput(row: ChemRow) {
-  if (row.cost_from_catalog) return { value: '', placeholder: 'Calculated on save' };
-  if (showsSavedCatalogCost(row)) {
-    return { value: '', placeholder: `${row.cost_per_unit_cents} rounded` };
-  }
-  return { value: row.cost_per_unit_cents };
+/** What the cost box says in place of an amount. */
+function jobCostPlaceholder(row: ChemRow): string | undefined {
+  if (!row.product_id) return 'Pick a product';
+  if (row.cost_from_catalog) return 'Calculated on save';
+  return showsSavedCatalogCost(row) ? `${dollarsTextFromCents(row.cost_per_unit_cents)} rounded` : undefined;
 }
+const jobPricePlaceholder = (row: ChemRow) => (row.product_id ? undefined : 'Pick a product');
 
 /** Locked until there is a product, so picking one never replaces a typed price or cost (Mason, 2026-12-23). */
 const moneyLocked = (row: ChemRow, canEdit: boolean) => !canEdit || !row.product_id;
-const jobPriceInput = (row: ChemRow) => (row.product_id ? { value: row.price_per_unit_cents } : { value: '', placeholder: 'Pick a product' });
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
   if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
@@ -909,19 +914,42 @@ async function rereadJobDetailWhenVersionChanges(args: {
   return { loaded, loadedVersion };
 }
 
-/** Shown to admins while the job can still be edited: the invoice will refuse this line. Never blocks the save. */
-function ChemicalCostNotice({ isAdmin, status, row, product }: { isAdmin: boolean; status: JobStatus; row: ChemRow; product: Product | undefined }) {
+const BELOW_COST_NOTICE = {
+  ordinary: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost, so the job cannot be invoiced. Correct the price before the job is finished.</>,
+  // Field billing (CONTRACT-field-billing R2, R9): $0 on the job is no price at all, and a low price needs a reason.
+  tankNoPrice: <><strong>No price on this job.</strong> At $0, billing starts from the product&apos;s list price for the first day sprayed. Type a price here to bill a different one.</>,
+  tankLowPrice: <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost. It can be billed, but whoever bills the job must type a reason.</>,
+};
+
+/** Shown to admins while the job can still be edited: what billing will do with this line's price. Never blocks the save. */
+function costNoticeFor(isAdmin: boolean, status: JobStatus, row: ChemRow, product: Product | undefined, isBatchJob: boolean): keyof typeof BELOW_COST_NOTICE | 'no_usable_cost' | null {
   const notice = isAdmin && (status === 'scheduled' || status === 'in_progress') ? chemLineCostNotice(row, product) : null;
-  if (!notice) return null;
+  if (notice !== 'below_cost') return notice;
+  if (!isBatchJob) return 'ordinary';
+  return Number(row.price_per_unit_cents) === 0 ? 'tankNoPrice' : 'tankLowPrice';
+}
+
+/** A line's notes about its price and cost. */
+function ChemicalPriceNotices({ isAdmin, isCrew, status, row, product, isBatchJob, form, tier }: {
+  isAdmin: boolean; isCrew: boolean; status: JobStatus; row: ChemRow; product: Product | undefined; isBatchJob: boolean; form: ProductForm | null; tier: unknown;
+}) {
+  const notice = costNoticeFor(isAdmin, status, row, product, isBatchJob);
   return (
-    <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
-      <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-      <span>
-        {notice === 'below_cost'
-          ? <><strong>Priced below cost.</strong> This price is under the product&apos;s current catalog cost, so the job cannot be invoiced. Correct the price before the job is finished.</>
-          : <><strong>No usable cost on file.</strong> The job cannot be invoiced until an admin sets this product&apos;s cost.</>}
-      </span>
-    </div>
+    <>
+      {notice && (
+        // It takes the price check's place on a tank job's $0, so it is read out as that one is. Keyed, so it arrives as new.
+        <div key={notice} role={notice === 'tankNoPrice' ? 'status' : undefined} className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            {notice === 'no_usable_cost'
+              ? <><strong>No usable cost on file.</strong> The job cannot be invoiced until an admin sets this product&apos;s cost.</>
+              : BELOW_COST_NOTICE[notice]}
+          </span>
+        </div>
+      )}
+      {/* A tank job's $0 is no price at all, which its own note has just said: it is not also a price far from the catalog. */}
+      <JobChemicalPriceNotice seesPrices={!isCrew && notice !== 'tankNoPrice'} status={status} row={row} product={product} form={form} tier={tier} />
+    </>
   );
 }
 
@@ -1152,20 +1180,18 @@ export default function JobDetail() {
   // persisted via the direct .update() after save_job (frozen RPC contract).
   const [carrierRateGpa, setCarrierRateGpa] = useState('');
   const [carrierRateOrigin, setCarrierRateOrigin] = useState<CarrierRateOrigin>(null);
-  const [carrierDefaultPending, setCarrierDefaultPending] = useState<{ vehicleId: string; blocksSave: boolean } | null>(null);
-  const [carrierDefaultLoadFailedForVehicle, setCarrierDefaultLoadFailedForVehicle] = useState<string | null>(null);
   const carrierRateAutoFilledRef = useRef(false);
-  const carrierDefaultToApplyRef = useRef<string | null>(null);
+  // A vehicle just chosen, whose normal rate is still to be offered, with the hand-edit count of the rate at the choice.
+  const [rateOffer, setRateOffer] = useState<{ vehicleId: string; rateEdits: number } | null>(null);
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
-  const serviceRigRequestRef = useRef(0);
   // The rig the last service pick filled in (null once the user picks or clears a rig by hand):
   // a later service pick may replace it, exactly as it may fill an empty rig.
   const serviceFilledRigRef = useRef<string | null>(null);
-  // A service pick whose rig is still loading (rigId undefined) or waiting for the vehicle list. Save waits for it.
-  const [serviceRigFill, setServiceRigFill] = useState<{ request: number; rigId: string | null | undefined } | null>(null);
-  const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
+  // A service pick still to fill the rig, with the hand-edit count of the carrier rate at the pick.
+  // It outlives a failed lookup, so Try again finishes it, and ends when the user picks or clears a rig by hand.
+  const [serviceRigFill, setServiceRigFill] = useState<{ rateEdits: number } | null>(null);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
   // loader_tank_capacity, so a reloaded job intentionally starts at Assigned vehicle.
@@ -2061,7 +2087,7 @@ export default function JobDetail() {
   const [recipeId, setRecipeId] = useState('');
   // U3 (#52): optional per-acre machine fee (e.g. Hagie Y-Drop). NULL = no service fee.
   const [applicationServiceId, setApplicationServiceId] = useState<string | null>(null);
-  const [crewApplicationServiceName, setCrewApplicationServiceName] = useState<string | null>(null);
+  const [savedApplicationServiceName, setSavedApplicationServiceName] = useState<string | null>(null);
   const [savedApplicationServiceBillingSnapshot, setSavedApplicationServiceBillingSnapshot] =
     useState<JobApplicationServiceBillingSnapshot | null>(null);
   const [applicationServiceBillingPreview, setApplicationServiceBillingPreview] =
@@ -2074,107 +2100,79 @@ export default function JobDetail() {
   const [batchId, setBatchId] = useState('');
   const [quoteLinkage, setQuoteLinkage] = useState<{ quote_id: string; quote_number: string; section_name: string } | null>(null);
 
+  const savedServiceId = savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.serviceId ?? null : null;
+  // Asked only while it matters: the database will take the rig from this service, and the form has none.
+  const serviceRig = useChoiceRead(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && !vehicleId
+    && serviceIsNewToJob(isNew, savedServiceId, applicationServiceId) ? applicationServiceId : null, loadApplicationServiceRig);
+  const vehicleRead = useChoiceRead(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && vehicleId ? vehicleId : null, loadVehicleCarrierDefault);
+
+  // Offers a chosen vehicle's normal rate. A rate typed or cleared since the choice is the user's answer.
+  // This and the fill below wait out a running save: its values are already taken, so the form must not move on.
   useEffect(() => {
-    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !vehicleId) {
-      setCarrierDefaultPending(null);
-      setCarrierDefaultLoadFailedForVehicle(null);
+    if (saving || !vehicleRead.read?.available || rateOffer?.vehicleId !== vehicleId) return;
+    setRateOffer(null);
+    if (vehicleRead.read.retired && serviceFilledRigRef.current === vehicleId) {
+      // Retired since the service look-up: not filled in, as in the database.
+      serviceFilledRigRef.current = null;
+      setVehicleId('');
       return;
     }
-    let cancelled = false;
-    const stillOnThisJob = captureRouteEpoch();
-    const applyToCurrentJob = carrierDefaultToApplyRef.current === vehicleId;
-    if (applyToCurrentJob) carrierDefaultToApplyRef.current = null;
-    const editCountAtRequest = carrierRateEditCountRef.current;
-    // A blank rate, or one auto-filled from the previous rig, will be replaced by this rig's default: wait for it.
-    const blocksSave = applyToCurrentJob && (!carrierRateValueRef.current.trim() || carrierRateAutoFilledRef.current);
-    setCarrierDefaultPending({ vehicleId, blocksSave });
-    setCarrierDefaultLoadFailedForVehicle(null);
-    void loadVehicleCarrierDefault(vehicleId).then((read) => {
-      if (cancelled || !stillOnThisJob()) return;
-      setCarrierDefaultPending((pending) => pending?.vehicleId === vehicleId ? null : pending);
-      if (!read.available) {
-        setCarrierDefaultLoadFailedForVehicle(vehicleId);
-        return;
-      }
-      setCarrierDefaultLoadFailedForVehicle(null);
-      if (!applyToCurrentJob || carrierRateEditCountRef.current !== editCountAtRequest) return;
-
-      const currentValue = carrierRateValueRef.current;
-      const result = applyRigCarrierDefault(currentValue, carrierRateAutoFilledRef.current, read.defaultGpa);
-      if (result.value !== currentValue) setCarrierRateGpa(result.value);
-      carrierRateAutoFilledRef.current = result.autoFilled;
-      setCarrierRateOrigin(result.origin);
-    }).catch((error: unknown) => {
-      if (cancelled || !stillOnThisJob()) return;
-      setCarrierDefaultPending((pending) => pending?.vehicleId === vehicleId ? null : pending);
-      setCarrierDefaultLoadFailedForVehicle(vehicleId);
-      Sentry.captureException(toSentryError(error), { tags: { source: 'fetch', page: 'job-detail', context: 'vehicle_carrier_default' } });
-    });
-    return () => { cancelled = true; };
-  }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
+    if (rateOffer.rateEdits !== carrierRateEditCountRef.current) return;
+    const result = applyRigCarrierDefault(carrierRateValueRef.current, carrierRateAutoFilledRef.current, vehicleRead.read.defaultGpa);
+    setCarrierRateGpa(result.value);
+    carrierRateAutoFilledRef.current = result.autoFilled;
+    setCarrierRateOrigin(result.origin);
+  }, [saving, rateOffer, vehicleRead.read, vehicleId, carrierRateValueRef]);
 
   // Picking a service fills an empty rig with the service's active rig, as the database does on save,
-  // so the effect above offers that rig's carrier default now instead of leaving the rate blank.
-  const vehicleIdRef = useLatestRef(vehicleId);
-  const vehiclesRef = useLatestRef(vehicles);
-  // On a job load: the saved rig is the job's own, and a reply for the previous job or load never fills this one.
-  const forgetServiceRigFill = () => {
+  // so that rig's normal rate is offered before the save. The fresh look-up decides, not the vehicle list read earlier.
+  useEffect(() => {
+    if (saving || !serviceRigFill || lookupsLoading || serviceRig.status === 'loading' || serviceRig.status === 'failed') return;
+    setServiceRigFill(null);
+    const rig = serviceRig.read?.available ? serviceRig.read.rig : null;
+    if (!rig) return;
+    setVehicles((list) => (list.some((v) => v.id === rig.id) ? list.map((v) => (v.id === rig.id ? rig : v)) : [...list, rig]));
+    serviceFilledRigRef.current = rig.id;
+    setRateOffer({ vehicleId: rig.id, rateEdits: serviceRigFill.rateEdits });
+    setVehicleId(rig.id);
+  }, [saving, serviceRigFill, serviceRig.status, serviceRig.read, lookupsLoading]);
+
+  // On a job load and on every new choice: nothing still pending from before may fill this one.
+  const forgetVehicleFills = () => {
     serviceFilledRigRef.current = null;
-    serviceRigRequestRef.current += 1;
+    setRateOffer(null);
     setServiceRigFill(null);
   };
-  const rigIsReplaceable = () => !vehicleIdRef.current || vehicleIdRef.current === serviceFilledRigRef.current;
-  const fillRigFromService = (serviceId: string | null) => {
-    const request = ++serviceRigRequestRef.current;
-    setServiceRigFill(null);
-    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !rigIsReplaceable()) return;
-    // No service: nothing to load, but a rig the previous service filled in goes with it.
-    setServiceRigFill({ request, rigId: serviceId ? undefined : null });
-    if (!serviceId) return;
-    const stillOnThisJob = captureRouteEpoch();
-    void loadApplicationServiceRigId(serviceId).then((rigId) => {
-      if (request !== serviceRigRequestRef.current || !stillOnThisJob()) return;
-      setServiceRigFill({ request, rigId });
-    });
+  // A rig's default rate leaves with the rig.
+  const dropAutoFilledRate = () => {
+    if (!carrierRateAutoFilledRef.current) return;
+    carrierRateAutoFilledRef.current = false;
+    setCarrierRateGpa('');
+    setCarrierRateOrigin(null);
   };
 
-  // Applies a loaded service rig once the vehicle list is in, so the result never depends on which reply came first.
-  useEffect(() => {
-    if (!serviceRigFill || serviceRigFill.rigId === undefined || lookupsLoading) return;
-    setServiceRigFill(null);
-    if (serviceRigFill.request !== serviceRigRequestRef.current || !rigIsReplaceable()) return;
-    const fill = serviceRigToFill('', serviceRigFill.rigId, vehiclesRef.current.map((v) => v.id));
-    if (fill) {
-      serviceFilledRigRef.current = fill;
-      if (fill !== vehicleIdRef.current) {
-        // The previous rig's default rate never rides onto the new rig (Sol gate r3).
-        if (carrierRateAutoFilledRef.current) {
-          carrierRateAutoFilledRef.current = false;
-          setCarrierRateGpa('');
-          setCarrierRateOrigin(null);
-        }
-        carrierDefaultToApplyRef.current = fill;
-        setVehicleId(fill);
-      }
-    } else if (vehicleIdRef.current) {
-      serviceFilledRigRef.current = null;
-      carrierDefaultToApplyRef.current = null;
-      // The rig's default rate leaves with the rig, as on a manual clear (Sol gate r2 MED).
-      if (carrierRateAutoFilledRef.current) {
-        carrierRateAutoFilledRef.current = false;
-        setCarrierRateGpa('');
-        setCarrierRateOrigin(null);
-      }
-      setVehicleId('');
-    }
-    // rigIsReplaceable reads refs only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serviceRigFill, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+  const changeService = (nextServiceId: string | null) => {
+    // Two customers can share a default service: nothing changed, so a cleared vehicle stays cleared.
+    if (nextServiceId === applicationServiceId) return;
+    setApplicationServiceId(nextServiceId);
+    if (vehicleId && vehicleId !== serviceFilledRigRef.current) return; // picked by hand
+    // The last service's rig leaves at once, so a save at any moment lets the database fill the right one.
+    forgetVehicleFills();
+    dropAutoFilledRate();
+    setVehicleId('');
+    setServiceRigFill({ rateEdits: carrierRateEditCountRef.current });
+  };
+
+  const handleVehicleChange = (nextVehicleId: string) => {
+    forgetVehicleFills();
+    if (nextVehicleId) setRateOffer({ vehicleId: nextVehicleId, rateEdits: carrierRateEditCountRef.current });
+    if (carrierRateOrigin === 'loaded') setCarrierRateOrigin('manual');
+    dropAutoFilledRate();
+    setVehicleId(nextVehicleId);
+  };
 
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
-    setCarrierDefaultPending(null);
-    setCarrierDefaultLoadFailedForVehicle(null);
     carrierRateAutoFilledRef.current = false;
     setCarrierRateOrigin(nextValue.trim() ? 'manual' : null);
     setCarrierRateGpa(nextValue);
@@ -2199,19 +2197,7 @@ export default function JobDetail() {
         setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
         return;
       }
-      const vendorDisplay = await loadJobVendorDisplayData({
-        sourceVendorIds: [],
-        includeSourceVendors: false,
-        outsideVendorId: read.billing.outsideVendorId,
-        includeOutsideVendor: true,
-      });
-      if (cancelled) return;
-      setApplicationServiceBillingPreview({
-        jobKey,
-        serviceId,
-        billing: { ...read.billing, outsideCompanyName: vendorDisplay.outsideCompanyName },
-        loadFailed: false,
-      });
+      setApplicationServiceBillingPreview({ jobKey, serviceId, billing: read.billing, loadFailed: false });
     })().catch((error: unknown) => {
       if (cancelled) return;
       setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
@@ -2653,12 +2639,6 @@ export default function JobDetail() {
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
   }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, harvestWaitFrom]);
 
-  const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && (serviceRigFill !== null
-      || (carrierDefaultPending !== null
-        && carrierDefaultPending.vehicleId === vehicleId
-        && carrierDefaultPending.blocksSave));
-
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice
   // multiplies quantity × price_per_unit_cents with NO conversion. The calculator converts the rate
@@ -2691,6 +2671,11 @@ export default function JobDetail() {
     const exactAcres = sumAcresExact(fieldRows);
     billedChemRows.forEach((c, i) => {
       if (!c.product_id) return;
+      const moneyDefect = unreadableMoneyDefect(c);
+      if (moneyDefect) {
+        byIndex.set(i, moneyDefect);
+        return;
+      }
       // Only a customer-supplied line is $0; any other vendor's line bills normally (Mason, 2026-11-30).
       // On a batch job billedChemRows already derived it from the vendor (Mason, 2026-12-02).
       const customerSuppliedForBilling = c.customer_supplied;
@@ -2808,7 +2793,7 @@ export default function JobDetail() {
         return !isExactDecimalText(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 0;
       });
       if (badCents) {
-        byIndex.set(i, `its ${badCents[0]} is blank, negative, or not a whole number of cents, and would not be billed correctly`);
+        byIndex.set(i, `its ${badCents[0]} is blank, negative, or not an exact dollar amount, and would not be billed correctly`);
         return;
       }
       const unitDefect = customerSuppliedForBilling || parseFloat(c.quantity) === 0 ? null
@@ -2883,7 +2868,7 @@ export default function JobDetail() {
       isEditable
         ? fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to))
         : fetchAllRows((from, to) => supabase.from('products_crew').select(`${PRODUCT_CREW_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
-      supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
+      supabase.from('vehicles').select(JOB_VEHICLE_COLUMNS).eq('status', 'active').order('vehicle_name'),
       // PR-07 follow-up: applicator picker only uses a.id + a.full_name + a.role; safe via view.
       supabase.from('profile_public_view').select('id, full_name, role, is_active').in('role', ['applicator', 'admin', 'sales_rep']).eq('is_active', true).order('full_name'),
       supabase.from('blend_recipes').select('*').eq('is_active', true).order('name'),
@@ -3160,6 +3145,7 @@ export default function JobDetail() {
     setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
     setSavedApplicationServiceBillingSnapshot({
       jobId: id!,
+      createdBy: j.created_by ?? null,
       serviceId: j.application_service_id || null,
       billing: savedApplicationServiceBilling,
       loadFailed: billingColumnsLoadFailed,
@@ -3173,14 +3159,14 @@ export default function JobDetail() {
     setScheduledTime(j.scheduled_time || '');
     setApplicatorId(j.applicator_id || '');
     setSavedApplicatorId(j.applicator_id || null);
-    setVehicleId(j.vehicle_id || ''); forgetServiceRigFill();
+    setVehicleId(j.vehicle_id || ''); forgetVehicleFills();
     // #10: keep the assigned vehicle's id + capacity from the embed (works even if
     // the vehicle is now inactive and absent from the active-only `vehicles` lookup).
     setSavedJobVehicleId(j.vehicle_id || null);
     setSavedVehicleCapacity(j.vehicle ? { name: j.vehicle.vehicle_name ?? null, gallons: j.vehicle.capacity_gallons ?? null, unit: j.vehicle.capacity_unit ?? null } : null);
     setRecipeId(j.recipe_id || '');
     setApplicationServiceId(j.application_service_id || null);
-    setCrewApplicationServiceName(j.application_service?.name ?? null);
+    setSavedApplicationServiceName(j.application_service?.name ?? null);
     setNotes(j.notes || '');
     setBatchId(j.batch_id || '');
     setCallDate(j.call_date || '');
@@ -3896,10 +3882,6 @@ export default function JobDetail() {
   };
 
   const performSave = async (licenseOverride: boolean, overrideReasonForAudit?: string) => {
-    if (carrierDefaultBlocksSave) {
-      toast('error', 'Wait for the rig and its default to finish loading before saving.');
-      return;
-    }
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
       isNew,
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
@@ -4827,7 +4809,7 @@ export default function JobDetail() {
     for (const [i, row] of recipeRows.entries()) {
       const hazard = chemBillingHazards.get(i);
       const mismatch = (hazard && hazard.reason !== 'no_acres') || (acres != null && chemQuantityDisagreesWithRate(row, acres) != null);
-      const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
+      const defect = unreadableMoneyDefect(row) ?? recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
         ?? (mismatch ? 'its total does not match its rate' : null)
         ?? noTierPriceDefect(row, productFor(row.product_id), customerPricingTier, vendorSourcingOn);
       if (defect) return `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`;
@@ -5110,7 +5092,7 @@ export default function JobDetail() {
     const name = row.product_name || 'That product';
     if (!productId) {
       toast('info', `${name} is still on this line. Pick another product to replace it, or delete the line.`);
-    } else if (row.price_per_unit_cents.trim() !== '') {
+    } else if (row.price_per_unit_cents.trim() !== '' || row.price_unreadable !== undefined) {
       toast('info', `${name} is already on this line, so its price and amounts were kept. To start over, delete the line and add it again.`);
     } else {
       const product = productFor(productId);
@@ -5155,6 +5137,7 @@ export default function JobDetail() {
       const product = productFor(updated[i].product_id);
       const refillsCost = lineUnitChanged && refillsCatalogCost(updated[i], isAdmin, product);
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
+        || unreadableMoneyDefect(updated[i]) != null
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
@@ -5163,6 +5146,8 @@ export default function JobDetail() {
         toast('info', unitChangeNotice(updated[i], value, isAdmin, refillsCost));
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
       }
+      // Also when a blank unit is named: an amount can wait for its unit, text that is not one cannot.
+      if (lineUnitChanged) updated[i] = { ...updated[i], ...NO_UNREADABLE_MONEY };
       if (refillsCost) {
         updated[i] = { ...updated[i], cost_from_catalog: true };
         updated[i].cost_per_unit_cents = costAfterUnitEdit(updated[i], value, product, isAdmin);
@@ -5179,7 +5164,7 @@ export default function JobDetail() {
       }
     } else {
       const replacesProduct = key === 'product_id' && updated[i].product_id !== '' && updated[i].product_id !== value;
-      updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), [key]: value };
+      updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), ...(isJobMoneyKey(key) ? jobMoneyEdit(key, value) : { [key]: value }) };
     }
     if (key === 'price_per_unit_cents') updated[i].price_from_catalog = undefined;
     if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
@@ -5268,6 +5253,10 @@ export default function JobDetail() {
   // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
   // #4401: the same while Save runs: its reload would silently drop anything typed meanwhile.
   const canEdit = canEditUnlessStarting && !starting && !saving;
+  const canChangeService = canChangeJobService(
+    { isNew, createdBy: savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.createdBy : null },
+    { isAdmin, id: profile?.id },
+  );
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -5448,7 +5437,7 @@ export default function JobDetail() {
             </Button>
           )}
           {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={() => otherRep.ask(() => void latestHandleSave.current(false))} loading={saving} disabled={carrierDefaultBlocksSave}>
+            <Button icon={<Save className="w-4 h-4" />} onClick={() => otherRep.ask(() => void latestHandleSave.current(false))} loading={saving}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}
@@ -5517,10 +5506,8 @@ export default function JobDetail() {
                 if (isNew && (!applicationServiceId || svcAutoFilledRef.current)) {
                   const selected = customers.find((c) => c.id === newCustomerId);
                   const def = selected?.default_application_service_id ?? null;
-                  setApplicationServiceBillingPreview(null);
-                  setApplicationServiceId(def);
+                  changeService(def);
                   svcAutoFilledRef.current = def !== null;
-                  fillRigFromService(def);
                 }
               }}
               disabled={!canEdit}
@@ -5596,21 +5583,7 @@ export default function JobDetail() {
             <label className="block text-sm font-medium text-nav-dark mb-1">Vehicle</label>
             <select
               value={vehicleId}
-              onChange={(e) => {
-                const nextVehicleId = e.target.value;
-                serviceRigRequestRef.current += 1; // a manual rig choice (or clear) cancels a pending service-rig fill
-                serviceFilledRigRef.current = null;
-                setServiceRigFill(null);
-                carrierDefaultToApplyRef.current = nextVehicleId || null;
-                if (carrierRateAutoFilledRef.current) {
-                  carrierRateAutoFilledRef.current = false;
-                  setCarrierRateGpa('');
-                  setCarrierRateOrigin(null);
-                } else if (carrierRateOriginRef.current === 'loaded') {
-                  setCarrierRateOrigin('manual');
-                }
-                setVehicleId(nextVehicleId);
-              }}
+              onChange={(e) => handleVehicleChange(e.target.value)}
               disabled={!canEdit}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50"
             >
@@ -5619,12 +5592,23 @@ export default function JobDetail() {
                 <option key={v.id} value={v.id}>{v.vehicle_name} ({v.vehicle_type})</option>
               ))}
             </select>
+            {canEdit && VEHICLE_CARRIER_DEFAULT_DB_READY && (
+              <JobVehicleNotice
+                vehicleName={selectedVehicle?.vehicle_name ?? null}
+                isSavedVehicle={vehicleId === savedJobVehicleId}
+                rateBlank={!carrierRateGpa.trim()}
+                offeringRate={rateOffer !== null}
+                vehicleRead={vehicleRead}
+                serviceRig={serviceRig}
+                filling={serviceRigFill !== null}
+              />
+            )}
           </div>
           {isCrew ? (
             applicationServiceId && (
               <div>
                 <p className="text-sm font-medium text-nav-dark mb-1">Application Service</p>
-                <p className="text-sm">{crewApplicationServiceName ?? 'Service unavailable'}</p>
+                <p className="text-sm">{savedApplicationServiceName ?? 'Service unavailable'}</p>
               </div>
             )
           ) : (
@@ -5632,16 +5616,16 @@ export default function JobDetail() {
             <label className="block text-sm font-medium text-nav-dark mb-1">Application Service</label>
             <ApplicationServicePicker
               value={applicationServiceId}
+              savedName={applicationServiceId === savedServiceId ? savedApplicationServiceName : null}
               onChange={(v) => {
                 // Any change through the picker is the user's hand — from here
                 // on, customer switches must not overwrite it (Codex P2).
                 svcAutoFilledRef.current = false;
-                setApplicationServiceBillingPreview(null);
-                setApplicationServiceId(v);
-                fillRigFromService(v);
+                changeService(v);
               }}
-              disabled={!canEdit}
+              disabled={!canEdit || !canChangeService}
             />
+            {!canChangeService && <p className="mt-1 text-xs text-secondary">{JOB_SERVICE_OWNER_ONLY_MESSAGE}</p>}
             <ApplicationServiceBillingSummary
               isOffice={!isCrew}
               billing={applicationServiceBilling}
@@ -6008,7 +5992,7 @@ export default function JobDetail() {
                 return (
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
-                    <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} />
+                    <ChemicalPriceNotices isAdmin={isAdmin} isCrew={isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} isBatchJob={isBatchJob} form={previewForm} tier={customerPricingTier} />
                     <OwnerSplitNotice editable={canEditUnlessStarting} rowDefect={rowDefect} row={billedChemRows[i]} stockUnit={previewStockUnit} form={previewForm} ownerAcres={ownerAcres} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">
@@ -6109,10 +6093,8 @@ export default function JobDetail() {
                       {isAdmin && (
                       <div className="col-span-6 md:col-span-2">
                         {/* An admin can override either a saved catalog rate or a new catalog estimate. */}
-                        <label className="block text-xs font-medium text-secondary mb-1">Cost ¢/unit</label>
-                        <input type="number" {...jobCostInput(c)}
-                          onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
-                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <JobChemicalPriceBox id={`job-chem-cost-${i}`} label="Cost" unit={c.unit} centsText={c.cost_per_unit_cents} unreadable={c.cost_unreadable}
+                          placeholder={jobCostPlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'cost_per_unit_cents', text)} />
                         {showsSavedCatalogCost(c) && (
                           <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
                         )}
@@ -6120,9 +6102,8 @@ export default function JobDetail() {
                       )}
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
-                        <label className="block text-xs font-medium text-secondary mb-1">Price ¢/unit</label>
-                        <input type="number" {...jobPriceInput(c)} onChange={(e) => updateChemRow(i, 'price_per_unit_cents', e.target.value)}
-                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
+                          placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
                       </div>
                       )}
                     </div>
@@ -6224,11 +6205,6 @@ export default function JobDetail() {
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50"
               />
               <p className="mt-1 text-xs text-secondary">Spray volume = total acres × carrier rate.</p>
-              {VEHICLE_CARRIER_DEFAULT_DB_READY && carrierDefaultLoadFailedForVehicle === vehicleId && (
-                <p className="mt-1 text-xs text-red-700" role="status">
-                  Couldn't load this rig's default rate — enter it by hand.
-                </p>
-              )}
             </div>
             <div>
               <label className="block text-sm font-medium text-nav-dark mb-1">Vessel being loaded</label>

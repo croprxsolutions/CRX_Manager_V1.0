@@ -33,6 +33,8 @@ vi.mock('../lib/db', async (importOriginal) => {
   return {
     ...actual,
     supabase: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
+    // Left real, the loader worksheet panel's reads went to the network and could end in another test.
+    supabaseUntyped: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
   };
 });
 vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
@@ -45,13 +47,12 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
     loadJobChemicalSources: async () => sourceReadiness.chemicalSources,
     loadActiveJobSourceVendors: async () => ({
       available: true,
-      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false, isCustomerSource: false }],
+      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false, isCustomerSource: false },
+        { id: 'vendor-customer', name: 'Customer', archived: false, isCustomerSource: true }],
     }),
     loadJobVendorDisplayData: async (args: {
       sourceVendorIds: readonly (string | null | undefined)[];
       includeSourceVendors: boolean;
-      outsideVendorId: unknown;
-      includeOutsideVendor: boolean;
     }) => {
       const sourceVendorIds = args.includeSourceVendors
         ? [...new Set(args.sourceVendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
@@ -62,8 +63,6 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
         sourceVendors: sourceVendorIds.includes('vendor-1')
           ? [{ id: 'vendor-1', name: 'Field Supplier', archived: false }]
           : [],
-        outsideVendorId: args.includeOutsideVendor && typeof args.outsideVendorId === 'string' ? args.outsideVendorId : null,
-        outsideCompanyName: null,
       };
     },
   };
@@ -174,11 +173,11 @@ const JOB = {
 // The job's field as the payer read answers it: owned by the job's customer, no split in Field Setup.
 const FIELD = { id: 'field-1', customer_id: 'cust-1', owner: { farm_name: 'Farm Alpha' }, billing_defaults: [] };
 
-async function mountJob(job: unknown = JOB, fields: unknown[] = [FIELD], programs: unknown[] = []) {
+async function mountJob(job: unknown = JOB, fields: unknown[] = [FIELD], programs: unknown[] = [], product: unknown = PRODUCT) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
-    if (table === 'products' || table === 'products_crew') return chain({ data: [PRODUCT], error: null });
+    if (table === 'products' || table === 'products_crew') return chain({ data: [product], error: null });
     if (table === 'fields') return chain({ data: fields, error: null });
     if (table === 'app_settings') {
       const settings = chain({ data: [], error: null });
@@ -228,11 +227,26 @@ describe('JobDetail office job sourcing', () => {
     }));
   });
 
+  it.each([
+    ['batch', 0, 10, /billing starts from the product's list price for the first day sprayed/],
+    ['batch', 500, 10, /can be billed, but whoever bills the job must type a reason/],
+    ['batch', 500, null, /cannot be invoiced until an admin sets this product's cost/],
+    ['at_completion', 0, 10, /so the job cannot be invoiced/],
+    ['at_completion', 500, 10, /so the job cannot be invoiced/],
+    [null, 0, 10, /so the job cannot be invoiced/],
+  ])('MONEY: a %s job priced at %s cents on a cost of $%s says what billing will do', async (path, price, current_cost, text) => {
+    sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
+    sourceReadiness.stockPath = { available: path !== null, path };
+    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, customer_supplied: false, price_per_unit_cents: price }] }, [], [], { ...PRODUCT, current_cost });
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    if (path === 'batch' && current_cost !== null) expect(screen.queryByText(/cannot be invoiced/)).not.toBeInTheDocument();
+  });
+
   it('fills a $20/gal catalog price when a vendor line switches to CRX stock and saves 2000 cents', async () => {
     await mountJob();
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
-    await waitFor(() => expect(screen.getByDisplayValue('2000')).toBeTruthy());
+    await waitFor(() => expect(screen.getByDisplayValue('20.00')).toBeTruthy());
     const args = await saveJob();
     expect(args.p_chemicals[0]).toMatchObject({ price_per_unit_cents: 2000, customer_supplied: false, source_vendor_id: null });
   });
@@ -245,9 +259,28 @@ describe('JobDetail office job sourcing', () => {
     await mountJob(handPricedJob);
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
-    await waitFor(() => expect(screen.getByDisplayValue('2500')).toBeTruthy());
+    await waitFor(() => expect(screen.getByDisplayValue('25.00')).toBeTruthy());
     const args = await saveJob();
     expect(args.p_chemicals[0].price_per_unit_cents).toBe(2500);
+  });
+
+  it('MONEY: a price and a cost that cannot be read stay, and block the save, when the supplier changes', async () => {
+    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, cost_per_unit_cents: 1500, price_per_unit_cents: 2500 }] });
+    const source = await screen.findByLabelText('Sourced from');
+    fireEvent.change(screen.getByLabelText('Price $/Gal'), { target: { value: '25.005' } });
+    fireEvent.change(screen.getByLabelText('Cost $/Gal'), { target: { value: '-' } });
+    for (const supplier of ['vendor-customer', '', 'vendor-1']) {
+      fireEvent.change(source, { target: { value: supplier } });
+      expect(source).toHaveValue(supplier);
+      expect(screen.getByLabelText('Price $/Gal')).toHaveValue('25.005');
+      expect(screen.getByLabelText('Cost $/Gal')).toHaveValue('-');
+      expect(screen.getByText(/^Total Price: unknown/)).toBeTruthy();
+      expect(screen.getByText(/^Total Cost: unknown/)).toBeTruthy();
+      mockToast.mockClear();
+      await clickSave();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Enter an amount with no more than two decimal places/));
+    }
+    expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(false);
   });
 
   it('bills a non-Customer vendor normally and shows no vendor-required message', async () => {

@@ -238,8 +238,6 @@ beforeEach(() => {
     available: true,
     sourceVendorIds: [],
     sourceVendors: [],
-    outsideVendorId: null,
-    outsideCompanyName: null,
   });
   mockLoadJobChemicalSources.mockResolvedValue({ available: true, sourcesByChemicalId: {} });
   mockLoadJobStockPath.mockResolvedValue({ available: true, path: 'at_completion' });
@@ -322,7 +320,7 @@ describe('JobDetail cross-record binding', () => {
       : { data: null, error: null }));
     mockLoadApplicationServiceBilling.mockResolvedValue({
       available: true,
-      billing: { billsCustomer: false, outsideVendorId: null, outsideCompanyName: null },
+      billing: { billsCustomer: false, outsideVendorId: null },
     });
     mockLoadJobChemicalSources.mockResolvedValue({
       available: true,
@@ -338,8 +336,6 @@ describe('JobDetail cross-record binding', () => {
       available: true,
       sourceVendorIds: ['vendor-1'],
       sourceVendors: [{ id: 'vendor-1', name: 'Old Supplier', archived: true }],
-      outsideVendorId: 'vendor-1',
-      outsideCompanyName: 'Old Supplier (archived)',
     });
     const savedTermsJob = makeJob({
       ...JOB_A,
@@ -367,15 +363,13 @@ describe('JobDetail cross-record binding', () => {
     mountAt('/jobs/job-a');
 
     expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
-    expect(screen.getByText('Outside company: Old Supplier (archived)')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Old Supplier (archived)')).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Old Supplier (archived)' })).toBeTruthy();
     expect(mockLoadApplicationServiceBilling).not.toHaveBeenCalled();
     expect(mockLoadJobVendorDisplayData).toHaveBeenCalledTimes(1);
     expect(mockLoadJobVendorDisplayData).toHaveBeenCalledWith({
       sourceVendorIds: ['vendor-1'],
       includeSourceVendors: true,
-      outsideVendorId: 'vendor-1',
-      includeOutsideVendor: true,
     });
   });
 
@@ -389,15 +383,11 @@ describe('JobDetail cross-record binding', () => {
       billing: {
         billsCustomer: serviceId === 'service-1',
         outsideVendorId: serviceId === 'service-1' ? 'vendor-1' : 'vendor-2',
-        outsideCompanyName: null,
       },
     }));
-    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+    mockLoadFieldVendorNames.mockImplementation(async ([vendorId]: string[]) => ({
       available: true,
-      sourceVendorIds: [],
-      sourceVendors: [],
-      outsideVendorId: args.outsideVendorId,
-      outsideCompanyName: args.outsideVendorId === 'vendor-1' ? 'Saved Supplier (archived)' : 'Current Supplier',
+      vendors: vendorId ? [{ id: vendorId, name: vendorId === 'vendor-1' ? 'Saved Supplier (archived)' : 'Current Supplier', archived: false }] : [],
     }));
     const savedTermsJob = makeJob({
       ...JOB_A,
@@ -416,18 +406,18 @@ describe('JobDetail cross-record binding', () => {
 
     mountAt('/jobs/job-a');
     expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
-    expect(screen.getByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
 
     const servicePicker = applicationServicePicker();
     await screen.findByRole('option', { name: /Current Service/ });
     fireEvent.change(servicePicker, { target: { value: 'service-2' } });
     expect(await screen.findByText('Billed by CRX: No')).toBeTruthy();
-    expect(screen.getByText('Outside company: Current Supplier')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Current Supplier')).toBeTruthy();
     expect(mockLoadApplicationServiceBilling).toHaveBeenCalledWith('service-2');
 
     fireEvent.change(servicePicker, { target: { value: 'service-1' } });
     expect(await screen.findByText('Billed by CRX: Yes')).toBeTruthy();
-    expect(screen.getByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Saved Supplier (archived)')).toBeTruthy();
 
     fireEvent.change(servicePicker, { target: { value: '' } });
     expect(screen.queryByText('Billed by CRX: Yes')).toBeNull();
@@ -478,8 +468,8 @@ describe('JobDetail cross-record binding', () => {
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'get_admin_cost_fields'
       ? { data: {}, error: null }
       : { data: null, error: null }));
-    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }) => void = () => {};
-    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }>((resolve) => {
+    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null } | null }) => void = () => {};
+    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null } | null }>((resolve) => {
       resolveServiceTwo = resolve;
     });
     mockLoadApplicationServiceBilling.mockImplementation((serviceId: string) => (
@@ -487,12 +477,9 @@ describe('JobDetail cross-record binding', () => {
         ? serviceTwoRead
         : Promise.resolve({ available: false, billing: null })
     ));
-    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+    mockLoadFieldVendorNames.mockImplementation(async ([vendorId]: string[]) => ({
       available: true,
-      sourceVendorIds: [],
-      sourceVendors: [],
-      outsideVendorId: args.outsideVendorId,
-      outsideCompanyName: args.outsideVendorId === 'saved-b' ? 'Saved B Supplier' : 'Other Supplier',
+      vendors: vendorId ? [{ id: vendorId, name: vendorId === 'saved-b' ? 'Saved B Supplier' : 'Other Supplier', archived: false }] : [],
     }));
     const jobA = makeJob({
       ...JOB_A,
@@ -536,11 +523,11 @@ describe('JobDetail cross-record binding', () => {
     await act(async () => {
       resolveServiceTwo({
         available: true,
-        billing: { billsCustomer: false, outsideVendorId: 'late-current', outsideCompanyName: null },
+        billing: { billsCustomer: false, outsideVendorId: 'late-current' },
       });
       await serviceTwoRead;
     });
-    expect(screen.getByText('Outside company: Saved B Supplier')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Saved B Supplier')).toBeTruthy();
     expect(screen.getByText('Billed by CRX: Yes')).toBeTruthy();
   });
 
@@ -551,8 +538,8 @@ describe('JobDetail cross-record binding', () => {
       : fn === 'save_job'
         ? { data: { job_id: 'job-a' }, error: null }
         : { data: null, error: null }));
-    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }) => void = () => {};
-    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null; outsideCompanyName: null } | null }>((resolve) => {
+    let resolveServiceTwo: (read: { available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null } | null }) => void = () => {};
+    const serviceTwoRead = new Promise<{ available: boolean; billing: { billsCustomer: boolean; outsideVendorId: string | null } | null }>((resolve) => {
       resolveServiceTwo = resolve;
     });
     mockLoadApplicationServiceBilling.mockImplementation((serviceId: string) => (
@@ -560,12 +547,9 @@ describe('JobDetail cross-record binding', () => {
         ? serviceTwoRead
         : Promise.resolve({ available: false, billing: null })
     ));
-    mockLoadJobVendorDisplayData.mockImplementation(async (args: { outsideVendorId: string | null }) => ({
+    mockLoadFieldVendorNames.mockImplementation(async ([vendorId]: string[]) => ({
       available: true,
-      sourceVendorIds: [],
-      sourceVendors: [],
-      outsideVendorId: args.outsideVendorId,
-      outsideCompanyName: args.outsideVendorId === 'saved-service-2' ? 'Saved Service Two' : 'Saved Service One',
+      vendors: vendorId ? [{ id: vendorId, name: vendorId === 'saved-service-2' ? 'Saved Service Two' : 'Saved Service One', archived: false }] : [],
     }));
     const originalJob = makeJob({
       ...JOB_A,
@@ -614,12 +598,12 @@ describe('JobDetail cross-record binding', () => {
     await act(async () => {
       resolveServiceTwo({
         available: true,
-        billing: { billsCustomer: false, outsideVendorId: 'late-current', outsideCompanyName: null },
+        billing: { billsCustomer: false, outsideVendorId: 'late-current' },
       });
       await serviceTwoRead;
     });
     expect(screen.getByText('Billed by CRX: Yes')).toBeTruthy();
-    expect(screen.getByText('Outside company: Saved Service Two')).toBeTruthy();
+    expect(await screen.findByText('Outside company: Saved Service Two')).toBeTruthy();
   });
 
   it('clears the legacy supplied checkbox when a batch line switches from vendor to CRX stock', async () => {
@@ -1058,7 +1042,7 @@ describe('JobDetail cross-record binding', () => {
     expect(carrierRate.value).toBe('');
   });
 
-  it('waits to save a new job with a blank carrier rate until the selected rig default resolves', async () => {
+  it('fills a blank carrier rate when the selected rig default resolves, without holding Save', async () => {
     let resolveCarrierDefault: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
     const carrierDefaultReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
       resolveCarrierDefault = resolve;
@@ -1077,7 +1061,7 @@ describe('JobDetail cross-record binding', () => {
     const saveButton = screen.getByRole('button', { name: /Save Job/ });
     const carrierRate = screen.getByPlaceholderText('e.g. 15') as HTMLInputElement;
     expect(carrierRate.value).toBe('');
-    expect(saveButton).toBeDisabled();
+    expect(saveButton).toBeEnabled();
 
     await act(async () => {
       resolveCarrierDefault({ available: true, defaultGpa: 15 });
@@ -1088,7 +1072,7 @@ describe('JobDetail cross-record binding', () => {
     expect(saveButton).toBeEnabled();
   });
 
-  it('waits to save a new job when the rig changes after its rate was auto-filled from the previous rig', async () => {
+  it('drops a rate auto-filled from the previous rig at once when the rig changes', async () => {
     let resolveRigTwo: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
     const rigTwoReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
       resolveRigTwo = resolve;
@@ -1114,7 +1098,8 @@ describe('JobDetail cross-record binding', () => {
 
     fireEvent.change(vehiclePicker, { target: { value: 'rig-2' } });
     await waitFor(() => expect(mockLoadVehicleCarrierDefault).toHaveBeenCalledWith('rig-2'));
-    expect(saveButton).toBeDisabled();
+    expect(carrierRate.value).toBe('');
+    expect(saveButton).toBeEnabled();
 
     await act(async () => {
       resolveRigTwo({ available: true, defaultGpa: 8 });

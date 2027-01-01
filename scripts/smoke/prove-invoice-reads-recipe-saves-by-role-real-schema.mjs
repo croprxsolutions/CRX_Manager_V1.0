@@ -45,6 +45,8 @@ const ORDERS = { plain: id('b1'), split: id('b2') }, LINES = { plain: id('b3'), 
 // saved: completed before the change; now: one probe each, rolled back.
 const DELIVERIES = { savedPlain: ['plain', 1], savedSplit: ['split', 2], savedStart: ['plain', 3], nowPlain: ['plain', 4], nowSplit: ['split', 5], nowStart: ['plain', 6], nowOffline: ['plain', 7] };
 const del = (k) => id(`a${DELIVERIES[k][1]}0`);
+// The business day is Central; the database clock is UTC.
+const TODAY = "(now() AT TIME ZONE 'America/Chicago')::date";
 const fixture = (kind, who) => `md5('irr-${kind}-${who}')::uuid`;
 
 function seedFixtures() {
@@ -61,7 +63,7 @@ function seedFixtures() {
     INSERT INTO public.field_app_billing_sets (id, created_by) VALUES (${fixture('set', key)}, '${ADMIN}');
     INSERT INTO public.field_app_billing_lines (id, billing_set_id, line_kind) VALUES (${fixture('bline', key)}, ${fixture('set', key)}, 'chemical');
     INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, created_by, salesman_id, total_amount_cents, invoice_date, field_app_billing_set_id)
-      VALUES (${fixture('inv', key)}, 'IRR-${key}', '${CUST}', 'chemical_sale', 'draft', '${creator}', ${seller ? `'${seller}'` : 'NULL'}, 12345, CURRENT_DATE, ${fixture('set', key)});
+      VALUES (${fixture('inv', key)}, 'IRR-${key}', '${CUST}', 'chemical_sale', 'draft', '${creator}', ${seller ? `'${seller}'` : 'NULL'}, 12345, ${TODAY}, ${fixture('set', key)});
     INSERT INTO public.invoice_items (id, invoice_id, description, quantity, unit_price_cents, extended_cents) VALUES (${fixture('item', key)}, ${fixture('inv', key)}, '[IRR]', 1, 12345, 12345);
     INSERT INTO public.invoice_shares (id, invoice_id, customer_id, customer_name, split_percentage, amount_cents) VALUES (${fixture('share', key)}, ${fixture('inv', key)}, '${CUST}', '[IRR]', 100, 12345);
     INSERT INTO public.invoice_line_shares (id, billing_line_id, invoice_item_id, customer_id, split_mode, split_micro_pct, base_unit_price_cents, base_price_source, unit_price_cents, amount_cents, calculation_hash, vector_hash, created_by)
@@ -95,7 +97,7 @@ function seedFixtures() {
     INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents) VALUES ('${ORDERS.split}', '${CUST}', '[IRR] Farm', 60, 0), ('${ORDERS.split}', '${PAYER}', '[IRR] Payer', 40, 0);
     ${Object.entries(DELIVERIES).map(([k, [o]]) => `
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, scheduled_date, status, created_by, assigned_driver)
-      VALUES ('${del(k)}', 'IRR-${k}', '${ORDERS[o]}', '${CUST}', CURRENT_DATE, 'scheduled', '${ADMIN}', '${DRIVER}');
+      VALUES ('${del(k)}', 'IRR-${k}', '${ORDERS[o]}', '${CUST}', ${TODAY}, 'scheduled', '${ADMIN}', '${DRIVER}');
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size) VALUES ('${del(k)}', '${LINES[o]}', '${PROD}', 4, 0, 'Gal');`).join('')}
     UPDATE public.deliveries SET status = 'in_progress' WHERE delivery_number IN ('IRR-savedPlain', 'IRR-savedSplit', 'IRR-nowPlain', 'IRR-nowSplit', 'IRR-nowOffline');
     COMMIT;`);
@@ -126,7 +128,7 @@ const SIGNATURE = (k, key) => `signatures/${del(k)}/${createHash('sha256').updat
 const upload = (k, key) => `INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ('delivery-signatures', '${SIGNATURE(k, key)}', '${DRIVER}', '{"mimetype":"image/png","size":"4000"}'::jsonb);`;
 const load = (k) => `'[{"order_item_id":"${LINES[DELIVERIES[k][0]]}","product_id":"${PROD}","quantity":4,"delivered":4}]'::jsonb`;
 const complete = (k, key, signer = '[IRR] Signer') => `public.complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '${signer}', p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)})`;
-const startAndComplete = (k, key) => `public.start_and_complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '[IRR] Signer', p_delivered_on => CURRENT_DATE, p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)})`;
+const startAndComplete = (k, key) => `public.start_and_complete_delivery(p_delivery_id => '${del(k)}', p_signed_by => '[IRR] Signer', p_delivered_on => ${TODAY}, p_performed_by => '${DRIVER}', p_idempotency_key => '${key}', p_evidence => 'signature', p_evidence_ref => '${SIGNATURE(k, key)}', p_lines_seen => ${load(k)})`;
 // Everything a completion writes that a person sees, without the ids and numbers a rolled-back run cannot repeat.
 const WRITTEN = (k) => `(SELECT jsonb_build_object(
   'invoices', (SELECT jsonb_agg(jsonb_build_array(i.invoice_type, i.status, i.customer_id, i.created_by, i.salesman_id, i.total_amount_cents, i.order_id, i.invoice_date,

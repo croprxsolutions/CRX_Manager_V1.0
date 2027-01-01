@@ -2965,7 +2965,7 @@
     },
     "logbook_one_farm": {
       "chain": "smoke-logbook-one-farm.sql",
-      "description": "REQUIRES 20270507060000. As a real active admin under RLS: one invented 30-acre record on the fields of two farms (20 and 10 acres), billed to both, is once in each farm's By Customer logbook with only that farm's name, field, legal description, acres, invoice and part of the gallons and product by acres; By Applicator still names both farms. Fails before the migration (the first farm's logbook names both). Self-seeding, terminal rollback.",
+      "description": "REQUIRES 20270507110000. As a real active admin under RLS: one invented 30-acre record on the fields of two farms (20 and 10 acres), billed to both, is once in each farm's By Customer logbook with only that farm's name, field, legal description, acres, invoice and part of the gallons and product by acres; By Applicator still names both farms. Fails before the migration (the first farm's logbook names both). Self-seeding, terminal rollback.",
       "covers": ["get_logbook_by_customer", "get_logbook_by_applicator"],
       "area": ["regression"]
     },

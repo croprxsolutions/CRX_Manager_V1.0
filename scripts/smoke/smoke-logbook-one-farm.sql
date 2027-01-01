@@ -1,4 +1,4 @@
--- SMOKE TEST (rolled back by design) for 20270507060000_logbook_one_farm.
+-- SMOKE TEST (rolled back by design) for 20270507110000_logbook_one_farm.
 -- One invented 30-acre record on the fields of two farms (20 and 10 acres), 300 gallons and 6 gallons of one product, billed to both,
 -- read as a real active admin under RLS: each farm's By Customer logbook has it once, with that farm's own name, field, legal
 -- description, acres, invoice and part of both amounts. By Applicator still names both farms. Before the migration the first farm's

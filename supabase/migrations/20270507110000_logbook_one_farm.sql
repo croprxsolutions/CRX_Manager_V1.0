@@ -1,4 +1,4 @@
--- 20270507060000_logbook_one_farm
+-- 20270507110000_logbook_one_farm
 -- The By Customer logbook shows one farm its own part of a spray record it shares, and not the other farm.
 -- Contract: docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md. Apply status: docs/reference/migrations.d/.
 --

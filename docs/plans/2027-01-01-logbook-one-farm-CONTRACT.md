@@ -2,7 +2,7 @@
 
 Mason, 2027-01-01, through the merge captain. Asked "When two farms share a spray, leave the other farm out of a farmer's logbook export?", he answered "1 yes".
 
-One migration, `20270507060000_logbook_one_farm`, with its own undo. It re-creates one read, `get_logbook_by_customer`, which the By Customer tab of the Application Logbooks shows and both its files print. The tab gets a note. No stored row, permission or other logbook changes. It replaces what `2026-12-25-logbook-multi-field-CONTRACT.md` ("Second part") says about By Customer.
+One migration, `20270507110000_logbook_one_farm`, with its own undo. It re-creates one read, `get_logbook_by_customer`, which the By Customer tab of the Application Logbooks shows and both its files print. The tab gets a note. No stored row, permission or other logbook changes. It replaces what `2026-12-25-logbook-multi-field-CONTRACT.md` ("Second part") says about By Customer.
 
 ## Rules
 

@@ -8,4 +8,4 @@ Mason's decision of 2027-01-01. When two farms share a spray, a By Customer logb
 - In the CSV and PDF of every logbook a product without an amount now reads "(amount not known)" instead of only its unit.
 - A record of one farm reads exactly as before, its invoice numbers too, whoever pays, apart from the other farm's name. The other logbooks' data, the Record Book, Lot Trace, the Field Dashboard and the stored records do not change.
 
-New migration `20270507060000_logbook_one_farm.sql` (not applied live; goes after `20270506100000`; database first, then the screen). Contract: `docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md`. Proof: `scripts/smoke/prove-logbook-one-farm-real-schema.mjs`. Not checked in a browser; `scripts/local-app/e2e/logbook-multi-field.spec.ts` is updated and not run.
+New migration `20270507110000_logbook_one_farm.sql` (not applied live; goes after `20270506100000`; database first, then the screen). Contract: `docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md`. Proof: `scripts/smoke/prove-logbook-one-farm-real-schema.mjs`. Not checked in a browser; `scripts/local-app/e2e/logbook-multi-field.spec.ts` is updated and not run.

@@ -2,7 +2,7 @@
 -- One invented aerial record on the fields of two farms, billed to both on one bill, read as a real active admin under RLS:
 -- it is in both farms' and both fields' logbooks, the applicator's and the aerial one, once each. All but the farms' name both farms and
 -- both invoice numbers, and the last two put each field's acres beside its name. Before the migration the second farm's is empty.
--- What a farm's own logbook says is in smoke-logbook-one-farm.sql, since 20270507060000 changed it.
+-- What a farm's own logbook says is in smoke-logbook-one-farm.sql, since 20270507110000 changed it.
 -- Run as ONE statement; it ALWAYS ends with SMOKE_PASS_ROLLBACK (pass) or another error (fail). Nothing is kept.
 DO $smoke$
 DECLARE

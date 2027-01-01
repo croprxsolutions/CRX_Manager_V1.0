@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for supabase/migrations/20270507060000_logbook_one_farm.sql.
+ * Real-schema proof for supabase/migrations/20270507110000_logbook_one_farm.sql.
  * Contract: docs/plans/2027-01-01-logbook-one-farm-CONTRACT.md.
  *
  *   node scripts/smoke/prove-logbook-one-farm-real-schema.mjs   (needs Docker; prints LOGBOOK_ONE_FARM_PROOF_PASS)
@@ -17,7 +17,7 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-logbook-one-farm-${process.pid}-${Date.now().toString(36)}`;
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
-const STEM = '20270507060000_logbook_one_farm';
+const STEM = '20270507110000_logbook_one_farm';
 const FN = 'public.get_logbook_by_customer(uuid,date,date)';
 const DAY = '2027-04-06', DAY_BEFORE = '2027-04-05', RANGE = `'${DAY_BEFORE}', '${DAY}'`, TAG = randomUUID().slice(0, 8);
 const say = (text) => console.log(text);
@@ -351,7 +351,7 @@ try {
   }
   assert.equal(functions(), nowFunctions);
   say(`[refused] the apply and the undo, each time with one thing changed: ${Object.keys(PINS).join(', ')}; the undo while a later migration is in the ledger`);
-  const ledger = () => scalar("SELECT md5(string_agg(version || name, ',' ORDER BY version, name)) || ' ' || count(*) FROM supabase_migrations.schema_migrations WHERE name <> '20270507060000_logbook_one_farm';");
+  const ledger = () => scalar("SELECT md5(string_agg(version || name, ',' ORDER BY version, name)) || ' ' || count(*) FROM supabase_migrations.schema_migrations WHERE name <> '20270507110000_logbook_one_farm';");
   const others = ledger();
   assert.equal(undo(), 'done');
   assert.equal(functions(), wasFunctions);

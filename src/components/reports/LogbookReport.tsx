@@ -29,7 +29,7 @@ interface EntityOption {
   label: string;
 }
 
-/** By Customer goes to one farmer: on a shared spray record its rows hold that farm's part and never name the other farm (20270507060000). */
+/** By Customer goes to one farmer: on a shared spray record its rows hold that farm's part and never name the other farm (20270507110000). */
 const FARM_PART_NOTE = "On a spray shared with another farm, acres and amounts are this farm's part, by acres, where known. A spray on fields this farm no longer owns is shown whole.";
 
 /** What the CSV's and the PDF's acres column, and their volume and product columns, hold. */

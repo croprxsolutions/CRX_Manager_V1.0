@@ -10,6 +10,7 @@
 // Field billing (field invoices, spray jobs, blend tickets) stays Mason's.
 // #1980 and #1989 merged after Taha asked; a written note did not stop them.
 // Comments do not count (Taha, 2026-11-24).
+// Staging only: a PR into `Dev` needs no Approve and no code (Mason, 2026-12-31); see devGuardFileProblem.
 //
 // Mason can still let ONE named PR through: the merge refusal issues a 6-digit
 // code for that PR at its current head, and his chat message `taha override #<PR> <code>`
@@ -446,10 +447,33 @@ export function tahaLaneProblem({ files }) {
 }
 
 /**
+ * Why a person merges this PR into `Dev` because of its files, or null. Dev is Mason's, so Taha's lanes, his Approve
+ * and the override code do not apply there (Mason, 2026-12-31); tahaLaneGate is staging's alone. Guard files stay a
+ * person's merge so an agent never lands a change to its own guards, and a .github/ change also needs Max's Approve.
+ * `files`: prFilesOnGitHub's list. Unreadable, empty or possibly cut short refuses (fail closed).
+ */
+export function devGuardFileProblem(files) {
+  const byHand = "No agent merges it; Mason merges it by hand. It needs no Approve from Taha";
+  if (!Array.isArray(files) || !files.length || files.some((e) => typeof e?.filename !== "string" || !e.filename)) {
+    return `its changed files could not be read, so it can't be shown to leave the guard files alone (fail closed). Retry once; if it still fails: ${byHand}`;
+  }
+  const hits = [...new Set(files.flatMap((e) => [e.filename, e.previous_filename]).filter((n) => typeof n === "string" && isGuardFile(n)))];
+  if (!hits.length) {
+    return files.length < MAX_FILES ? null
+      : `${files.length} changed files may be a cut-short list, so it can't be shown to leave the guard files alone (fail closed). ${byHand}`;
+  }
+  const named = hits.slice(0, 5).join(", ") + (hits.length > 5 ? ` and ${hits.length - 5} more` : "");
+  return hits.some((n) => /^\.github\//i.test(n.replace(/\\/g, "/")))
+    ? `it changes ${named}: a .github/ change needs Max's (kalin-mv) Approve and a person merges it, never an agent (ship.md › Dev)`
+    : `it changes guard files (${named}), and an agent never lands a change to its own guards. ${byHand} (Mason, 2026-12-31; ship.md › Dev)`;
+}
+
+/**
  * The PR's changed files ({filename, previous_filename}), read the same way as
  * stagingDestructiveProblem (sol-risk-lib.mjs), or null when unreadable.
+ * `readSql: false` leaves each migration's SQL unread, for a caller that needs only the names (a PR into Dev).
  */
-export function prFilesOnGitHub({ repo, gh, number, headSha }) {
+export function prFilesOnGitHub({ repo, gh, number, headSha, readSql = true }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath || !Number.isInteger(number) || number < 1) return null;
   try {
@@ -469,7 +493,7 @@ export function prFilesOnGitHub({ repo, gh, number, headSha }) {
       // Migrations, baselines and hand-run undo scripts are judged by their SQL at the head the merge is pinned to;
       // a removed or unreadable one, or one GitHub lists at another commit, counts as Taha's (Taha's review of #2382, LOW 7, LOW 8).
       // A SQL file moved out of the read folders counts as removed there (advisory Sol on #2382).
-      if (SQL_FILE_RE.test(filename) || SQL_FILE_RE.test(previous)) {
+      if (readSql && (SQL_FILE_RE.test(filename) || SQL_FILE_RE.test(previous))) {
         entry.sql = status === "removed" || !SQL_FILE_RE.test(filename) || !usableHead(headSha) || ref.toLowerCase() !== headSha.toLowerCase() ? null : migrationSql({ repoPath, gh, filename, ref });
       }
       return entry;
@@ -496,7 +520,7 @@ export function devMergeProblem(pr) {
   if (pr?.baseRefName !== "Dev") return "its base is not exactly the `Dev` branch";
   const author = String(pr?.author?.login ?? "").trim().toLowerCase();
   if (!author) return "GitHub did not return its author, so whether it is Taha's own could not be checked (fail closed)";
-  if (author === TAHA_LOGIN) return "it is Taha's own pull request; agents only comment on his, and a person merges it (AGENTS.md)";
+  if (author === TAHA_LOGIN || /^taha\//i.test(String(pr.headRefName ?? ""))) return "it is Taha's own pull request; agents only comment on his, and a person merges it (AGENTS.md)";
   if (pr.autoMergeRequest) return "auto-merge is armed on it, and ship.md Step 8 requires it off first";
   return null;
 }

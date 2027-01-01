@@ -150,7 +150,7 @@ assert.equal(solListLine("NO SOL NEEDED: PR #7 at abc: none"), "SOL LIST: no: PR
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [] }, { nodes: [] }, "SOL NEEDED: x", null), /\n  SOL LIST: yes: x$/);
 
 // TAHA LANE: the merge gate's check (#2842 read READY but the gate refused, 2026-12-01).
-const { findSolProof, solProofLine, tahaLaneLine } = await import("./pr-readiness.mjs");
+const { devGuardFileLine, findSolProof, solProofLine, tahaLaneLine } = await import("./pr-readiness.mjs");
 const yes = () => true, no = () => false;
 const migration = { filename: "supabase/migrations/20270413190000_x.sql", sql: "update invoices set note = 'x';" };
 assert.equal(tahaLaneLine(7, { files: [{ filename: "docs/a.md" }], tahaApproved: yes }), "  TAHA LANE: no");
@@ -170,6 +170,15 @@ for (const [files, expected] of [
   const line = tahaLaneLine(7, { files, tahaApproved: yes });
   assert.match(line, expected);
   assert.doesNotMatch(line, /add-reviewer/);
+}
+
+// A PR into Dev: no Taha lane or hold; guard files are Mason's to merge (Mason, 2026-12-31).
+const ours = { baseRefName: "Dev", headRefName: "claude/x", author: { login: "masonwells1" } };
+assert.equal(devGuardFileLine([migration, { filename: "src/pages/Quotes.tsx" }], ours), "  GUARD FILES: no (into Dev: no Taha Approve, no 4-hour hold)");
+assert.match(devGuardFileLine([{ filename: ".claude/hooks/pr-merge-guard.mjs" }], ours), /^  GUARD FILES: NOT READY for an agent merge - .*Mason merges it by hand\. It needs no Approve from Taha/);
+assert.match(devGuardFileLine(null, ours), /NOT READY.*fail closed/);
+for (const his of [{ ...ours, headRefName: "taha/x" }, { ...ours, author: { login: "TahaKhanAbdalli" } }]) {
+  assert.match(devGuardFileLine([migration], his), /GUARD FILES: no .*\n  PERSON MERGES: NOT READY for an agent merge - it is Taha's own pull request/);
 }
 
 // Sol proof: printed only for a Sol-list PR; a found proof never reads as missing.
@@ -207,6 +216,8 @@ assert.doesNotMatch(block.join("\n"), /READY: yes/);
 const labelled = { headRefOid: HEAD, labels: [{ name: "ready-for-taha" }] };
 const taha = (state, sha = HEAD) => ({ author: { login: "TahaKhanAbdalli" }, commit: { oid: sha }, state });
 assert.equal(tahaApprovalLine(7, { headRefOid: HEAD, reviews: [taha("APPROVED")] }), null);
+assert.equal(tahaApprovalLine(7, { ...labelled, baseRefName: "Dev" }), null, "a PR into Dev never waits on Taha, label or not");
+assert.match(tahaApprovalLine(7, { ...labelled, baseRefName: "staging" }), /NOT READY/);
 assert.match(tahaApprovalLine(7, labelled), /waiting on Taha - NOT READY: .*282ae54fa945/);
 assert.match(tahaApprovalLine(7, { ...labelled, reviews: [taha("APPROVED", OLD)] }), /NOT READY/);
 assert.match(tahaApprovalLine(7, { ...labelled, reviews: [{ ...taha("APPROVED"), author: { login: "mason" } }] }), /NOT READY/);

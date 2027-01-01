@@ -257,7 +257,7 @@ export function releaseFreezeProblem({ repo, gh }) {
 // A destructive migration no longer stops a staging merge (Mason, 2026-11-20): staging holds test data, and
 // live still needs his own `yes` for it. What stays (Taha, 13 Nov; on top of GitHub's code-owner review of .github/, which stays on as the guard agents can't
 // edit): a PR that adds, changes, deletes or renames anything under .github/ is Taha's to merge, never an agent's.
-export function stagingDestructiveProblem({ repo, gh, number, headSha, baseSha }) {
+export function stagingDestructiveProblem({ repo, gh, number, headSha, baseSha, base = "staging" }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath) return "the pull request's repository could not be read";
   if (!/^[0-9a-f]{40}$/i.test(String(headSha || "")) || !/^[0-9a-f]{40}$/i.test(String(baseSha || "")) || !Number.isInteger(Number(number))) return "GitHub reported an unusable PR number, base or head (fail closed)";
@@ -286,7 +286,7 @@ export function stagingDestructiveProblem({ repo, gh, number, headSha, baseSha }
   if (rows.some((r) => r.length !== 3 || !r[1])) return "GitHub returned an unreadable file list (fail closed)";
   const github = rows.flatMap(([, f, prev]) => [f, prev]).filter((f) => f.startsWith(".github/"));
   if (github.length || treesDiffer) {
-    return `it changes ${github.length ? [...new Set(github)].join(", ") : ".github/"}: the release guard and workflows live in .github/, so Taha merges it, never an agent (ship.md › Staging)`;
+    return `it changes ${github.length ? [...new Set(github)].join(", ") : ".github/"}: the release guard and workflows live in .github/, so ${base === "dev" ? "it needs Max's (kalin-mv) Approve and a person merges it, never an agent (ship.md › Dev)" : "Taha merges it, never an agent (ship.md › Staging)"}`;
   }
   // Mason, 2026-11-20: a destructive migration may merge into staging (test data only); it still needs
   // his own `yes` before it touches live (migration-apply-lib.mjs, owner-approval-lib.mjs).

@@ -26,6 +26,8 @@ export const ROUTER_BUDGET_MS = 15_000;
 const WRITER_BUDGET_MS = 20_000;
 const RETRY_DELAY_MS = 1_500;
 const PR_FIELDS = "number,state,isDraft,isCrossRepository,author,headRefName,headRefOid,baseRefName,baseRefOid,commits,reviews";
+// A PR into Dev needs nothing from Taha (Mason, 2026-12-31), so he is never asked about one.
+const intoDev = (pr) => pr?.baseRefName === "Dev";
 const isTaha = (login) => String(login ?? "").trim().toLowerCase() === TAHA_LOGIN;
 const lower = (sha) => String(sha ?? "").toLowerCase();
 const manual = (n) => `gh pr edit ${n ? `${n} ` : ""}--add-label ${LABEL} --add-reviewer TahaKhanAbdalli`;
@@ -38,6 +40,7 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 /** Why this PR should NOT be labelled now, or null when it should. `files()` (GitHub calls) is asked last. */
 export function tahaReadyAfterSolProblem({ pr, proofClean, files }) {
   if (pr?.state !== "OPEN") return "no open PR";
+  if (intoDev(pr)) return "a PR into Dev needs no Approve from Taha";
   if (pr.isDraft) return "draft";
   if (pr.isCrossRepository) return "from a fork";
   if (isTaha(pr.author?.login) || /^taha\//i.test(pr.headRefName ?? "")) return "Taha's own PR";
@@ -147,7 +150,7 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
   // signed off some commit, only a code change needs him again.
   const signedOff = (p) => (p?.reviews ?? []).some((r) => isTaha(r.author?.login) && ["APPROVED", "DISMISSED"].includes(r.state));
   const unfinished = (p, n, why) => `PR #${n ?? "?"}: not labelled for Taha yet (${why}, so it could not tell whether it changes Taha's areas). `
-    + `Only if it does${p ? (signedOff(p) ? ` and ${SIGNED_OFF_IF}` : "") : ` and, if Taha signed off an earlier commit, only if ${SIGNED_OFF_IF}`}, run: ${manual(n)}`;
+    + `Only if it does${p ? (signedOff(p) ? ` and ${SIGNED_OFF_IF}` : "") : ` and goes into staging (a PR into Dev never needs Taha) and, if Taha signed off an earlier commit, only if ${SIGNED_OFF_IF}`}, run: ${manual(n)}`;
   // Silent unless a clean Sol proof of one of these commits is on disk: then something may be due, so say so.
   const notYet = (p, n, why, shas) => (shas.map(lower).some((sha) => cleanSolShape(read(sha), now)) ? unfinished(p, n, why) : "");
   const view = () => JSON.parse(call(["pr", "view", ...(target ? [String(target)] : []), "--json", PR_FIELDS]));
@@ -156,6 +159,7 @@ export function askTahaAfterSol({ cwd, headSha = null, pr: target = null, gh = d
   try { pr = view(); } catch (error) {
     return /no (open )?pull requests? found/i.test(error.message) ? "" : notYet(null, null, `GitHub did not answer: ${error.message}`, [headSha].filter(Boolean));
   }
+  if (intoDev(pr)) return "";
   if (headSha && lower(pr.headRefOid) !== lower(headSha)) {
     if (deadline - Date.now() > retryDelayMs + 1_000) {
       wait(retryDelayMs);

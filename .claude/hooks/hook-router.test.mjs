@@ -258,6 +258,8 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   for (const [why, args] of [
     ["no clean Sol proof", { proofs: {} }],
     ["not in Taha's lane", { files: otherFiles }],
+    ["a PR into Dev (Mason, 2026-12-31)", { pr: { baseRefName: "Dev" } }],
+    ["a PR into Dev that GitHub shows behind the push", { pr: { baseRefName: "Dev", headRefOid: OTHER } }],
     ["draft", { pr: { isDraft: true } }],
     ["Taha's own PR (author)", { pr: { author: { login: "TahaKhanAbdalli" } } }],
     ["Taha's own PR (branch)", { pr: { headRefName: "taha/billing" } }],
@@ -328,6 +330,7 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   const slow = askTahaAfterSol({ cwd: ".", headSha: HEAD, gh: () => { throw new Error("ETIMEDOUT"); }, readProof: () => proof(HEAD), now });
   ok(slow.includes("not labelled for Taha yet") && slow.includes("ETIMEDOUT"), "GitHub does not answer while a clean Sol is on disk: says so");
   ok(slow.includes("if Taha signed off an earlier commit, only if this push changed code"), "PR unreadable: the line stays conditional on a code change (Taha LOW 10)");
+  ok(slow.includes("Only if it does and goes into staging (a PR into Dev never needs Taha)"), "PR unreadable: its branch is unknown, so the line never sends a Dev PR to Taha");
   // Staging moved since Sol: GitHub's compare answers the ancestry (no local fetch needed); if it cannot, say so.
   const moved = { pr: { baseRefOid: NEW_BASE } };
   const movedOk = attempt({ ...moved, compare: (args) => (args.includes(".merge_base_commit.sha") ? BASE : "0") });

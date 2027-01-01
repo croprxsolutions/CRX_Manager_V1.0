@@ -124,6 +124,15 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
       const token = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
       return json({ id: token, aud: "authenticated", role: "authenticated" });
     }
+    // The database's own page check (page_off_locks_job_extras), asked as the signed-in sender.
+    if (url.pathname === "/rest/v1/rpc/my_page_is_on") {
+      const caller = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
+      const { p_pages: pages } = await req.json() as { p_pages: string[] };
+      world.pageChecks.push({ caller, pages });
+      if (world.pageCheckDrops) throw new TypeError("connection reset");
+      if (world.pageCheckFails) return json({ code: "PGRST202", message: "Could not find the function" }, 404);
+      return json(caller === ADMIN || pages.some((page) => !world.pagesOff.includes(page)));
+    }
     const table = url.pathname.replace("/rest/v1/", "");
     const rows = (tables[table] ??= []);
     // Let other requests run between reading and writing, as a real server would.
@@ -167,7 +176,11 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
     throw new Error(`fake database: unexpected ${req.method} ${req.url}`);
   }
 
-  const world = { tables, resendCalls, resend, fakeFetch };
+  const world = {
+    tables, resendCalls, resend, fakeFetch,
+    // The pages switched off for the sales rep, and every page check the function made.
+    pagesOff: [] as string[], pageChecks: [] as { caller: string; pages: string[] }[], pageCheckFails: false, pageCheckDrops: false,
+  };
   return world;
 }
 
@@ -240,6 +253,94 @@ Deno.test("a sales rep may still send a quote for the quote's customer", async (
   const res = await send(world, REP, quoteEmail(QUOTE));
   assertEquals(res.status, 200);
   assertEquals(world.resendCalls.length, 1, "Resend calls");
+});
+
+// --- Page Access and job notices (page_off_locks_job_extras) -----------------
+
+const noticeEmail = (when: "pre" | "post") => ({
+  to: "farmer@example.com", email_type: `${when}_application_notice`, customer_id: CUSTOMER,
+  subject: "Your field", html: "<p>About your field.</p>", idempotency_key: `notice-${when}`,
+});
+function noticeWorld(pagesOff: string[]) {
+  const world = makeWorld(okResend);
+  world.tables.job_notifications = ["pre", "post"].map((type) => ({
+    idempotency_key: `notice-${type}`, job_id: "eeeeeeee-0000-4000-8000-000000000009", customer_id: CUSTOMER, notification_type: type,
+  }));
+  world.pagesOff = pagesOff;
+  return world;
+}
+
+for (const [when, pagesOff, sent] of [
+  ["pre", [], true],
+  ["pre", ["field-invoices"], true],
+  ["pre", ["jobs"], false],
+  ["post", [], true],
+  ["post", ["jobs"], true],
+  ["post", ["field-invoices"], true],
+  ["post", ["jobs", "field-invoices"], false],
+] as ["pre" | "post", string[], boolean][]) {
+  Deno.test(`a sales rep with ${pagesOff.join(" and ") || "no page"} off ${sent ? "may send" : "is refused"} the ${when}-application notice`, async () => {
+    const world = noticeWorld(pagesOff);
+    const res = await send(world, REP, noticeEmail(when));
+    assertEquals(res.status, sent ? 200 : 403, JSON.stringify(res.body));
+    if (!sent) assertEquals(res.body.error, `PAGE_ACCESS_DENIED: ${when === "pre" ? "jobs" : "jobs, field-invoices"}`);
+    assertEquals(world.resendCalls.length, sent ? 1 : 0, "Resend calls");
+    assertEquals(world.tables.email_log.length, sent ? 1 : 0, "email_log rows");
+    assertEquals(world.pageChecks.map((check) => check.caller), [REP], "the check is made as the sender");
+  });
+}
+
+Deno.test("an admin sends job notices whatever their page list says", async () => {
+  const world = noticeWorld(["jobs", "field-invoices"]);
+  assertEquals((await send(world, ADMIN, noticeEmail("pre"))).status, 200);
+  assertEquals((await send(world, ADMIN, noticeEmail("post"))).status, 200);
+});
+
+Deno.test("a job notice is not sent when the page check gives no answer, and the reply says nothing went out", async () => {
+  const world = noticeWorld([]);
+  world.pageCheckFails = true;
+  const res = await send(world, REP, noticeEmail("pre"));
+  assertEquals([res.status, res.body.success], [503, false]);
+  assertEquals(world.resendCalls.length, 0, "Resend calls");
+  assertEquals(world.tables.email_log.length, 0, "email_log rows");
+});
+
+Deno.test("a page check whose connection drops sends nothing and says so, for certain", async () => {
+  const world = noticeWorld([]);
+  world.pageCheckDrops = true;
+  const res = await send(world, REP, noticeEmail("post"));
+  assertEquals([res.status, res.body.success], [503, false]);
+  assertEquals(world.resendCalls.length, 0, "Resend calls");
+  assertEquals(world.tables.email_log.length, 0, "email_log rows");
+});
+
+Deno.test("every other email a rep may send ignores the page switches and never asks about them", async () => {
+  const world = makeWorld(okResend);
+  world.pagesOff = ["jobs", "field-invoices"];
+  world.pageCheckFails = true;
+  const delivery = "dddddddd-0000-4000-8000-000000000011";
+  const order = "dddddddd-0000-4000-8000-000000000012";
+  world.tables.deliveries = [{ id: delivery, customer_id: CUSTOMER }];
+  world.tables.orders = [{ id: order, customer_id: CUSTOMER }];
+  const about = (type: string, resource_type: string, resource_id: string) => ({ ...quoteEmail(resource_id), email_type: type, resource_type });
+  const emails: Record<string, unknown>[] = [
+    statementEmail,
+    quoteEmail(QUOTE),
+    about("delivery_completed", "delivery", delivery),
+    about("order_confirmed", "order", order),
+    {
+      to: "farmer@example.com", email_type: "invoice", customer_id: CUSTOMER, resource_type: "invoice", resource_id: INVOICE,
+      invoice_snapshot: {
+        invoice_number: "INV-1", total_amount_cents: 10000, paid_amount_cents: 0, prepay_applied_cents: 0, balance_cents: 10000, lines_total_cents: 10000,
+      },
+    },
+  ];
+  for (const email of emails) {
+    const res = await send(world, REP, email);
+    assertEquals(res.status, 200, `${email.email_type}: ${JSON.stringify(res.body)}`);
+  }
+  assertEquals(world.resendCalls.length, emails.length, "Resend calls");
+  assertEquals(world.pageChecks.length, 0, "page checks");
 });
 
 // --- Record ownership and retry keys (#1302 checks) --------------------------

@@ -146,6 +146,19 @@ describe('LotsEditorModal', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
+  it('shows a refused save as not done and keeps what was typed', async () => {
+    mockSaveRecordLots.mockRejectedValueOnce(new Error('PAGE_ACCESS_DENIED: application-records'));
+    const onClose = vi.fn();
+    render(<LotsEditorModal open record={RECORD} onClose={onClose} />);
+    fireEvent.change(await screen.findByDisplayValue('EXIST-1'), { target: { value: 'MY-EDIT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+
+    // sanitizeError is a pass-through in this file; its page message is proven in errorSanitizer.test.ts.
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', 'PAGE_ACCESS_DENIED: application-records'));
+    expect(screen.getByDisplayValue('MY-EDIT')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('reloads when an edited retry reuses a lost-reply save key, then saves again', async () => {
     const savedLot = { ...EXISTING_LOT, id: 'saved-a', lot_number: 'FIRST-SAVE' };
     mockFetchRecordLotState.mockResolvedValueOnce(state([EXISTING_LOT])).mockResolvedValueOnce(state([savedLot]));

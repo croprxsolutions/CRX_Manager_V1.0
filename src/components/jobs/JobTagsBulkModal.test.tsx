@@ -96,4 +96,24 @@ describe('JobTagsBulkModal', () => {
     expect(inJobs).toHaveBeenCalledExactlyOnceWith('job_id', ['job-2']);
     expect(mockToast).toHaveBeenCalledExactlyOnceWith('success', 'Updated tags on 1 job(s)');
   });
+
+  it('says why when Job Schedule was switched off meanwhile, and does not say the tags changed', async () => {
+    mockFrom.mockReturnValue({ upsert: vi.fn().mockReturnValue({ select: vi.fn().mockResolvedValue({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: jobs' } }) }) });
+    const onApplied = vi.fn();
+    render(
+      <JobTagsBulkModal
+        open
+        onClose={vi.fn()}
+        selectedJobIds={['job-2']}
+        tags={[fungicide]}
+        assignmentsByJob={new Map([['job-2', new Set<string>()]])}
+        onManageTags={vi.fn()}
+        onApplied={onApplied}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Fungicide/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply (1)' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledExactlyOnceWith('error', 'You do not have access to this page. Ask an administrator if you need access'));
+    expect(onApplied).not.toHaveBeenCalled();
+  });
 });

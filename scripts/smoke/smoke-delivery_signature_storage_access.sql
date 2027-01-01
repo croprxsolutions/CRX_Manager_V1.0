@@ -7,6 +7,8 @@ DECLARE
   v_policy_set text;
   v_bucket_public boolean;
   v_delivery_id uuid;
+  v_customer_id uuid;
+  v_order_id uuid;
   v_driver_id uuid;
   v_object_id uuid;
   v_insert_delivery_id uuid;
@@ -86,19 +88,6 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a permissive storage.objects policy is not limited to one bucket';
   END IF;
 
-  -- A completed delivery whose recorded signature is its old fixed-path file. Live history has no such
-  -- delivery assigned to an active driver, so one is borrowed below (rolled back with everything else).
-  SELECT d.id, o.id
-  INTO v_delivery_id, v_object_id
-  FROM public.deliveries d
-  JOIN storage.objects o
-    ON o.bucket_id = 'delivery-signatures'
-   AND o.name = 'signatures/' || d.id::text || '.png'
-   AND d.signature_url = o.name
-  WHERE d.status = 'completed'
-  ORDER BY d.id
-  LIMIT 1;
-
   SELECT p.id
   INTO v_driver_id
   FROM public.profiles p
@@ -126,10 +115,29 @@ BEGIN
   ORDER BY p.id
   LIMIT 1;
 
-  IF v_object_id IS NULL OR v_driver_id IS NULL OR
-     v_stranger_id IS NULL OR v_admin_id IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: assigned-driver signature fixture is unavailable';
+  IF v_driver_id IS NULL OR v_stranger_id IS NULL OR v_admin_id IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: an active driver, admin and unrelated user are required';
   END IF;
+
+  -- A completed delivery whose recorded signature is its old fixed-path file, made here (rolled back with
+  -- everything else). Only the completion functions may record one, so the fixture sets their marker.
+  v_delivery_id := gen_random_uuid();
+  INSERT INTO public.customers (farm_name, account_number)
+  VALUES ('[SMOKE] Signature Farm ' || v_delivery_id, '[SMOKE]-SIG-' || left(v_delivery_id::text, 8))
+  RETURNING id INTO v_customer_id;
+  INSERT INTO public.orders (order_number, customer_id, status, booking_draw)
+  VALUES ('[SMOKE] SIG-' || left(v_delivery_id::text, 8), v_customer_id, 'confirmed', false)
+  RETURNING id INTO v_order_id;
+  INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+  VALUES ('delivery-signatures', 'signatures/' || v_delivery_id::text || '.png', v_driver_id::text,
+          '{"mimetype":"image/png","size":2400}'::jsonb)
+  RETURNING id INTO v_object_id;
+  PERFORM set_config('crx.delivery_completion_evidence', v_delivery_id::text, true);
+  INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, scheduled_date, status, completed_at,
+                                 signed_by, signature_url, created_by)
+  VALUES (v_delivery_id, '[SMOKE] SIG-' || left(v_delivery_id::text, 8), v_order_id, v_customer_id, CURRENT_DATE, 'completed', now(),
+          '[SMOKE] Signer', 'signatures/' || v_delivery_id::text || '.png', v_admin_id);
+  PERFORM set_config('crx.delivery_completion_evidence', '', true);
 
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   UPDATE public.deliveries SET assigned_driver = v_driver_id WHERE id = v_delivery_id;

@@ -63,6 +63,8 @@ BEGIN
   INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
   VALUES ('[SMOKE] Start Complete Product ' || v_suffix, 'Gal', '999999-99999', 'liquid', 'Gal')
   RETURNING id INTO v_product;
+  -- 20261104150000 seeds this pair; a database rebuilt without the unit reference rows lacks it.
+  INSERT INTO public.product_form_units (product_form, unit) VALUES ('each', 'Ea') ON CONFLICT DO NOTHING;
   INSERT INTO public.products (product_name, product_form, inventory_unit, unit_size)
   VALUES ('Invented Whole Item ' || v_suffix, 'each', 'Ea', 'Ea') RETURNING id INTO v_each_product;
   v_pricing := public.preview_product_pricing_changes(

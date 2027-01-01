@@ -7,7 +7,8 @@
 -- IDEMPOTENCY_ACTOR_MISMATCH) and changes nothing; an exact retry still returns the original
 -- answer and is never done twice; a call with no key is refused (IDEMPOTENCY_KEY_REQUIRED),
 -- for all thirteen; revert_quote_status's own planned-holds rebuild (it calls the private body)
--- still runs.
+-- still runs. Since 20261107050000 create_order_from_blend_ticket is switched off: it refuses every
+-- call (BLEND_TICKET_ORDERS_DISABLED), replay or not, so it writes no receipt and twelve are replayed.
 --
 -- Covers the thirteen wrapped stock RPCs: release_inventory_hold, retire_inventory_item,
 -- reconcile_negative_inventory, manual_inventory_add, create_order_from_blend_ticket,
@@ -118,6 +119,7 @@ DECLARE
   v_status text;
   v_sql text;
   v_err text;
+  v_bt_off boolean;
 BEGIN
   -- --------------------------------------------------------------------------------------------
   -- 0. Preconditions, two real admins, fixtures.
@@ -136,6 +138,21 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   v_pfx := 'smk-srb-' || v_suffix || '-';
+  -- 20261107050000: this function exists only where blend-ticket orders are switched off (not the prover's schema).
+  v_bt_off := to_regprocedure('public._blend_ticket_orders_disabled()') IS NOT NULL;
+
+  -- 20270417015000: reconcile_negative_inventory also takes the balance the admin saw. The prover's older schema
+  -- has the five-argument function, so every reconcile call goes through this.
+  EXECUTE $def$
+    CREATE FUNCTION pg_temp.smk_reconcile(p_id uuid, p_new numeric, p_seen numeric, p_reason text, p_by uuid, p_key text)
+    RETURNS jsonb LANGUAGE plpgsql AS $f$
+    BEGIN
+      IF to_regprocedure('public.reconcile_negative_inventory(uuid,numeric,numeric,text,uuid,text)') IS NOT NULL THEN
+        RETURN public.reconcile_negative_inventory(p_id, p_new, p_seen, p_reason, p_by, p_key);
+      END IF;
+      RETURN public.reconcile_negative_inventory(p_id, p_new, p_reason, p_by, p_key);
+    END $f$
+  $def$;
 
   -- Explicit account numbers: the column default draws customer_account_number_seq.
   INSERT INTO public.customers (farm_name, account_number, is_active, assigned_tier)
@@ -233,6 +250,9 @@ BEGIN
   -- A declined planned quote: revert_quote_status reopens it and rebuilds its holds keylessly.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned, commission_split)
   VALUES ('[SMOKE]-SRB-Q7-' || v_suffix, v_cust_a, v_admin, 'declined', true, '{"splits": []}'::jsonb) RETURNING id INTO v_q7;
+  -- 20261105160000: a quote goes back to sent only with the version the customer was sent.
+  INSERT INTO public.quote_versions (quote_id, version_number, sent_by, snapshot_data)
+  VALUES (v_q7, 1, v_admin, '{}'::jsonb);
 
   -- One confirmed order (explicit number, no lines) carrying three scheduled deliveries.
   INSERT INTO public.orders (order_number, customer_id, status, order_date)
@@ -246,16 +266,19 @@ BEGIN
 
   -- Two cycle counts (explicit numbers), each counting +12 on its own product, completed through
   -- the real RPC so they are reversible.
+  -- 20270119130000: one open count per warehouse, so the first is completed before the second is opened.
   INSERT INTO public.cycle_counts (count_number, warehouse, initiated_by)
   VALUES ('[SMOKE]-SRB-CC1-' || v_suffix, 'Main Warehouse', v_admin) RETURNING id INTO v_cc1;
+  INSERT INTO public.cycle_count_items (cycle_count_id, product_id, inventory_id, expected_qty, counted_qty,
+                                        variance, variance_pct, is_counted, counted_by, counted_at)
+  VALUES (v_cc1, v_p_cc1, v_inv_cc1, 100, 112, 12, 12, true, v_admin, now());
+  PERFORM public.complete_cycle_count(v_cc1, v_admin, 'smk-srb-setup-' || v_suffix || '-cc1',
+                                      (SELECT item_revision FROM public.cycle_counts WHERE id = v_cc1));
   INSERT INTO public.cycle_counts (count_number, warehouse, initiated_by)
   VALUES ('[SMOKE]-SRB-CC2-' || v_suffix, 'Main Warehouse', v_admin) RETURNING id INTO v_cc2;
   INSERT INTO public.cycle_count_items (cycle_count_id, product_id, inventory_id, expected_qty, counted_qty,
                                         variance, variance_pct, is_counted, counted_by, counted_at)
-  VALUES (v_cc1, v_p_cc1, v_inv_cc1, 100, 112, 12, 12, true, v_admin, now()),
-         (v_cc2, v_p_cc2, v_inv_cc2, 100, 112, 12, 12, true, v_admin, now());
-  PERFORM public.complete_cycle_count(v_cc1, v_admin, 'smk-srb-setup-' || v_suffix || '-cc1',
-                                      (SELECT item_revision FROM public.cycle_counts WHERE id = v_cc1));
+  VALUES (v_cc2, v_p_cc2, v_inv_cc2, 100, 112, 12, 12, true, v_admin, now());
   PERFORM public.complete_cycle_count(v_cc2, v_admin, 'smk-srb-setup-' || v_suffix || '-cc2',
                                       (SELECT item_revision FROM public.cycle_counts WHERE id = v_cc2));
   IF (SELECT count(*) FROM public.cycle_counts WHERE id IN (v_cc1, v_cc2) AND status = 'completed') <> 2
@@ -344,9 +367,9 @@ BEGIN
   -- 3. reconcile_negative_inventory: a key reused for a DIFFERENT row is refused; row 2 unchanged.
   -- --------------------------------------------------------------------------------------------
   v_key := v_pfx || 'reconcile';
-  v_res := public.reconcile_negative_inventory(v_inv_c1, 0, '[SMOKE] reconcile', v_admin, v_key);
+  v_res := pg_temp.smk_reconcile(v_inv_c1, 0, -3, '[SMOKE] reconcile', v_admin, v_key);
   BEGIN
-    v_res2 := public.reconcile_negative_inventory(v_inv_c2, 0, '[SMOKE] reconcile', v_admin, v_key);
+    v_res2 := pg_temp.smk_reconcile(v_inv_c2, 0, -4, '[SMOKE] reconcile', v_admin, v_key);
     RAISE EXCEPTION 'SMOKE_FAIL: reconcile_negative_inventory replayed row 1''s receipt as success for row 2: %', v_res2;
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
@@ -359,7 +382,7 @@ BEGIN
   END IF;
   -- A changed quantity on the same row is a different request too.
   BEGIN
-    v_res2 := public.reconcile_negative_inventory(v_inv_c1, 9, '[SMOKE] reconcile', v_admin, v_key);
+    v_res2 := pg_temp.smk_reconcile(v_inv_c1, 9, -3, '[SMOKE] reconcile', v_admin, v_key);
     RAISE EXCEPTION 'SMOKE_FAIL: reconcile_negative_inventory replayed a receipt for a changed quantity: %', v_res2;
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
@@ -368,7 +391,7 @@ BEGIN
     END IF;
   END;
   BEGIN
-    v_res2 := public.reconcile_negative_inventory(v_inv_c1, 0, '[SMOKE] reconcile', v_admin, v_key);
+    v_res2 := pg_temp.smk_reconcile(v_inv_c1, 0, -3, '[SMOKE] reconcile', v_admin, v_key);
   EXCEPTION WHEN OTHERS THEN
     RAISE EXCEPTION 'SMOKE_FAIL: the exact reconcile_negative_inventory retry was refused: %', SQLERRM;
   END;
@@ -411,42 +434,67 @@ BEGIN
   -- --------------------------------------------------------------------------------------------
   v_key := v_pfx || 'order-from-bt';
   v_order_no := '[SMOKE]-SRB-BTO-' || v_suffix;
-  v_json := public.create_order_from_blend_ticket(v_t1, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
-  IF (v_json::jsonb->>'success')::boolean IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: create_order_from_blend_ticket on ticket 1 did not succeed: %', v_json;
-  END IF;
-  BEGIN
-    v_json2 := public.create_order_from_blend_ticket(v_t2, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
-    RAISE EXCEPTION 'SMOKE_FAIL: create_order_from_blend_ticket replayed ticket 1''s order as success for ticket 2: %', v_json2;
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong create_order_from_blend_ticket refusal: %', SQLERRM;
+  IF v_bt_off THEN
+    -- Refused for a ticket, its retry and a ticket that does not exist; nothing is linked, ordered or receipted.
+    FOREACH v_sql IN ARRAY ARRAY[
+      format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, %L)', v_t1, v_order_no, v_admin, v_key),
+      format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, %L)', v_t1, v_order_no, v_admin, v_key),
+      format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, %L)',
+             gen_random_uuid(), v_order_no, v_admin, v_pfx || 'noop-order-from-bt')
+    ] LOOP
+      BEGIN
+        EXECUTE v_sql;
+        RAISE EXCEPTION 'SMOKE_FAIL: create_order_from_blend_ticket ran although blend-ticket orders are switched off';
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+        IF SQLERRM NOT LIKE 'BLEND_TICKET_ORDERS_DISABLED:%' THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: wrong create_order_from_blend_ticket refusal: %', SQLERRM;
+        END IF;
+      END;
+    END LOOP;
+    IF (SELECT order_link_status FROM public.blend_tickets WHERE id = v_t1) IS DISTINCT FROM 'unlinked'
+       OR EXISTS (SELECT 1 FROM public.orders WHERE order_number = v_order_no)
+       OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key LIKE v_pfx || '%order-from-bt') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a switched-off create_order_from_blend_ticket changed something';
     END IF;
-  END;
-  IF (SELECT order_link_status FROM public.blend_tickets WHERE id = v_t2) IS DISTINCT FROM 'unlinked' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: ticket 2 was linked by a refused call';
-  END IF;
-  BEGIN
-    v_json2 := public.create_order_from_blend_ticket(v_t1, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
-  EXCEPTION WHEN OTHERS THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the exact create_order_from_blend_ticket retry was refused: %', SQLERRM;
-  END;
-  IF v_json2::jsonb IS DISTINCT FROM v_json::jsonb
-     OR (SELECT count(*) FROM public.orders WHERE order_number = v_order_no) <> 1 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the exact create_order_from_blend_ticket retry did not replay: % vs %', v_json2, v_json;
-  END IF;
-  BEGIN
-    v_json2 := public.create_order_from_blend_ticket(gen_random_uuid(), '[SMOKE]-SRB-BTO-MISSING-' || v_suffix,
-                                                     CURRENT_DATE, NULL, v_admin, v_pfx || 'noop-order-from-bt');
-  EXCEPTION WHEN OTHERS THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the success:false no-op was refused: %', SQLERRM;
-  END;
-  IF (v_json2::jsonb->'success') IS DISTINCT FROM 'false'::jsonb THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: a missing blend ticket did not answer success:false: %', v_json2;
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_pfx || 'noop-order-from-bt') THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the success:false no-op left a receipt';
+  ELSE
+    v_json := public.create_order_from_blend_ticket(v_t1, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
+    IF (v_json::jsonb->>'success')::boolean IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: create_order_from_blend_ticket on ticket 1 did not succeed: %', v_json;
+    END IF;
+    BEGIN
+      v_json2 := public.create_order_from_blend_ticket(v_t2, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
+      RAISE EXCEPTION 'SMOKE_FAIL: create_order_from_blend_ticket replayed ticket 1''s order as success for ticket 2: %', v_json2;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+      IF SQLERRM NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong create_order_from_blend_ticket refusal: %', SQLERRM;
+      END IF;
+    END;
+    IF (SELECT order_link_status FROM public.blend_tickets WHERE id = v_t2) IS DISTINCT FROM 'unlinked' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: ticket 2 was linked by a refused call';
+    END IF;
+    BEGIN
+      v_json2 := public.create_order_from_blend_ticket(v_t1, v_order_no, CURRENT_DATE, NULL, v_admin, v_key);
+    EXCEPTION WHEN OTHERS THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the exact create_order_from_blend_ticket retry was refused: %', SQLERRM;
+    END;
+    IF v_json2::jsonb IS DISTINCT FROM v_json::jsonb
+       OR (SELECT count(*) FROM public.orders WHERE order_number = v_order_no) <> 1 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the exact create_order_from_blend_ticket retry did not replay: % vs %', v_json2, v_json;
+    END IF;
+    BEGIN
+      v_json2 := public.create_order_from_blend_ticket(gen_random_uuid(), '[SMOKE]-SRB-BTO-MISSING-' || v_suffix,
+                                                       CURRENT_DATE, NULL, v_admin, v_pfx || 'noop-order-from-bt');
+    EXCEPTION WHEN OTHERS THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the success:false no-op was refused: %', SQLERRM;
+    END;
+    IF (v_json2::jsonb->'success') IS DISTINCT FROM 'false'::jsonb THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a missing blend ticket did not answer success:false: %', v_json2;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = v_pfx || 'noop-order-from-bt') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the success:false no-op left a receipt';
+    END IF;
   END IF;
 
   -- --------------------------------------------------------------------------------------------
@@ -766,7 +814,7 @@ BEGIN
   FOREACH v_sql IN ARRAY ARRAY[
     format('SELECT public.release_inventory_hold(%L::uuid, NULL, %L)', v_hold_a, v_pfx || 'release-hold'),
     format('SELECT public.retire_inventory_item(%L::uuid, NULL, %L)', v_inv_r1, v_pfx || 'retire'),
-    format('SELECT public.reconcile_negative_inventory(%L::uuid, 0, %L, NULL, %L)', v_inv_c1, '[SMOKE] reconcile', v_pfx || 'reconcile'),
+    format('SELECT pg_temp.smk_reconcile(%L::uuid, 0, -3, %L, NULL, %L)', v_inv_c1, '[SMOKE] reconcile', v_pfx || 'reconcile'),
     format('SELECT public.manual_inventory_add(%L::uuid, %L, 10, %L, NULL, %L, NULL, %L, NULL, NULL)',
            v_p_m1, 'Main Warehouse', 'gal', '[SMOKE] add', v_pfx || 'manual-add'),
     format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, %L)',
@@ -787,7 +835,8 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: a second admin replayed the first admin''s key: %', v_sql;
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-      IF SQLERRM NOT LIKE 'IDEMPOTENCY_ACTOR_MISMATCH%' THEN
+      IF SQLERRM NOT LIKE (CASE WHEN v_bt_off AND v_sql LIKE '%create_order_from_blend_ticket(%'
+                                THEN 'BLEND_TICKET_ORDERS_DISABLED:%' ELSE 'IDEMPOTENCY_ACTOR_MISMATCH%' END) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong cross-admin refusal for %: %', v_sql, SQLERRM;
       END IF;
     END;
@@ -802,7 +851,7 @@ BEGIN
   FOREACH v_sql IN ARRAY ARRAY[
     format('SELECT public.release_inventory_hold(%L::uuid, %L::uuid, NULL)', v_hold_b, v_admin),
     format('SELECT public.retire_inventory_item(%L::uuid, %L::uuid, NULL)', v_inv_r2, v_admin),
-    format('SELECT public.reconcile_negative_inventory(%L::uuid, 0, %L, %L::uuid, NULL)', v_inv_c2, '[SMOKE] keyless', v_admin),
+    format('SELECT pg_temp.smk_reconcile(%L::uuid, 0, -4, %L, %L::uuid, NULL)', v_inv_c2, '[SMOKE] keyless', v_admin),
     format('SELECT public.manual_inventory_add(%L::uuid, %L, 10, %L, %L::uuid, NULL, NULL, NULL, NULL, NULL)',
            v_p_m2, 'Main Warehouse', 'gal', v_admin),
     format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, NULL)',
@@ -821,7 +870,8 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: a keyless call ran: %', v_sql;
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-      IF SQLERRM NOT LIKE 'IDEMPOTENCY_KEY_REQUIRED%' THEN
+      IF SQLERRM NOT LIKE (CASE WHEN v_bt_off AND v_sql LIKE '%create_order_from_blend_ticket(%'
+                                THEN 'BLEND_TICKET_ORDERS_DISABLED:%' ELSE 'IDEMPOTENCY_KEY_REQUIRED%' END) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong keyless refusal for %: %', v_sql, SQLERRM;
       END IF;
     END;
@@ -835,14 +885,15 @@ BEGIN
 
   -- --------------------------------------------------------------------------------------------
   -- 16. Every receipt written above is bound to the admin and carries a SHA-256 fingerprint: one
-  --     per operation, thirteen in all.
+  --     per operation that ran (thirteen, or twelve with blend-ticket orders switched off).
   -- --------------------------------------------------------------------------------------------
   SELECT count(*), count(DISTINCT operation) INTO v_n, v_qty FROM public.idempotency_keys
    WHERE idempotency_key LIKE v_pfx || '%'
      AND operation = ANY (v_ops)
      AND request_actor_id = v_admin AND request_fingerprint ~ '^[0-9a-f]{64}$';
-  IF v_n <> 13 OR v_qty <> 13 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: % receipts over % operations are bound to the admin with a fingerprint (expected 13 over 13)', v_n, v_qty;
+  IF v_n <> (CASE WHEN v_bt_off THEN 12 ELSE 13 END) OR v_qty <> (CASE WHEN v_bt_off THEN 12 ELSE 13 END) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: % receipts over % operations are bound to the admin with a fingerprint (expected % of each)',
+      v_n, v_qty, CASE WHEN v_bt_off THEN 12 ELSE 13 END;
   END IF;
   -- Among the thirteen operations (revert_quote_status binds its own receipt inside its result).
   IF EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key LIKE v_pfx || '%'
@@ -859,7 +910,7 @@ BEGIN
     v_sql := CASE v_op
       WHEN 'release_inventory_hold' THEN format('SELECT public.release_inventory_hold(%L::uuid, NULL, %L)', v_hold_b, v_key)
       WHEN 'retire_inventory_item' THEN format('SELECT public.retire_inventory_item(%L::uuid, NULL, %L)', v_inv_r2, v_key)
-      WHEN 'reconcile_negative_inventory' THEN format('SELECT public.reconcile_negative_inventory(%L::uuid, 0, %L, NULL, %L)', v_inv_c2, '[SMOKE] legacy', v_key)
+      WHEN 'reconcile_negative_inventory' THEN format('SELECT pg_temp.smk_reconcile(%L::uuid, 0, -4, %L, NULL, %L)', v_inv_c2, '[SMOKE] legacy', v_key)
       WHEN 'manual_inventory_add' THEN format('SELECT public.manual_inventory_add(%L::uuid, %L, 1, NULL, NULL, NULL, NULL, %L, NULL, NULL)', v_p_m2, 'Main Warehouse', v_key)
       WHEN 'create_order_from_blend_ticket' THEN format('SELECT public.create_order_from_blend_ticket(%L::uuid, %L, CURRENT_DATE, NULL, %L::uuid, %L)', v_t2, '[SMOKE]-SRB-BTO-LEGACY-' || v_suffix, v_admin, v_key)
       WHEN 'create_direct_order' THEN format('SELECT public.create_direct_order(%L::uuid, CURRENT_DATE, NULL, NULL, %L::jsonb, NULL, %L, NULL)', v_cust_b, v_items, v_key)
@@ -881,7 +932,8 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: an unbound legacy % receipt was replayed', v_op;
     EXCEPTION WHEN OTHERS THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-      IF SQLERRM NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%' THEN
+      IF SQLERRM NOT LIKE (CASE WHEN v_bt_off AND v_op = 'create_order_from_blend_ticket'
+                                THEN 'BLEND_TICKET_ORDERS_DISABLED:%' ELSE 'IDEMPOTENCY_INTENT_MISMATCH%' END) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong legacy-receipt refusal for %: %', v_op, SQLERRM;
       END IF;
     END;

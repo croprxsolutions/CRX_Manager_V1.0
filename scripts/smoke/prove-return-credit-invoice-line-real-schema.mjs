@@ -24,6 +24,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, USERS, buildContainer, claims, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
+import { earlierChain } from './earlier-chain.mjs';
 
 const CANDIDATE = '20270409110000_return_credit_invoice_line.sql';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
@@ -240,7 +241,7 @@ function seed() {
 
 /** Run a chain file in a rolled-back transaction. */
 function chain(file) {
-  docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/chain.sql'], { input: lf(path.join(SMOKE, file)) });
+  docker(['exec', '-i', NAME, 'sh', '-c', 'cat > /tmp/chain.sql'], { input: earlierChain(file) }); // #4500: today's chains need a later schema
   const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q'],
     { input: 'BEGIN;\n\\i /tmp/chain.sql\nROLLBACK;\n', allowFailure: true });
   const out = `${r.stdout}\n${r.stderr}`;

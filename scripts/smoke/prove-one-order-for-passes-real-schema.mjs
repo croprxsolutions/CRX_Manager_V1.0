@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Disposable real-schema proof for 20270506090000_one_order_for_passes.
+ * Disposable real-schema proof for 20270507040000_one_order_for_passes.
  * Contract: docs/plans/2027-01-01-one-order-for-passes-CONTRACT.md.
  *
  *   node scripts/smoke/prove-one-order-for-passes-real-schema.mjs
@@ -19,7 +19,7 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ??= `crx-proof-pass-order-${process.pid}-${Date.now().toString(36)}`;
 const { applyAsOneMessage, asUser, attempt, buildContainer, docker, psql, removeContainer, scalar, seedUsers, NAME, ROOT, USERS } = await import('./undo-paths/harness.mjs');
 
-const STEM = '20270506090000_one_order_for_passes';
+const STEM = '20270507040000_one_order_for_passes';
 const CHECKS = 'public._field_job_close_checks(uuid)', CLOSE = 'public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', WORK = 'public.get_field_job_work(uuid)',
   MIXABLE = 'public.get_mixable_jobs()', NOTICE = 'public._job_pre_notice_fields(uuid)', RECORD = 'public.get_field_spray_record(uuid,uuid)';
 const { admin: ADMIN, applicator: APP, rep: REP, driver: DRIVER } = USERS;
@@ -229,7 +229,7 @@ try {
   say("[who] an admin, a sales rep and the job's applicator read it; a driver and a caller who is not signed in are refused; only the office closes acres; the two private functions answer no login");
 
   // ── The undo ────────────────────────────────────────────────────────────────────────────────────────────────────
-  refusesEach(undo, /a function is not as 20270506090000 left it/);
+  refusesEach(undo, /a function is not as 20270507040000 left it/);
   for (const [version, name] of [['29990101000000', '29990101000000_later'], ['20260101000001', '29990101000000_later'], ['29990101000000', '20260101000000_older_file']]) {
     psql(`INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('${version}', '${name}', ARRAY[]::text[]);`);
     assert.equal(undo(), `later migrations are applied: ${name}. Undo them first, newest first.`);

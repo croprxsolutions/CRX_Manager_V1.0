@@ -1,4 +1,4 @@
--- Undo of 20270506090000_one_order_for_passes.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
+-- Undo of 20270507040000_one_order_for_passes.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
 --
 -- Puts back the six bodies it replaced, so two passes that start in the same minute are told apart by their ids again. Changes no
 -- row but its own in the migration ledger.
@@ -18,13 +18,13 @@ DECLARE v_names text;
 BEGIN
   -- No apply can come in between this check and the end.
   LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270506090000_one_order_for_passes') THEN
-    RAISE EXCEPTION 'PASS_ORDER_REVERSE: 20270506090000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270507040000_one_order_for_passes') THEN
+    RAISE EXCEPTION 'PASS_ORDER_REVERSE: 20270507040000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270506090000_one_order_for_passes' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270507040000_one_order_for_passes' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'PASS_ORDER_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -39,7 +39,7 @@ BEGIN
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.acl) <> 6 THEN
-    RAISE EXCEPTION 'PASS_ORDER_REVERSE: a function is not as 20270506090000 left it (body, mode, owner, setting or grants). Find out what changed it first.';
+    RAISE EXCEPTION 'PASS_ORDER_REVERSE: a function is not as 20270507040000 left it (body, mode, owner, setting or grants). Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -520,10 +520,10 @@ BEGIN
      WHERE md5(replace(p.prosrc, chr(13), '')) = pin.body_md5 AND p.prosecdef AND NOT p.proisstrict AND p.proparallel = 'u' AND p.provolatile::text = pin.volatility AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp']
        AND (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) = pin.acl) <> 6 THEN
-    RAISE EXCEPTION 'PASS_ORDER_REVERSE: a function is not as it was before 20270506090000';
+    RAISE EXCEPTION 'PASS_ORDER_REVERSE: a function is not as it was before 20270507040000';
   END IF;
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270506090000_one_order_for_passes';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270507040000_one_order_for_passes';
 COMMIT;

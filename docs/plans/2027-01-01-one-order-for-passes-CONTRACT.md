@@ -1,6 +1,6 @@
 # One order for passes that start in the same minute
 
-One migration, `20270506090000_one_order_for_passes`, with its own undo, and one note on the job page. No stored row, price, stock or permission changes.
+One migration, `20270507040000_one_order_for_passes`, with its own undo, and one note on the job page. No stored row, price, stock or permission changes.
 
 ## Rules
 

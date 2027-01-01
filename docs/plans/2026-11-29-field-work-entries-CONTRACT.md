@@ -116,7 +116,7 @@ Re-check: `C:\CRX_wt\field-db-proof\2.2\astra-recheck.md` (25 findings). No furt
 6. **Substitute capture:** an AFTER INSERT trigger on `field_load_inputs` captures, for each job on the load, any product not in that job's recipe (`substitute_for` set or no `originating_job_chemical_id`) and not yet snapshotted, source `load_add`, dated the load's confirmation. Recipe products are captured only at first spray.
 7. **Locked deals:** follow-up for the slice 3 engine (stable quote/booking source); off the crew path. Listed in the PR Follow-ups.
 8. **Fully closed field:** a closure of all planned acres answers a field with no pass.
-9. **Outstanding acres:** per field, the latest active pass by (`start_at`, id) gives `acres_left` (since `20270506090000` passes that start together go by finish, then first save, then id: `2027-01-01-one-order-for-passes-CONTRACT.md`); outstanding = max(0, that − closures created after that pass's last save). Close needs outstanding = 0.
+9. **Outstanding acres:** per field, the latest active pass by (`start_at`, id) gives `acres_left` (since `20270507040000` passes that start together go by finish, then first save, then id: `2027-01-01-one-order-for-passes-CONTRACT.md`); outstanding = max(0, that − closures created after that pass's last save). Close needs outstanding = 0.
 10. **Close scope:** planned fields ∪ fields of active named extras.
 11. **Ordinary close needs active acres > 0**; a zero-acre job uses `end_field_job_unsprayed`.
 12. **Extra-field picker:** needs a payer share today (Q2 set); the office link may link any field (office choice); the no-split fallback applies only on the spray date.

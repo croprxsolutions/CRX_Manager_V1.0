@@ -1,4 +1,4 @@
--- 20270506090000 (one order for passes). An invented tank job with two passes on each of two fields, all started in the same minute. The pass
+-- 20270507040000 (one order for passes). An invented tank job with two passes on each of two fields, all started in the same minute. The pass
 -- that finished first left 4 acres, the one that finished later left none. On one field the later pass has the lower id, on the other
 -- the higher, and neither field may say acres are left. Before the migration one of them does. Terminal rollback.
 DO $smoke$

@@ -234,11 +234,11 @@ describe('LotTrace: the farms to call', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('leaves out the farm of a field filed at 0 acres, unless no field of the record has more', async () => {
+  it('marks the farm of a field filed at 0 acres, unless no field of the record has more', async () => {
     const filed = (...acres: number[]) => ({ ...record('r1', own, field('c2', 'Farm Beta')), application_record_fields: acres.map((one, at) => ({ id: String(at), sort_order: at, acres: one, field: at === 0 ? own : field('c2', 'Farm Beta') })) });
     mockFrom.mockImplementation(() => buildInMemoryQuery([filed(40, 0), { ...filed(0, 0), id: 'r2' }]));
     await trace([ROW, { ...ROW, application_record_id: 'r2' }]);
-    expect(screen.getByText('Farm Alpha')).toBeInTheDocument();
+    expect(screen.getByText('Farm Alpha, Farm Beta (0 ac)')).toBeInTheDocument();
     expect(screen.getByText('Farm Alpha, Farm Beta')).toBeInTheDocument();
   });
 
@@ -250,7 +250,7 @@ describe('LotTrace: the farms to call', () => {
   ])('keeps the rows and says an owner may be missing when %s', async (_why, answer) => {
     mockFrom.mockImplementation(answer);
     await trace([ROW]);
-    expect(screen.getByText('Farm Alpha')).toBeInTheDocument();
+    expect(screen.getByText(/^Farm Alpha(, another farm)?$/)).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('The owners of some fields could not be read');
   });
 

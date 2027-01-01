@@ -16,8 +16,8 @@ import { parseLocalDate } from '../lib/dateUtils';
 import type { LotApplicationTraceRow } from '../types';
 
 /**
- * The trace names only the job's customer; in a recall every farm that owns a sprayed field must be called too. `complete` is
- * false when an owner may be missing. A row whose lot a correction cleared keeps the job's customer: its field is the one filed
+ * The trace names only the job's customer; in a recall every farm that owns a field of the record must be thought of too. One
+ * whose field was filed at 0 acres says so: that can mean not sprayed or left blank. `complete` is false when an owner may be missing. A row whose lot a correction cleared keeps the job's customer: its field is the one filed
  * before, and the record may hold others now.
  */
 async function withFieldOwners(rows: LotApplicationTraceRow[]): Promise<{ rows: LotApplicationTraceRow[]; complete: boolean }> {
@@ -30,7 +30,7 @@ async function withFieldOwners(rows: LotApplicationTraceRow[]): Promise<{ rows: 
       if (row.lot_cleared) return row;
       const own = fields.get(row.application_record_id) ?? [];
       if (own.length === 0 || own.some((field) => !field.customer_id || (field.customer_id !== row.customer_id && !field.customer?.farm_name))) complete = false;
-      return { ...row, customer_name: recordFarms({ id: row.customer_id, name: row.customer_name || '—' }, own).names };
+      return { ...row, customer_name: recordFarms({ id: row.customer_id, name: row.customer_name || '—' }, own, true).names };
     });
     return { rows: named, complete };
   } catch (err) {

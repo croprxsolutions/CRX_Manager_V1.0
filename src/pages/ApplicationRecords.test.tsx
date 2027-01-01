@@ -166,16 +166,17 @@ it('names every field and every farm of a record, finds it under each farm, and 
       { id: '3', sort_order: 2, field: field('Olson East', 'b') },
       { id: '1', sort_order: 0, field: field('North Eighty', 'a') },
       { id: '2', sort_order: 1, field: field('South Forty', 'a') },
-      // One this login may not read.
+      // A field this login may not read, and one whose owner's name it may not.
       { id: '4', sort_order: 3, field: null },
+      { id: '5', sort_order: 4, field: { ...field('Far Side', 'x'), customer: null } },
     ],
   };
   const old = { ...records[1], id: 'c', customer_id: 'c', customer: null, record_number: 'Record C', field: field('Back Ten', 'c'), application_record_fields: [] };
   from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : [shared, old]));
   render(<ApplicationRecords />);
   const row = async (number: string) => (await screen.findByText(number)).closest('tr');
-  expect(await row('Record A')).toHaveTextContent('North Eighty, South Forty, Olson East');
-  expect(await row('Record A')).toHaveTextContent('Farm A, Farm B');
+  expect(await row('Record A')).toHaveTextContent('North Eighty, South Forty, Olson East, Far Side');
+  expect(await row('Record A')).toHaveTextContent('Farm A, Farm B, another farm');
   expect(await row('Record C')).toHaveTextContent('Back Ten');
   expect(await row('Record C')).toHaveTextContent('Unknown');
 
@@ -184,7 +185,7 @@ it('names every field and every farm of a record, finds it under each farm, and 
   await screen.findByText('Record A');
   expect(screen.queryByText('Record C')).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(exportButton()); });
-  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ customer_name: 'Farm A, Farm B', field_name: 'North Eighty, South Forty, Olson East' })], expect.any(Array), 'application_records');
+  expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ customer_name: 'Farm A, Farm B, another farm', field_name: 'North Eighty, South Forty, Olson East, Far Side' })], expect.any(Array), 'application_records');
 
   await screen.findByText('Record A');
   const search = screen.getByPlaceholderText('Search records...');

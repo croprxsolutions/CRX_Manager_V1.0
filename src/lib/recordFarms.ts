@@ -2,7 +2,7 @@
 import { supabase } from './db';
 import { fetchAllRowsForIds, pageWithList } from './pagedRead';
 
-/** A field with its owner; crew read the owner's name through customers_crew, as every role may. */
+/** A field with its owner; crew read the owner's name through customers_crew, for the farms it gives them. */
 const FIELD = 'field:fields(field_name, customer_id, customer:customers_crew(farm_name))';
 /** What an application_records read asks for to use the functions below. */
 export const RECORD_FIELDS_SELECT = `${FIELD}, application_record_fields(id, sort_order, acres, ${FIELD})` as const;
@@ -32,24 +32,25 @@ export function recordFieldNames(fields: RecordField[]): string {
   return fields.filter((field) => field.field_name).map((field) => `${field.field_name}${fields.length > 1 && isZero(field) ? ' (0 ac)' : ''}`).join(', ');
 }
 
-/** The fields that got some of a lot, for a recall: one filed at 0 acres is left out, unless no field of the record has more. */
-function sprayedFields(fields: RecordField[]): RecordField[] {
-  return fields.some((field) => Number(field.acres) > 0) ? fields.filter((field) => !isZero(field)) : fields;
+/**
+ * The farms a record concerns: its customer first, then each other farm that owns one of its fields. `markZero` (Lot Trace, where no
+ * acres stand beside the fields) says "(0 ac)" after a farm whose every field here was filed at 0 acres while another has more. A farm
+ * this person may not read is "another farm".
+ */
+export function recordFarms(customer: { id: string | null | undefined; name: string }, fields: RecordField[], markZero = false): { ids: string[]; names: string } {
+  const mark = markZero && fields.some((field) => Number(field.acres) > 0);
+  const ids = [...new Set([customer.id, ...fields.map((field) => field.customer_id)].filter((id) => id != null))];
+  const names = ids.filter((id) => id !== customer.id).map((id) => {
+    const own = fields.filter((field) => field.customer_id === id);
+    return `${own[0].customer?.farm_name || 'another farm'}${mark && own.every(isZero) ? ' (0 ac)' : ''}`;
+  });
+  return { ids, names: [customer.name, ...names].join(', ') };
 }
 
-/** The farms a record concerns: its customer first, then each other farm that owns one of its fields. */
-export function recordFarms(customer: { id: string | null | undefined; name: string }, fields: OwnedField[]): { ids: string[]; names: string } {
-  const farms = new Map<string, string | null>(customer.id ? [[customer.id, null]] : []);
-  for (const field of fields) {
-    if (field.customer_id && !farms.has(field.customer_id)) farms.set(field.customer_id, field.customer?.farm_name || null);
-  }
-  return { ids: [...farms.keys()], names: [customer.name, ...[...farms.values()].filter((name) => name !== null)].join(', ') };
-}
-
-/** The sprayed fields of these records with their owners, by record id. Throws when they could not be read. */
-export async function readRecordFields(recordIds: string[]): Promise<Map<string, OwnedField[]>> {
+/** The fields of these records with their acres and owners, by record id. Throws when they could not be read. */
+export async function readRecordFields(recordIds: string[]): Promise<Map<string, RecordField[]>> {
   const { data, error } = await fetchAllRowsForIds(recordIds, (ids, from, to) => pageWithList(supabase
     .from('application_records').select(`id, ${RECORD_FIELDS_SELECT}`, { count: 'exact' }).in('id', ids).order('id').range(from, to)));
   if (error) throw error;
-  return new Map(((data ?? []) as unknown as Array<RecordWithFields & { id: string }>).map((record) => [record.id, sprayedFields(recordFields(record))]));
+  return new Map(((data ?? []) as unknown as Array<RecordWithFields & { id: string }>).map((record) => [record.id, recordFields(record)]));
 }

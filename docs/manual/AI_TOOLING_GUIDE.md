@@ -83,7 +83,7 @@ Check late findings separately. Report a quota failure as a gap.
 |---|---|---|
 | GitHub ruleset `protect-main` | GitHub | Everyone, including admins (no bypass list) |
 | CI (`.github/workflows/ci.yml`) | GitHub Actions | Everyone; three results are required to merge |
-| Vercel preview build | Vercel, reported to GitHub | Everyone; required to merge |
+| Vercel check (pull request builds are skipped and report green) | Vercel, reported to GitHub | Everyone; required to merge |
 | Husky git hooks (`.husky/`) | Your machine, on `git commit` and `git push` | Anyone who ran `npm install` and does not pass `--no-verify` |
 | Claude Code hooks (`.claude/hooks/`) | Inside Claude Code | Claude sessions only |
 | Codex hooks (`.codex/hooks/`) | Inside the Codex CLI or app | Codex sessions only |

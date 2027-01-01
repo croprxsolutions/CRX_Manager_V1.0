@@ -1640,7 +1640,7 @@ export default function Reports() {
           <label className="block text-xs font-medium text-secondary mb-1">End Date</label>
           <input type="date" aria-label="End Date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" />
         </div>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {[
             { key: 'all', label: 'All Time' },
             { key: 'this_season', label: 'This Season' },

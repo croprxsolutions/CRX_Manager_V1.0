@@ -34,7 +34,8 @@ async function expectTotals(page: Page, [earned, adjustments]: number[]) {
   await expect(tile(page, 'Net commission')).toContainText(usd(earned + adjustments));
 }
 const noSidewaysScroll = async (page: Page, at: string) =>
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `no sideways scroll ${at}`).toBe(true);
+  expect(await page.evaluate(() => (document.documentElement.scrollWidth <= document.documentElement.clientWidth ? [] : ['the page', ...Array.from(document.querySelectorAll('main *'))
+    .filter((el) => el.getBoundingClientRect().right > document.documentElement.clientWidth + 1).slice(0, 4).map((el) => `${el.tagName}.${el.className}`)])), `no sideways scroll ${at}`).toEqual([]);
 const entryRows = (page: Page) => dialog(page).getByRole('table').getByRole('row').filter({ hasNot: page.getByRole('columnheader') });
 const tall = async (target: Locator, at: string) => expect((await target.boundingBox())!.height, `touch height ${at}`).toBeGreaterThanOrEqual(44);
 

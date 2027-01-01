@@ -2037,6 +2037,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   // (20270126110000 renamed it, so no generated type carries it yet); keyed by complete_delivery's p_idempotency_key.
   // Prune once the generated types carry it.
   '_complete_delivery_authorized_impl_20270122',
+  // 20270505040000 (local candidate): the same private body, re-emitted under the name 20270309180000 gave it.
+  '_complete_delivery_body_impl_20270307',
   // 20270323130000 (week 4 item 5, local candidate): admin-only setter of a sale's rep; check_idempotency_intent,
   // save_idempotency and the replay receipt. Prune once the generated types carry it.
   'set_order_salesman',

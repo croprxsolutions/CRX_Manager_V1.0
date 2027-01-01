@@ -519,6 +519,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // The same completion body after 20270126110000 renamed it behind the authorizing wrapper; 20270203120000 (#1942)
   // is the first to CREATE it under this name. It keeps the one 'complete_delivery' namespace for the same reason.
   _complete_delivery_authorized_impl_20270122: ['complete_delivery'],
+  // The same body again: 20270309180000 renamed it, and 20270505040000 is the first to CREATE it under this name.
+  _complete_delivery_body_impl_20270307: ['complete_delivery'],
   // Direct EXECUTE is revoked from anon/authenticated/service_role (same
   // postflight). Implementation half of the public
   // create_invoice_for_unbilled_delivery RPC, which delegates to it

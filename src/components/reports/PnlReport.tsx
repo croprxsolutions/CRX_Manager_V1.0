@@ -31,13 +31,13 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
       <span className="block text-xs text-secondary">{row.pct_of_revenue.toFixed(1)}% of revenue</span>
     </>
   );
-  const viewDetails = <span className="inline-flex items-center gap-0.5 font-medium text-crx-green underline underline-offset-2">View details<ChevronRight className="h-4 w-4" aria-hidden="true" /></span>;
+  const viewDetails = <span className="inline-flex items-center gap-0.5 whitespace-nowrap font-medium text-crx-green underline underline-offset-2">View details<ChevronRight className="h-4 w-4" aria-hidden="true" /></span>;
 
   const columns: Column<PnLRow>[] = [
     {
       key: 'line_item', header: 'Line Item', render: (r) => (r.line_item === COMMISSIONS_LINE ? (
         <button {...openDetail} className={`inline-flex min-h-11 flex-wrap items-center gap-x-3 rounded text-left ${FOCUS} disabled:opacity-50`}>
-          {r.line_item} <span className="text-sm">{viewDetails}</span>
+          {r.line_item} <span className="text-sm max-sm:[&_svg]:hidden">{viewDetails}</span>
         </button>
       ) : <span className={r.line_item === 'Net Profit' || r.line_item === 'Revenue' ? 'font-bold text-nav-dark' : ''}>{r.line_item}</span>),
     },

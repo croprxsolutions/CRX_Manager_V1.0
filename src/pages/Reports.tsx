@@ -1776,7 +1776,7 @@ export default function Reports() {
       {/* ═══ FINANCIAL ═══ */}
       {category === 'financial' && (
         <>
-          <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
+          <div className="flex max-w-full flex-wrap gap-1 bg-gray-100 p-1 rounded-lg w-fit">
             {financialTabs.map((t) => (
               <button key={t.key} onClick={() => setFinancialTab(t.key)} className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${financialTab === t.key ? 'bg-white text-nav-dark shadow-sm' : 'text-secondary hover:text-nav-dark'}`}>
                 {t.label}

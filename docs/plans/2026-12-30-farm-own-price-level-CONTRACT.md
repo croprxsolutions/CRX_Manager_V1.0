@@ -76,7 +76,7 @@ Not in scope: new screens, new settings. One plain line on the job page is allow
 - **Shared quote match:** `_field_app_quote_eligible`, `_field_app_sent_quote_price_cents`, `_preview_field_app_invoice_split_impl_20260908`, `create_invoice_from_blend_ticket`, `_save_field_app_split_invoice_impl`, `save_field_app_invoice` (the page check only), and two new private checks they share, `_quote_section_sets_price` and `_sent_quote_sets_price`.
 - **Screens:** the job page's bill preview, only where it assumes one price per product, and the field invoice page's note about a changed price.
 
-One new migration (`20270507210000`), a reverse file, no new table. Re-created functions start from their newest body and pin its hash.
+One new migration (`20270507240000`), a reverse file, no new table. Re-created functions start from their newest body and pin its hash.
 
 ## Proof cases
 

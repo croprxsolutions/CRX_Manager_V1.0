@@ -191,7 +191,7 @@ BEGIN
                              rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
   VALUES (v_job, v_prod_a, 10, 'Gal', 0.5, 'PT', CASE WHEN v_per_unit THEN 1 ELSE 1000 END, 2500, 1);
 
-  -- Since 20270507210000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
+  -- Since 20270507240000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
   SET LOCAL session_replication_role = replica;
   UPDATE public.products SET tier1_price = 25, tier2_price = 25, tier3_price = 25 WHERE id = v_prod_a;
   UPDATE public.cost_history SET new_tier1_price = 25, new_tier2_price = 25, new_tier3_price = 25, changed_at = changed_at - interval '1 year' WHERE product_id = v_prod_a;

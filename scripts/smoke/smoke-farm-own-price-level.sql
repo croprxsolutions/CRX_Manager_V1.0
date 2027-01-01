@@ -1,4 +1,4 @@
--- 20270507210000 (each farm on a field job pays its own price). An invented finished job on two fields: 60 acres paid by its customer at
+-- 20270507240000 (each farm on a field job pays its own price). An invented finished job on two fields: 60 acres paid by its customer at
 -- price level 1 (30.00 a gallon) and 40 acres paid by another farm at level 3 (24.00). Create Invoice bills 6 gallons for 180.00 and 4 for
 -- 96.00. Before the migration the other farm is billed 120.00. Uses invoice numbers. Terminal rollback.
 -- smoke-allow-priced-product-insert: the price levels are what this checks; the row is made with triggers off and rolled back.

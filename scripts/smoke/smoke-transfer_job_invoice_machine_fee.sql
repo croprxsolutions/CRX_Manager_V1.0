@@ -134,7 +134,7 @@ BEGIN
   -- A: single customer + flat line + fee + service FK + forged-actor reject
   -- With the 20270207 transfer helper, 1c job line costs prove the invoice uses catalog costs;
   -- older schemas (historical provers) copy the job-line cost, so there the lines carry the catalog cost.
-  -- Since 20270507210000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
+  -- Since 20270507240000 the bill is each payer's price level on the spray day, not the job's price, so the list has it since before then.
   SET LOCAL session_replication_role = replica;
   UPDATE public.products SET tier1_price = 25, tier2_price = 25, tier3_price = 25 WHERE id = v_prodA;
   UPDATE public.cost_history SET new_tier1_price = 25, new_tier2_price = 25, new_tier3_price = 25, changed_at = changed_at - interval '1 year' WHERE product_id = v_prodA;

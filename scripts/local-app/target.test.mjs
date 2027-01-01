@@ -929,6 +929,50 @@ it('a watcher that lost track rechecks the checkout instead of refusing outright
   }
 });
 
+it('the Impeccable plugin saving its own cache does not refuse a passed walk; its shared files still do', async (t) => {
+  const root = scratch(t);
+  const git = (args) => execFileSync('git', args, { cwd: root });
+  const write = (file, value) => writeFileSync(path.join(root, file), value);
+  git(['init', '--quiet']);
+  git(['config', 'core.autocrlf', 'false']);
+  // Only the shipped .gitignore counts, not one computer's own excludes.
+  git(['config', 'core.excludesFile', '']);
+  write('.gitignore', readFileSync(new URL('../../.gitignore', import.meta.url), 'utf8'));
+  mkdirSync(path.join(root, '.impeccable'));
+  write('.impeccable/config.json', '{}');
+  git(['add', '.']);
+  git(['-c', 'user.name=CRX', '-c', 'user.email=crx@example.invalid', 'commit', '--quiet', '-m', 'fixture']);
+  const cache = '.impeccable/hook.cache.json';
+  const temp = '.impeccable/.hook.cache.json.80128.620278700.tmp';
+  const saveCache = () => { write(temp, '{"n":1}'); renameSync(path.join(root, temp), path.join(root, cache)); };
+  const ignored = (names) => {
+    const result = spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: names.join('\0') });
+    return new Set(result.stdout.toString().split('\0').filter(Boolean));
+  };
+  await wait(20); // fixture writes land in an earlier timestamp tick than the watch
+  let listener;
+  const start = () => watchCheckout(root, ignored, git,
+    (_, __, onChange) => { listener = onChange; return Object.assign(new EventEmitter(), { close() {} }); });
+  const before = checkoutRevision(root, git);
+  const changed = /checkout changed during the browser test/;
+
+  let monitor = start();
+  saveCache();
+  for (const name of [temp, cache]) listener('rename', path.normalize(name));
+  monitor.assertUnchanged(before);
+  listener('rename', path.normalize('.impeccable/design.json'));
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'another file in the plugin folder');
+
+  monitor = start();
+  saveCache();
+  listener('rename', null); // the watcher lost events
+  monitor.assertUnchanged(before);
+  write('.impeccable/config.json', '{"edited":true}');
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'an edited shared file');
+  write('.impeccable/config.json', '{}');
+  assert.throws(() => monitor.assertUnchanged(before), changed, 'an edit restored to the same bytes');
+});
+
 it('watcher ignores change events that only reading a file or folder caused, not edits', async (t) => {
   const root = scratch(t);
   const git = (args) => (args[0] === 'ls-files' ? Buffer.from('src/kept ') : Buffer.alloc(0));

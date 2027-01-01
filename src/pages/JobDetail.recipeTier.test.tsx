@@ -1256,9 +1256,9 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Total Applied').value).toBe('10');
   });
 
-  it('MONEY: a reopened gallon line asks for its cost when its Unit changes, also when it equals the catalog cost', async () => {
+  it('MONEY: a reopened gallon line at the catalog cost keeps an automatic cost when its Unit changes', async () => {
     authRole.current = 'admin';
-    for (const cost of [2000, 1900]) {
+    const costAfterOunces = async (cost: number) => {
       mockToast.mockClear();
       const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: cost, driver: 'rate' };
       serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
@@ -1268,15 +1268,14 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
       await waitFor(() => expect(unit).toBeEnabled());
       fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
-      // An agreed cost can equal the catalog's, and nothing saved tells them apart: never guessed.
-      expect(box('Cost ¢/unit')).toMatchObject({ value: '', placeholder: '' });
-      expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/cost and price were entered per Gal, so they were cleared/));
-      fireEvent.change(priceInput(), { target: { value: '21' } });
-      expect(screen.getByText(/its cost is blank/)).toBeInTheDocument();
-      fireEvent.change(box('Cost ¢/unit'), { target: { value: '16' } });
-      expect(screen.queryByText(/its cost is blank/)).toBeNull();
+      const placeholder = box('Cost ¢/unit').placeholder;
+      const said = mockToast.mock.calls.some(([, text]) => /cost matched the catalog, so the job will use the catalog cost\. If it was an agreed cost, type it/.test(String(text)));
+      expect(said).toBe(cost === 2000); // the switch is never silent
       unmount();
-    }
+      return placeholder;
+    };
+    expect(await costAfterOunces(2000)).toBe('Calculated on save');
+    expect(await costAfterOunces(1900)).toBe(''); // someone's own cost: typed again, never guessed
   });
 
   it('MONEY: a rep who changes the Unit is told about the price only, never the cost', async () => {

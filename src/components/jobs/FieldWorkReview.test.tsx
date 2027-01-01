@@ -696,8 +696,8 @@ describe('FieldWorkReview', () => {
     expect(screen.queryByText(/Save or discard your job edits/)).not.toBeInTheDocument();
   });
 
-  const view = (chemicalsLoading: boolean) => (
-    <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false}
+  const view = (chemicalsLoading: boolean, hasUnsavedEdits = false) => (
+    <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={hasUnsavedEdits}
       chemicalsLoading={chemicalsLoading} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>
   );
 
@@ -727,6 +727,21 @@ describe('FieldWorkReview', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled());
     expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/Save or discard any changes, then press Close job again/));
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+  });
+
+  it('a Close pressed just as the products land ends once the page counts them as unsaved', async () => {
+    let answer: (value: unknown) => void = () => {};
+    rpc.mockResolvedValueOnce({ data: work(), error: null }).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = render(view(true));
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeDisabled();
+    page.rerender(view(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Close job' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    page.rerender(view(false, true));
+    await act(async () => { answer({ data: work(), error: null }); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/Save or discard any changes, then press Close job again/)));
+    expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close job' })).toBeDisabled();
   });
 
   it('products that start loading withdraw an open End unsprayed for good', async () => {

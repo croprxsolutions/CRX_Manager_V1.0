@@ -702,21 +702,24 @@ function pickedChemicalCost(
   };
 }
 
-/**
- * A line whose cost is known to be the catalog's. A supplier's own cost is not, so it is left to re-enter. Nor is one
- * that only equals the catalog's: a line saved in the stock unit does not record where its cost came from.
- */
+/** A reopened line whose saved cost is the catalog's. A supplier's own cost is not, so it is left to re-enter. */
 function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | undefined): boolean {
   if (row.cost_from_catalog) return true;
-  return admin && !row.source_vendor_id && product?.current_cost != null && row.catalog_cost_per_line_unit_dollars != null;
+  if (!admin || row.source_vendor_id || product?.current_cost == null) return false;
+  if (row.catalog_cost_per_line_unit_dollars != null) return true;
+  // A line saved in the stock unit keeps no separate basis: its cost is the catalog's when it still equals it.
+  const sizes = chemUnitSizes(row.unit, productStockUnit(product), product.product_form);
+  return !row.cost_manually_entered && sizes != null && sizes.from === sizes.to
+    && row.cost_per_unit_cents === quantityTimesDollarsCents(1, product.current_cost).toString();
 }
 
-/** What a changed line unit cleared. */
-function unitChangeNotice(row: ChemRow, value: string, asksCost: boolean): string {
+/** What a changed line unit cleared. A cost taken to be the catalog's only because it equals it is named, so an agreed one can be typed again. */
+function unitChangeNotice(row: ChemRow, value: string, admin: boolean, refillsCost: boolean): string {
   const changed = `The Unit changed from ${row.unit} to ${value}. The line's`;
-  return asksCost
-    ? `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.`
-    : `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.`;
+  if (admin && !refillsCost) return `${changed} cost and price were entered per ${row.unit}, so they were cleared — re-enter them per ${value} before saving.`;
+  const assumed = refillsCost && !row.cost_from_catalog && row.catalog_cost_per_line_unit_dollars == null
+    ? ' Its cost matched the catalog, so the job will use the catalog cost. If it was an agreed cost, type it.' : '';
+  return `${changed} price was entered per ${row.unit}, so it was cleared — re-enter it per ${value} before saving.${assumed}`;
 }
 
 function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
@@ -5134,7 +5137,7 @@ export default function JobDetail() {
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        toast('info', unitChangeNotice(updated[i], value, isAdmin && !refillsCost));
+        toast('info', unitChangeNotice(updated[i], value, isAdmin, refillsCost));
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
       }
       if (refillsCost) {

@@ -93,7 +93,9 @@ vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
 vi.mock('../components/jobs/JobAttachments', () => ({ default: () => null }));
 // Its own rules are in FieldWorkReview.test.tsx; here only what the page tells it.
 vi.mock('../components/jobs/FieldWorkReview', () => ({
-  default: ({ chemicalsLoading }: { chemicalsLoading: boolean }) => <p>{chemicalsLoading ? 'Close waits for products' : 'Close may go ahead'}</p>,
+  default: ({ chemicalsLoading, hasUnsavedEdits }: { chemicalsLoading: boolean; hasUnsavedEdits: boolean }) => (
+    <p>{chemicalsLoading ? 'Close waits for products' : hasUnsavedEdits ? 'Close waits for a save' : 'Close may go ahead'}</p>
+  ),
 }));
 vi.mock('../components/jobs/JobFieldMap', () => ({ default: () => null }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -357,6 +359,32 @@ describe('JobDetail closing a batch job (#4717)', () => {
     expect(await screen.findByText('Close waits for products')).toBeInTheDocument();
     await act(async () => { answer({ data: null, error: { message: 'offline' } }); });
     expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
+  });
+
+  it('STOCK: goes from loading straight to unsaved once the recipe is in, so Close stays held', async () => {
+    vi.clearAllMocks();
+    sourceReadiness.stockPath = { available: true, path: 'batch' };
+    localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    onTestFinished(() => localStorage.removeItem('crx-last-recipe-id'));
+    let answer: (value: unknown) => void = () => {};
+    await mountJob();
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipe_items') return serve(table);
+      const reply = new Promise((resolve) => { answer = resolve; });
+      return Object.assign(chain({ data: [], error: null }), { then: reply.then.bind(reply) });
+    });
+    expect(await screen.findByText('Close may go ahead')).toBeInTheDocument();
+    const useLast = await screen.findByRole('button', { name: /Use Last Recipe/ });
+    await waitFor(() => expect(useLast).toBeEnabled());
+    fireEvent.click(useLast);
+    expect(await screen.findByText('Close waits for products')).toBeInTheDocument();
+    await act(async () => {
+      answer({ data: [{ id: 'item-1', recipe_id: 'recipe-1', product_id: 'product-1', product_name: 'Liquid Carrier Product',
+        quantity: 5, unit: 'Gal', rate_per_acre: null, sort_order: 0 }], error: null });
+    });
+    expect(await screen.findByText('Close waits for a save')).toBeInTheDocument();
+    expect(screen.queryByText('Close may go ahead')).not.toBeInTheDocument();
   });
 
   it('STOCK: tells the close step while a crop program is loading into the job', async () => {

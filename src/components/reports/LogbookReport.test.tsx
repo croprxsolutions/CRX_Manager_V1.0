@@ -223,3 +223,30 @@ it('puts each state beside its own county when one aerial record covers several 
   expect(screen.getByText('Adams, Wells, IN')).toBeInTheDocument();
   expect(screen.getByText('Adams, IN')).toBeInTheDocument();
 });
+
+it.each(['customer', 'faa'] as const)('puts the EPA number filed with each product in both %s files', async (tab) => {
+  const product_data = [
+    { product_id: 'p-1', product_name: 'Invented Herbicide', quantity: 20, unit: 'Gal', epa_registration: '987-654' },
+    { product_id: 'p-2', product_name: 'Invented Adjuvant', quantity: 2, unit: 'Gal', epa_registration: null },
+  ];
+  rpc.mockImplementation(() => pagedRpcReply({ data: [{ ...row('Record A'), product_data }], error: null }));
+  render(<LogbookReport />);
+  if (tab === 'faa') {
+    fireEvent.click(screen.getByRole('button', { name: 'FAA Aerial' }));
+  } else {
+    await screen.findByRole('option', { name: 'Farm A' });
+    changeCustomer('farm-a');
+  }
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  await screen.findByText('Record A');
+  const createUrl = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const products = 'Invented Herbicide (20 Gal) [EPA 987-654], Invented Adjuvant (2 Gal)';
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  expect(await fileText(createUrl.mock.lastCall?.[0])).toContain(`"${products}"`);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  const { columns, data } = downloadReportPdf.mock.lastCall![0];
+  const column = columns.find((c: { key: string }) => c.key === 'product_data');
+  expect(column.format(data[0].product_data)).toBe(products);
+});

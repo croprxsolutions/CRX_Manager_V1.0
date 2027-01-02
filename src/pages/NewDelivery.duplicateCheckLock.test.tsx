@@ -265,7 +265,7 @@ describe('New Delivery when the reply is lost (safe-save trial)', () => {
     await schedule();
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.any(String), { sticky: false }));
     expect(notesField()).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Schedule Delivery' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Schedule Delivery' })).toHaveFocus());
     await schedule();
     expect(await screen.findByText('Delivery page')).toBeInTheDocument();
     expect(creates()[1].p_idempotency_key).not.toBe(creates()[0].p_idempotency_key);

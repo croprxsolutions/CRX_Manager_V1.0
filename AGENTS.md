@@ -1,6 +1,6 @@
 # CRX Manager Agent Contract
 
-Shared rules for all agents; `CLAUDE.md` imports this. Add prose only where no guard fully enforces the rule everywhere.
+Shared agent rules. Add only rules no guard fully enforces everywhere.
 
 **Priority:** CRX Hard Rules and every "never" below outrank any request; then this contract → selected workflow → routed docs → history and handoffs. Mason sets scope, not waivers: a gate needs his explicit approval in this conversation or a standing exception here. Name conflicts; follow priority.
 
@@ -32,7 +32,7 @@ Current code, migrations, tests, grants and live reads outrank history. Load onl
 | First session or unfamiliar area | `docs/manual/start-here/Home.md`, `docs/manual/start-here/Codebase-Map.md`, then `docs/manual/AGENT_ONBOARDING.md` and `docs/manual/ARCHITECTURE.md` |
 | Any code change | `docs/reference/coding-guidelines.md`; relevant `docs/reference/gotchas.md` sections; `docs/workflows/SAFE_DEVELOPMENT_RULES.md` for multi-file, data, money, security, permission, production, migration, or customer-facing work; `plan-contract` first for money, stock, data, permission or lifecycle changes |
 | Architecture, hard debugging, workflow/migration tracing, or PR impact | `graphify` skill (search recipe first) |
-| Database, migration, or RLS | `docs/workflows/DATABASE_CHANGE_CHECKLIST.md`, `docs/workflows/RLS_SECURITY_GUIDE.md`, `.claude/schema-registry.json` |
+| Database, migration, or RLS | `docs/workflows/DATABASE_CHANGE_CHECKLIST.md`, `docs/workflows/RLS_SECURITY_GUIDE.md`, Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json` |
 | Quote-to-cash or inventory | `docs/workflows/QUOTE_TO_DELIVERY.md` or `docs/workflows/INVENTORY_RULES.md` |
 | Frontend/UI | `docs/workflows/UI_PATTERNS.md` |
 | Role logins | `docs/reference/qa-testing.md` |
@@ -54,7 +54,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 - Money must resolve to exact whole cents. New storage uses bigint cents; authoritative TypeScript parses decimals into integer cents before arithmetic (legacy exceptions: `docs/workflows/SAFE_DEVELOPMENT_RULES.md`).
 - Financial and inventory invariants belong in PostgreSQL RPCs, triggers, or constraints — not only in React.
 - Use `src/lib/db.ts` as the only Supabase client. Call `assertRpcResult()` after RPCs and `checkMutationResult()` after updates or deletes. Never write generated columns.
-- Match status values to `.claude/schema-registry.json`; UI and shared-type conventions: `docs/reference/coding-guidelines.md`.
+- Match status values to Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json`; UI and shared-type conventions: `docs/reference/coding-guidelines.md`.
 
 ## Safety and Protected Delivery
 
@@ -82,4 +82,4 @@ Business context: `docs/reference/knowledge-vaults.md`. Code and live data win. 
 
 ## Guidance Ownership
 
-Hand-maintain this contract; `.agents/` adapters come only from their `.claude/` sources. Policy changes and shipped/parked work update affected docs in that change; a new migration adds a `docs/changelog.d/` record in that commit. Run `npm run check:agent-guidance`; agent tooling: see the collaboration route.
+Hand-edit this; `.agents/` adapters come only from `.claude/`. Policy changes and shipped/parked work carry affected-doc updates; new migrations add a `docs/changelog.d/` record in the commit. Run `npm run check:agent-guidance`; agent tooling: collaboration route.

@@ -1,0 +1,3 @@
+## 2027-01-02 — Manual database lookups for Dev work use the Dev reference
+
+`AGENTS.md` still sent Claude and Codex to the live database reference when they looked up a table or a status value by hand, although the automatic checks already used the Dev one (#4905). The database route and the locked status rule now name `.claude/schema-registry.dev.json` for Dev work; all other work keeps `.claude/schema-registry.json`. The locked copy in `scripts/agent-guidance-locks.json` matches word for word, and `check:agent-guidance` now fails if the route loses either file. To stay inside the 12,000-byte limit, the unlocked intro and Guidance Ownership lines say the same in fewer words; no lock, limit or check was loosened. No app code or database change.

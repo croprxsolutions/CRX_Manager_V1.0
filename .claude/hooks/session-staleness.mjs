@@ -121,13 +121,13 @@ try {
   const registryPath = isDev ? reference.file : path.join(projectDir, ".claude", "schema-registry.json");
   const checkout = isDev ? reference.root : projectDir;
   if (reference.notice) warnings.push(`session-staleness: ${reference.notice}`);
-  // A damaged Dev snapshot is reported above; its migration list cannot be judged.
-  if (isDev ? !reference.notice : existsSync(registryPath)) {
+  // For Dev the applied-name list alone answers; damage elsewhere in the snapshot is reported above.
+  if (isDev ? reference.registry?._meta.applied_migration_names.length > 0 : existsSync(registryPath)) {
     const registry = isDev ? reference.registry : JSON.parse(readFileSync(registryPath, "utf8"));
     const highWater = registry?._meta?.migrations_high_water;
     const appliedNames = registry?._meta?.applied_migration_names;
 
-    if (Array.isArray(appliedNames) && highWater && /^\d{14}$/.test(String(highWater))) {
+    if (isDev || (Array.isArray(appliedNames) && highWater && /^\d{14}$/.test(String(highWater)))) {
       // v2 with Q6 (FIX 1): decide "behind" by NAME membership, not the raw
       // numeric version compare. Migrations applied via the Supabase MCP get a
       // server-assigned `version` that can be LOWER than the timestamp in the

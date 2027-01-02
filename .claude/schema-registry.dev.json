@@ -6,7 +6,7 @@
     "regenerate_with": "node scripts/regenerate-schema-registry.mjs --dev",
     "purpose": "CRX Dev database reference for schema and migration checks.",
     "note": "The schema-aware hooks use this file for Dev work and the live registry elsewhere. Review skipped_constraints separately.",
-    "migrations_high_water": "20270102150330",
+    "migrations_high_water": "20270102165759",
     "applied_migration_names": [
       "20260207_gap_analysis_fixes.sql",
       "20260209050000_inventory_overhaul",
@@ -971,6 +971,7 @@
       "20270510130000_split_customer_supplied_at_zero",
       "20270510140000_blend_ticket_retired_service_keeps_fee",
       "20270510150000_hand_made_bill_warning",
+      "20270510160000_blend_ticket_invoice_needs_rate_unit",
       "a1_dispatched_list_recent_completed",
       "a1b_dispatched_to_me_completed_tail",
       "accounting_and_integrity_fixes",

@@ -91,23 +91,33 @@ function readDev(file) {
   if (!source.startsWith(`Supabase project ${DEV_PROJECT_REF} (DEV)`)) {
     return { registry: null, problem: `is not labelled as CRX Dev (its source: ${source.slice(0, 120)})` };
   }
-  const bad = [];
-  const sound = (name, value, ok, empty) => { if (ok) return value; bad.push(name); return empty; };
-  const list = (name) => sound(name, raw[name], Array.isArray(raw[name]), []);
-  const map = (name) => sound(name, raw[name], isMap(raw[name]) && Object.keys(raw[name]).length > 0, {});
-  const names = raw._meta.applied_migration_names;
-  const columns = map("columns");
+  const bad = new Set();
+  const text = (v) => typeof v === "string";
+  const texts = (v) => Array.isArray(v) && v.every(text);
+  // Keeps the sound entries of a section; anything dropped puts the section's name in `bad`.
+  const list = (from, name, ok) => {
+    const all = Array.isArray(from[name]) ? from[name] : (bad.add(name), []);
+    return all.filter((entry) => ok(entry) || (bad.add(name), false));
+  };
+  const map = (name, ok) => {
+    const all = isMap(raw[name]) ? Object.entries(raw[name]) : [];
+    if (all.length === 0) bad.add(name);
+    return Object.fromEntries(all.filter(([, entry]) => ok(entry) || (bad.add(name), false)));
+  };
+  const names = list(raw._meta, "applied_migration_names", text);
+  if (names.length === 0) bad.add("applied_migration_names");
+  if (!/^\d{14}$/.test(String(raw._meta.migrations_high_water))) bad.add("migrations_high_water");
   const registry = {
     ...raw,
-    _meta: { ...raw._meta, applied_migration_names: sound("applied_migration_names", names, Array.isArray(names) && names.length > 0, []) },
-    generated_columns: list("generated_columns"),
-    sequences: list("sequences"),
-    tables_without_updated_at: list("tables_without_updated_at"),
-    check_constraints: map("check_constraints"),
-    not_null_columns: map("not_null_columns"),
-    columns: sound("columns", columns, Object.values(columns).every(Array.isArray), {}),
+    _meta: { ...raw._meta, applied_migration_names: names },
+    generated_columns: list(raw, "generated_columns", (c) => text(c?.table) && text(c?.column)),
+    sequences: list(raw, "sequences", text),
+    tables_without_updated_at: list(raw, "tables_without_updated_at", text),
+    check_constraints: map("check_constraints", (c) => Array.isArray(c?.values)),
+    not_null_columns: map("not_null_columns", (t) => texts(t?.no_default) && texts(t?.with_default)),
+    columns: map("columns", texts),
   };
-  return { registry, problem: bad.length ? `is incomplete (${bad.join(", ")})` : null };
+  return { registry, problem: bad.size ? `is incomplete (${[...bad].join(", ")})` : null };
 }
 
 /**

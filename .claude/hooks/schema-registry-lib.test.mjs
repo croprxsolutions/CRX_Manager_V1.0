@@ -288,6 +288,26 @@ r = run(solo, "status-enum-check.mjs", write(solo, "UPDATE widgets SET status = 
 ok(r.denied, "incomplete: a sound section still refuses");
 r = run(solo, "generated-column-check.mjs", write(solo, "UPDATE widgets SET new_total = 1;"));
 ok(!r.denied && /is incomplete \(generated_columns, sequences\)/.test(r.text), "incomplete: the lost section is named");
+// One damaged entry costs only itself: every rule still refuses, and damage is never silent.
+put(solo, devFile, {
+  ...devSnapshot, sequences: [7, ...devSnapshot.sequences], tables_without_updated_at: [null],
+  generated_columns: [null, { table: 1 }, ...devSnapshot.generated_columns],
+  check_constraints: { ...devSnapshot.check_constraints, "a.b": null }, not_null_columns: { ...devSnapshot.not_null_columns, a: { no_default: 1 } },
+  columns: { ...devSnapshot.columns, a: "x" },
+});
+for (const [hook, sql, refusedName] of RULES) {
+  ok(run(solo, hook, write(solo, sql(refusedName === "own" ? "new" : "old"))).denied, `damaged entries: ${hook} still refuses`);
+  ok(/is incomplete/.test(run(solo, hook, write(solo, "SELECT 1;")).text), `damaged entries: ${hook} says so`);
+}
+ok(column(solo, "old").denied && /is incomplete/.test(column(solo, "new").text), "damaged entries: the column check too");
+// Session start needs only the applied-name list.
+for (const [what, damaged] of [
+  ["a lost section", { ...devSnapshot, sequences: null }],
+  ["no version stamp", { ...devSnapshot, _meta: { ...devSnapshot._meta, migrations_high_water: undefined } }],
+]) {
+  put(solo, devFile, damaged);
+  ok(/is incomplete/.test(stale(solo)) && /20270401000000_late\.sql/.test(stale(solo)), `${what}: reported, and missing migrations still listed`);
+}
 put(solo, devFile, devSnapshot);
 
 // ── The live freshness lock still holds in Dev, and nothing here clears it ──

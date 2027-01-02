@@ -1,6 +1,6 @@
 # Behavior contract: Quick Delivery saves the prices the user confirmed
 
-Date: 2027-01-02. Facts read on `34a9d7eb2f` (Dev). Related: crx-tasks #44, issue #3559 item 5. Status: challenged and settled 2027-01-02, nothing built.
+Date: 2027-01-02. Facts read on `34a9d7eb2f` (Dev). Related: crx-tasks #44, issue #3559 item 5. Status: challenged, re-checked and settled 2027-01-02; database PR built on that day, screen PR not started.
 
 ## Outcome and authority
 
@@ -51,17 +51,22 @@ Read in code only:
 **Database** (one migration)
 
 1. **New `preview_quick_delivery(p_customer_id, p_items, p_skip_invoice)`.** Read-only. Returns the figures above as one JSON object, by the same rules as the save: the same tier choice, `safe_cents_qty`, the stock unit, and the standing discount's own rounding and switch.
-   - It runs with the caller's own rights, so it cannot read a cost: staff logins have no right to the cost columns. It also checks for the three roles.
+   - Its own body names no cost column. A signed-in user calls it with their own rights, and staff logins have no right to the cost columns. Inside the save it runs with the save's rights instead, so the promise "no cost" rests on its body, not on who calls it: the result is the same either way (D11).
+   - It checks for the three roles itself.
    - It is one statement, so the customer, products and switch are read at one moment.
    - An inactive product or customer is refused by name.
    - With no invoice, the invoice part is empty and no discount is worked out.
 2. **`create_quick_delivery` gets one optional input, `p_confirmed jsonb DEFAULT NULL`:** the object the preview returned, exactly as shown to the user. For a new save that sends it:
-   1. The preview runs again first. Different: refused before anything is written.
+   1. The preview runs again first. Different: refused before any business row is written. (The wrapper may already have cleared an expired receipt of the same key. The refusal rolls that back too.)
    2. The existing private step writes everything, unchanged.
    3. When an invoice was made, the existing `_recompute_standing_discount_20261231` runs at once instead of waiting for commit. The commit-time step then finds nothing to do.
    4. A private helper, `_quick_delivery_saved_figures`, builds the same object **from the rows just saved**. Different: refused, and the whole transaction rolls back.
 
-Both checks raise `QUICK_DELIVERY_PRICE_CHANGED`, which carries no amount, cost or row. The first gives the right message when a price has also dropped below cost, and uses no order or invoice number. The second is the guarantee: it catches a change that lands while the save waits.
+   These four steps are one private function, `_create_quick_delivery_confirmed`. The public function keeps the receipt rules and calls it in the two places where it called the private step for a new save, with a key and without one. So the receipt rules are not touched, and the recovery file replaces only that one function.
+
+   **Null means not sent.** A missing input, an SQL null and a JSON null are the same thing: no confirmation, today's rules, today's fingerprint. The new screen must never send null; its type does not allow it.
+
+Both checks raise `QUICK_DELIVERY_PRICE_CHANGED`, which carries no amount, cost or row. The first gives the right message when a price has already dropped below cost, and uses no order or invoice number. The second is the guarantee: it catches a change that lands while the save waits.
 
 **Screen:** pressing "Create Quick Delivery" asks for the preview and shows it. Pressing Create sends that same object back.
 
@@ -73,7 +78,7 @@ No new table, lock, flag, queue or job.
 
 - The two objects must be equal as a whole, null-safe. That covers the number and order of lines, every value on them, both totals, and the discount's percent as well as its amount.
 - Lines are matched one to one by position in the request, so a product listed twice is two lines.
-- A saved line is reported only if it has exactly one delivery line, and when an invoice was made exactly one invoice line, that agree with the order line on quantity, unit, unit price and amount. Anything missing or doubled is reported as empty, which never equals a confirmation. Invoice lines store quantity to 4 decimals, as today, so that is how the invoice quantity is checked.
+- A saved line is reported only if it has exactly one delivery line with the order line's product and quantity, and when an invoice was made exactly one invoice line with the order line's product, place in the order, quantity, unit, unit price and amount. Anything missing or doubled is reported as empty, which never equals a confirmation. Invoice lines store quantity to 4 decimals, as today, so that is how the invoice quantity is checked.
 - The invoice total is the saved header, so an unexpected charge or tax line also refuses. Sales tax is part of the object and is always 0 on a quick delivery today.
 - A wrong shape, text where a number belongs, a missing value, or an invoice part that does not match the invoice choice is simply not equal, so it is refused. An empty invoice choice means no invoice, as today.
 
@@ -87,7 +92,7 @@ No new table, lock, flag, queue or job.
 | A call with no retry key | Same checks. Today that branch returns early; it will not. |
 | A retry that finds its receipt | Returns the first result before any check. |
 | `_create_quick_delivery_intent_impl_20260802`, `_quick_delivery_saved_figures` | No app role may call them. |
-| A direct call that sends no confirmation | Still accepted, as today's app needs it. The server still sets the price. Making the confirmation compulsory once old screens are gone is a follow-up, not this change. |
+| A direct call that sends no confirmation | Still accepted, as today's app needs it. The server still sets the price. A line price sent as null is a sent price that matches nothing, so it is refused. Making the confirmation compulsory once old screens are gone is a follow-up, not this change. |
 | Edge Functions, scheduled jobs, offline queue | None calls it. |
 | Later edits of the order or draft, the admin's own rate on a sale, cancelling, completing | Deliberate later actions with their own rules. Not changed. |
 
@@ -107,10 +112,12 @@ No new table, lock, flag, queue or job.
 | Confirming | Create, or go back and edit, which drops the confirmation | |
 | Saving | form and dialog locked | the frozen request: customer, lines, driver, date, notes, invoice choice, confirmed figures, key |
 | Saved | | success, with today's stock and credit warnings |
-| Refused | form unlocked, nothing saved | |
+| Refused, and no earlier try of this request ended "not known" | form unlocked; the message may say nothing was saved | |
+| Refused after an earlier try ended "not known" | form unlocked; the message gives the reason **and** says an earlier try may have been saved, with a link to the Deliveries list. It never says nothing was saved. | |
 | **Not known** (no reply, or one that proves nothing) | form stays locked; "We could not tell whether this delivery was saved" and **Try again** | **the same frozen request and key. No price is read first.** |
 
-- **Try again** returns the first delivery if it was saved, whatever has changed since, with its warnings. If it was not saved, it saves it if the figures still match, or it is refused and the user goes on to fresh figures.
+- **Try again** returns the first delivery if it was saved, whatever has changed since, with its warnings. If it was not saved, it saves it if the figures still match, or it is refused.
+- **Once an outcome was "not known", it stays in doubt until a delivery comes back.** The first request can still arrive after the second was refused (a price moved and moved back), and a refusal can come before the receipt is read (the user was deactivated or lost the role meanwhile). So every later refusal on that key, whatever its code, uses the second wording above. The user may go on to fresh figures with the same key: if the earlier try was saved, its receipt is met and that delivery is opened, not a second one.
 - Closing the form while the outcome is not known keeps the frozen request; opening it again shows the same message. Leaving or reloading the page loses it, as today: the key lives only in that page.
 - "Proves nothing" is what the app's shared `isDefinitiveRpcRejection` does not recognise as a refusal.
 - **The key** is kept until a save is confirmed. A refusal leaves no receipt, so the same key works for the new figures. If a very late first request still gets in, the next one meets its receipt: the screen opens that delivery. If a sales rep gets `DELIVERY_SCOPE_DENIED` there, the screen says an earlier try was saved and to check the Deliveries list. It never says nothing was saved.
@@ -123,6 +130,7 @@ No new table, lock, flag, queue or job.
 |---|---|---|
 | Something changes before the press | | the confirmation opens on fresh figures |
 | A confirmed figure changes while the confirmation is open, or while the save waits | refused, nothing saved | says so, checks again, shows fresh figures, asks again |
+| A price drops below cost while the save waits on stock | today's below-cost refusal, not "price changed": the write rule meets it before the second check. Nothing saved. | says in plain words that the price is now below cost, with no cost, and checks again |
 | It changes and changes back | refused or saved, whichever the save saw; never anything but the confirmed figures | if the fresh figures equal the old ones, it says a price moved and moved back, and still asks again |
 | The discount changes on a no-invoice delivery | not looked at, saves | |
 | The product or customer is turned off during the wait | refused by today's guards | says which |
@@ -145,7 +153,7 @@ A retry is protected while its receipt lasts, 24 hours, as today.
 - With an invoice: "Standing discount 5%: −$5.00", then **Draft invoice total**. A rate above 0 that rounds to nothing shows $0.00. No rate, no line.
 - With no invoice: the order total and "No invoice now. A draft invoice is made when the delivery is completed, less any standing discount on that day." The help under the unticked box says the same, and the success message says "No invoice yet. A draft is made when the delivery is completed."
   - This is the lead's wording choice, to keep the no-invoice flow as it is and describe it truthfully. Whether completion should respect the unticked box is still open with Mason (To-Do decision 35, KI-204).
-- The form's own total is labelled "Order total". After a check the form takes the checked prices. A price the form works out later from the list it loaded is only a guide until the next check.
+- The form's own total is labelled "Order total". After a check the form takes the checked prices **and units**, and the frozen request carries them. So the form never shows an older unit than the one confirmed. The sent unit itself is not used by the server: `a0_lock_quick_delivery_line_unit` (`20270106100000`) puts the product's own unit on a new quick-delivery line whatever was sent, so an old one is not refused (D2). A price the form works out later from the list it loaded is only a guide until the next check.
 - A below-cost refusal is said in plain words, with no cost.
 - Many lines scroll; the totals and buttons stay in view on a phone. Existing kit parts, labels, focus handling, 44px targets and the widths in `UI_PATTERNS.md`. No restyle.
 
@@ -154,13 +162,16 @@ A retry is protected while its receipt lasts, 24 hours, as today.
 **Two PRs into Dev, database first.**
 
 1. **Database PR.** The new input changes the function's signature, so the old version is dropped and the new one created in the same transaction; leaving both would make the app's call ambiguous. Nothing in the local database depends on the old one (`pg_depend` is empty). The file refuses to run unless the functions it relies on are the reviewed bodies, and restates and checks owner, security mode, `search_path` and grants.
-2. **Screen PR.** Merges only after the migration is applied in that environment **and** a signed-in call to the preview, and an old-style create call, have worked through that environment's API. The same order at release.
+2. **Screen PR.** Merges only after the migration is applied in that environment **and** three signed-in calls have worked through that environment's API: the preview, an old-style create, and a create that sends `p_confirmed`. The same order at release.
 
-**Recovery that suits both screens.** The recovery file keeps both functions, the new input and the fingerprint rule, and only takes the checks out. Old and new screens both keep saving, and receipts made before or after still match. It touches no row. The old signature is not restored while any new screen may be open.
+**Recovery that suits both screens.** The recovery file replaces one private function, `_create_quick_delivery_confirmed`, with a simpler one. The public functions, the new input and the receipt rules stay. Old and new screens both keep saving, and receipts made before or after still match. It touches no row. The old signature is not restored while any new screen may be open. The migration can be applied again on top of it.
+- **Kept in recovery:** every confirmed or sent line price is still compared with the saved line at that position, and a difference is still refused. No line is silently saved at another price.
+- **Lost in recovery, in plain words:** the order total, price level, product, quantity and unit are not compared, and neither is anything on the invoice. So if the standing discount changes between the confirmation and the save, **the draft invoice can differ from the total the user confirmed, and nobody is told.** A saved line that a fault doubled or changed elsewhere is not caught. Use it only while the full check is refusing good saves, tell the office to check draft totals of quick deliveries meanwhile, and put the migration back as soon as it is fixed.
 
 **Today's app against the new database:**
 - Nothing changed: saves as today. Its retries still match their receipts, because the fingerprint is unchanged when no confirmation is sent.
-- Price or tier changed: refused instead of silently saved at another price. By the code (not yet watched on screen) it shows only "Failed to create quick delivery" until the form is closed and opened again.
+- A line price changed, also because the tier moved: refused instead of silently saved at another price.
+- **A tier that moves at the same price is not noticed**: that screen sends no tier. It saves as today, at the price the user saw, marked with the tier of that moment. On a refusal it shows, by the code (not yet watched on screen), only "Failed to create quick delivery" until the form is closed and opened again.
 - **Standing discount: still not shown, as today, until that screen is replaced.** Accepted for the time between the two PRs. An open tab checks for a new version every hour and offers Reload.
 - A receipt from before this change shows that a delivery exists, not that its prices were confirmed. A receipt with no owner is refused with the saved delivery named, as today.
 
@@ -169,7 +180,7 @@ UNVERIFIED: which bodies and which discount switch value Dev, staging and live h
 | PR | Files | Sol list |
 |---|---|---|
 | Database | new migration | yes |
-| | recovery file, real-schema prover, migration text test, `src/types/supabase.ts`, `rpcContracts.test.ts`, changelog and migration records, `rpc-functions.md` | no |
+| | recovery file, real-schema prover, migration text test, `src/types/supabase.ts`, `rpcContracts.test.ts`, smoke chain, changelog and migration records (functions are described in the migration record; nothing is added to `rpc-functions.md`) | no |
 | Screen | `QuickDeliveryModal.tsx`, new `QuickDeliveryConfirm.tsx` | yes |
 | | their tests, two local browser specs, `QUOTE_TO_DELIVERY.md` | no |
 
@@ -180,22 +191,22 @@ The cost-exposure allowlist key is made from the live function body, so it is re
 Database: a real migrated local database, each call as the signed-in role. Screen: this checkout's Docker stack through the real screen. Invented data only. Each mismatch in the table above is first shown failing on today's version (done).
 
 - D1 When the confirmation matches, with and without an invoice, for each role, then every row equals what the `20270430160000` version writes for the same request. Ids, document numbers, clock times, and the receipt's fingerprint are left out.
-- D2 When a price rises or falls, the tier moves (also at the same price), or the discount rate moves (also when it rounds to the same cents), then `QUICK_DELIVERY_PRICE_CHANGED`, every table is unchanged and no receipt is left. Two prices that change but leave the same total are refused too.
+- D2 When a price rises or falls, the tier moves (also at the same price), or the discount rate moves (also when it rounds to the same cents), then `QUICK_DELIVERY_PRICE_CHANGED`, every table is unchanged and no receipt is left. Two prices that change but leave the same total are refused too. A product unit that changes is refused the same way, and a stale unit sent with the right confirmation saves. A price below cost at the first check says price changed; one that drops below cost while the save waits on stock gets today's below-cost refusal, with nothing saved.
 - D3 When there is no invoice, then a changed discount or switch does not refuse.
 - D4 When a second connection commits each of those changes, or turns the product or customer off, while the save waits on the key and on stock, then it is refused, or saved exactly as confirmed. Also with a lock timeout: nothing is left, and the same request then works.
 - D5 When the preview runs, then it equals the saved rows before and after commit, over at least 200 mixed saves: roles, tiers, blank and $0 tier prices, rates 0, 0.01, 3.01, 33.33 and 100%, the switch on and off, half-cent amounts, repeated products, fractional quantities, and a large order. One discount line at most, and no extra audit row at commit.
-- D6 When a saved line is removed, doubled or altered by a test trigger, or a charge line is added, then refused.
+- D6 When a saved line is removed, doubled or altered by a test trigger, an invoice line gets another product or place in the order, or a charge line is added, then refused.
 - D7 When the identical request is sent again after the price, product and customer changed, also by a rep for another rep's customer, then the first result returns and nothing is written. An old-style retry of a receipt from before the migration still returns it; an unowned one is refused as today.
 - D8 When a refused request is confirmed at the new figures with the same key, then one order is saved.
-- D9 When today's app calls, by name, through the real API after the function was replaced, then unchanged prices save, a changed price is refused, and the discount is not checked. Record what that screen shows.
-- D10 When there is no key, then matching saves and mismatching is refused. When the confirmation is malformed, then refused. When a driver, an applicator, an inactive user or nobody calls either function, then refused.
-- D11 The preview, as each role on a customer assigned to someone else, returns the figures and no cost; neither it nor the new refusal contains a cost or a row.
-- D12 Exactly one version of each function; grants as written; a drifted body is refused; after the recovery file both an old-style and a new-style save and retry work, and the migration applies again.
+- D9 When the new create call with `p_confirmed` is made by name through the real API, then it saves, and refuses a changed price. When today's app calls, by name, through the real API after the function was replaced, then unchanged prices save, a changed price is refused, and the discount is not checked. Record what that screen shows.
+- D10 When there is no key, then matching saves and mismatching is refused. When the confirmation is malformed, then refused. When it is missing, SQL null or JSON null, then all three are "not sent": same result, same fingerprint. When a driver, an applicator, an inactive user or nobody calls either function, then refused.
+- D11 The preview, as each role on a customer assigned to someone else, returns the figures and no cost; neither it nor the new refusal contains a cost or a row. Run with the owner's rights, as inside the save, it returns the same object, and its body names no cost column.
+- D12 Exactly one version of each function; grants as written; a drifted body is refused; after the recovery file both an old-style and a new-style save and retry work, both still refuse a changed line price, a changed discount is no longer noticed, and the migration applies again.
 - S1 When a price, tier or discount changes before the press, then the confirmation shows the fresh figures, and the saved order and invoice equal them.
 - S2 When it changes with the confirmation open, then nothing is saved, old and new are shown, and only a second press saves. When it has changed back, then it says so and asks again.
-- S3 When the price falls to $0 or below cost, then nothing is saved and the reason is shown with no cost.
+- S3 When the product's unit changes while the form is open, then the confirmation shows the new unit and the save works on the first press. When the price falls to $0 or below cost, then nothing is saved and the reason is shown with no cost.
 - S4 When the check fails or is slow, or the form is closed or reopened meanwhile, then nothing old is confirmed.
-- S5 When the reply is lost, then the form is locked, Try again sends the same request, and one delivery exists, also after the price, product and customer changed, and also after closing and reopening the form. Stock and credit warnings still show.
+- S5 When the reply is lost, then the form is locked, Try again sends the same request, and one delivery exists, also after the price, product and customer changed, and also after closing and reopening the form. Stock and credit warnings still show. When the retry is refused instead (price changed, or the user was deactivated), the message says an earlier try may have been saved and links to the Deliveries list.
 - S6 When saving, then no field can be edited and a double click saves once.
 - S7 When "Create draft invoice" is unticked, then the three messages read as above and completion makes the draft as today.
 - S8 Many lines at 360px: totals and buttons stay reachable, by keyboard too. Sign out from this tab and from a second tab with the confirmation open and with an unknown outcome.
@@ -234,6 +245,21 @@ Database: a real migrated local database, each call as the signed-in role. Scree
 | 1, 66, 82 | Today's app keeps its discount omission until its screen is replaced; stated. Making the confirmation compulsory is a follow-up. |
 | 67, 68, 69, 70, 71 | **Rollout and recovery changed:** checks at apply, an API check before the screen PR, and a recovery file both screens can use. |
 | 72, 73, 74, 75, 76 | 72 and 73: stated. 74 and 75: proof cases corrected. 76: the refusal has its own code; no new monitoring for a screen used by staff. |
+
+**Re-check:** `gpt-6.3-astra`, high, 2027-01-02, on `1cb6947aa6`, 12 findings. Each was checked against the code; 11 stood, and finding 2 stood only in part. This was the contract's one re-check.
+
+| Finding | Settled |
+|---|---|
+| 1 recovery file brings the silent price back | **Changed:** recovery keeps the line-price comparison. What is lost is stated. D12. |
+| 2 a stale unit on the form is refused for ever | The endless refusal cannot happen: the database replaces the sent unit with the product's own (`a0_lock_quick_delivery_line_unit`). **Changed** all the same: the form and the frozen request take the unit from the preview, so the form shows what was confirmed. D2, S3. |
+| 3, 4 an invoice line's product or order can differ unseen | **Changed:** both are compared with the order line. D6. |
+| 5, 6 a refusal after an unknown outcome can wrongly say nothing was saved | **Changed:** it stays in doubt until a delivery comes back. S5. |
+| 7 a drop below cost during a stock wait gives the below-cost refusal | Behavior kept, promise corrected. D2, D4. |
+| 8 today's screen misses a tier change at the same price | Wording corrected. D9. |
+| 9 an expired receipt is cleared before the first check | Wording corrected: no business row is written before it. |
+| 10 rollout gate did not try the new create call | **Changed:** added. D9. |
+| 11 inside the save the preview has the owner's rights | Stated: the promise rests on its body. D11. |
+| 12 an explicit null was not defined | Stated: null, in either form, means not sent. D10. |
 
 ## Open business decisions
 

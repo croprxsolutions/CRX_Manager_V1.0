@@ -174,6 +174,14 @@ describe('FieldAppChemicalEntry', () => {
     expect(screen.getByDisplayValue('65.00')).toBeInTheDocument();
   });
 
+  it('refuses "1e5" in the unit price instead of making it a $0 price for every farm', async () => {
+    const onChange = vi.fn();
+    await renderEntry({ chemicals: [makeLine()], onChemicalsChange: onChange });
+    fireEvent.change(screen.getByDisplayValue('65.00'), { target: { value: '1e5' } });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('65.00')).toBeInTheDocument();
+  });
+
   it('Phase 1 footer banner reflects primaryCustomerTier prop (tells applicator whose tier is previewed)', async () => {
     const { rerender } = await renderEntry({ primaryCustomerTier: 1 });
     expect(screen.getByText(/Estimate using tier 1 pricing/)).toBeInTheDocument();

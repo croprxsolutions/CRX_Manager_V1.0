@@ -161,9 +161,8 @@ export default function CustomerSharesTable({
                           <div className="flex items-center justify-end gap-1">
                             <span className="text-gray-400">$</span>
                             <input
-                              type="number"
-                              step="0.01"
-                              min="0"
+                              type="text"
+                              inputMode="decimal"
                               value={discountByCustomer?.[c.customer_id]?.dollars ?? ''}
                               onChange={(e) => onDiscountChange(c.customer_id, { dollars: e.target.value })}
                               placeholder="0.00"

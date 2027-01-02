@@ -501,8 +501,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
             />
             <Input
               label="Adjustment ($)"
-              type="number"
-              step="0.01"
+              type="text"
               value={adjustmentDollars}
               onChange={(e) => setAdjustmentDollars(e.target.value)}
               placeholder="0.00 (negative for discount)"

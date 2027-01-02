@@ -8,7 +8,7 @@ import { PRODUCT_COLUMNS, withAdminCosts } from '../../lib/costFields';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Product, ProductForm, UnitConversion } from '../../types';
 import { formatCents as fmt } from '../../lib/money';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
+import { parseDollarsToCents, readDollarEntry } from '../../lib/parseCents';
 import { useToast } from '../ui/Toast';
 import NumberBox from '../quotes/NumberBox';
 import { toGallonOrLbEquivalent, fieldAppPricedQuantity } from '../../lib/chemCalculator';
@@ -607,12 +607,12 @@ export default function FieldAppChemicalEntry({
                         disabled={readOnly}
                         value={line.unit_price_cents ? (line.unit_price_cents / 100).toFixed(2) : ''}
                         onText={(text) => {
-                          const cents = text ? parseDollarsToCents(text) : 0;
-                          // null = a third decimal digit was typed. Refuse the keystroke: the
+                          const { cents, problem } = readDollarEntry(text);
+                          // null = a third decimal digit, or not an amount ("1e5"). Refuse the keystroke: the
                           // controlled value stays at the last accepted price rather than
                           // saving a $0 manual override — and say why, so the vanished
                           // character is not mistaken for a typo.
-                          if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return false; }
+                          if (cents === null) { toast('error', problem); return false; }
                           updateLine(line.id, { unit_price_cents: cents, manual_override: true });
                         }}
                         className="w-full pl-5 pr-2 py-1 border rounded text-right text-sm tabular-nums disabled:bg-gray-100 disabled:text-gray-500"

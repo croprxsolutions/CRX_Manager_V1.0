@@ -177,7 +177,7 @@ function dollarsToCents(raw: string): number | null {
   // value into the save RPC. parseDollarsToCents is positive-only and returns cents.
   if (raw == null || raw.trim() === '') return null;
   const cents = parseDollarsToCents(raw);
-  // More than two decimals is refused by the parser (null). Surface it the same
+  // More than two decimals, or text that is no amount, is refused by the parser (null). Surface it the same
   // way as "not entered": validateForSave() then names the line and blocks the
   // save, instead of a truncated price reaching the RPC.
   if (cents === null) return null;
@@ -188,11 +188,11 @@ function dollarsToCents(raw: string): number | null {
   return /^\s*-/.test(raw) ? -cents : cents;
 }
 
-/** True when the operator TYPED an amount the parser refuses (more than two decimals).
+/** True when the operator TYPED an amount the parser refuses for more than two decimals.
  *  dollarsToCents() returns null for both "not entered" and "refused"; validateForSave()
  *  checks this first so the operator is told the real cause (CodeRabbit on PR #588). */
 function hasExcessPrecision(raw: string): boolean {
-  return raw != null && raw.trim() !== '' && parseDollarsToCents(raw) === null;
+  return raw != null && /\.\d{3,}\s*$/.test(raw) && parseDollarsToCents(raw) === null;
 }
 
 /** What a refused save says it leaves off the job (SPLIT_LEFT_OFF): in words, and the keys that say yes to it. Null for any other error. */

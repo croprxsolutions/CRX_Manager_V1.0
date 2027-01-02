@@ -1888,6 +1888,20 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     expect(within(card).queryByText(REP_NOTE)).not.toBeInTheDocument();
   });
 
+  it('a half-typed credit limit keeps the last good one; an emptied box still sets $0', async () => {
+    const limit = within(await billingCard()).getByLabelText('Credit limit') as HTMLInputElement;
+    fireEvent.change(limit, { target: { value: '500' } });
+    // The browser reports "12-" as badInput with an empty value; jsdom cannot, so say so.
+    const badInput = vi.spyOn(limit.validity, 'badInput', 'get').mockReturnValue(true);
+    fireEvent.change(limit, { target: { value: '' } });
+    badInput.mockRestore();
+    expect(limit).toHaveValue(500);
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+
+    fireEvent.change(limit, { target: { value: '' } });
+    expect(limit).toHaveValue(0);
+  });
+
   it('an admin edits every billing field; Save Changes carries all but the discount', async () => {
     const card = await billingCard();
     for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Standing discount', 'Finance charge rate', 'Grace period']) {

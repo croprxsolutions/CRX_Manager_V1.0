@@ -13,7 +13,7 @@ import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { readDollarEntry } from '../lib/parseCents';
 import { runCriticalAction } from '../lib/criticalAction';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { refusalText, useSafeSave, type SafeSaveOutcome } from '../hooks/useSafeSave';
@@ -434,13 +434,13 @@ export default function BlendRecipes() {
       return;
     }
 
-    // A price with more than two decimals is refused (null) and stops the save
-    // by name; it must never reach the RPC as a $0 item price.
-    const itemPriceCents = editItems.map((item) => parseDollarsToCents(item.price_input));
-    const badPriceIdx = itemPriceCents.findIndex((c) => c === null);
+    // A price that is not a plain dollar amount stops the save by name; it must
+    // never reach the RPC as a $0 item price. A blank box still saves as 0.
+    const itemPrices = editItems.map((item) => readDollarEntry(item.price_input));
+    const badPriceIdx = itemPrices.findIndex((price) => price.problem !== null);
     if (badPriceIdx !== -1) {
-      const who = editItems[badPriceIdx].product_name || `item ${badPriceIdx + 1}`;
-      toast('error', `${who}: ${MONEY_PRECISION_MESSAGE}`);
+      const who = editItems[badPriceIdx].product_name || `Item ${badPriceIdx + 1}`;
+      toast('error', `${who} price: ${itemPrices[badPriceIdx].problem}`);
       return;
     }
 
@@ -456,7 +456,7 @@ export default function BlendRecipes() {
         quantity: item.quantity,
         unit: item.unit,
         rate_per_acre: item.rate_per_acre,
-        price_per_unit_cents: itemPriceCents[idx] as number,
+        price_per_unit_cents: itemPrices[idx].cents as number,
         notes: item.notes || null,
       })),
       p_description: form.description || undefined,

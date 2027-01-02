@@ -36,7 +36,7 @@ import CustomerHeaderActions from '../components/customers/CustomerHeaderActions
 import type { Customer, CustomerAddress, CommissionSplit, Quote, Order, Delivery, DeliveryRemainder, Field, LinkedEntityType, ActivityFeedItem, ARAgingRow, ARAgingPricedRow } from '../types';
 import type { Json } from '../types/supabase';
 import { Sentry } from '../lib/sentry';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { POSITIVE_AMOUNT_MESSAGE, readDollarEntry } from '../lib/parseCents';
 import { formatUSD as fmt } from '../lib/money';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { fetchCustomerStatement } from '../lib/customerStatement';
@@ -1917,10 +1917,11 @@ export default function CustomerDetail() {
                   disabled={!isAdmin}
                   value={customer.credit_limit_cents != null ? (customer.credit_limit_cents as number) / 100 : ''}
                   onChange={(e) => {
-                    const cents = e.target.value ? parseDollarsToCents(e.target.value) : 0;
-                    // null = more than two decimals typed. Refuse the keystroke rather than
+                    // Half a number ("1e", "12-") reaches here as blank: refused too, so it is not read as $0.
+                    const { cents, problem } = e.target.validity.badInput ? { cents: null, problem: POSITIVE_AMOUNT_MESSAGE } : readDollarEntry(e.target.value);
+                    // null = more than two decimals, or not an amount. Refuse the keystroke rather than
                     // store 0: a $0 credit limit disables the credit check on quick deliveries.
-                    if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+                    if (cents === null) { toast('error', problem); return; }
                     update('credit_limit_cents', cents);
                   }}
                 />

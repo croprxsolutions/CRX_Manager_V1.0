@@ -594,6 +594,8 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
   it.each([
     ['1.005', null],
     ['1e2', null],
+    ['12-', null],
+    ['', 0],
     ['1.01', 101],
     ['-5', 0],
   ])('a typed discount of %s is sent in exact cents, or refused before anything is saved', async (typed, cents) => {

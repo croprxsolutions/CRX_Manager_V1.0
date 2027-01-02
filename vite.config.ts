@@ -82,6 +82,11 @@ if (liveSchemaTests && liveSchemaUrl !== liveSchemaProductionUrl) {
   );
 }
 
+// Only the sharded CI jobs set VITEST_SHARD, so app builds never load Vitest.
+const sequence = process.env.VITEST_SHARD && process.env.VITEST_SHARD !== 'false'
+  ? { sequencer: (await import('./vitest.sequencer.ts')).default }
+  : undefined;
+
 // https://vitejs.dev/config/
 export const createAppViteConfig = (environment = process.env) => defineConfig({
   plugins: [
@@ -163,6 +168,7 @@ export const createAppViteConfig = (environment = process.env) => defineConfig({
     },
   },
   test: {
+    ...(sequence && { sequence }),
     globals: true,
     environment: 'jsdom',
     // Mason routinely runs several CRX worktrees at once. Letting every local

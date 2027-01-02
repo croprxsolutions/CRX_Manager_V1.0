@@ -4,15 +4,15 @@
 -- the live database: it creates orders and invoices, which draw customer-visible order and invoice
 -- numbers from sequences that a rollback does not return.
 --
--- It is the 20261020210000 chain (smoke-blend-ticket-pricing-guards.sql, whose rules all still
+-- It is the 20261020210000 chain (smoke-blend-ticket-pricing-guards.sql, since deleted, whose rules all still
 -- hold) with its $0 approval step updated to the new contract, plus the rules under test here:
 --   * a ticket line with no product is refused before any invoice row (0. below);
+--   * no order is made from a blend ticket (20261107050000): refused, nothing written (1-2. below);
 --   * an approval names the exact $0 lines (line and product) it was shown: a missing, extra,
 --     re-pointed, empty or malformed list is refused with BELOW_COST_APPROVAL_STALE and writes
 --     nothing (14. d0 below); each listed line says why it is $0 ('kind');
---   * a grower-share override ticket can be invoiced: its $0 "included in grower share" chemical
---     line asks for the admin's approval, lists the line, bills with the reason, and is recorded
---     in below_cost_approvals (16. below).
+--   * per-acre "grower share" pricing is retired (20270224110000): a field split cannot carry a
+--     per-acre price or pricing note (16. below).
 --
 -- Runs as the table owner with request.jwt.claims set to an admin (and a sales rep for the
 -- own-name step), so every function sees the auth.uid() it sees on live. Every refused step must
@@ -31,6 +31,10 @@ DECLARE
   v_pricing jsonb;
   v_customer uuid;
   v_field uuid;
+  v_field_job uuid;
+  v_field_c uuid;
+  v_field_d uuid;
+  v_job6 uuid;
   v_quote uuid;
   v_section uuid;
   v_job uuid;
@@ -74,11 +78,8 @@ DECLARE
   v_numeric numeric;
   v_text text;
   -- 20261021070000
-  v_t11 uuid;
   v_t12 uuid;
   v_field2 uuid;
-  v_line_t11 uuid;
-  v_invoice2 uuid;
   v_zero jsonb;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles
@@ -138,21 +139,28 @@ BEGIN
   VALUES ('[E2E] BTP Farm ' || v_suffix, 2) RETURNING id INTO v_customer;
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BTP Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field;
+  -- The job tickets' own field: a job's quote prices only the field its section names
+  -- (20270129140000). The other tickets stay on a field no quote names, so they bill tier prices.
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_customer, '[E2E] BTP Job Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_job;
+  -- Section C's field, for the ticket moved there (13. below).
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_customer, '[E2E] BTP Field C ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_c;
 
   -- The job's quote: the full product twice at different prices, the tier-1-only product twice at
   -- the same price.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
-  VALUES ('[E2E] BTP-Q-' || v_suffix, v_customer, v_admin, 'sent', true) RETURNING id INTO v_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_quote, '[E2E] BTP Section', 0) RETURNING id INTO v_section;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_full, 0, 7.00, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_700;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_full, 1, 7.50, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_750;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_t1only, 2, 6.00, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_t1_a;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section, v_p_t1only, 3, 6.00, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_t1_b;
+  VALUES ('[E2E] BTP-Q-' || v_suffix, v_customer, v_admin, 'draft', true) RETURNING id INTO v_quote;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
+  VALUES (v_quote, '[E2E] BTP Section', 0, v_field_job) RETURNING id INTO v_section;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_full, 0, 7.00, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_700;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_full, 1, 7.50, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_750;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_t1only, 2, 6.00, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_t1_a;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section, v_p_t1only, 3, 6.00, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_t1_b;
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section, 10) RETURNING id INTO v_job;
 
@@ -161,41 +169,60 @@ BEGIN
   -- admin approval. On live a new $0 quote line needs that approval when the quote is saved
   -- (save_quote); this recreates the rows directly as the table owner with the quote_items
   -- triggers off for this one statement (container only; rolled back).
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_quote, '[E2E] BTP Section B', 1) RETURNING id INTO v_section_b;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
+  VALUES (v_quote, '[E2E] BTP Section B', 1, v_field_job) RETURNING id INTO v_section_b;
+  -- Run the lines' commit-time checks now: ALTER TABLE refuses while they are still waiting.
+  SET CONSTRAINTS public.trigger_c_quote_item_price_required_at_commit IMMEDIATE;
+  SET CONSTRAINTS public.trigger_c_quote_item_price_required_at_commit DEFERRED;
   EXECUTE 'ALTER TABLE public.quote_items DISABLE TRIGGER USER';
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section_b, v_p_full, 0, 0, 20, 10, 2, 'gal/acre');
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section_b, v_p_t1only, 1, 0, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_b_t1_0;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section_b, v_p_t1only, 2, 6.00, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_b_t1_600;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section_b, v_p_full, 0, 0, 20, 10, 2, 'gal', 'Gal');
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section_b, v_p_t1only, 1, 0, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_b_t1_0;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section_b, v_p_t1only, 2, 6.00, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_b_t1_600;
   EXECUTE 'ALTER TABLE public.quote_items ENABLE TRIGGER USER';
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J3-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section_b, 10) RETURNING id INTO v_job3;
   -- A third section that does not list the full product at all.
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_quote, '[E2E] BTP Section C', 2) RETURNING id INTO v_section_c;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_quote, v_section_c, v_p_t1only, 0, 6.00, 20, 10, 2, 'gal/acre');
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
+  VALUES (v_quote, '[E2E] BTP Section C', 2, v_field_c) RETURNING id INTO v_section_c;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_quote, v_section_c, v_p_t1only, 0, 6.00, 20, 10, 2, 'gal', 'Gal');
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J4-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section_c, 10) RETURNING id INTO v_job4;
+  -- T8's own job: a ticket cannot leave a job once it is invoiced (20270409190000), and 13. moves T8.
+  INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
+  VALUES ('E2E-BTP-J6-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section, 10) RETURNING id INTO v_job6;
 
   -- Another customer's quote, whose section a job of this customer has been pointed at.
   INSERT INTO public.customers (farm_name, assigned_tier)
   VALUES ('[E2E] BTP Other Farm ' || v_suffix, 1) RETURNING id INTO v_other_customer;
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
-  VALUES ('[E2E] BTP-Q2-' || v_suffix, v_other_customer, v_admin, 'sent', true) RETURNING id INTO v_other_quote;
-  INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
-  VALUES (v_other_quote, '[E2E] BTP Other Section', 0) RETURNING id INTO v_other_section;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_other_quote, v_other_section, v_p_full, 0, 6.50, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_other;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_other_quote, v_other_section, v_p_full, 1, 6.75, 20, 10, 2, 'gal/acre');
+  VALUES ('[E2E] BTP-Q2-' || v_suffix, v_other_customer, v_admin, 'draft', true) RETURNING id INTO v_other_quote;
+  INSERT INTO public.quote_sections (quote_id, section_name, sort_order, field_id)
+  VALUES (v_other_quote, '[E2E] BTP Other Section', 0, v_field_job) RETURNING id INTO v_other_section;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_other_quote, v_other_section, v_p_full, 0, 6.50, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_other;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_other_quote, v_other_section, v_p_full, 1, 6.75, 20, 10, 2, 'gal', 'Gal');
+  -- Send both, so each has the sent version an invoice reads prices against (20270125163000). These
+  -- are quotes sent at negotiated prices, which the first-send price check (20270427160400) would
+  -- send back to today's prices, so it is off for the send (container only; rolled back).
+  EXECUTE 'ALTER TABLE public.quote_versions DISABLE TRIGGER USER';
+  PERFORM public.create_quote_version(q.id, v_admin, 'presented', 'e2e-btp-send-' || q.id, q.row_version)
+    FROM public.quotes q WHERE q.id IN (v_quote, v_other_quote);
+  EXECUTE 'ALTER TABLE public.quote_versions ENABLE TRIGGER USER';
+  -- Such a link can no longer be made (20270127120000), but the invoice step must still refuse a
+  -- row that already has one: build it with that one guard off (container only; rolled back).
+  SET CONSTRAINTS public.jobs_quote_section_id_fkey IMMEDIATE;
+  EXECUTE 'ALTER TABLE public.jobs DISABLE TRIGGER jobs_live_on_open_booking';
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J2-' || v_suffix, v_customer, v_today, 'scheduled', v_other_quote, v_other_section, 10) RETURNING id INTO v_job2;
+  EXECUTE 'ALTER TABLE public.jobs ENABLE TRIGGER jobs_live_on_open_booking';
+  SET CONSTRAINTS public.jobs_quote_section_id_fkey DEFERRED;
 
-  -- Nine approved, unbilled tickets (T5, T6 and T8 on the job; T6 names another rep; T7 on the
+  -- Nine approved, unbilled tickets (T5, T6 on the job, T8 on its own; T6 names another rep; T7 on the
   -- job pointed at another customer's quote; T9 on the job whose quote prices are unusable).
   FOR v_count IN 1..9 LOOP
     INSERT INTO public.blend_tickets (
@@ -205,10 +232,11 @@ BEGIN
       '[E2E]-BTP-' || v_count || '-' || v_suffix, v_admin, v_customer,
       CASE WHEN v_count = 6 THEN v_other_rep END,
       'completed', 'approved', 'unbilled', 'unlinked', public.current_season(), 10, 'manual',
-      CASE WHEN v_count IN (5, 6, 8) THEN v_job WHEN v_count = 7 THEN v_job2 WHEN v_count = 9 THEN v_job3 END
+      CASE WHEN v_count IN (5, 6) THEN v_job WHEN v_count = 8 THEN v_job6 WHEN v_count = 7 THEN v_job2 WHEN v_count = 9 THEN v_job3 END
     ) RETURNING id INTO v_t;
     INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres)
-    VALUES (v_t, v_field, v_customer, 10);
+    VALUES (v_t, CASE WHEN v_count IN (5, 6, 9) THEN v_field_job WHEN v_count = 8 THEN v_field_c ELSE v_field END,
+      v_customer, 10);
     CASE v_count
       WHEN 1 THEN v_t1 := v_t;
       WHEN 2 THEN v_t2 := v_t;
@@ -307,37 +335,20 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused no-key or stale invoice left an invoice behind';
   END IF;
 
-  -- 1. Order: a tier-2 customer, a product with no tier-2 price -> priced at tier 1, never $0.
+  -- 1-2. No order is made from a blend ticket any more (20261107050000): refused, nothing written.
+  -- Steps 3 and 4 hold the pricing rules on the invoice, the one way a ticket is billed.
   BEGIN
     v_json := public.create_order_from_blend_ticket(v_t1, 'E2E-BTP-1-' || v_suffix, v_today, NULL, v_admin, 'e2e-btp-order-1-' || v_suffix);
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    RAISE EXCEPTION 'SMOKE_FAIL: the tier-1 fallback order was refused: %', v_err;
-  END;
-  IF (v_json::jsonb->>'success')::boolean IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the tier-1 fallback order was not created: %', v_json;
-  END IF;
-  SELECT oi.price_per_unit, o.total_price INTO v_numeric, v_cents
-    FROM public.order_items oi JOIN public.orders o ON o.id = oi.order_id
-   WHERE o.id = (v_json::jsonb->>'order_id')::uuid;
-  IF v_numeric IS DISTINCT FROM 10.00 OR v_cents IS DISTINCT FROM 200 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: an order line was priced at % (order total %) when the tier-2 price was missing; expected the 10.00 tier-1 price', v_numeric, v_cents;
-  END IF;
-
-  -- 2. Order: a product with no price at all -> refused, naming it; nothing written.
-  BEGIN
-    v_json := public.create_order_from_blend_ticket(v_t2, 'E2E-BTP-2-' || v_suffix, v_today, NULL, v_admin, 'e2e-btp-order-2-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: an order was made from a blend ticket with an unpriced product: %', v_json;
+    RAISE EXCEPTION 'SMOKE_FAIL: an order was made from a blend ticket: %', v_json;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BLEND_TICKET_PRICE_MISSING:%' || '[E2E] BTP Unpriced ' || v_suffix || '%'
-       OR v_err LIKE '%[E2E] BTP Full %' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong unpriced-order refusal: %', v_err;
+    IF v_err NOT LIKE 'BLEND_TICKET_ORDERS_DISABLED:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong blend-ticket order refusal: %', v_err;
     END IF;
   END;
-  IF EXISTS (SELECT 1 FROM public.orders WHERE order_number = 'E2E-BTP-2-' || v_suffix)
-     OR (SELECT order_link_status FROM public.blend_tickets WHERE id = v_t2) IS DISTINCT FROM 'unlinked' THEN
+  IF EXISTS (SELECT 1 FROM public.orders WHERE order_number = 'E2E-BTP-1-' || v_suffix)
+     OR (SELECT order_link_status FROM public.blend_tickets WHERE id = v_t1) IS DISTINCT FROM 'unlinked' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused order left an order behind or linked the ticket';
   END IF;
 
@@ -725,6 +736,36 @@ BEGIN
         RAISE EXCEPTION 'SMOKE_FAIL: wrong stale-approval refusal (object): %', v_err;
       END IF;
     END;
+  -- The product's units while the window is open. Its stock unit can no longer change on a saved
+  -- product at all, so an approval cannot go stale that way. The approval is still bound to the
+  -- units it showed: here the default rate unit is changed (as the table owner, product triggers off
+  -- for the one statement, container only) and then restored.
+  BEGIN
+    UPDATE public.products SET unit_size = 'OZ', inventory_unit = 'OZ' WHERE id = v_p_full;
+    RAISE EXCEPTION 'SMOKE_FAIL: a saved product''s stock unit was changed';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    IF v_err IS DISTINCT FROM 'This can''t change on a saved product yet; it waits for the reviewed unit change.' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong stock-unit change refusal: %', v_err;
+    END IF;
+  END;
+  SELECT rate_unit INTO v_text FROM public.products WHERE id = v_p_full;
+  EXECUTE 'ALTER TABLE public.products DISABLE TRIGGER USER';
+  UPDATE public.products SET rate_unit = 'qt' WHERE id = v_p_full;
+  EXECUTE 'ALTER TABLE public.products ENABLE TRIGGER USER';
+  BEGIN
+    v_res := public.create_invoice_from_blend_ticket(v_t9, v_admin, 'e2e-btp-invoice-9sunit-' || v_suffix, 'free sample', v_zero);
+    RAISE EXCEPTION 'SMOKE_FAIL: a $0 approval billed after the product''s units changed: %', v_res;
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err NOT LIKE 'BELOW_COST_APPROVAL_STALE:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for changed product units: %', v_err;
+    END IF;
+  END;
+  EXECUTE 'ALTER TABLE public.products DISABLE TRIGGER USER';
+  UPDATE public.products SET rate_unit = v_text WHERE id = v_p_full;
+  EXECUTE 'ALTER TABLE public.products ENABLE TRIGGER USER';
   IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id = v_t9)
      OR EXISTS (SELECT 1 FROM public.below_cost_approvals WHERE operation = 'create_invoice_from_blend_ticket') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused stale approval left an invoice or an approval behind';
@@ -758,144 +799,45 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: the below-cost context was left set after the invoice';
   END IF;
 
-  -- 16. (20261021070000) A grower-share override ticket can be invoiced. The field bills its
-  --     customer a flat $25.00/acre that includes the chemicals, so the chemical goes on the
-  --     invoice at $0 ("included in grower share"). Before this change the below-cost line guard
-  --     refused that line with no approval context (BELOW_COST_CONTEXT_REQUIRED), so the ticket
-  --     could not be invoiced at all. Now it takes the $0 approval like a $0 quoted line.
+  -- 16. Per-acre "grower share" pricing is retired (20270224110000): no field split can carry a
+  --     per-acre price or a pricing note, so no ticket can bill its chemicals at $0 inside one.
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
   VALUES (v_customer, '[E2E] BTP Share Field ' || v_suffix, 'corn', 10) RETURNING id INTO v_field2;
-  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents, pricing_note)
-  VALUES (v_field2, v_customer, 100, true, 2500, 'package');
-  INSERT INTO public.blend_tickets (
-    ticket_number, uploaded_by, customer_id, status, review_status,
-    payment_status, order_link_status, season, total_acres, source
-  ) VALUES (
-    '[E2E]-BTP-11-' || v_suffix, v_admin, v_customer,
-    'completed', 'approved', 'unbilled', 'unlinked', public.current_season(), 10, 'manual'
-  ) RETURNING id INTO v_t11;
-  INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres)
-  VALUES (v_t11, v_field2, v_customer, 10);
-  INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order, unit_cost_cents)
-  VALUES (v_t11, v_p_full, '[E2E] BTP t11 in grower share', 20, 'Gal', 2, 'gal/ac', 1, 100) RETURNING id INTO v_line_t11;
-  --  a. With no reason the admin is asked first, and the window lists the included chemical.
-  BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t11, v_admin, 'e2e-btp-invoice-11a-' || v_suffix);
-    RAISE EXCEPTION 'SMOKE_FAIL: a grower-share ticket billed its included chemical below cost with no approval: %', v_res;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BELOW_COST_REASON_REQUIRED:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: the grower-share ticket was refused instead of asking for approval: %', v_err;
-    END IF;
-  END;
-  v_detail := substr(v_err, length('BELOW_COST_REASON_REQUIRED:') + 1)::jsonb;
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_detail->'zero_lines') AS e(value)
-              WHERE length(COALESCE(e.value->>'basis', '')) <> 32)
-     OR (SELECT jsonb_agg(e.value - 'basis' ORDER BY e.ord)
-           FROM jsonb_array_elements(v_detail->'zero_lines') WITH ORDINALITY AS e(value, ord)) IS DISTINCT FROM jsonb_build_array(
-       jsonb_build_object('line_id', v_line_t11, 'product_id', v_p_full, 'product_name', '[E2E] BTP Full ' || v_suffix, 'kind', 'grower_share', 'cost_cents', 500))
-     OR v_detail->>'entity_type' IS DISTINCT FROM 'blend_ticket' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the grower-share approval does not list the included chemical: %', v_err;
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id = v_t11) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the grower-share approval request left an invoice behind';
-  END IF;
-  --  a2. (20261021070000) The per-acre price drops to $0 while the window is open: the approval
-  --      was bound to the $25.00/acre basis it showed, so it is refused and writes nothing.
-  UPDATE public.field_billing_defaults SET price_override_cents = 0 WHERE field_id = v_field2;
-  BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t11, v_admin, 'e2e-btp-invoice-11s-' || v_suffix, 'package price', v_detail->'zero_lines');
-    RAISE EXCEPTION 'SMOKE_FAIL: a grower-share approval billed after its per-acre price changed: %', v_res;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err NOT LIKE 'BELOW_COST_APPROVAL_STALE:%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for a changed per-acre price: %', v_err;
-    END IF;
-  END;
-  UPDATE public.field_billing_defaults SET price_override_cents = 2500 WHERE field_id = v_field2;
-  IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id = v_t11) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: a refused changed-price approval left an invoice behind';
-  END IF;
-  --  a3. The product's inventory unit changes from gallons to ounces while the window is open
-  --      (128 times the billed quantity and cost): refused the same way, then restored.
-  DECLARE
-    v_old_unit text;
-  BEGIN
-    SELECT inventory_unit INTO v_old_unit FROM public.products WHERE id = v_p_full;
-    UPDATE public.products SET inventory_unit = 'OZ' WHERE id = v_p_full;
+  FOR v_count IN 1..2 LOOP
     BEGIN
-      v_res := public.create_invoice_from_blend_ticket(v_t11, v_admin, 'e2e-btp-invoice-11u-' || v_suffix, 'package price', v_detail->'zero_lines');
-      RAISE EXCEPTION 'SMOKE_FAIL: a grower-share approval billed after the product unit changed: %', v_res;
-    EXCEPTION WHEN OTHERS THEN
-      GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-      IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-      IF v_err NOT LIKE 'BELOW_COST_APPROVAL_STALE:%' THEN
-        RAISE EXCEPTION 'SMOKE_FAIL: wrong refusal for a changed product unit: %', v_err;
+      INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents, pricing_note)
+      VALUES (v_field2, v_customer, 100, true, CASE WHEN v_count = 1 THEN 2500 END, CASE WHEN v_count = 2 THEN 'package' END);
+      RAISE EXCEPTION 'SMOKE_FAIL: a field split took a per-acre price or pricing note (case %)', v_count;
+    EXCEPTION WHEN check_violation THEN
+      GET STACKED DIAGNOSTICS v_err = CONSTRAINT_NAME;
+      IF v_err IS DISTINCT FROM 'field_billing_defaults_no_per_acre_price' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong per-acre refusal: %', v_err;
       END IF;
     END;
-    UPDATE public.products SET inventory_unit = v_old_unit WHERE id = v_p_full;
-  END;
-  IF EXISTS (SELECT 1 FROM public.invoices WHERE blend_ticket_id = v_t11) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: a refused changed-unit approval left an invoice behind';
-  END IF;
-  --  b. Approved, it bills the $25.00/acre share and the chemical at $0, and records the approval.
-  BEGIN
-    v_res := public.create_invoice_from_blend_ticket(v_t11, v_admin, 'e2e-btp-invoice-11b-' || v_suffix, 'package price', v_detail->'zero_lines');
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
-    RAISE EXCEPTION 'SMOKE_FAIL: the approved grower-share invoice was refused: %', v_err;
-  END;
-  v_invoice2 := (v_res->'invoice_ids'->>0)::uuid;
-  IF (SELECT count(*) FROM public.invoice_items ii
-       WHERE ii.invoice_id = v_invoice2 AND ii.product_id = v_p_full
-         AND ii.unit_price_cents = 0 AND ii.extended_cents = 0
-         AND ii.description LIKE '% — included in grower share') <> 1
-     OR (SELECT count(*) FROM public.invoice_items ii
-          WHERE ii.invoice_id = v_invoice2 AND ii.product_id IS NULL
-            AND ii.unit_price_cents = 2500 AND ii.extended_cents = 25000) <> 1
-     OR (SELECT total_amount_cents FROM public.invoices WHERE id = v_invoice2) IS DISTINCT FROM 25000::bigint THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the grower-share invoice lines are wrong: %',
-      (SELECT jsonb_agg(to_jsonb(ii)) FROM public.invoice_items ii WHERE ii.invoice_id = v_invoice2);
-  END IF;
-  --     The included chemical still costs money: 2 gal/ac x 10 ac x $5.00 = $100.00 of cost, on
-  --     its line and in the invoice cost, at the catalog cost the approval showed (the ticket
-  --     line's own editable copy says $1.00), so the margin is not overstated.
-  IF (SELECT ii.cost_cents FROM public.invoice_items ii
-       WHERE ii.invoice_id = v_invoice2 AND ii.description LIKE '% — included in grower share') IS DISTINCT FROM 500::bigint THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the included chemical line records no cost: %',
-      (SELECT jsonb_agg(to_jsonb(ii)) FROM public.invoice_items ii WHERE ii.invoice_id = v_invoice2);
-  END IF;
-  IF (SELECT total_cost_cents FROM public.invoices WHERE id = v_invoice2) IS DISTINCT FROM 10000::bigint THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the grower-share invoice cost leaves out the included chemical: %',
-      (SELECT total_cost_cents FROM public.invoices WHERE id = v_invoice2);
-  END IF;
-  IF (SELECT count(*) FROM public.below_cost_approvals a
-       JOIN public.invoice_items ii ON ii.id = a.line_id
-      WHERE a.operation = 'create_invoice_from_blend_ticket'
-        AND a.entity_type = 'invoice' AND a.entity_id = v_invoice2
-        AND ii.invoice_id = v_invoice2 AND a.product_id = v_p_full
-        AND a.actor_user_id = v_admin AND a.reason = 'package price'
-        AND a.unit_price_cents = 0 AND a.locked_unit_cost_cents = 500) <> 1 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the included chemical was not flagged in below_cost_approvals: %',
-      (SELECT jsonb_agg(to_jsonb(a)) FROM public.below_cost_approvals a WHERE a.entity_id = v_invoice2);
-  END IF;
-  IF COALESCE(current_setting('app.crx_below_cost_operation', true), '') <> ''
-     OR COALESCE(current_setting('app.crx_below_cost_reason', true), '') <> '' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the below-cost context was left set after the grower-share invoice';
-  END IF;
+  END LOOP;
 
   -- 15. A job whose quote section belongs to another (older) quote of the same customer than the
   --     job's own quote supplies no quoted price: no pick from it, and the line bills its tier.
   INSERT INTO public.quotes (quote_number, customer_id, created_by, status, is_planned)
-  VALUES ('[E2E] BTP-Q3-' || v_suffix, v_customer, v_admin, 'sent', true) RETURNING id INTO v_old_quote;
+  VALUES ('[E2E] BTP-Q3-' || v_suffix, v_customer, v_admin, 'draft', true) RETURNING id INTO v_old_quote;
+  -- The ticket's own field, which no quote section names, so no quote prices it as the grower's own.
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_customer, '[E2E] BTP Field D ' || v_suffix, 'corn', 10) RETURNING id INTO v_field_d;
   INSERT INTO public.quote_sections (quote_id, section_name, sort_order)
   VALUES (v_old_quote, '[E2E] BTP Old Section', 0) RETURNING id INTO v_section_d;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit)
-  VALUES (v_old_quote, v_section_d, v_p_full, 0, 5.50, 20, 10, 2, 'gal/acre') RETURNING id INTO v_qi_d;
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, acres, actual_rate, rate_unit, unit_size)
+  VALUES (v_old_quote, v_section_d, v_p_full, 0, 5.50, 20, 10, 2, 'gal', 'Gal') RETURNING id INTO v_qi_d;
+  EXECUTE 'ALTER TABLE public.quote_versions DISABLE TRIGGER USER';
+  PERFORM public.create_quote_version(q.id, v_admin, 'presented', 'e2e-btp-send-' || q.id, q.row_version)
+    FROM public.quotes q WHERE q.id = v_old_quote;
+  EXECUTE 'ALTER TABLE public.quote_versions ENABLE TRIGGER USER';
+  -- A legacy link too (the section names another booking): the same one guard off, rolled back.
+  SET CONSTRAINTS public.jobs_quote_section_id_fkey IMMEDIATE;
+  EXECUTE 'ALTER TABLE public.jobs DISABLE TRIGGER jobs_live_on_open_booking';
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J5-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section_d, 10) RETURNING id INTO v_job5;
+  EXECUTE 'ALTER TABLE public.jobs ENABLE TRIGGER jobs_live_on_open_booking';
+  SET CONSTRAINTS public.jobs_quote_section_id_fkey DEFERRED;
   INSERT INTO public.blend_tickets (
     ticket_number, uploaded_by, customer_id, status, review_status,
     payment_status, order_link_status, season, total_acres, source, job_id
@@ -904,7 +846,7 @@ BEGIN
     'completed', 'approved', 'unbilled', 'unlinked', public.current_season(), 10, 'manual', v_job5
   ) RETURNING id INTO v_t10;
   INSERT INTO public.blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres)
-  VALUES (v_t10, v_field, v_customer, 10);
+  VALUES (v_t10, v_field_d, v_customer, 10);
   INSERT INTO public.blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order)
   VALUES (v_t10, v_p_full, '[E2E] BTP t10 other quote section', 20, 'Gal', 2, 'gal/ac', 1) RETURNING id INTO v_line_t10;
   BEGIN
@@ -938,7 +880,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_err IS DISTINCT FROM 'SALESMAN_SCOPE_DENIED' THEN RAISE EXCEPTION 'SMOKE_FAIL: wrong own-name refusal: %', v_err; END IF;
+    IF v_err IS DISTINCT FROM 'SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales rep' THEN RAISE EXCEPTION 'SMOKE_FAIL: wrong own-name refusal: %', v_err; END IF;
   END;
   IF (SELECT unit_price_cents FROM public.blend_ticket_products WHERE id = v_line_other) IS NOT NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a refused own-name pick stored a price';

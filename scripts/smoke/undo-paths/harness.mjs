@@ -24,7 +24,6 @@ const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',
-  '20261015230000_staff_photo_storage_access.sql',
   '20261016030000_staff_photo_buckets_private.sql',
 ]);
 // Data migrations that rewrite live rows this database does not have: recorded in the ledger only.
@@ -154,7 +153,8 @@ export function buildContainer({ stopBefore, cpuLimit } = {}) {
     CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$ SELECT string_to_array(name, '/') $$;
     CREATE OR REPLACE FUNCTION storage.filename(name text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT split_part(name, '/', array_length(string_to_array(name, '/'), 1)) $$;
     GRANT USAGE ON SCHEMA storage TO postgres;
-    GRANT ALL ON storage.objects, storage.buckets TO postgres;`, { user: 'supabase_admin' });
+    GRANT ALL ON storage.objects, storage.buckets TO postgres;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated, anon;`, { user: 'supabase_admin' }); // as on the real platform, where row security decides
   psql('CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (version text PRIMARY KEY, name text NOT NULL, statements text[]);');
   for (const name of ['20260727174805_acl_lockdown.sql', '20260727174805_platform_overlay.sql', '20260727174805_cron_jobs.sql', '20260727174805_migration_history.sql']) psql(`\\i /tmp/${name}`, { user: name.includes('overlay') ? 'supabase_admin' : 'postgres' });
   psql(LIVE_UID, { user: 'supabase_admin' });

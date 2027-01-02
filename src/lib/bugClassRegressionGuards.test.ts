@@ -327,13 +327,13 @@ describe('Bug-class regression guards (2026-07-10..20 window)', () => {
     it('fails loudly when only container-only smoke chains were selected', () => {
       const result = spawnSync(
         process.execPath,
-        ['scripts/smoke/run-smoke.mjs', '--spec', 'trg_recalc_order_totals'],
+        ['scripts/smoke/run-smoke.mjs', '--spec', 'mark_product_no_cost_item'],
         { cwd: ROOT, encoding: 'utf8', env: { ...process.env, SUPABASE_DB_URL: '' } }
       );
       const output = `${result.stdout}\n${result.stderr}`;
 
       expect(result.status, output).not.toBe(0);
-      expect(output).toContain('node scripts/smoke/prove-blend-ticket-fractional-cents.mjs');
+      expect(output).toContain('node scripts/smoke/prove-no-cost-item-real-schema.mjs');
     });
 
     for (const smoke of REQUIRED_SMOKES) {

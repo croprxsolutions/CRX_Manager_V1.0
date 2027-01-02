@@ -30,9 +30,7 @@
 --  (b) WITH-SERVICE PATH (guard passes through): same chem fixture shape plus
 --      a FULLY-POPULATED application_services row (is_active = true,
 --      default_rate_per_acre_cents 850, cost_per_acre_cents 300, vehicle_id +
---      created_by set -- the preserved gate includes the original composite
---      'v_app_service IS NOT NULL', true only when EVERY column is non-null,
---      and all 4 live fee-producing services are fully populated like this;
+--      created_by set, like every live fee-producing service;
 --      NO customer_application_rates row, so the default-rate fallback is the
 --      branch exercised) -> EXACTLY 2 lines: the same chem line + a fee line
 --      (description = service name, quantity/acres 10, unit_price_cents 850,
@@ -40,12 +38,10 @@
 --      = 3000, sort_order 9999, rate_unit 'acre', is_application_fee true,
 --      price_source 'tier'); header totals 28500/19000 and
 --      invoices.application_service_id stamped; ticket flips to billed.
---  (b2) PRESERVED-SEMANTICS REGRESSION CHECK: an ACTIVE service row with NULL
---      vehicle_id/created_by fails the composite test, so live silently
---      skipped its fee BEFORE this fix (with-service calls never crashed) --
---      and must STILL skip it after: invoice created, 1 line, ZERO fee lines,
---      total 20000. This pins down that the fix changes ONLY the no-service
---      crash path, not with-service billing.
+--  (b2) NULL-COLUMN SERVICE: an ACTIVE service row with NULL
+--      vehicle_id/created_by still charges its fee (20270129180000 tests the
+--      service by its key; before it the fee was silently dropped): 2 lines,
+--      total 28500.
 --  (c) IDEMPOTENT REPLAY: replaying path (a)'s key returns the cached jsonb
 --      verbatim and does NOT create a second invoice.
 --
@@ -63,11 +59,11 @@
 --   Path (b)'s row sets vehicle_id (FK vehicles.id -- a [SMOKE] ground vehicle
 --   fixture; vehicles requires vehicle_name + vehicle_type IN ('ground','air'))
 --   and created_by (FK profiles.id = the runtime admin) so all 10 columns are
---   non-null and the preserved composite test passes, matching every live
---   fee-producing service. Path (b2)'s row deliberately leaves them NULL.
+--   non-null, matching every live fee-producing service. Path (b2)'s row
+--   deliberately leaves them NULL.
 -- * products: tier1_margin left NULL so trigger calculate_prices_from_margin
---   keeps tier1_price exactly as inserted; product_form NULL so
---   validate_product_units is a no-op.
+--   keeps tier1_price exactly as inserted; product_form 'liquid', which a product
+--   now needs, with liquid units.
 -- * customers.assigned_tier 1 -> derive_customer_shares_from_fields fallback
 --   path yields ONE customer, tier 1, no overrides -> a single invoice per
 --   ticket, invoice_group_id NULL.
@@ -131,8 +127,8 @@ BEGIN
 
   -- Pricing-free shell, then cost/price through the governed preview/apply
   -- path (a priced products INSERT is refused since the Phase 1a cutover).
-  INSERT INTO products (product_name, unit_size, rate_unit, inventory_unit)
-  VALUES ('[SMOKE] AppSvc Guard Product ' || v_suffix, '2.5 GAL', 'oz/ac', 'oz')
+  INSERT INTO products (product_name, unit_size, rate_unit, inventory_unit, product_form)
+  VALUES ('[SMOKE] AppSvc Guard Product ' || v_suffix, '2.5 GAL', 'oz', 'oz', 'liquid')
   RETURNING id INTO v_product_id;
   v_pricing := public.preview_product_pricing_changes('product_page', NULL,
     jsonb_build_array(jsonb_build_object('product_id', v_product_id, 'row_version', 1,
@@ -152,8 +148,7 @@ BEGIN
   VALUES ('[SMOKE] Rig ' || v_suffix, 'ground')
   RETURNING id INTO v_vehicle_id;
 
-  -- Fully populated (all 10 columns non-null) so the preserved composite
-  -- 'v_app_service IS NOT NULL' passes, like every live fee-producing service.
+  -- Fully populated (all 10 columns non-null), like every live fee-producing service.
   INSERT INTO application_services (name, vehicle_id, default_rate_per_acre_cents, cost_per_acre_cents, is_active, created_by)
   VALUES ('[SMOKE] App Svc ' || v_suffix, v_vehicle_id, 850, 300, true, v_admin)
   RETURNING id INTO v_svc_id;
@@ -312,12 +307,8 @@ BEGIN
   END IF;
 
   -- --------------------------------------------------------------------
-  -- 4. PATH (b2): preserved-semantics regression check. An ACTIVE service
-  --    with NULL vehicle_id/created_by fails the original composite
-  --    'v_app_service IS NOT NULL' (true only when EVERY column is
-  --    non-null), so live skipped its fee silently BEFORE this fix -- and
-  --    must STILL skip it after. Pins the fix to the no-service crash path
-  --    only; with-service billing behavior is byte-for-byte preserved.
+  -- 4. PATH (b2): a service is known by its key (20270129180000), so an
+  --    ACTIVE service with NULL vehicle_id/created_by still charges its fee.
   -- --------------------------------------------------------------------
   INSERT INTO application_services (name, default_rate_per_acre_cents, cost_per_acre_cents, is_active)
   VALUES ('[SMOKE] App Svc NQ ' || v_suffix, 850, 300, true)
@@ -345,17 +336,20 @@ BEGIN
   v_inv_c := (v_res_c -> 'invoice_ids' ->> 0)::uuid;
 
   SELECT count(*) INTO v_count FROM invoice_items WHERE invoice_id = v_inv_c;
-  IF v_count <> 1 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL(b2): expected exactly 1 item on the NULL-column-service invoice, got %', v_count;
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL(b2): expected exactly 2 items (chem + fee) on the NULL-column-service invoice, got %', v_count;
   END IF;
   SELECT count(*) INTO v_count FROM invoice_items
-  WHERE invoice_id = v_inv_c AND COALESCE(is_application_fee, false);
-  IF v_count <> 0 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL(b2): NULL-column service produced % fee line(s) -- the fix CHANGED with-service semantics (composite test lost)', v_count;
+  WHERE invoice_id = v_inv_c AND COALESCE(is_application_fee, false)
+    AND description = '[SMOKE] App Svc NQ ' || v_suffix AND quantity = 10
+    AND unit_price_cents = 850 AND extended_cents = 8500 AND cost_cents = 3000;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL(b2): the NULL-column service fee line is missing or wrong: %',
+      (SELECT jsonb_agg(to_jsonb(ii)) FROM invoice_items ii WHERE ii.invoice_id = v_inv_c);
   END IF;
   SELECT total_amount_cents INTO v_count FROM invoices WHERE id = v_inv_c;
-  IF v_count <> 20000 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL(b2): expected total 20000 (chem only), got %', v_count;
+  IF v_count <> 28500 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL(b2): expected total 28500 (chem + fee), got %', v_count;
   END IF;
 
   -- --------------------------------------------------------------------

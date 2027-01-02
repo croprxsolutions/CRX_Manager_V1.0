@@ -248,7 +248,6 @@ const REGRESSION = [
   'smoke-backfill-refuse-split-billing.sql',
   'smoke-blend-invoice-approval-binding.sql',
   'smoke-blend-invoice-binding-lows.sql',
-  'smoke-blend-ticket-pricing-guards.sql',
   'smoke-stock-replay-binding-batch2.sql',
   'smoke-govern-invoice-order-money-lifecycle.sql',
 ];

@@ -400,6 +400,9 @@ DECLARE
   v_expected bigint;
 BEGIN
   SELECT id INTO STRICT v_actor FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY created_at LIMIT 1;
+  -- The chain's own supplier; a local database that already has this invented id keeps its row.
+  INSERT INTO public.vendors (id, name) VALUES (v_vendor, 'Invented supplier ' || v_tag)
+    ON CONFLICT (id) DO NOTHING;
   INSERT INTO public.customers (farm_name, assigned_tier)
     VALUES ('Invented supplier proof ' || v_tag, 1) RETURNING id INTO v_customer;
   INSERT INTO public.fields (customer_id, field_name, total_acres)

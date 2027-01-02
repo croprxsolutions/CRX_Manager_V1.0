@@ -21,8 +21,9 @@
 --
 -- The config writes here are inside the rolled-back transaction, so the persisted
 -- shipped default (OFF/blank) is NEVER changed by this test.
--- Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
+-- Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'. BEGIN keeps both blocks in one transaction, so that rolls back both.
 -- ============================================================================
+BEGIN;
 DO $smoke$
 DECLARE
   v_admin uuid;
@@ -92,9 +93,15 @@ BEGIN
     'manual_override', false
   ));
 
+  -- A database built without the seeded row gets the shipped default here (rolled back). An existing
+  -- row is left alone, so the guard below still refuses a configured one.
+  INSERT INTO app_settings (setting_key, setting_value)
+    VALUES ('fuel_surcharge', '{"enabled": false, "basis": "", "rate": ""}')
+    ON CONFLICT (setting_key) DO NOTHING;
+
   -- Sanity: the persisted setting must START at the shipped inert default.
-  IF (SELECT setting_value::jsonb->>'enabled' FROM app_settings WHERE setting_key='fuel_surcharge') <> 'false'
-     OR NULLIF(TRIM((SELECT setting_value::jsonb->>'rate' FROM app_settings WHERE setting_key='fuel_surcharge')), '') IS NOT NULL THEN
+  IF (SELECT setting_value::jsonb->>'enabled' FROM app_settings WHERE setting_key='fuel_surcharge') IS DISTINCT FROM 'false'
+     OR TRIM((SELECT setting_value::jsonb->>'rate' FROM app_settings WHERE setting_key='fuel_surcharge')) IS DISTINCT FROM '' THEN
     RAISE EXCEPTION 'SMOKE_SETUP: fuel_surcharge setting is not at the OFF/blank default — refusing to test';
   END IF;
 
@@ -173,7 +180,10 @@ BEGIN
   RAISE NOTICE 'P4 OK: enabled+blank-rate total = % = OFF total, 0 surcharge lines', v_total_blank;
 
   RAISE NOTICE 'SMOKE OK: OFF=% ON=% (+%) shares=% blank=%', v_total_off, v_total_on, v_expected_surcharge, v_share_sum, v_total_blank;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
+  -- Back to the default for the second block. Only that block ends the chain with its pass message;
+  -- raising it here too stopped the run before the second block.
+  UPDATE app_settings SET setting_value = '{"enabled": false, "basis": "", "rate": ""}'
+   WHERE setting_key = 'fuel_surcharge';
 END $smoke$;
 
 -- ============================================================================
@@ -219,8 +229,8 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role','authenticated')::text, true);
 
   -- Sanity: persisted setting must START at the shipped inert default.
-  IF (SELECT setting_value::jsonb->>'enabled' FROM app_settings WHERE setting_key='fuel_surcharge') <> 'false'
-     OR NULLIF(TRIM((SELECT setting_value::jsonb->>'rate' FROM app_settings WHERE setting_key='fuel_surcharge')), '') IS NOT NULL THEN
+  IF (SELECT setting_value::jsonb->>'enabled' FROM app_settings WHERE setting_key='fuel_surcharge') IS DISTINCT FROM 'false'
+     OR TRIM((SELECT setting_value::jsonb->>'rate' FROM app_settings WHERE setting_key='fuel_surcharge')) IS DISTINCT FROM '' THEN
     RAISE EXCEPTION 'SMOKE_SETUP: fuel_surcharge setting is not at the OFF/blank default — refusing to test';
   END IF;
 
@@ -229,6 +239,8 @@ BEGIN
     VALUES ('[SMOKE] FuelFix Field '||v_sfx, v_cust, v_acres) RETURNING id INTO v_field;
   INSERT INTO field_billing_defaults (field_id, customer_id, split_pct, is_primary)
     VALUES (v_field, v_cust, 100, true);
+  -- The first block's pricing apply leaves its mode set for the rest of this one transaction.
+  PERFORM set_config('crx.pricing_mode', '', true);
   INSERT INTO products (product_name, unit_size, product_form, inventory_unit)
     VALUES ('[SMOKE] FuelFix Prod '||v_sfx, 'gal', 'liquid', 'Gal') RETURNING id INTO v_prod;
   v_pricing := public.preview_product_pricing_changes('product_page', NULL,

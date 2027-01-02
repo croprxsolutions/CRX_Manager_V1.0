@@ -38,13 +38,22 @@ let flagBefore = '';
 test.beforeAll(() => { flagBefore = settingOf(FLAG); setSetting(FLAG, `'true'`); ensureBillingStart(); });
 test.afterAll(() => { restoreSetting(FLAG, flagBefore); });
 
+/** What Field Setup stores: a split from `from` on, and the daily copy the app makes of it. Smith's percent; Jones pays the rest. */
+const fieldSplit = (field: string, smith: string, jones: string, percent: number, from: string) => `WITH v AS (
+      INSERT INTO public.field_billing_split_versions (field_id, version_number, effective_from)
+      SELECT '${field}', COALESCE(max(version_number), 0) + 1, ${from} FROM public.field_billing_split_versions WHERE field_id = '${field}' RETURNING id)
+    INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
+      SELECT v.id, p.c::uuid, p.pct * 1000000, p.pct * 1000000 FROM v, (VALUES ('${smith}', ${percent}), ('${jones}', ${100 - percent})) AS p(c, pct);
+    SELECT public._refresh_field_billing_defaults_copy_20270303('${field}') \\g /dev/null
+    `;
+
 /** Smith's scheduled 40-acre job on Jones's field, 1 Gal/acre at $15.00, with no split saved on it. */
 function seedJob(split: 'none' | 'half') {
   const tag = randomUUID().slice(0, 8);
   const id = { job: randomUUID(), smith: randomUUID(), jones: randomUUID(), field: randomUUID(), product: randomUUID(), service: randomUUID() };
   asOwner(`INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES ('${id.smith}', 'Smith ${tag} (invented)', 1, true), ('${id.jones}', 'Jones ${tag} (invented)', 2, true);
     INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES ('${id.field}', '${id.jones}', 'North ${tag}', 40, true);
-    ${split === 'half' ? `INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES ('${id.field}', '${id.smith}', 50, false), ('${id.field}', '${id.jones}', 50, true);` : ''}
+    ${split === 'half' ? fieldSplit(id.field, id.smith, id.jones, 50, `${TODAY} - 90`) : ''}
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
       VALUES ('${id.product}', 'Invented Payer Chem ${tag}', 'liquid', 'Gal', 'Gal', 'Gal', 5, 15, 12.34, 15, 1, true);
     INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order) VALUES ('${id.product}', 'Main Warehouse', 'Gal', 1000, 0, 0);
@@ -196,7 +205,7 @@ test('Field Setup changed after the save: the job says so, keeps its split until
   expect(await save(page)).toBe(true);
   await expect.poll(() => stored(j)).toBe('Smith 50, Jones 50');
   await expect(page.getByText(/^Field Setup now says/)).toHaveCount(0);
-  const fieldSetup = (smith: number) => asOwner(`UPDATE public.field_billing_defaults SET split_pct = CASE WHEN customer_id = '${j.smith}' THEN ${smith} ELSE ${100 - smith} END WHERE field_id = '${j.field_id}';`);
+  const fieldSetup = (smith: number) => asOwner(fieldSplit(j.field_id, j.smith, j.jones, smith, TODAY));
   fieldSetup(40);
   await openJob(page, j.job);
   const line = page.getByText(/^Field Setup now says .*(Smith .*40%.*Jones .*60%|Jones .*60%.*Smith .*40%)/);
@@ -216,19 +225,20 @@ test('Field Setup changed after the save: the job says so, keeps its split until
 });
 
 test('Field Setup changed: a completed job only says so, and a tank job says nothing', async ({ page }) => {
-  const changed = () => {
-    const j = seedJob('half');
+  /** Jones alone is saved and Field Setup has no split; then the job goes on, and after that Field Setup says 50/50. */
+  const changed = (goOn: (j: Job) => void) => {
+    const j = seedJob('none');
     asOwner(`INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ('${j.job}', '${j.field_id}', '${j.jones}', 100, true);`);
+    goOn(j);
+    asOwner(fieldSplit(j.field_id, j.smith, j.jones, 50, TODAY));
     return j;
   };
   await signIn(page);
-  const done = changed();
-  complete(done);
+  const done = changed(complete);
   await openJob(page, done.job);
   await expect(page.getByText(/^Field Setup now says .* This job is completed, so its split can't be changed here\.$/)).toBeVisible();
   await expect(page.getByRole('button', { name: "Use the field's split" })).toHaveCount(0);
-  const tank = changed();
-  asOwner(`UPDATE public.jobs SET stock_path = 'batch' WHERE id = '${tank.job}';`);
+  const tank = changed((j) => asOwner(`UPDATE public.jobs SET stock_path = 'batch' WHERE id = '${j.job}';`));
   await openJob(page, tank.job);
   await page.waitForLoadState('networkidle');
   await expect(page.getByText(/^Field Setup now says/)).toHaveCount(0);
@@ -278,7 +288,7 @@ test("Tab and Enter through the Field and payer boxes keep another customer's fi
 // Needs Make invoice for tank jobs; skipped on a database without it.
 test('a tank job bills the split of the day it was sprayed; the saved copy is only offered', async ({ page }) => {
   test.skip(localSql(`SELECT to_regprocedure('public.invoice_field_job(uuid,text,text,text)') IS NULL;`) === 't', 'tank billing is not on this branch');
-  const j = seedJob('half');
+  const j = seedJob('none');
   const actor = localSql(`SELECT ${ACTOR};`);
   const role = localSql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   const batch = settingOf('field_batch_stock_enabled');
@@ -291,6 +301,7 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
         ('${id.before}', '${j.field_id}', 1, ${TODAY} - 90), ('${id.now}', '${j.field_id}', 2, ${TODAY});
       INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct) VALUES
         ('${id.before}', '${j.jones}', 100000000, 100000000), ('${id.now}', '${j.smith}', 50000000, 50000000), ('${id.now}', '${j.jones}', 50000000, 50000000);
+      SELECT public._refresh_field_billing_defaults_copy_20270303('${j.field_id}') \\g /dev/null
       INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${id.rig}', 'Payer Rig ${j.tag}', 'ground', 'active');
       INSERT INTO public.ground_crews (id, name, created_by) VALUES ('${id.crew}', 'Payer Crew ${j.tag}', '${actor}');
       INSERT INTO public.ground_crew_members (crew_id, name, is_active) VALUES ('${id.crew}', 'Payer Mixer ${j.tag}', true);

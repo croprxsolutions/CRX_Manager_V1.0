@@ -67,7 +67,7 @@ import { splitProblem } from '../lib/jobFieldPayers';
 type Split = { customer_id: string; split_pct: number; is_primary: boolean; payer?: { farm_name: string } };
 type PayerRow = { id: string; customer_id: string | null; owner: { farm_name: string } | null; billing_defaults: Split[] | null };
 type Answer = { data: PayerRow[] | null; error: { message: string } | null };
-type SentShare = { field_id: string } & Split;
+type SentShare = { field_id: string; filled_in?: boolean } & Split;
 
 const FAILED: Answer = { data: null, error: { message: 'connection lost' } };
 const pays = (customer_id: string, split_pct: number, is_primary = true): Split => ({ customer_id, split_pct, is_primary });
@@ -199,8 +199,13 @@ const press = async (name: string | RegExp) => {
   await settled();
 };
 const save = () => press('Save Changes');
-const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_job')
+const sentJobs = () => mockRpc.mock.calls.filter(([name]) => name === 'save_job')
   .map(([, args]) => (args as { p_job_payload: { job_date: string; field_shares: SentShare[] } }).p_job_payload);
+/** Who pays, without the mark that says the page filled it in: `marks` has that. */
+const withoutMarks = (shares: SentShare[]) => shares.map(({ filled_in: _mark, ...share }) => share);
+const saves = () => sentJobs().map((sent) => ({ ...sent, field_shares: withoutMarks(sent.field_shares) }));
+/** What each save said of each row: "north jones filled in" or "north jones by hand". */
+const marks = () => sentJobs().map((sent) => sent.field_shares.map((share) => `${share.field_id} ${share.customer_id} ${share.filled_in === true ? 'filled in' : share.filled_in === false ? 'by hand' : 'NO MARK'}`));
 const setDate = (value: string) => fireEvent.change(screen.getByLabelText(/Job Date/), { target: { value } });
 const percents = () => screen.queryAllByPlaceholderText('%').map((box) => (box as HTMLInputElement).value);
 const payerNames = () => screen.queryAllByPlaceholderText('Select customer...').map((box) => (box as HTMLInputElement).value);
@@ -304,7 +309,7 @@ describe('a job field with no saved split', () => {
     expect(payerReads).toEqual([]);
   });
 
-  it.each([['completed', 'No billing split is saved for North 40. Check Field Setup before invoicing.'],
+  it.each([['completed', 'No payer is saved for North 40, on this job or in Field Setup, so the app does not know who pays. Pick the farm that owned the field when this job started. The invoice goes to that farm. If it is not in the list, make that customer active first.'],
     ['invoiced', 'No billing split is saved for North 40.']])('fills in no owner on a job that is %s', async (status, words) => {
     await openJob({ status });
     expect(screen.getByText(words)).toBeInTheDocument();
@@ -592,7 +597,7 @@ describe('a started job after the field is sold to Smith', () => {
     farms(reply(true, JONES));
     await openJob({ status: 'in_progress' });
     expect(payerNames()).toEqual(['Jones Farm']);
-    expect(screen.getByText('No billing split is set. Saving this job will bill Jones Farm 100% for North 40.')).toBeInTheDocument();
+    expect(screen.getByText('No billing split is saved for North 40. Saving this job will bill Jones Farm 100%. If another farm owned it when the job started, pick that farm.')).toBeInTheDocument();
     await save();
     expect(saves()[0].field_shares).toEqual(jonesPaysAll);
   });
@@ -641,6 +646,183 @@ describe('a started job after the field is sold to Smith', () => {
     farms(reply(false, JONES));
     await openJob({ status: 'in_progress' });
     expect(screen.getByText(NOT_READ)).toBeInTheDocument();
+  });
+});
+
+describe('what a save says of each payer: filled in by the page, or by hand', () => {
+  it("the owner and Field Setup's split are filled in; a split saved on the job is not", async () => {
+    await openJob();
+    await save();
+    cleanup();
+    answer = () => north(HALF);
+    await openJob();
+    await save();
+    cleanup();
+    await openJob({ status: 'in_progress', job_field_shares: [{ field_id: 'north', ...pays('smith', 70) }, { field_id: 'north', ...pays('jones', 30, false) }] });
+    await save();
+    expect(marks()).toEqual([['north jones filled in'], ['north smith filled in', 'north jones filled in'], ['north smith by hand', 'north jones by hand']]);
+  });
+
+  it('one edit makes the whole field by hand: a percent, the main payer, or another customer; the other field stays filled in', async () => {
+    answer = (ids) => ({ data: ids.map((id) => ({ id, customer_id: 'jones', owner: { farm_name: 'Jones Farm' }, billing_defaults: id === 'north' ? HALF : [] })), error: null });
+    const two = { job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)] };
+    const byHand = ['north smith by hand', 'north jones by hand', 'home jones filled in'];
+    await openJob(two);
+    fireEvent.change(screen.getAllByPlaceholderText('%')[0], { target: { value: '50.0' } });
+    await save();
+    cleanup();
+    await openJob(two);
+    await act(async () => { fireEvent.click(screen.getAllByRole('checkbox', { name: 'Primary' }).find((box) => !(box as HTMLInputElement).checked)!); });
+    await save();
+    expect(marks()).toEqual([byHand, byHand]);
+    cleanup();
+    answer = () => north();
+    await openJob();
+    await pickLastPayer('Smith Farm');
+    await save();
+    expect(marks()[2]).toEqual(['north smith by hand']);
+  });
+
+  it('a payer with a percent taken off makes what is left by hand; a line that never had one does not', async () => {
+    answer = () => north(HALF);
+    await openJob();
+    await press('Add customer share');
+    await pickLastPayer('Smith Farm');
+    await act(async () => { fireEvent.click(screen.getAllByTitle('Remove share').at(-1)!); });
+    await save();
+    expect(marks()[0]).toEqual(['north smith filled in', 'north jones filled in']);
+    await act(async () => { fireEvent.click(screen.getAllByTitle('Remove share')[0]); });
+    fireEvent.change(screen.getByPlaceholderText('%'), { target: { value: '100' } });
+    await save();
+    expect(marks()[1]).toEqual(['north jones by hand']);
+  });
+
+  it('what Try again and the map bring in is filled in', async () => {
+    answer = (_ids, n) => (n === 1 ? FAILED : north(HALF));
+    await openJob();
+    await pressPayerRetry();
+    await settled();
+    await save();
+    cleanup();
+    answer = () => north();
+    await openJob({ job_fields: [] });
+    await addNorth();
+    await save();
+    expect(marks()).toEqual([['north smith filled in', 'north jones filled in'], ['north jones filled in']]);
+  });
+
+  it("Use the field's split asks for Field Setup, so it is filled in", async () => {
+    stockPath.path = 'at_completion';
+    answer = () => north(HALF);
+    await openJob({ status: 'in_progress', job_field_shares: [{ field_id: 'north', ...pays('smith', 70) }, { field_id: 'north', ...pays('jones', 30, false) }] });
+    await press("Use the field's split");
+    await save();
+    expect(marks()).toEqual([['north smith filled in', 'north jones filled in']]);
+  });
+});
+
+describe('a completed ordinary job with no payer for a field', () => {
+  const ASKS = /^No payer is saved for North 40, on this job or in Field Setup, so the app does not know who pays\./;
+  const PICKED = 'This farm was picked by hand for North 40. You can change it until the job is invoiced.';
+  const picks = () => mockRpc.mock.calls.filter(([name]) => name === 'pick_completed_job_payer').map(([, args]) => args as Record<string, unknown>);
+  /** What the database answers: the fields that were picked, and to a pick. */
+  function server(picked: string[], toPick: () => unknown = () => ({ data: { success: true }, error: null })) {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'get_job_page_payers') return { data: { started: true, fields: [], sprayed: [], picked }, error: null };
+      return name === 'pick_completed_job_payer' ? toPick() : other(name, args);
+    });
+  }
+  beforeEach(() => { stockPath.path = 'at_completion'; });
+
+  it('says so, suggests nobody, and saves the farm that the office picks', async () => {
+    const picked: string[] = [];
+    server(picked, () => {
+      picked.push('north');
+      job = { ...job, job_field_shares: [{ field_id: 'north', ...pays('smith', 100), payer: { farm_name: 'Smith Farm' } }] };
+      return { data: { success: true }, error: null };
+    });
+    await openJob({ status: 'completed' });
+    expect(screen.getByText(ASKS)).toBeInTheDocument();
+    expect(screen.queryByText(/Check Field Setup before invoicing/)).toBeNull();
+    expect(payerNames()).toEqual(['']);
+    expect(screen.getByRole('button', { name: 'Save payer' })).toBeDisabled();
+    await pickLastPayer('Smith Farm');
+    await press('Save payer');
+    expect(picks()).toEqual([{ p_job_id: 'job-a', p_field_id: 'north', p_customer_id: 'smith', p_idempotency_key: 'k:job-a:north:smith' }]);
+    expect(mockToast).toHaveBeenCalledWith('success', 'Saved who pays for North 40.');
+    expect(screen.queryByText(ASKS)).toBeNull();
+    expect(screen.getByText(PICKED)).toBeInTheDocument();
+  });
+
+  it('a changed pick that is not saved holds Transfer to Invoice, and a Field Setup split since is said without contradiction', async () => {
+    answer = () => north(HALF);
+    server(['north']);
+    await openJob({ status: 'completed', job_field_shares: [{ field_id: 'north', ...pays('jones', 100), payer: { farm_name: 'Jones Farm' } }] });
+    expect(screen.getByText(PICKED)).toBeInTheDocument();
+    expect(screen.getByText(/Field Setup now says .* This job keeps the farm picked below\./)).toBeInTheDocument();
+    expect(screen.queryByText(/can't be changed here/)).toBeNull();
+    await pickLastPayer('Smith Farm');
+    await press('Transfer to Invoice');
+    expect(mockToast).toHaveBeenLastCalledWith('warning', 'The farm picked for North 40 is not saved. Press Save payer first.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await pickLastPayer('Jones Farm');
+    await press('Transfer to Invoice');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('says when it could not read whether the farm was picked there, and Try again brings the box', async () => {
+    server(['north']);
+    const good = mockRpc.getMockImplementation()!;
+    let down = true;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers' && down ? { data: null, error: { message: 'connection lost' } } : good(name, args)));
+    await openJob({ status: 'completed', job_field_shares: [{ field_id: 'north', ...pays('jones', 100), payer: { farm_name: 'Jones Farm' } }] });
+    const words = screen.getByText("We couldn't check whether this farm can still be changed here.");
+    expect(screen.queryByText(PICKED)).toBeNull();
+    down = false;
+    await act(async () => { fireEvent.click(within(words.closest<HTMLElement>('[role="alert"]')!).getByRole('button', { name: 'Try again' })); });
+    await settled();
+    expect(screen.getByText(PICKED)).toBeInTheDocument();
+  });
+
+  it('a refused pick says why, and keeps the farm in the box', async () => {
+    server([], () => ({ data: null, error: { message: 'JOB_PAYER_PICK_REFUSED: Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.', code: 'P0001' } }));
+    await openJob({ status: 'completed' });
+    await pickLastPayer('Smith Farm');
+    await press('Save payer');
+    expect(errors()).toEqual(['Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.']);
+    expect(payerNames()).toEqual(['Smith Farm']);
+    expect(screen.getByRole('button', { name: 'Save payer' })).toBeEnabled();
+  });
+
+  it('is not offered where Field Setup has a split, or could not be read', async () => {
+    server([]);
+    answer = () => north(HALF);
+    await openJob({ status: 'completed' });
+    expect(percents()).toEqual(['50', '50']);
+    expect(screen.queryByRole('button', { name: 'Save payer' })).toBeNull();
+    cleanup();
+    answer = () => FAILED;
+    await openJob({ status: 'completed' });
+    expect(screen.getByText('Not loaded from Field Setup')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save payer' })).toBeNull();
+  });
+
+  it('is not offered for a split saved otherwise, on a started, an invoiced or a tank job, or to the crew', async () => {
+    server([]);
+    const offered = () => screen.queryByRole('button', { name: 'Save payer' }) !== null;
+    const seen: boolean[] = [];
+    const look = async (overrides: Record<string, unknown>) => { await openJob(overrides); seen.push(offered()); cleanup(); };
+    await look({ status: 'completed', job_field_shares: [{ field_id: 'north', ...pays('smith', 100) }] });
+    await look({ status: 'in_progress' });
+    await look({ status: 'invoiced' });
+    stockPath.path = 'batch';
+    await look({ status: 'completed' });
+    stockPath.path = 'at_completion';
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    await look({ status: 'completed' });
+    expect(seen).toEqual([false, false, false, false, false]);
   });
 });
 
@@ -1419,7 +1601,7 @@ describe('the Field box and the payer box keep their value', () => {
     expect(errors()).toEqual([]);
     const args = mockRpc.mock.calls.find(([name]) => name === 'save_job')![1] as { p_job_payload: Saved; p_fields: Saved[]; p_chemicals: Saved[] };
     expect(args.p_job_payload).toMatchObject({ customer_id: 'smith', job_date: '2026-03-09' });
-    expect(args.p_job_payload.field_shares).toEqual([
+    expect(withoutMarks(args.p_job_payload.field_shares as unknown as SentShare[])).toEqual([
       { field_id: 'north', ...pays('old', 70) }, { field_id: 'north', ...pays('smith', 30, false) }, { field_id: 'home', ...pays('smith', 100) }]);
     expect(args.p_fields).toEqual([
       expect.objectContaining({ field_id: 'north', acres_to_treat: 40, planted_acres: '38', crop: 'Corn', sort_order: 0 }),

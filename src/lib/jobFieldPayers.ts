@@ -12,8 +12,12 @@ export interface ShareRow {
   payerLabel?: string;
   /** Filled in because the field has no split anywhere: the box says so until its customer or percent is edited, or it is saved. */
   owner_filled_in?: true;
-  /** Its customer or percent was set by hand since the page loaded, or a payer beside it was taken off. Only for a line on the page. */
+  /** Its customer or percent was set by hand since the page loaded, or a payer beside it was taken off. */
   picked?: true;
+  /** The page put it there by itself, from Field Setup or the field's owner. The save then looks it up again (sharesForSave). */
+  filled_in?: true;
+  /** The owner filled in is the one kept for a started job, which nobody recorded at its start: a start since then saves who pays. */
+  kept_owner?: true;
 }
 
 /** Who pays for a field when the job has no split saved for it. */
@@ -22,6 +26,8 @@ export interface FieldPayers {
   setupSplit: { customer_id: string; split_pct: number; is_primary: boolean; name?: string }[];
   ownerId: string;
   ownerName: string | null;
+  /** The owner is the one kept with a started job. */
+  kept?: true;
   /** Its read's number, counted as reads start: of two answers for a field, the higher one is the newer. */
   order: number;
 }
@@ -87,13 +93,13 @@ function parseFieldPayers(row: unknown, order: number): FieldPayers | null {
   return { setupSplit: filledUpTo100(setupSplit), ownerId: row.customer_id, ownerName: farmName(row.owner) ?? null, order };
 }
 
-type Farm = { ownerId: string; ownerName: string | null };
+type Farm = { ownerId: string; ownerName: string | null; kept: true };
 type FarmOfField = { field_id: string; customer_id: string; customer: unknown };
 
 async function readJobPagePayers(jobId: string) {
   const { data, error } = await supabase.rpc('get_job_page_payers', { p_job_id: jobId });
   if (error) throw error;
-  return assertRpcResult<{ started: boolean; fields: FarmOfField[]; sprayed: FarmOfField[] }>(data, 'get_job_page_payers');
+  return assertRpcResult<{ started: boolean; fields: FarmOfField[]; sprayed: FarmOfField[]; picked?: string[] }>(data, 'get_job_page_payers');
 }
 
 /**
@@ -114,7 +120,21 @@ export async function readNoticeFarms(jobId: string) {
 async function readLockedOwners(jobId: string): Promise<Map<string, Farm>> {
   const answer = await readJobPagePayers(jobId);
   if (!answer.started) throw new Error('The job is no longer started');
-  return new Map(answer.fields.map((field) => [field.field_id, { ownerId: field.customer_id, ownerName: savedPayerName(field.customer) ?? null }]));
+  return new Map(answer.fields.map((field) => [field.field_id, { ownerId: field.customer_id, ownerName: savedPayerName(field.customer) ?? null, kept: true }]));
+}
+
+/** The fields of a completed job whose farm the office picked there (pick_completed_job_payer): that pick can still be changed. */
+export async function readPickedFields(jobId: string): Promise<string[]> {
+  return (await within(READ_LIMIT_MS, readJobPagePayers(jobId))).picked ?? [];
+}
+
+/** Saves the farm that pays for a field of a completed job that has no payer anywhere, or changes an earlier pick. */
+export async function pickCompletedJobPayer(jobId: string, fieldId: string, customerId: string, idempotencyKey: string): Promise<void> {
+  const { data, error } = await supabase.rpc('pick_completed_job_payer', {
+    p_job_id: jobId, p_field_id: fieldId, p_customer_id: customerId, p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw error;
+  assertRpcResult(data, 'pick_completed_job_payer');
 }
 
 /**
@@ -164,13 +184,13 @@ export function filledInShares(fieldId: string, payers: FieldPayers, canChange: 
   if (payers.setupSplit.length > 0) {
     return payers.setupSplit.map((share) => ({
       field_id: fieldId, customer_id: share.customer_id, split_pct: share.split_pct.toString(), is_primary: share.is_primary,
-      payerLabel: share.name,
+      payerLabel: share.name, filled_in: true,
     }));
   }
   if (!canChange) return [];
   return [{
     field_id: fieldId, customer_id: payers.ownerId, split_pct: '100', is_primary: true,
-    payerLabel: payers.ownerName ?? undefined, owner_filled_in: true,
+    payerLabel: payers.ownerName ?? undefined, owner_filled_in: true, filled_in: true, ...(payers.kept && { kept_owner: true as const }),
   }];
 }
 
@@ -187,8 +207,8 @@ export function withFieldShares(all: ShareRow[], fieldId: string, rows: ShareRow
   return others;
 }
 
-/** For the page's "changed" comparison: a payer's name is only shown, so having it is no change. */
-export const withoutPayerNames = (key: string, value: unknown) => (key === 'payerLabel' || key === 'picked' ? undefined : value);
+/** For the page's "changed" comparison: a payer's name is only shown, and how a row came there is no change of it. */
+export const withoutPayerNames = (key: string, value: unknown) => (['payerLabel', 'picked', 'filled_in', 'kept_owner'].includes(key) ? undefined : value);
 
 /**
  * The page's "changed" comparison after Try again filled in a loaded field. Only that field's rows are added, and only
@@ -206,6 +226,20 @@ const percent = (share: ShareRow) => parseFloat(share.split_pct) || 0;
 
 /** The rows a save sends: a payer with a share above 0. */
 export const sharesToSend = (shares: ShareRow[]) => shares.filter((share) => share.field_id && share.customer_id && percent(share) > 0);
+
+/**
+ * The same rows as save_job takes them. `filled_in` says that the page put this field's payers there and nobody touched them: the save
+ * then stores Field Setup's split of that moment, or the owner, and not an answer that may be from before midnight or a sale.
+ */
+export function sharesForSave(shares: ShareRow[]) {
+  const sent = sharesToSend(shares);
+  // Also by a line that is emptied, and so not sent.
+  const touched = new Set([...shares.filter((share) => share.picked), ...sent.filter((share) => !share.filled_in)].map((share) => share.field_id));
+  return sent.map((share) => ({
+    field_id: share.field_id, customer_id: share.customer_id, split_pct: parseFloat(share.split_pct), is_primary: share.is_primary,
+    filled_in: !touched.has(share.field_id),
+  }));
+}
 
 export type SplitProblem = 'twice' | 'no percent' | 'no customer' | 'not 100';
 

@@ -2232,6 +2232,25 @@
         "regression"
       ]
     },
+    "owner_lock_gaps": {
+      "chain": "smoke-owner-lock-gaps.sql",
+      "container_prover": "prove-owner-lock-gaps-real-schema.mjs",
+      "description": "REQUIRES 20270510110000. Picks the farm that pays for a field of a completed ordinary job with nobody saved, then another one: the second is saved, both are in the activity feed, and the job page is told the field was picked; a field with a split saved by hand is refused; one farm at 99.996% becomes 100% when the job starts; a signed-in admin cannot read the table. Needs an active admin, terminal rollback. The prover runs five cases first without the migration, where each goes wrong, and then with it: a split that begins today, a tank job billed before the owner lock, an old job page, cents, and a job that could not be invoiced; also who may pick, picks beside Create Invoice and Field Setup, the answers for every other job, and the undo.",
+      "covers": [
+        "pick_completed_job_payer",
+        "_job_payer_is_picked",
+        "_field_payers_today",
+        "_make_job_splits_whole",
+        "_settle_saved_job_payers",
+        "_lock_job_field_owners",
+        "save_job",
+        "get_job_page_payers"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "field_owner_locks_at_start": {
       "chain": "smoke-field-owner-locks-at-start.sql",
       "container_prover": "prove-field-owner-lock-real-schema.mjs",

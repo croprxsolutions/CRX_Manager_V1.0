@@ -21501,6 +21501,15 @@ export type Database = {
       }
       get_program_completion: { Args: { p_season?: number }; Returns: Json }
       get_job_page_payers: { Args: { p_job_id: string }; Returns: Json }
+      pick_completed_job_payer: {
+        Args: {
+          p_customer_id: string
+          p_field_id: string
+          p_idempotency_key?: string
+          p_job_id: string
+        }
+        Returns: Json
+      }
       get_job_payer_program_links: { Args: { p_job_id: string }; Returns: Json }
       get_program_progress_summary: { Args: never; Returns: Json }
       get_payer_program_completion: { Args: { p_season?: number }; Returns: Json }

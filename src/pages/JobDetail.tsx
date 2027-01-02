@@ -90,11 +90,12 @@ import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import {
   baselineWithFilledIn, boxOptions, differsFromFieldSetup, filledInShares, jobSplitCanChange, namedFields, payersNotReadMessage,
-  keepSavedRow, paidByOne, readFieldPayers, readNoticeFarms, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
+  keepSavedRow, paidByOne, readFieldPayers, readNoticeFarms, savedPayerName, sharesForSave, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
 } from '../lib/jobFieldPayers';
 import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
 import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
 import { FieldSetupDiffers, FieldSharesHeader, PayersNotReadBar } from '../components/jobs/JobFieldPayerNotices';
+import { CompletedJobPayerPick, usePickedFields } from '../components/jobs/CompletedJobPayerPick';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
 import { completionAcresInfo, confirmAcresMessage } from '../components/jobs/completionAcres';
@@ -2380,6 +2381,8 @@ export default function JobDetail() {
     isEditable && jobStockPath.path === 'at_completion' && deletedAt === null && (jobCanStillChange || status === 'completed'),
     baselineSettleTick,
   );
+  const pickedFields = usePickedFields(
+    isEditable && status === 'completed' && deletedAt === null && jobStockPath.path === 'at_completion' ? id : undefined, baselineSettleTick);
   // What is saved for a field whose payer could not be read, so Try again keeps that row as the first read would have.
   const unreadSavedRowsRef = useRef<ShareRow[]>([]);
   const fieldPayerReads = useFieldPayerReads((fieldId: string, payers: FieldPayers) => {
@@ -3935,13 +3938,7 @@ export default function JobDetail() {
         additional_info: additionalInfo || null,
         internal_memo: internalMemo || null,
         // Per-field customer shares (only fields that have explicit shares).
-        field_shares: sharesToSend(shareRows)
-          .map((s) => ({
-            field_id: s.field_id,
-            customer_id: s.customer_id,
-            split_pct: parseFloat(s.split_pct),
-            is_primary: s.is_primary,
-          })),
+        field_shares: sharesForSave(shareRows),
       };
 
       const fieldsPayload = fieldRows.map((f, i) => ({
@@ -5017,6 +5014,7 @@ export default function JobDetail() {
     if (key === 'customer_id') Object.assign(updated[idx], { payerLabel: customers.find((c) => c.id === value)?.farm_name, picked: true });
     if (key === 'split_pct') updated[idx].picked = true;
     if (key === 'customer_id' || key === 'split_pct') delete updated[idx].owner_filled_in;
+    delete updated[idx].filled_in;
     setShareRows(updated);
   };
 
@@ -5293,6 +5291,10 @@ export default function JobDetail() {
   const canCancel = !isNew && (status === 'scheduled' || status === 'in_progress') && officeCanChange;
   // Batch jobs bill in the field work review's Billing part; the legacy transfer refuses them (BATCH_JOB_BILLING_FORBIDDEN).
   const canTransfer = !isNew && status === 'completed' && officeCanChange && !isBatchJob;
+  /** The office can pick who pays for a field of this job that has no payer anywhere. Where nothing was sprayed there is no bill. */
+  const canPickPayer = canTransfer && billedFrom === 'job' && !endedUnsprayed;
+  const asksWhoPays = (fieldId: string, shares: ShareRow[]) => canPickPayer
+    && (shares.length === 0 || (shares.length === 1 && pickedFields.has(fieldId)));
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';
@@ -5859,7 +5861,7 @@ export default function JobDetail() {
                         <div className="bg-gray-50 rounded-lg p-2.5">
                           <FieldSharesHeader fieldName={namedFields(fieldRows, (fieldId) => fieldId === f.field_id)[0]} shares={fieldShares}
                             read={payerRead} crew={isCrew} canChange={jobCanStillChange} planned={jobIsPlanned} completed={status === 'completed'} endedUnsprayed={endedUnsprayed}
-                            billedFrom={billedFrom} />
+                            billedFrom={billedFrom} asksWhoPays={asksWhoPays(f.field_id, fieldShares)} />
                           <FieldSetupDiffers setup={payerRead ? undefined : fieldSetupSplits.get(f.field_id)} shares={fieldShares}
                             completed={status === 'completed'} disabled={!canEdit || completing || cancelling}
                             read={splitToUseReads.states.get(f.field_id)} onUse={() => { void readSplitToUse([f.field_id]); }} />
@@ -5899,6 +5901,12 @@ export default function JobDetail() {
                               </div>
                             ))}
                           </div>
+                          {id && profile && !payerRead && asksWhoPays(f.field_id, fieldShares) && (
+                            <CompletedJobPayerPick key={`${id}:${f.field_id}:${fieldShares[0]?.customer_id ?? ''}`} jobId={id} fieldId={f.field_id} userId={profile.id}
+                              fieldName={namedFields(fieldRows, (fieldId) => fieldId === f.field_id)[0]} savedId={fieldShares[0]?.customer_id ?? ''}
+                              options={(customerId) => payerOptions(customerId)} disabled={transferring || transferReconciliationPending}
+                              ask={(action) => otherRep.ask(action)} onSaved={fetchJob} />
+                          )}
                           {canEdit && !payerRead && (
                             <button onClick={() => addShareRow(f.field_id)} className="mt-1.5 text-xs font-medium text-crx-green hover:underline inline-flex items-center gap-0.5">
                               <Plus className="w-3 h-3" /> Add customer share

@@ -637,7 +637,9 @@ describe('sanitizeError', () => {
     expect(sanitizeError('JOB_LINE_BELOW_COST')).toBe("A farm's price for a chemical on this job is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again.");
     expect(sanitizeError('JOB_DELETED: this job was deleted')).toBe("This job was deleted, so it can't be invoiced. Nothing was invoiced.");
     expect(sanitizeError('JOB_FIELD_NO_BILLING_SPLIT: North 40 has no billing split. Nothing was invoiced; set who pays for it (100% or a shared split) in Field Setup first.'))
-      .toBe('North 40 has no billing split. Nothing was invoiced; set who pays for it (100% or a shared split) in Field Setup first.');
+      .toBe('North 40 has no billing split. Nothing was invoiced; pick the farm that pays for it on this job first.');
+    expect(sanitizeError('JOB_PAYER_PICK_REFUSED: Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.'))
+      .toBe('Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.');
     expect(sanitizeError("JOB_FARM_PRICE_NEEDED: No price to bill: Roundup for Lake Farm (its Firm quotes do not give one price). Nothing was invoiced; correct the Firm quote or send it again, then create the invoice again. Where there is no quote and no list price, ask an admin."))
       .toBe("No price to bill: Roundup for Lake Farm (its Firm quotes do not give one price). Nothing was invoiced; correct the Firm quote or send it again, then create the invoice again. Where there is no quote and no list price, ask an admin.");
     expect(sanitizeError('JOB_LINE_PRICE_NOT_WHOLE_CENTS: Roundup is priced per "Gal" on this job, which comes to a fraction of a cent per "Qt" (the unit it is sold in), and rounding that changes the line by more than $0.50. Nothing was invoiced; change the job price per "Gal" so it converts to whole cents per "Qt" (for example $41.52).'))

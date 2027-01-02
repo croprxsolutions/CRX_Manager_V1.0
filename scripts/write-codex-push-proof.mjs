@@ -2332,15 +2332,17 @@ export function nextSolRound(ledgerText, branchCommits, headSha) {
   return countSolRounds(`${ledgerText || ""}\n${JSON.stringify({ head_sha: headSha })}`, [...(branchCommits || []), headSha]);
 }
 
-// True when Sol already blocked this exact commit. Running it again at the root-cause round would spend another review on
+// True when Sol's newest verdict on this exact commit is blocked (a timed-out run has none). Running it again at the root-cause round would spend another review on
 // the code that round just refused, so the gate below sends it to Mason.
 export function solBlockedHead(ledgerText, headSha) {
-  return String(ledgerText || "").split(/\r?\n/).some((line) => {
+  let newest = null;
+  for (const line of String(ledgerText || "").split(/\r?\n/)) {
     try {
       const entry = JSON.parse(line);
-      return entry?.verdict === "blockers" && String(entry.head_sha).toLowerCase() === String(headSha).toLowerCase();
-    } catch { return false; }
-  });
+      if (entry?.verdict && String(entry.head_sha).toLowerCase() === String(headSha).toLowerCase()) newest = entry.verdict;
+    } catch { /* not a ledger line */ }
+  }
+  return newest === "blockers";
 }
 
 // round is the real number of the run; counted is where it stands against the stop below.
@@ -2375,7 +2377,9 @@ export function centralDate(now = new Date()) {
 // so it never unlocks a round, with a PR (since 2027-01-02, Sol MED) or before one.
 export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
 // Exact, case-sensitive whole line; splits on every line end a multiline regex sees, so CRLF still counts.
-const approved = (entry) => entry.split(/[\n\r\u2028\u2029]/).includes(PREPR_APPROVAL_LINE);
+// A code fence, an HTML tag or comment, or a "<placeholder>" could hide or only quote the line (Sol r3, r4).
+const HIDING_RE = /```|~~~|<[a-z!/]/i;
+const approved = (entry) => !HIDING_RE.test(entry) && entry.split(/[\n\r\u2028\u2029]/).includes(PREPR_APPROVAL_LINE);
 
 // True when a "## <date> — …" entry dated `today` or later has a **Decision line naming Mason, mentions #<prNumber> and
 // has the approval line. A text check cannot prove he decided; it stops placeholders, and the entry is visible in the PR diff.
@@ -2413,7 +2417,7 @@ const SAFE_BRANCH_RE = /^(?!-)[\w./-]{1,200}$/;
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
   // A code fence, an HTML tag or comment, or a "<placeholder>" makes the file count for nothing (Sol r3, r4).
-  const files = [decisionLog].flat().filter((text) => !/```|~~~|<[a-z!/]/i.test(String(text || "")));
+  const files = [decisionLog].flat().filter((text) => !HIDING_RE.test(String(text || "")));
   const numbers = currentMasonDecisions(files, today)
     .filter((entry) => approved(entry) && /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
     .map((entry) => entry.split(/\r?\n/, 1)[0])
@@ -2519,10 +2523,10 @@ export function solRoundGate({ round, counted = round, prNumber, decisionLog, to
     "(AGENTS.md, Operating Contract), " +
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
-      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. No issue? Open one that says only what the branch is for (this repository is public: never the finding). ` +
+      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. No issue? Agents create none: ask Mason to open one that says only what the branch is for. ` +
         "No code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file. " +
         "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit or at an earlier commit of it that this checkout has fetched; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
-    ` Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} (never for a pause, a park or anyone else's say-so); without it the round stays refused.` +
+    ` Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} (never for a pause, a park or anyone else's say-so; no code fence, HTML tag or comment, or leftover <placeholder> in the entry); without it the round stays refused.` +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-${pr ? `pr${prNumber}` : "issue<issue>"}-sol-round${round}.md\n\n` +
@@ -3786,22 +3790,26 @@ export function timeoutMessage(timeoutSec) {
 
 // A note someone wrote for this step, by its real path: a .md or .txt file that is not hidden. Naming .env.local or a key
 // file by mistake, or through a link, is refused before it is read, so it is neither printed nor sent (Luna MED, 2027-01-02).
-export function noteFile(file) {
+// A note that holds text shaped like a password or key is refused too (Sol MED).
+export function readNote(file, maxBytes) {
   const real = realpathSync.native(String(file ?? ""));
-  if (!/^[^.].*\.(?:md|txt)$/i.test(path.basename(real)) || !statSync(real).isFile()) throw new Error("Give a plain .md or .txt note, never another kind of file.");
-  return real;
+  const stat = statSync(real);
+  if (!/^[^.].*\.(?:md|txt)$/i.test(path.basename(real)) || !stat.isFile()) throw new Error("Give a plain .md or .txt note, never another kind of file.");
+  if (stat.size > maxBytes) throw new Error(`The note is ${stat.size} bytes; the limit is ${maxBytes}.`);
+  const text = readFileSync(real, "utf8").replace(/\r/g, "").trim();
+  if (!text) throw new Error("The note is empty.");
+  if (REVIEW_CAPTURE_SECRET_RE.test(text)) throw new Error("The note holds text shaped like a password or key. Take that line out; no reviewer needs it.");
+  return { text, real };
 }
 
 // The cause is written from a model's answer, so it comes from a file and never through a shell command line (Sol HIGH,
 // 2027-01-02). One plain line: no control, format or line-separator characters, so it prints as one line.
 export function readRootCause(file) {
   let text = "";
-  try {
-    const note = noteFile(file);
-    if (statSync(note).size <= 2000) text = readFileSync(note, "utf8").trim();
-  } catch { /* unreadable or not a note: refused below */ }
+  let why = "";
+  try { ({ text } = readNote(file, 2000)); } catch (error) { why = ` ${error.message}`; }
   if (!text || text.length > 500 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) {
-    throw new Error("--after-root-cause needs a .md or .txt file that holds the root cause in one plain line (at most 500 characters).");
+    throw new Error("--after-root-cause needs a .md or .txt file that holds the root cause in one plain line (at most 500 characters)." + why);
   }
   return text;
 }

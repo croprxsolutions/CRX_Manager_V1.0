@@ -98,10 +98,10 @@ Every path pins model and effort explicitly; never inherit `~/.codex/config.toml
 
 ## Step 3C: Astra names the root cause (after two Sol rounds that did not end clean)
 
-The Sol tool refuses the third such round until this is done (Mason, 2027-01-02). Astra diagnoses; it is not a review round and clears nothing.
+The Sol tool refuses the third such round until this is done (Mason, 2027-01-02). Astra diagnoses; it is not a review round and clears nothing. A round that timed out or could not be read judged nothing: rerun the same commit first, which keeps its round number (at the third, with the same cause file).
 
 1. Build one small packet file (aim under 100 KB; Astra costs about 4 times Sol per token, so never send the whole branch). Put in it: the business rule the change must keep, every BLOCKER/HIGH from both Sol rounds word for word, what each fix did, and the full text of only the functions involved. Leave out your own theory.
-2. Write the packet as a `.md` or `.txt` file with the Write tool, never a shell command or heredoc: it quotes reviewed code, and a shell could run part of it.
+2. Write the packet as a `.md` or `.txt` file outside every checkout (your scratch folder; the script refuses one in the repository, which is public) with the Write tool, never a shell command or heredoc: it quotes reviewed code, and a shell could run part of it.
 3. Run `node scripts/luna-review.mjs --root-cause <packet file>`. It pins Astra at high, asks the three fixed questions (the one cause, where else it is, the simplest design without it), treats the packet as data, and uses Sol's locks: credential files denied, no connectors, no writes. Exit 0 prints the answer; exit 2 is a broken run, not an answer. Never run Astra by hand for this step.
 4. Check its answer against the code, fix the cause and every place it names in one commit, and run the tests. Write the cause in your own words as one plain line in a small `.txt` file, again with the Write tool. Then: `node scripts/write-codex-push-proof.mjs --after-root-cause <that file>`. Write the cause in the PR's `## Proof`.
 5. If that round does not end clean either, stop and ask Mason in plain words: simplify, split, park or go on.

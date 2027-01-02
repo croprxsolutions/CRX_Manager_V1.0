@@ -29,7 +29,7 @@ import {
   contractSettled,
   ASTRA_EFFORT, ASTRA_MODEL, PACKET_MAX_BYTES, buildRootCausePrompt, readPacket, runRootCause,
   runLunaReview, solListChange, terraRefusal } from "./luna-review.mjs";
-import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, fixedGitExecutable } from "./write-codex-push-proof.mjs";
+import { REVIEW_FAILURE_CLASS_LINES, REVIEW_PRE_EXISTING_LINES, REVIEW_PURPOSE_LINES, REVIEW_SEVERITY_LINES, REVIEW_TRUST_LINES, buildCodexReviewPrompt, codexReviewDenyReadPaths, codexReviewPermissionConfig, fixedGitExecutable } from "./write-codex-push-proof.mjs";
 import { gitCommandsSeen } from "../.claude/hooks/git-test-env.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
 import { testParts } from "./lib/test-parts.mjs";
@@ -189,7 +189,7 @@ if (part(1)) {
     assert.ok(spawnArgs.includes(arg), `root cause: ${arg}`);
   }
   assert.ok(!spawnArgs.includes("--sandbox"), "root cause: not the plain read-only sandbox");
-  assert.match(spawnArgs.find((arg) => arg.startsWith("permissions.packet-review=")) ?? "", /\.env" = "deny"/, "root cause: credential files are denied");
+  assert.ok(spawnArgs.includes(codexReviewPermissionConfig(codexReviewDenyReadPaths({ sourceRoot: process.cwd() }))), "root cause: the same file permissions as Sol, on this system");
   assert.equal(options.env.SUPABASE_ACCESS_TOKEN, undefined, "root cause: no live token in the environment");
   assert.ok(!existsSync(options.cwd), "root cause: the work folder is removed");
   assert.equal(ask(() => "1. One cause.\n").kind, "canary", "root cause: a reply that missed the end of the packet is no answer");
@@ -202,11 +202,16 @@ if (part(1)) {
   try {
     const file = path.join(dir, "packet.md");
     writeFileSync(file, " \r\n");
-    assert.throws(() => readPacket(file), /empty/);
+    assert.throws(() => readPacket(file, process.cwd()), /empty/);
     writeFileSync(file, "x".repeat(PACKET_MAX_BYTES + 1));
-    assert.throws(() => readPacket(file), /Keep only the functions involved/);
+    assert.throws(() => readPacket(file, process.cwd()), /the limit is/);
     writeFileSync(file, "a\r\nb\r\n");
-    assert.equal(readPacket(file), "a\nb");
+    assert.equal(readPacket(file, process.cwd()), "a\nb");
+    assert.throws(() => readPacket(file, dir), /outside the repository folder/, "root cause: a packet in the checkout is refused");
+    assert.throws(() => readPacket(path.join("docs", "manual", "DECISION_LOG.md"), process.cwd()), /limit is|outside the repository folder/, "root cause: also by a relative path");
+    writeFileSync(file, `code\nconst k = "${"ghp" + "_"}${"a".repeat(24)}";`);
+    assert.throws(() => readPacket(file, process.cwd()), /shaped like a password or key/, "root cause: a key inside the packet is refused");
+    writeFileSync(file, "a\nb\n");
     writeFileSync(path.join(dir, ".env.local"), "SAMPLE=1");
     let calls = 0;
     const spawn = () => { calls += 1; return { status: 1, stdout: "", stderr: "" }; };

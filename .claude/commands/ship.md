@@ -6,7 +6,7 @@ Drive a coding job through review, a pull request, and an authorized merge under
 
 ## Codex delivery policy
 
-Codex may push working branches and prepare PRs. Before every Codex push, including docs-only changes and follow-ups, review the full diff against the intended PR base at the exact commit being pushed: an adversarial GPT-6 Luna review at `xhigh` in a separate session, its findings settled under Step 6. On a Sol-list change, a clean Sol proof on the exact pushed head stands in for it. Codex's push guard refuses a push whose commit has neither on record (Mason, 2026-12-09: a hard block); a Terra round does not count, because Terra is Codex's builder. No Claude Opus pre-push review is needed (dropped by Mason, 2026-12-09): Terra or Sol and the Codex GitHub App still review every Codex change.
+Codex may push working branches and prepare PRs. Before every Codex push, including docs-only changes and follow-ups, review the full diff against the intended PR base at the exact commit being pushed: an adversarial GPT-6 Luna review at `xhigh` in a separate session, its findings settled under Step 6. On a Sol-list change whose first Luna round is done, a clean Sol proof on the exact pushed head stands in for it. Codex's push guard refuses a push whose commit has neither on record (Mason, 2026-12-09: a hard block); a Terra round does not count, because Terra is Codex's builder. No Claude Opus pre-push review is needed (dropped by Mason, 2026-12-09): Terra or Sol and the Codex GitHub App still review every Codex change.
 
 Use the review tools from the trusted base. Run `scripts/luna-review.mjs` for Luna, from a clean checkout with the target ref freshly fetched. Required Terra and Sol reviews and all existing checks still apply.
 

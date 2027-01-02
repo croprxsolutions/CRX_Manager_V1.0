@@ -2670,12 +2670,16 @@ not json
       assert.equal(gate(2, { headBlocked: true }).refuse, false, "root cause: an earlier blocked commit may still be rerun");
       const blockedLog = [{ head_sha: h1, run: "a" }, { head_sha: h1, run: "a", verdict: "blockers" }, { head_sha: h2, run: "b" }, { head_sha: h3, run: "c", verdict: "clean" }].map((entry) => JSON.stringify(entry)).join("\n");
       assert.deepEqual([h1, h1.toUpperCase(), h2, h3].map((sha) => solBlockedHead(`${blockedLog}\nnot json`, sha)), [true, true, false, false], "root cause: only a recorded blocked verdict on that commit counts");
+      assert.equal(solBlockedHead(`${blockedLog}\n${JSON.stringify({ head_sha: h1, run: "d", verdict: "clean" })}`, h1), false, "root cause: a later clean verdict on the commit replaces the blocked one");
+      for (const hidden of [`<!--\n${PREPR_APPROVAL_LINE}\n-->`, `\`\`\`\n${PREPR_APPROVAL_LINE}\n\`\`\``]) {
+        assert.equal(gate(4, { decisionLog: `## ${today} — PR #1653\n\n**Decision (Mason, ${today}):** park it.\n${hidden}\n` }).refuse, true, "root cause: an approval line in a comment or example never unlocks");
+      }
       // The cause comes from a file, as one plain line, so no model text passes through a shell.
       const causeDir = tempDir("crx-root-cause-");
       try {
         const causeFile = (text) => { const file = path.join(causeDir, "cause.txt"); writeFileSync(file, text); return file; };
         assert.equal(parseArgs(["--after-root-cause", causeFile("\uFEFFtwo places round `the` $(same) line\r\n")]).rootCause, "two places round `the` $(same) line", "root cause: the file's one line is read as is");
-        for (const [text, why] of [["", "empty"], ["one\ntwo", "two lines"], ["a\u2028b", "a line separator"], ["a\u001b[2Jb", "a terminal code"], ["x".repeat(501), "too long"], ["x".repeat(5000), "far too long"]]) {
+        for (const [text, why] of [["", "empty"], ["one\ntwo", "two lines"], ["a\u2028b", "a line separator"], ["a\u001b[2Jb", "a terminal code"], ["x".repeat(501), "too long"], ["x".repeat(5000), "far too long"], [`${"ghp" + "_"}${"a".repeat(24)}`, "a key"]]) {
           assert.throws(() => parseArgs(["--after-root-cause", causeFile(text)]), /needs a .md or .txt file that holds the root cause in one plain line/, `root cause: refuses ${why}`);
         }
         // Never a credential file, named by mistake or through a link.

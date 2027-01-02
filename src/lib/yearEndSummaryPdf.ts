@@ -533,7 +533,7 @@ export async function generateYearEndSummaryPdf(
     }
     totalLine('Total Invoiced:', fin.total_invoiced_cents);
     y += 14;
-    totalLine('Balance:', fin.outstanding_balance_cents, fin.outstanding_balance_cents > 0 ? RED : CRX_GREEN);
+    totalLine('Balance due:', fin.outstanding_balance_cents, fin.outstanding_balance_cents > 0 ? RED : CRX_GREEN);
 
     y += 20;
   }

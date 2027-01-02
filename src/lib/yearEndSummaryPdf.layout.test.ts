@@ -7,13 +7,13 @@ vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: () => Promise.res
 
 import { generateYearEndSummaryPdf } from './yearEndSummaryPdf';
 
-const summary = (invoiceCount: number): YearEndSummaryData => ({
+const summary = (invoiceCount: number, opening: number): YearEndSummaryData => ({
   customer: {
     id: 'c', farm_name: 'Test Farm', contact_name: null, account_number: null, email: null, phone: null,
     billing_address: null, city: null, state: null, zip: null, assigned_tier: 1, payment_terms: null,
   },
   season: 2027, season_start: '2026-10-01', season_end: '2027-09-30',
-  financial: { total_invoiced_cents: 123456789, total_paid_cents: 0, prepay_applied_cents: 0, outstanding_balance_cents: 123456789, invoice_count: invoiceCount },
+  financial: { total_invoiced_cents: 123456789, total_paid_cents: 0, prepay_applied_cents: 0, outstanding_balance_cents: 123456789, opening_balance_cents: opening, invoice_count: invoiceCount },
   product_usage: [{
     category: 'Herbicide', product_name: 'Test Product', epa_registration: null, total_quantity: 1, unit_size: 'Gal', avg_rate_per_acre: 1,
     rate_unit: 'Pt', total_acres_treated: 1, total_cost_cents: 1, total_applied: 1, total_applied_unit: 'Pt', total_applied_gl_lb: 1, gl_lb_unit: 'GL',
@@ -30,9 +30,9 @@ const summary = (invoiceCount: number): YearEndSummaryData => ({
 interface Printed { page: number; text: string; left: number; right: number; y: number }
 
 /** Every single-line string on the pages, with the space it takes. */
-async function printed(invoiceCount: number): Promise<{ pages: number; items: Printed[] }> {
+async function printed(invoiceCount: number, opening = 0): Promise<{ pages: number; items: Printed[] }> {
   const items: Printed[] = [];
-  const doc = await generateYearEndSummaryPdf(summary(invoiceCount));
+  const doc = await generateYearEndSummaryPdf(summary(invoiceCount, opening));
   const pages = doc.getNumberOfPages();
   for (let page = 1; page <= pages; page += 1) {
     const stream = (doc.internal as unknown as { pages: string[][] }).pages[page].join('\n');
@@ -59,18 +59,21 @@ describe('season summary on paper', () => {
     footers.forEach((f) => expect(f.text).toContain(`Page ${f.page} of ${pages}`));
   });
 
-  it('keeps the word Balance clear of a large balance', async () => {
+  it('keeps the balance label clear of a large balance', async () => {
     const { items } = await printed(1);
-    const label = items.find((i) => i.text === 'Balance:')!;
+    const label = items.find((i) => i.text === 'Balance due:')!;
     const sameLine = items.filter((i) => i !== label && i.page === label.page && Math.abs(i.y - label.y) < 1);
     expect(sameLine.map((i) => i.text)).toEqual(['$1,234,567.89']);
     expect(sameLine[0].left).toBeGreaterThan(label.right);
   });
 
-  it('keeps the totals above the footer however many invoices there are', async () => {
+  it.each([0, 100000])('keeps the totals together above the footer however many invoices there are (opening balance %i)', async (opening) => {
     for (let count = 1; count <= 60; count += 1) {
-      const { items } = await printed(count);
-      expect(items.find((i) => i.text === 'Balance:')!.y).toBeGreaterThan(30);
+      const { items } = await printed(count, opening);
+      const totals = items.filter((i) => ['Opening Balance:', 'Total Invoiced:', 'Balance due:'].includes(i.text));
+      expect(totals).toHaveLength(opening > 0 ? 3 : 2);
+      expect(new Set(totals.map((i) => i.page)).size).toBe(1);
+      totals.forEach((i) => expect(i.y).toBeGreaterThan(30));
     }
   });
 });

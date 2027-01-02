@@ -34,10 +34,10 @@ test('a recipe refuses a price with two points, and still takes a blank, a 0 and
     COMMIT;`);
   await signIn(page);
   await page.goto('/recipes');
-  await page.getByRole('button', { name: /New Recipe/ }).click();
+  await page.getByRole('button', { name: /New Recipe/ }).first().click();
   await page.getByPlaceholder(/Corn Pre-Emerge Standard/).fill(recipe);
   await page.getByRole('button', { name: /Add Product/ }).click();
-  await page.getByRole('combobox', { name: 'Product 1' }).selectOption(product);
+  await page.getByRole('combobox', { name: 'Product 1', exact: true }).selectOption(product);
   await page.getByRole('combobox', { name: `Unit for ${chem}` }).selectOption('Gal');
   await page.getByPlaceholder('Qty').fill('1');
   const price = page.getByPlaceholder('$/unit');
@@ -53,8 +53,8 @@ test('a recipe refuses a price with two points, and still takes a blank, a 0 and
   await expect.poll(stored).toBe('1234');
 
   for (const [typed, cents] of [['', '0'], ['12.34', '1234'], ['0', '0']]) {
-    await page.getByText(recipe, { exact: true }).click();
-    await expect(page.getByRole('combobox', { name: 'Product 1' })).toHaveValue(product);
+    await page.getByRole('button', { name: new RegExp(recipe) }).first().click();
+    await expect(page.getByRole('combobox', { name: 'Product 1', exact: true })).toHaveValue(product);
     await page.getByPlaceholder('$/unit').fill(typed);
     await page.getByRole('button', { name: 'Save Changes' }).click();
     await expect.poll(stored).toBe(cents);

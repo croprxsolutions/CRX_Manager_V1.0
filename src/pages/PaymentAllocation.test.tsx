@@ -1890,7 +1890,7 @@ describe('Record Payments: payment date and check number', () => {
       expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
       tick.mockReturnValue(opened + 15000);
       fireEvent.click(check());
-      expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveFocus();
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Customer' })).toHaveFocus());
       expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
     } finally { tick.mockRestore(); }
   });

@@ -604,7 +604,8 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
   it('a save nobody can confirm locks the editor, and Try again sends the very same request', async () => {
     await loseReply(await saveRenamedA(), 'not_found');
     const retry = await screen.findByRole('button', { name: 'Try again' }, { timeout: 8_000 });
-    expect(retry).toHaveFocus();
+    // The page moves the focus in an effect, a moment after the button shows its new words.
+    await waitFor(() => expect(retry).toHaveFocus());
     expect(screen.getByRole('alert')).toHaveTextContent("We can't tell yet whether this recipe saved.");
     expect(nameBox()).toBeDisabled();
     expect(nameBox()).toHaveValue('Renamed');

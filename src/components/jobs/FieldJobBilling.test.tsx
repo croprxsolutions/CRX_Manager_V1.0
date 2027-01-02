@@ -621,7 +621,8 @@ describe('Make invoices', () => {
       rerender(at(1));
       expect(scroll).not.toHaveBeenCalled();
       await screen.findByRole('button', { name: 'Make 2 invoices' });
-      expect(scroll).toHaveBeenCalledTimes(1);
+      // The page scrolls in an effect, a moment after the button shows.
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
       rerender(at(2));
       expect(scroll).toHaveBeenCalledTimes(2);
     } finally { Element.prototype.scrollIntoView = before; }

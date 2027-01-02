@@ -1860,6 +1860,34 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expected));
   });
 
+  it.each([
+    ['is not filed', [], {}, true],
+    ['is filed', [{ id: 'app-record-1' }], {}, false],
+    ['is not filed but has a rate with no unit', [], { rate_per_acre_unit: null }, false],
+  ])('the Create Invoice question and the application record reminder when the ticket %s', async (_name, records, line, reminded) => {
+    mockFrom.mockReset();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, review_status: 'approved' }, error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: [{ ...baseProduct, rate_per_acre: 2, rate_per_acre_unit: 'pt', ...line }], error: null });
+      if (table === 'application_records') return buildChain({ data: records, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderTicket();
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Invoice' }));
+    const question = await screen.findByRole('alertdialog');
+    const reminder = /This ticket has no application record\. If it has been sprayed and is not on a record yet, file it first with Create App Record\./;
+    if (reminded) expect(question).toHaveTextContent(reminder);
+    else expect(question).not.toHaveTextContent(reminder);
+    expect(within(question).getByRole('button', { name: 'Create Invoice' })).toBeEnabled();
+  });
+
+  it('says which product needs its rate unit when the invoice is refused', async () => {
+    await createInvoiceWith({ message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L' });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. Then save the ticket and create the invoice again. If it is already filed, an admin does this in order: Undo Filing, pick the unit and save, Create App Record, then the invoice.'));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
   it('locks header, product, and application-field editing for a billed ticket when invoice SELECT is RLS-empty', async () => {
     const billedUnlinkedTicket = {
       ...baseTicket,
@@ -1948,10 +1976,22 @@ describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
       ] }) } }
       : { data: null, error: null }));
     fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('is not on a record yet, ask an admin to file it first.');
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Nothing was invoiced\. A quoted price must be picked first/)));
     expect(screen.queryByRole('dialog', { name: 'Pick the quoted price' })).not.toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalledWith('set_blend_ticket_product_quote_price', expect.anything());
+  });
+
+  it('billing a rate with no unit says to ask an admin instead of asking this rep to pick it', async () => {
+    open({ uploaded_by: 'rep-a', review_status: 'approved' });
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: null, error: name === 'create_invoice_from_blend_ticket'
+      ? { message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L' } : null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'Nothing was invoiced. The rate unit (per acre) is missing for: Atrazine 4L. This ticket belongs to another sales rep, so ask an admin to pick it. If it is already filed, an admin does this in order: Undo Filing, pick the unit and save, Create App Record, then the invoice.'));
   });
 
   it.each([

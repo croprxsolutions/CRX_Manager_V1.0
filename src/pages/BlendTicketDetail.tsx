@@ -52,7 +52,7 @@ const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 const readApplicationServices = () => supabase.from('application_services')
   .select('id, name, vehicle_id, is_active').order('sort_order');
 
-/** A rate with no unit: the invoice would work it out in the product's usual unit, which is a guess. */
+/** A rate with no unit: the product's usual unit would be a guess, so the invoice refuses it. */
 const rateNeedsUnit = (p: BlendTicketProduct) => (p.rate_per_acre ?? 0) > 0 && !p.rate_per_acre_unit?.trim();
 
 type DuplicateWarning = { message: string; dupeId: string; dupeNumber: string };
@@ -253,6 +253,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
     ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
     : null;
+  // A reminder in the Create Invoice question, never a block. Not while a rate has no unit: that record would be incomplete.
+  const filingReminder = hasApplicationRecord || products.some(rateNeedsUnit) ? ''
+    : ` This ticket has no application record. If it has been sprayed and is not on a record yet, ${viewOnlyReason ? 'ask an admin to file it first' : 'file it first with Create App Record'}.`;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
     || ticket.payment_status !== 'unbilled'
@@ -581,15 +584,14 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       application_rate: formData.application_rate || null,
     };
     // The rate check guards a billing path: create_invoice_from_blend_ticket prices
-    // each line from rate_per_acre and its unit, falling back to the product's own
-    // rate_unit when the line leaves it blank. Hand the catalog row's units over so
-    // the warning and the invoice agree about the line.
+    // each line from rate_per_acre and its unit, and refuses a line with no unit. Hand
+    // the catalog row's units over so the warning and the invoice agree about the line.
     //
     // Resolve that row from `allProducts` by the line's CURRENT product_id, never from
     // the `p.product` joined at load time. The picker does not write `product`
     // (see the SearchableSelect below), so `p.product` still
     // describes the PREVIOUS product after a switch — and is `undefined` outright on a
-    // newly added line, which silently disabled billing's own rate-unit fallback.
+    // newly added line.
     // `ManualTicketCreate` already resolves it this way; this matches it.
     const productData = products.map(p => {
       // `allProducts` is filtered to is_active, so a line pointing at a retired
@@ -599,7 +601,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         product_name: p.product_name,
         quantity: p.quantity,
         unit: p.unit,
-        // A line being edited waits for its unit, as on the new-ticket form; only a line still as it was saved bills the usual unit.
+        // A line being edited waits for its unit, as on the new-ticket form; only a line still as it was saved is compared in the usual unit.
         rate_per_acre: rateNeedsUnit(p) && !hydratedStateRef.current.products?.includes(p) ? null : p.rate_per_acre,
         rate_per_acre_unit: p.rate_per_acre_unit,
         product_form: catalog ? (catalog.product_form ?? null) : (p.product?.product_form ?? null),
@@ -664,7 +666,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       return;
     }
 
-    // The invoice reads a blank rate unit as the product's usual unit, so a rate is not saved without one.
+    // The invoice refuses a rate with no unit, so a rate is not saved without one.
     const missingRateUnit = products.filter(rateNeedsUnit);
     if (missingRateUnit.length > 0) {
       const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');
@@ -1058,7 +1060,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const missingPrice = blendTicketMissingPriceMessage(error);
           if (missingPrice) throw new Error(missingPrice);
           const refusal = blendTicketInvoiceRefusalMessage(error, new Map(
-            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))));
+            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), Boolean(viewOnlyReason));
           if (refusal) throw new Error(refusal);
           throw error;
         }
@@ -2048,7 +2050,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         onClose={() => setCreateInvoiceConfirmOpen(false)}
         onConfirm={handleCreateInvoice}
         title="Create Invoice from Blend Ticket"
-        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".`}
+        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".${filingReminder}`}
         confirmLabel="Create Invoice"
         variant="info"
       />
@@ -2181,7 +2183,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         onClose={() => setUndoFilingRecordId(null)}
         onConfirm={executeUndoFiling}
         title="Undo Filing"
-        message="Delete this ticket's application record and put its stock back? If it was counted with its completed job, the job keeps the stock it still needs. Any lot numbers, quantities or receiving links corrected in Application Records will be lost: re-enter them after you relink the ticket and file it again."
+        message="Delete this ticket's application record and put its stock back? If it was counted with its completed job, the job keeps the stock it still needs. Any lot numbers, quantities or receiving links corrected in Application Records will be lost: re-enter them after you relink the ticket and file it again. The new record copies each product's EPA number and restricted-use setting as they are now."
         confirmLabel="Undo Filing"
         variant="danger"
         icon={Undo2}

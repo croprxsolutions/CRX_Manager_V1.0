@@ -154,6 +154,7 @@ const protectedPatchTargets = [
   { path: ".husky/pre-push", reason: /through a path field/ },
   { path: ".github/workflows/ci.yml", reason: /through a path field/ },
   { path: ".coderabbit.yaml", reason: /through a path field/ },
+  { path: ".claude/schema-registry.dev.json", reason: /through a path field/ },
   { path: ".claude/session-state/claude-review-push.json", reason: /review proof files are wrapper-owned/ },
   { path: ".claude/session-state/untrusted-state.json", reason: /review state directory/ },
 ];

@@ -26,8 +26,9 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { DEV_PROJECT_REF, LIVE_PROJECT_REF, schemaReference } from "./schema-registry-lib.mjs";
 
-// These two servers are fixed to production whatever the checkout (.codex/config.toml, staging-review-lock.mjs).
-const LIVE_SERVER_RE = /^mcp__(?:supabase|crx-db-readonly)__/i;
+// Routes to production whatever the checkout: the servers fixed to it (.codex/config.toml,
+// staging-review-lock.mjs) and Codex's own connector names (production-action-guard.mjs).
+const LIVE_SERVER_RE = /(?:^|__)(?:supabase|crx-db-readonly|50e15046-cf2c-49da-b8df-ceef27768f63)_{1,2}execute_sql$/i;
 
 // "dev", "live", "other" for any other named project, or undefined when the call does not say.
 export function queryTarget(toolName, projectId) {

@@ -256,7 +256,7 @@ if (!registryExempt && hasV2) {
     earlierAdded = {};
     try {
       const appliedNames = registry?._meta?.applied_migration_names;
-      if (!Array.isArray(appliedNames)) return earlierAdded;
+      if (!Array.isArray(appliedNames) || reference.damaged.includes("applied_migration_names")) return earlierAdded;
       const applied = new Set(appliedNames.map(n => String(n).replace(/\.sql$/, "")));
       const stamps = appliedNames.map(n => (String(n).match(/^(\d{14})_/) || [])[1]).filter(Boolean);
       // Dev applies an older stamp after a newer one, so there the name list alone decides.
@@ -314,10 +314,13 @@ if (!registryExempt && hasV2) {
   // Rule 8 — sequence refs that don't exist live.
   const seqSet = new Set(registry.sequences);
   const seenSeqViolations = new Set();
+  // A damaged sequence list (reported by reference.notice) cannot show that one does not exist.
+  const isUnknownSeq = (seq) => !reference.damaged.includes("sequences") &&
+    !seqSet.has(seq) && !inFileSequences.has(seq) && !seenSeqViolations.has(seq);
   const nvRe = /\b(?:nextval|currval|setval)\s*\(\s*'(?:public\.)?(\w+)'/gi;
   while ((m6 = nvRe.exec(sql)) !== null) {
     const seq = m6[1];
-    if (!seqSet.has(seq) && !inFileSequences.has(seq) && !seenSeqViolations.has(seq)) {
+    if (isUnknownSeq(seq)) {
       seenSeqViolations.add(seq);
       violations.push(
         `nextval/currval/setval('${seq}') — sequence does not exist ${where} ` +
@@ -329,7 +332,7 @@ if (!registryExempt && hasV2) {
   const rcRe = /'(?:public\.)?(\w+_seq)'\s*::\s*regclass/gi;
   while ((m6 = rcRe.exec(sql)) !== null) {
     const seq = m6[1];
-    if (!seqSet.has(seq) && !inFileSequences.has(seq) && !seenSeqViolations.has(seq)) {
+    if (isUnknownSeq(seq)) {
       seenSeqViolations.add(seq);
       violations.push(`'${seq}'::regclass — sequence does not exist ${where}. CREATE SEQUENCE first or fix the name.`);
     }

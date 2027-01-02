@@ -118,8 +118,8 @@ try {
   const { schemaReference } = await import("./schema-registry-lib.mjs");
   const reference = schemaReference({ start: projectDir, fallback: projectDir });
   const isDev = reference.project === "dev";
-  const registryPath = isDev ? reference.file : path.join(projectDir, ".claude", "schema-registry.json");
-  const checkout = isDev ? reference.root : projectDir;
+  const checkout = reference.project === "live" ? projectDir : reference.root;
+  const registryPath = isDev ? reference.file : path.join(checkout, ".claude", "schema-registry.json");
   if (reference.notice) warnings.push(`session-staleness: ${reference.notice}`);
   // For Dev the applied-name list alone answers; damage elsewhere in the snapshot is reported above.
   if (isDev ? reference.registry?._meta.applied_migration_names.length > 0 : existsSync(registryPath)) {

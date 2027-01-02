@@ -200,7 +200,7 @@ for (const hooksAt of [early, devTask]) {
 const column = (dir, name, ...rest) => run(dir, "sql-column-check.mjs", query(`select w.${name}_col from widgets w`, dir, ...rest));
 ok(column(devTask, "new", LIVE_REF).denied && !column(devTask, "old", LIVE_REF).denied, "a production query is checked against live from a Dev checkout");
 ok(/is missing[\s\S]*live reference was not used/.test(column(staged, "new", DEV_PROJECT_REF).text), "a Dev query from a staging checkout never falls back to live");
-for (const server of ["mcp__supabase__execute_sql", "mcp__crx-db-readonly__execute_sql"]) {
+for (const server of ["mcp__supabase__execute_sql", "mcp__crx-db-readonly__execute_sql", "mcp__codex_apps__supabase_execute_sql"]) {
   ok(column(devTask, "new", undefined, server).denied && !column(devTask, "old", undefined, server).denied, `${server} is fixed to production`);
   ok(!ADVISES_SKIP.test(column(devTask, "new", undefined, server).text), "no skip advice");
 }
@@ -209,12 +209,20 @@ for (const [dir, id] of [[devTask, PROJECTS.staging], [staged, "someotherproject
   ok(column(dir, "new", id).denied && !column(dir, "old", id).denied, `${id}: the existing check still runs`);
   for (const name of ["new", "old"]) ok(/neither production nor CRX Dev[\s\S]*proves nothing/.test(column(dir, name, id).text), `${id}: said on every answer`);
 }
+// That holds when the live file cannot be read, and a Dev checkout without one is still Dev.
+{
+  const liveFile = ".claude/schema-registry.json";
+  rmSync(path.join(devTask, liveFile));
+  ok(/neither production nor CRX Dev[\s\S]*SKIPPED/.test(column(devTask, "new", "someotherprojectref").text), "an unreadable live file is said too");
+  await judgedBy("dev", devTask, "a Dev checkout without the live file", staged);
+  put(devTask, liveFile, liveSnapshot);
+}
 
 // ── Writes: a table only Dev has counts as real data beside the live ones ──
 {
   const tables = (own) => Object.fromEntries([...BUSINESS_TABLES, ...own].map((name) => [name, ["id"]]));
   const live = { columns: tables(["live_only"]) };
-  const dev = { _meta: devSnapshot._meta, columns: tables(["dev_only"]) };
+  const dev = { _meta: devSnapshot._meta, columns: tables(["dev_only"]), not_null_columns: { dev_only: {} } };
   let copies = 0;
   const guard = async (liveFile, devFileText) => {
     const dir = path.join(root, `writes-${copies++}`);
@@ -231,6 +239,7 @@ for (const [dir, id] of [[devTask, PROJECTS.staging], [staged, "someotherproject
     ["no live list", null, dev], ["a damaged live list", { columns: { a: [] } }, dev],
     ["no Dev list", live, null], ["a corrupt Dev list", live, "{ nope"], ["live's list under Dev's name", live, { ...live, _meta: liveSnapshot._meta }],
     ["a Dev list without the core tables", live, { ...dev, columns: { dev_only: ["id"] } }],
+    ["a Dev list that lost a table", live, { ...dev, columns: tables([]) }],
   ]) {
     const strict = await guard(liveFile, devText);
     ok(strict("scratch_notes") && strict("dev_only") && strict("live_only"), `${what}: every table counts as real`);
@@ -293,8 +302,7 @@ r = run(solo, "generated-column-check.mjs", write(solo, "UPDATE widgets SET new_
 ok(!r.denied && /is incomplete \(generated_columns, sequences\)/.test(r.text), "incomplete: the lost section is named");
 // One damaged entry costs only itself: every rule still refuses, and damage is never silent.
 put(solo, devFile, {
-  ...devSnapshot, sequences: [7, ...devSnapshot.sequences], tables_without_updated_at: [null],
-  generated_columns: [null, { table: 1 }, ...devSnapshot.generated_columns],
+  ...devSnapshot, tables_without_updated_at: [null], generated_columns: [null, { table: 1 }, ...devSnapshot.generated_columns],
   check_constraints: { ...devSnapshot.check_constraints, "a.b": null }, not_null_columns: { ...devSnapshot.not_null_columns, a: { no_default: 1 } },
   columns: { ...devSnapshot.columns, a: "x" },
 });
@@ -304,6 +312,17 @@ for (const [hook, sql, refusedName] of RULES) {
   ok(/is incomplete/.test(run(solo, hook, write(solo, "SELECT 1;")).text), `damaged entries: ${hook} says so`);
 }
 ok(column(solo, "old").denied && /is incomplete/.test(column(solo, "new").text), "damaged entries: the column check too");
+// A damaged list cannot show that something does not exist, or that a migration is pending.
+const sqlSafety = (sql) => run(solo, "sql-safety.mjs", write(solo, sql));
+put(solo, devFile, { ...devSnapshot, sequences: [7] });
+r = sqlSafety("SELECT nextval('new_seq');");
+ok(!r.denied && /is incomplete \(sequences\)/.test(r.text), "a damaged sequence list refuses no sequence");
+ok(sqlSafety("INSERT INTO widgets (old_col) VALUES (1);").denied, "and costs no other rule");
+put(solo, devFile, { ...devSnapshot, _meta: { ...devSnapshot._meta, applied_migration_names: [null] } });
+ok(sqlSafety("INSERT INTO widgets (gone_col) VALUES (1);").denied, "a damaged name list excuses no dropped column");
+put(solo, devFile, { ...devSnapshot, check_constraints: { "widgets.status": { values: [{}] } } });
+r = run(solo, "status-enum-check.mjs", write(solo, "UPDATE widgets SET status = 'new_state';"));
+ok(!r.denied && /is incomplete \(check_constraints\)/.test(r.text), "damaged allowed values refuse no status");
 // Session start needs only the applied-name list.
 for (const [what, damaged] of [
   ["a lost section", { ...devSnapshot, sequences: null }],
@@ -335,17 +354,28 @@ install(shallow);
 await judgedBy("dev", shallow, "the Dev branch of a shallow clone");
 git(shallow, "checkout", "-q", "-b", "claude/shallow");
 undecided(shallow, "a shallow task clone");
+put(shallow, "supabase/migrations/20270601000000_new.sql", "CREATE TABLE t (id int);");
+mkdirSync(path.join(shallow, "src/lib"), { recursive: true });
+ok(/Schema registry is BEHIND/.test(stale(shallow, path.join(shallow, "src/lib"))), "the live check it reports really runs, from a subfolder too");
 git(solo, "checkout", "-q", "-f", "-b", "claude/old", beforeSnapshot);
 undecided(install(solo), "an older branch in a clone that knows only Dev");
 
-// ── After staging takes all of Dev, only Dev's newer work tells them apart ──
+// ── After staging takes all of Dev, the snapshot commit proves nothing ──
+const openDev = tree("open-dev", "origin/Dev");
 git(hub, "checkout", "-q", "staging");
 git(hub, "merge", "-q", "-X", "theirs", "-m", "staging takes Dev", "Dev");
+git(hub, "branch", "-f", "main", "staging");
 git(full, "fetch", "-q", "origin");
-undecided(tree("same-day", "origin/staging"), "a branch cut while Dev has nothing of its own");
+await judgedBy("live", tree("same-day", "origin/staging"), "a staging task cut right after staging took Dev");
+undecided(openDev, "a Dev task whose starting commit staging now has");
+const mainOnly = path.join(root, "main-only");
+git(root, "clone", "-q", "--single-branch", "--branch", "main", hub, mainOnly);
+git(mainOnly, "checkout", "-q", "-b", "claude/main-task");
+undecided(install(mainOnly), "a task in a clone that knows only main");
 git(hub, "checkout", "-q", "Dev");
 commit(hub, "newer Dev work");
 git(full, "fetch", "-q", "origin");
+undecided(openDev, "the same Dev task once Dev has moved on");
 await judgedBy("live", tree("later-staging", "origin/staging"), "a staging task after staging took Dev");
 await judgedBy("dev", tree("later-dev", "origin/Dev"), "a Dev task after staging took Dev");
 

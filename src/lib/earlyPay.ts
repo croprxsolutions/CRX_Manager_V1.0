@@ -4,7 +4,7 @@
  * (_early_pay_discount_sync_20270410); these helpers only tell the clerk, before saving, what will happen.
  */
 import { parseLocalDate } from './dateUtils';
-import { formatCents } from './money';
+import { formatExactCents } from './money';
 
 export type EarlyPayLineState =
   | { kind: 'none' }
@@ -116,7 +116,7 @@ export function earlyPayMissedText(
   owedCents: number,
 ): string | null {
   if (read.taken_cents > 0) return null;
-  const owed = `${formatCents(owedCents)} still owed`;
+  const owed = `${formatExactCents(BigInt(owedCents))} still owed`;
   if (read.offer_cents <= 0) return `Offer withdrawn; ${owed}`;
   if (read.blocked && read.discount_date) return `Early-pay discount not taken (${earlyPayBlockedWhy(read.blocked, read.discount_date)}); ${owed}`;
   return `Early-pay discount not taken; ${owed}`;

@@ -3,7 +3,7 @@ import Button from '../ui/Button';
 import Input from '../ui/Input';
 import Dropdown from '../ui/Dropdown';
 import {
-  cmpNamedLabel, cmpPriceVerdict, cmpProductLabel, cmpProfitVerdict, cmpSizeOption, formatCmpMoney as money, formatCmpPercent as percent,
+  cmpNamedLabel, cmpPriceVerdict, cmpProductLabel, cmpProfitVerdict, cmpSizeOption, formatCmpDifference as difference, formatCmpMoney as money, formatCmpPercent as percent,
   formatCmpQuantity as quantity, parseCmpRate,
 } from '../../lib/brandVsGeneric';
 import type { CmpComponent, CmpMode, CmpOptions, CmpProgram, CmpRow, CmpSize, CmpSwap } from '../../types';
@@ -25,16 +25,16 @@ interface RowProps {
 const sizeLabel = (size: CmpSize) => cmpProductLabel(size);
 
 function CostVerdict({ program, copy, primary }: { program: CmpProgram; copy: boolean; primary: boolean }) {
-  const difference = program.cost_savings;
-  if (!difference) return <p>Cost difference unavailable</p>;
-  const positive = BigInt(difference.numerator) > 0n;
-  const extra = money({ ...difference, numerator: String(-BigInt(difference.numerator)) });
+  const saving = program.cost_savings;
+  if (!saving) return <p>Cost difference unavailable</p>;
+  const positive = BigInt(saving.numerator) > 0n;
+  const extra = difference({ ...saving, numerator: String(-BigInt(saving.numerator)) });
   const noSaving = copy ? 'Generic copy offers no saving' : 'Not a saving to build';
   const message = primary ? noSaving + ' (' + extra + '/acre)' : 'No cost saving · ' + extra + '/acre extra';
   const tone = positive ? 'text-emerald-800' : 'text-red-700';
   return (
     <p className={primary ? 'font-semibold ' + tone : 'text-secondary'}>
-      Cost difference · {positive ? 'CRX saves ' + money(difference) + '/acre' : message}
+      Cost difference · {positive ? 'CRX saves ' + difference(saving) + '/acre' : message}
       {!program.cost_savings_percent ? ' · Cost percentage unavailable' : positive && ' (' + percent(program.cost_savings_percent) + ' off brand cost)'}
     </p>
   );
@@ -198,7 +198,7 @@ export default function ComparisonRow({ row, options, admin, mode, draft, swaps,
             <Button size="sm" variant="secondary" onMouseDown={e => e.preventDefault()} onClick={() => onRate(null)}>Reset</Button>
           </div>
           <p className="mt-1 text-xs text-secondary">Approved comparison default {approved.value} {unitName(approved.unit)}/acre · all sizes</p>
-          {invalid && <p role="alert" className="text-red-700">Comparison rate required. Enter a positive number below one billion with up to six decimal places.</p>}
+          {invalid && <p role="alert" className="text-red-700">Comparison rate required. Enter a positive number below one billion with up to six decimal places. For a whole number leave off the decimal point.</p>}
         </div>}
       </header>
       {!pending && <ManualStrengthWarnings warnings={row.warnings} />}

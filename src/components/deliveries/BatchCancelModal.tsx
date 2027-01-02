@@ -26,11 +26,15 @@ export default function BatchCancelModal({
 
   const handleConfirm = () => {
     onConfirm(reason.trim() || 'Batch cancelled');
-    setReason('');
+  };
+
+  // Stays open until the server answers, so a refusal still finds the typed reason.
+  const close = () => {
+    if (!loading) onClose();
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Batch Cancel Deliveries">
+    <Modal open={open} onClose={close} title="Batch Cancel Deliveries">
       <div className="space-y-4">
         <div className="flex items-center gap-3 p-3 bg-red-50 rounded-lg">
           <XCircle className="w-5 h-5 text-red-600 shrink-0" />
@@ -52,7 +56,7 @@ export default function BatchCancelModal({
         </div>
 
         <div className="flex justify-end gap-3 pt-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={close} disabled={loading}>
             Keep Deliveries
           </Button>
           <Button

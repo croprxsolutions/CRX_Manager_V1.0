@@ -145,6 +145,21 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     });
   });
 
+  it.each(['Save as Draft', 'Submit PO'])('blocks %s after blurring an unfinished extra quantity', async (action) => {
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));
+    const quantity = screen.getAllByRole('spinbutton')[1] as HTMLInputElement;
+    // jsdom cannot type a partial exponent into a number input.
+    const badInput = vi.spyOn(quantity.validity, 'badInput', 'get').mockReturnValue(true);
+    fireEvent.blur(quantity);
+    badInput.mockRestore();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Finish the quantity for line 2 or remove the line.');
+    expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+    fireEvent.input(quantity, { target: { value: '' } });
+    expect(quantity.validity.customError).toBe(false);
+  });
+
   it.each(['Save as Draft', 'Submit PO'])('keeps an incomplete product when staff click %s', async (action) => {
     await fillValidPurchaseOrder();
     fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));

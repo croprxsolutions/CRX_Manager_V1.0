@@ -87,8 +87,8 @@ The **pre-commit** hook runs:
    or `.nvmrc` is staged.
 
 The **pre-push** hook runs private-artifact containment again (over every
-outgoing commit), `npm run typecheck`, and `npm run build`, then refreshes the
-optional local Graphify map.
+outgoing commit) and, when app files changed, the whole-app list tests,
+`npm run typecheck`, `npm run check:code-health`, and `npm run build`.
 
 Neither hook runs ESLint or the unit tests. **CI** (`.github/workflows/ci.yml`,
 in parallel jobs whose results the required `lint-typecheck-test` check binds) runs lint,

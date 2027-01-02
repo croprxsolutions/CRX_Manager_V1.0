@@ -9,10 +9,11 @@
  *
  *   • Original  — compact single-job sheet: job #, customer(s)+ID(s), each
  *                 field/location with acres + crop + pest (route order), and the
- *                 chemical list with rate/acre + unit.
- *   • Enhanced  — adds total applied per product with the gallon/lb-equivalent
- *                 conversion, applicator, vehicle, scheduled date, and per-product
- *                 REI (re-entry hours) and PHI (pre-harvest days).
+ *                 chemical list with rate/acre + the job's saved total and unit
+ *                 ("Not available" when the job has no usable saved total, #3450).
+ *   • Enhanced  — adds the gallon/lb-equivalent conversion of each total,
+ *                 applicator, vehicle, scheduled date, and per-product REI
+ *                 (re-entry hours) and PHI (pre-harvest days).
  *   • Custom    — identical data to Enhanced but uses the admin-configured header
  *                 (company name/address/logo), footer text and optional-column
  *                 toggles from app_settings 'applicator_sheet_custom'. Falls back
@@ -25,7 +26,7 @@
  *
  * Follows the dynamic-import + pdfTheme pattern of wpsNoticePdf.ts / reportPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, ALT_ROW_BG, type JsPDFWithAutoTable, ensureRoom } from './pdfTheme';
 import { companyFooterInternal, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import {
@@ -37,10 +38,9 @@ import {
   DEFAULT_SHEET_COLUMNS,
   SHEET_FORMAT_LABELS,
   fieldDirectionsUrl,
-  fmtAppliedAmount,
   fmtNum,
 } from './applicatorSheetData';
-import { formatRatePerAcre } from './chemicalApplicationReportData';
+import { mixTable } from './applicatorSheetMixTable';
 
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
@@ -66,14 +66,6 @@ function drawFooter(doc: JsPDFWithAutoTable, margin: number, customFooter: strin
   }
 }
 
-/** Page-break guard: add a page when the next block won't fit. Returns new y. */
-function ensureRoom(doc: JsPDFWithAutoTable, y: number, needed: number, margin: number): number {
-  if (y + needed > doc.internal.pageSize.getHeight() - 60) {
-    doc.addPage();
-    return margin;
-  }
-  return y;
-}
 
 interface SheetTheme {
   /** Header band title line. */
@@ -88,7 +80,7 @@ interface SheetTheme {
   footerText: string | null;
   /** Which OPTIONAL columns to render (Custom only restricts these). */
   columns: ApplicatorSheetColumns;
-  /** Enhanced/Custom show totals, conversions, REI/PHI, applicator/vehicle. */
+  /** Enhanced/Custom add conversions, REI/PHI, applicator/vehicle. */
   enhanced: boolean;
   /** Whether to draw the standard or custom company header band. */
   showBanner: boolean;
@@ -250,31 +242,10 @@ function drawSheet(
   doc.text('Tank Mix / Chemicals', margin, y);
   y += 6;
 
-  // KI-195: the EPA number the job kept (regulatory, so always printed).
-  const chemHead: string[] = ['Product', 'EPA Reg. No.', 'Rate / Acre'];
-  const showApplied = Boolean(data.filedPasses) || (theme.enhanced && theme.columns.total_applied);
-  if (showApplied) chemHead.push('Total Applied');
-  if (theme.enhanced && theme.columns.gl_lb) chemHead.push('gal/lb Equiv.');
-  if (theme.enhanced && theme.columns.rei) chemHead.push('REI');
-  if (theme.enhanced && theme.columns.phi) chemHead.push('PHI');
-
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
-    head: [chemHead],
-    body: data.products.map((p) => {
-      const rate = p.rate_per_acre != null ? formatRatePerAcre(p.rate_per_acre, p.rate_unit) : '—';
-      const row: string[] = [p.product_name, p.epa_registration?.trim() || '—', rate];
-      if (showApplied) {
-        // Label the Total Applied magnitude with its OWN measure unit (total_unit),
-        // not the per-acre rate_unit — matches the in-page preview / loader worksheet.
-        row.push(p.total_applied != null ? `${fmtAppliedAmount(p.total_applied)} ${p.total_unit || ''}`.trim() : '—');
-      }
-      if (theme.enhanced && theme.columns.gl_lb) row.push(p.total_gl_lb || '—');
-      if (theme.enhanced && theme.columns.rei) row.push(p.rei_hours != null ? `${p.rei_hours} hr` : data.filedPasses ? 'See label' : '—');
-      if (theme.enhanced && theme.columns.phi) row.push(p.phi_days != null ? `${p.phi_days} d` : data.filedPasses ? 'See label' : '—');
-      return row;
-    }),
+    ...mixTable(data, theme),
     styles: { fontSize: 9, cellPadding: 4 },
     headStyles: { fillColor: CRX_GREEN, textColor: 255, fontStyle: 'bold' },
     alternateRowStyles: { fillColor: ALT_ROW_BG },

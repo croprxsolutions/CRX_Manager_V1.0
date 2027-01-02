@@ -183,7 +183,7 @@ Function entry points in the repository:
 | `create-user` | Admin-only: provisions a new staff login (auth user + profile row) using the service-role key, then activates it with the chosen name and role through `admin_update_profile`, called as the requesting admin (reply field `activated`). |
 | `customer-document-files` | Issues single-path upload tokens and streams downloads after re-checking the document row and caller access. |
 | `epa-lookup` | Looks up an EPA pesticide registration number against the public EPA registry and normalizes/caches the result (added 2026-07 for label data quality). |
-| `process-blend-ticket` | Legacy blend-ticket scanner. The #2563 item 1 candidate returns `410 BLEND_TICKET_OCR_DISABLED` before contacting the OCR provider. The live change requires Mason's release approval and a redeploy. |
+| `process-blend-ticket` | Legacy blend-ticket scanner. It is turned off live: it returns `410 BLEND_TICKET_OCR_DISABLED` before contacting the OCR provider (#2563 item 1). |
 | `process-document` | Parses supported business documents into structured import data. Rejects supplier price sheets and price-bearing product lists before OCR. |
 | `reset-user-password` | Admin-triggered password reset for another user (service-role privileged action, not self-service). |
 | `send-email` | Sends transactional email; hardened to an allowlist of email types per role and validates the recipient server-side rather than trusting the caller's `to` address. |
@@ -244,8 +244,8 @@ Quote --> Order --> Delivery / Blend Ticket / Job --> Invoice --> Payment / Cred
     deducts inventory and updates the order.
   - **Blend ticket** (`blend_tickets`) — a manually entered field mixing
     ticket that can be reviewed and turned into an invoice. Older scanned tickets
-    keep their images and scan results. The #2563 item 1 candidate stops new OCR
-    jobs through a database migration and a `process-blend-ticket` redeploy. See [the scanner retirement record](known-issues.d/2026-12-02-blend-ticket-ocr-release.md) for its release steps.
+    keep their images and scan results. New OCR jobs are refused by a database
+    trigger and the `process-blend-ticket` function is turned off (#2563 item 1).
   - **Job** (`jobs`) — a scheduled field application (spraying, etc.)
     tracked through to an **applied record** and, for job-based billing, an
     invoice.

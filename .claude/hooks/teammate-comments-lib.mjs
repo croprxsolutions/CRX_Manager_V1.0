@@ -12,6 +12,8 @@
 // other thing they said (Sol, 2026-10-30). The gate cannot judge an answer, only
 // require one that says which comment it is answering.
 
+import { MAX_LOGIN, TAHA_LOGIN } from "./taha-lane-lib.mjs";
+
 export const SHARED_OWNER_LOGIN = "masonwells1";
 
 const COMMENT_FIELDS = "author { __typename login } url body";
@@ -31,13 +33,13 @@ query($owner:String!, $name:String!, $number:Int!) {
   }
 }`;
 
-// Taha's one-line "Ready to merge: <sha>" (the live-apply gate's go-ahead, #1838) asks nothing, so it needs no answer.
+// Taha's or Max's one-line "Ready to merge: <sha>" (the live-apply gate's go-ahead, #1838) asks nothing, so it needs no answer.
 export const READY_TO_MERGE_LINE = /^\s*Ready to merge:\s*([0-9a-f]{12,40})\s*$/i;
 function humanComment(node) {
   if (node?.author?.__typename !== "User") return null;
   const login = String(node.author.login ?? "").trim().toLowerCase();
   const body = String(node.body ?? "");
-  if (login === "tahakhanabdalli" && READY_TO_MERGE_LINE.test(body)) return null;
+  if ([TAHA_LOGIN, MAX_LOGIN].includes(login) && READY_TO_MERGE_LINE.test(body)) return null;
   return login && body.trim() ? { login, body, url: String(node.url ?? "") } : null;
 }
 

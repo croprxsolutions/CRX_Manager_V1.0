@@ -520,6 +520,23 @@
     {
       "predicate": "actor-forgery",
       "violation_key": "cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)",
+      "justification": "Prior authorization review 2026-12-13; candidate contracts re-pinned after the 2026-12-14 one-statement classification update and real-schema proof. The SECURITY DEFINER public wrapper requires the idempotency key, takes its advisory lock, binds auth.uid(), rejects a non-null mismatched p_performed_by, and checks role, Page Access and Office transaction isolation before it checks replay or calls the replay implementation. The serialized cancellation function independently checks auth.uid() and the optional actor before its direct writes and idempotency save; it does not call a replay delegate. Active admins, sales reps and Office are authorized by Mason's 2026-12-13 decision; every other role remains refused. This is scanner noise, not an accepted actor-forgery path. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
+      "dated": "2026-12-14",
+      "suspect_param": "p_performed_by",
+      "reviewed_contracts": {
+        "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
+        "public._section9_cancel_purchase_order_serialized(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "84671d9db6ad352bcb5c64db73748f53",
+        "public._cancel_purchase_order_replay_impl_20261015(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "7c220ceec99b5df12e8003268d695860",
+        "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
+        "public.cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)": "f5e96b45d2ca553c01502eb67183f003",
+        "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4",
+        "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
+        "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0"
+      }
+    },
+    {
+      "predicate": "actor-forgery",
+      "violation_key": "cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)",
       "justification": "Live pg_get_functiondef semantic review 2026-09-12, independently traced by RLS/migration reviewers for mutators and inspected by coordinator for the two read-only grouping reports. Public wrapper locks/forwards only; owner-only _section9_cancel_purchase_order_serialized binds auth.uid() (body line10), rejects non-null differing actor (12-14), role-gates bound actor (15-17), writes actor from v_actor (56,67). This is scanner noise, not an accepted actor-forgery hole. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
       "dated": "2026-09-12",
       "suspect_param": "p_performed_by",
@@ -810,6 +827,23 @@
         "public._save_quote_below_cost_impl_20260810(p_quote_id uuid, p_quote_payload jsonb, p_sections jsonb, p_performed_by uuid, p_idempotency_key text)": "742770306a277d2f6207ff7d8469a9f7",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.save_quote(p_quote_id uuid, p_quote_payload jsonb, p_sections jsonb, p_performed_by uuid, p_idempotency_key text)": "7dd6abdc08dd979935ac9582e633ac2e"
+      }
+    },
+    {
+      "predicate": "actor-forgery",
+      "violation_key": "submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)",
+      "justification": "Prior authorization review 2026-12-13; candidate contracts re-pinned after the 2026-12-14 one-statement classification update and real-schema proof. The SECURITY DEFINER wrapper and serialized function bind auth.uid(), strictly reject p_performed_by IS DISTINCT FROM v_actor before replay or mutation, and pass only that authenticated actor to the replay delegate. The current policy explicitly allows active admins, sales reps and Office per Mason's 2026-12-13 decision. The body writes v_actor and cannot impersonate a supplied user. This is scanner noise, not an accepted actor-forgery path. Exception matches only the reviewed suspect parameter and exact function/dependency definition, owner, and effective EXECUTE contracts; missing or changed contracts leave the finding visible.",
+      "dated": "2026-12-14",
+      "suspect_param": "p_performed_by",
+      "reviewed_contracts": {
+        "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
+        "public._section9_submit_purchase_order_serialized(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "e25f6689ee811eac00c2719fa092bd8f",
+        "public._submit_purchase_order_replay_impl_20261015(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "70781b967aadc1ef6beb18603140ca1f",
+        "public.caller_page_allowed(p_page text)": "d569eee40ca56b61a98d58ba4a1a681d",
+        "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
+        "public.is_sales_rep()": "b8de9969af7ef55d133e7b20758ff1a0",
+        "public.submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)": "b9ba7461f10f9674b7712e8ba5ce5523",
+        "public.is_office()": "ec7d8c1bcc8b9721d8385e11340867a4"
       }
     },
     {

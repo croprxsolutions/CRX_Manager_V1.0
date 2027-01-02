@@ -5,9 +5,9 @@ Everything a session needs to build field application (scheduling â†’ loading â†
 | File | What it is |
 |---|---|
 | `SPEC.md` | What Mason wants, stage by stage, and the decisions register |
-| `CONTRACT-who-pays.md` | Field splits, payer notes, the Chem Man import, billable acres, archiving, jobs carrying splits (FP-1 to FP-4); grants and retry rules for every contract |
+| `CONTRACT-who-pays.md` | Field splits, payer notes, the Chem Man import (FP-1); what became of FP-2 to FP-4; grants and retry rules for every contract |
 | `CONTRACT-batch-stock.md` | Loads and stock |
-| `CONTRACT-field-billing.md` | Invoices, rounding (same as chemical sales), posting, corrections, switches |
+| `CONTRACT-field-billing.md` | Billing a field job from acres sprayed: rules, build order, what was cut |
 | `SCENARIOS.md` + `scenarios-calc.py` | Exact-cents and stock cases every build must prove (`python -I scenarios-calc.py --check`), and the first-job hand-check list |
 | `BUILD-PLAN.md` | Go-live order, slices, PR order, lanes, brief outlines, gates, what moved to spring |
 | `PROGRESS.md` | Where every item stands, and Mason's batch of asks per slice |

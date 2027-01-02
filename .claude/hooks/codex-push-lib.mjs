@@ -2672,7 +2672,10 @@ export function mergeNearNestedCommand(command) {
 export const MERGE_NEAR_NESTED_REASON =
   "this command mentions a merge and also holds a parenthesis or backtick, which can run a command inside " +
   "another one, so it is refused whole (Mason, 2026-12-03). Run the merge as its own plain command with no " +
-  "parentheses or backticks, and put any text that mentions a merge in a --body-file.";
+  "parentheses or backticks, and put any text that mentions a merge in a --body-file. Most refusals are not merges " +
+  "at all: a PR comment, note or commit message that merely says gh, pr and merge. Fix: write that text to a file " +
+  "with the Write tool (not a heredoc inside this command), then pass it with --body-file or git commit -F, or " +
+  "reword it so it does not contain the words gh, pr and merge together.";
 
 export function splitCommandSegments(command) {
   const text = String(command || "");

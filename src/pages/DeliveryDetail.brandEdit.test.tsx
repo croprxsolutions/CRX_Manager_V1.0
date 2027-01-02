@@ -1,5 +1,5 @@
 /** DeliveryDetail: a delivery edit waits until unsaved brand choices are saved (an edit can recreate the lines). */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -98,7 +98,7 @@ beforeEach(() => {
   tables.data = {
     deliveries: [{
       id: 'del-1', delivery_number: 'DEL-1', status: 'scheduled', scheduled_date: '2026-10-21', customer_id: 'cust-1',
-      order_id: 'ord-1', assigned_driver: 'user-1', created_by: 'user-1', delivery_notes: 'old note', priority: 'normal',
+      order_id: 'ord-1', assigned_driver: 'user-1', created_by: 'user-1', delivery_notes: 'old note', priority: 'normal', updated_at: '2026-12-01T10:00:00.123456+00:00',
     }],
     delivery_items: [{ id: 'item-1', delivery_id: 'del-1', order_item_id: 'oi-1', product_id: 'prod-1', quantity: 2, product: { product_name: 'Test Chem' } }],
     delivery_photos: [],
@@ -188,6 +188,151 @@ describe('DeliveryDetail edit: the driver choice (Mason 2026-11-23: the office m
     const select = screen.getByRole('option', { name: 'Unassigned' }).closest('select')!;
     fireEvent.change(select, { target: { value: '' } });
     expect(screen.getByRole('option', { name: 'Current driver: Dana Driver' })).toBeTruthy();
+  });
+});
+
+describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)', () => {
+  const setDelivery = (extra: Record<string, unknown>) => { tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), ...extra }]; };
+  async function openForm() {
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 }));
+    await screen.findByRole('button', { name: /Save Changes/ });
+  }
+  const setField = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  async function save() {
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(editCalls()).toHaveLength(1));
+    return editCalls()[0][1] as Record<string, unknown>;
+  }
+  const farmSelect = () => screen.getByRole('option', { name: /Use farm address/ }).closest('select')!;
+
+  it('changing only the date leaves the lines alone and names the version the form opened with', async () => {
+    await openForm();
+    setField('Scheduled Date', '2026-10-22');
+    const args = await save();
+    expect(args.p_items).toBeNull();
+    expect(args.p_scheduled_date).toBe('2026-10-22');
+    expect(args.p_expected_updated_at).toBe('2026-12-01T10:00:00.123456+00:00');
+    expect(args).not.toHaveProperty('p_clear_fields');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Delivery updated'));
+  });
+
+  it.each([5, 2.0000005])('a quantity changed to %s sends the line list', async (quantity) => {
+    tables.data.order_items = [{ id: 'oi-1', order_id: 'ord-1', product_id: 'prod-1', quantity_remaining: 10 }];
+    await openForm();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: String(quantity) } });
+    expect((await save()).p_items).toEqual([{ order_item_id: 'oi-1', product_id: 'prod-1', quantity, unit_size: null }]);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Delivery and items updated'));
+  });
+
+  it('"Use farm address", an emptied time and window, and notes left as spaces are cleared by name', async () => {
+    setDelivery({ delivery_address_id: 'addr-1', scheduled_time: '07:00', delivery_window_start: '08:00', delivery_window_end: '10:00' });
+    tables.data.customer_addresses = [{ id: 'addr-1', customer_id: 'cust-1', label: 'Shop', address_line: '1 Road', city: 'Town', state: 'IA' }];
+    await openForm();
+    fireEvent.change(farmSelect(), { target: { value: '' } });
+    setField('Scheduled Time', ''); setField('Delivery Window Start', ''); setField('Delivery Window End', ''); setField('Delivery Notes', '  ');
+    const args = await save();
+    expect(args.p_clear_fields).toEqual(['address', 'time', 'window', 'notes']);
+    for (const k of ['p_delivery_address_id', 'p_scheduled_time', 'p_delivery_window_start', 'p_delivery_window_end', 'p_delivery_notes']) expect(args[k]).toBeUndefined();
+  });
+
+  it('emptying one end of a window is refused before saving', async () => {
+    setDelivery({ delivery_window_start: '08:00', delivery_window_end: '10:00' });
+    await openForm();
+    setField('Delivery Window End', '');
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Set both delivery window times/)));
+    expect(editCalls()).toHaveLength(0);
+  });
+
+  it('an untouched old window with one time does not block another change', async () => {
+    setDelivery({ delivery_window_start: '08:00' });
+    await openForm();
+    setField('Delivery Notes', 'gate 2');
+    const args = await save();
+    expect(args.p_delivery_notes).toBe('gate 2');
+    expect(args).not.toHaveProperty('p_clear_fields');
+  });
+
+  it('an address missing from the list still shows as the current address, not as the farm address', async () => {
+    setDelivery({ delivery_address_id: 'addr-1' });
+    tables.data.customer_addresses = [{ id: 'addr-1', customer_id: 'other', label: 'Shop' }];
+    await openForm();
+    expect(screen.getByRole('option', { name: 'Current address: Shop' })).toBeTruthy();
+    expect((farmSelect() as HTMLSelectElement).value).toBe('addr-1');
+  });
+
+  it.each([
+    'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again',
+    'Cannot edit a completed delivery',
+  ])('an out-of-date form (%s): the refusal closes the form and reloads', async (message) => {
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'edit_delivery'
+      ? { data: null, error: { message } }
+      : { data: { success: true }, error: null }));
+    await openForm();
+    const loads = () => mockFrom.mock.calls.filter(([t]) => t === 'deliveries').length;
+    const before = loads();
+    await save();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Save Changes/ })).toBeNull());
+    await waitFor(() => expect(loads()).toBeGreaterThan(before));
+  });
+
+  it('Cancel after a save with no answer reloads the page, so it shows what was really saved', async () => {
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'edit_delivery' ? { data: null, error: null } : { data: { success: true }, error: null }));
+    await openForm();
+    const loads = () => mockFrom.mock.calls.filter(([t]) => t === 'deliveries').length;
+    await save();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/returned no result/)));
+    const before = loads();
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }).previousElementSibling!);
+    await waitFor(() => expect(loads()).toBeGreaterThan(before));
+  });
+
+  it('a second click on Edit: the slower opening never writes over what was typed', async () => {
+    tables.data.order_items = [{ id: 'oi-1', order_id: 'ord-1', product_id: 'prod-1', quantity_remaining: 10 }];
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    const edit = await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 });
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain(table);
+      if (table === 'order_items' && ++reads === 1) {
+        const then = chain.then as (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise<unknown>;
+        chain.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => held.then(() => then(ok, bad));
+      }
+      return chain;
+    });
+    fireEvent.click(edit); fireEvent.click(edit);
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '7' } });
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7');
+  });
+
+  it('Edit does not open while a reload has the new delivery but not yet its lines', async () => {
+    setDelivery({ assigned_driver: null });
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    await screen.findByRole('button', { name: /^Edit$/ }, { timeout: 3000 });
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain(table);
+      if (table === 'delivery_items') {
+        const then = chain.then as (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise<unknown>;
+        chain.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => held.then(() => then(ok, bad));
+      }
+      return chain;
+    });
+    // Take Delivery reloads the page: the delivery arrives with a new version, its lines are still on the way.
+    setDelivery({ assigned_driver: 'user-1', updated_at: '2026-12-01T11:00:00+00:00' });
+    fireEvent.click(screen.getByRole('button', { name: /Take Delivery/ }));
+    fireEvent.click((await screen.findAllByRole('button', { name: /Take Delivery/ })).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Take Delivery/ })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/still loading/)));
+    expect(screen.queryByRole('button', { name: /Save Changes/ })).toBeNull();
+    release();
   });
 });
 
@@ -285,7 +430,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
     expect(editCalls()[1][1]).not.toHaveProperty('p_clear_driver');
   });
 
-  it('locks the driver list while the save is in flight, so it cannot show a pick the save ignores', async () => {
+  it('locks the whole form while the save is in flight, so nothing typed then is lost', async () => {
     tables.data.profile_public_view = [{ id: 'user-1', full_name: 'Dana Driver', role: 'driver', is_active: true }];
     mockRpc.mockImplementation((name: string) => (name === 'edit_delivery'
       ? new Promise(() => {})
@@ -298,6 +443,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
     fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(editCalls()).toHaveLength(1));
     expect(select.disabled).toBe(true);
+    expect(screen.getByLabelText('Scheduled Date')).toBeDisabled();
   });
 });
 
@@ -349,5 +495,40 @@ describe('DeliveryDetail edit: Edit stays locked until the reload after a save l
     release();
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/Click Edit again/)));
     expect(screen.queryByRole('button', { name: /Save Changes/ })).toBeNull();
+  });
+});
+
+describe('DeliveryDetail: a sales rep on another rep\'s order (Mason, 2026-12-22)', () => {
+  const NOTE = /on another sales rep's order\. That rep or an admin can edit or cancel it\. You can still move its date/;
+  async function open(role: string, salesman: string | null, status = 'scheduled') {
+    auth.role = role; auth.profile = { id: 'user-1', role };
+    tables.data.orders = [{ id: 'ord-1', order_number: 'ORD-1', quote_id: null, salesman_id: salesman }];
+    tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null, status }];
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    await screen.findAllByText('ORD-1', undefined, { timeout: 3000 });
+  }
+  const shown = () => [/^Edit$/, /Take Delivery/, /^Cancel$/].map((name) => screen.queryByRole('button', { name }) !== null);
+  afterEach(() => { auth.role = 'admin'; auth.profile = { id: 'user-1', role: 'admin' }; });
+
+  it.each(['scheduled', 'in_progress'])('hides Edit, Take Delivery and Cancel on a %s delivery and says who can change it', async (status) => {
+    await open('sales_rep', 'rep-2', status);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    expect(shown()).toEqual([false, false, false]);
+  });
+
+  it('still offers Start Delivery on it', async () => {
+    await open('sales_rep', 'rep-2');
+    expect(screen.getByRole('button', { name: /Start Delivery/ })).toBeInTheDocument();
+  });
+
+  it.each([['sales_rep', 'user-1'], ['sales_rep', null], ['admin', 'rep-2']])('keeps all three for %s when the order names %s', async (role, salesman) => {
+    await open(role, salesman);
+    expect(shown()).toEqual([true, true, true]);
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it('shows no note once the delivery is completed', async () => {
+    await open('sales_rep', 'rep-2', 'completed');
+    expect(screen.queryByText(NOTE)).toBeNull();
   });
 });

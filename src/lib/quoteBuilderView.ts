@@ -2,6 +2,15 @@ import type { QuoteStatus } from '../types';
 import type { UnsentQuoteChange } from './quotePriceLock';
 import { formatUSD } from './money';
 
+/** Blank and zero deliberately skip a product. Never let invalid text become a skipped line. */
+export function drawQuantity(text: string): number | null {
+  const value = text.trim();
+  if (!value) return 0;
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
+  const quantity = Number(value);
+  return quantity <= Number.MAX_SAFE_INTEGER / 100 ? quantity : null;
+}
+
 /** The green button for the quote builder header (spec: "Actions by state"). */
 export function primaryAction(s: {
   isNew: boolean;
@@ -46,11 +55,12 @@ export function sectionNeedsRemoveConfirm(s: {
 }
 
 /** B3 (PR 1): names the section and its product line count; a saved section of a booked quote says what Save would change. */
-export function removeSectionMessage(s: { name: string; lineCount: number; booked: boolean; held: boolean }): string {
+export function removeSectionMessage(s: { name: string; lineCount: number; sent: boolean; booked: boolean; held: boolean }): string {
   const name = s.name.trim() || 'Untitled section';
   const lines = s.lineCount === 0 ? '' : ` and its ${s.lineCount} ${s.lineCount === 1 ? 'line' : 'lines'}`;
   const question = `Remove section "${name}"${lines}?`;
-  if (!s.booked) return question;
+  if (!s.sent) return question;
+  if (!s.booked) return `${question} Saving removes this section from the quote. If some was already drawn, Save may refuse and say why.`;
   return `${question} This quote is booked. Saving takes ${s.lineCount === 0 ? 'this section' : 'these lines'} off the grower's booking`
     + `${s.held ? ' and lets go of the stock held for it' : ''}. `
     + 'If some was already drawn, Save may refuse and say why.';

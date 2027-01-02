@@ -22,6 +22,34 @@ const products = [
 ];
 
 describe('ProductPickerModal', () => {
+  it('combines the maker and fertilizer filters and preserves the search and scroll on reopen', async () => {
+    const products = [
+      { ...product('Leaf', 'Foliar Fertilizer', []), manufacturer: 'Maker A', tier2_price: 0 },
+      { ...product('Mix', 'Liquid Fertilizer', []), manufacturer: 'Maker B', tier2_price: null },
+    ];
+    const props = { onClose: vi.fn(), products, onPick: vi.fn(), keepOpen: false, onKeepOpenChange: vi.fn(), showTier2: true };
+    const { rerender } = render(<ProductPickerModal open {...props} />);
+    fireEvent.change(screen.getByLabelText('Search products'), { target: { value: 'maker' } });
+    expect(screen.getByText('Tier 2 $0.00')).toBeVisible();
+    expect(screen.getByText('Tier 2 —')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Foliar Fertilizer' }));
+    expect(screen.queryByText('Mix')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Liquid Fertilizer' }));
+    expect(screen.queryByText('Leaf')).toBeNull();
+    const list = screen.getByText('Mix').closest('button')!.parentElement!;
+    fireEvent.scroll(list, { target: { scrollTop: 185 } });
+    fireEvent.click(screen.getByText('Mix'));
+    rerender(<ProductPickerModal open={false} {...props} />);
+    rerender(<ProductPickerModal open {...props} />);
+    expect(screen.getByLabelText('Search products')).toHaveValue('maker');
+    expect(screen.getByText('Mix').closest('button')!.parentElement!.scrollTop).toBe(185);
+    fireEvent.click(screen.getByRole('button', { name: 'Fertilizer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Manufacturer/i }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Maker A' }));
+    expect(screen.getByText('Leaf')).toBeVisible();
+    expect(screen.queryByText('Mix')).toBeNull();
+  });
+
   it('narrows by a product timing tag, offering only timings some product carries (Mason 2026-12-15)', async () => {
     const onPick = vi.fn();
     render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={onPick} keepOpen={false} onKeepOpenChange={vi.fn()} />);

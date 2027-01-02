@@ -51,6 +51,67 @@ function errorMentionsConstraint(error: unknown, constraint: string): boolean {
   return [candidate.message, candidate.details].some((value) => typeof value === 'string' && value.includes(constraint));
 }
 
+// A database refusal always carries an error code; a dropped connection or lost reply does not.
+function mayBeLostReply(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const { code } = error as { code?: unknown };
+    return typeof code !== 'string' || code === '';
+  }
+  return true;
+}
+
+const PRIMARY_RECHECK_TIMEOUT_MS = 8000;
+
+// After a promotion error that may be a lost reply, ask the database what really happened.
+// A hung or failed re-read is "unknown"; its late answer is dropped.
+async function readPrimaryState(customerId: string, contactId: string): Promise<'primary' | 'not_primary' | 'unknown'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const read = Promise.resolve(contactsTable().select('*').eq('id', contactId).eq('customer_id', customerId).maybeSingle())
+      .then(({ data, error }): 'primary' | 'not_primary' | 'unknown' => {
+        if (error) return 'unknown';
+        const row = data as CustomerContact | null;
+        if (!row) return 'unknown';
+        return row.customer_id === customerId && row.is_primary && row.is_active ? 'primary' : 'not_primary';
+      });
+    const timeout = new Promise<'unknown'>((resolve) => { timer = setTimeout(() => resolve('unknown'), PRIMARY_RECHECK_TIMEOUT_MS); });
+    return await Promise.race([read, timeout]);
+  } catch {
+    return 'unknown';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// Promotes through the atomic RPC. A lost reply is settled by re-reading the contact: already primary means done.
+// Throws the original error when the promotion did not land, or a PromotionUnconfirmedError when the re-read could not tell.
+class PromotionUnconfirmedError extends Error {
+  readonly original: unknown;
+  constructor(original: unknown) { super('Could not confirm the promotion'); this.original = original; }
+}
+
+async function promoteContact(customerId: string, contactId: string): Promise<void> {
+  try {
+    const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
+    if (error) throw error;
+    assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
+  } catch (promotionError: unknown) {
+    // The database may have committed before the reply was lost. A refusal (it has an error code) is never second-guessed.
+    if (!mayBeLostReply(promotionError)) throw promotionError;
+    const state = await readPrimaryState(customerId, contactId);
+    if (state === 'unknown') throw new PromotionUnconfirmedError(promotionError);
+    if (state === 'not_primary') throw promotionError;
+    // Already primary: the details were written before this step, so the save is done.
+  }
+}
+
+function promotionFailureMessage(reason: string, unconfirmed: boolean): string {
+  const ended = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  return unconfirmed
+    ? `Contact saved, but we could not confirm whether they were made primary: ${ended} Press Save to try again, or Cancel and check the contact list for the result.`
+    : `Contact saved, but making them primary failed: ${ended} Press Save to try again, or Cancel to keep them as a regular contact.`;
+}
+
 function matchesContactDetails(contact: CustomerContact, details: ContactSaveDetails): boolean {
   return Object.entries(details).every(([key, value]) => contact[key as keyof CustomerContact] === value)
     && contact.is_active;
@@ -330,9 +391,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       }
       if (needsPromotion && contactId) {
         promoting = true;
-        const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
-        if (error) throw error;
-        assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
+        await promoteContact(customerId, contactId);
         promoting = false;
       }
       if (!adding) {
@@ -344,17 +403,16 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       // Not awaited: a hung list refresh must not keep the save guard held for the next form.
       void loadContacts();
     } catch (error: unknown) {
-      Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerContacts.save' } });
+      const unconfirmed = error instanceof PromotionUnconfirmedError;
+      Sentry.captureException(toSentryError(unconfirmed ? error.original : error), { extra: { context: 'CustomerContacts.save' } });
       // Prefer the Postgres unique-violation code; keep the constraint-name
       // substring as a fallback for wrappers that strip the code.
       const isPrimaryConflict = primaryContactConstraints.some((constraint) => isUniqueViolationFor(error, constraint))
         || errorMentionsConstraint(error, primaryContactConstraints[1]);
-      const reason = isPrimaryConflict ? 'Only one active primary contact is allowed.' : sanitizeError(error);
+      const reason = isPrimaryConflict ? 'Only one active primary contact is allowed.' : sanitizeError(unconfirmed ? error.original : error);
       // Only the promotion step failed, so the contact row is saved but not primary: say so, or a Cancel looks like nothing was saved.
-      toast('error', promoting
-        ? `Contact saved, but making them primary failed: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Press Save to try again, or Cancel to keep them as a regular contact.`
-        : reason);
-      if (adding) void loadContacts();
+      toast('error', promoting ? promotionFailureMessage(reason, unconfirmed) : reason);
+      if (adding || unconfirmed) void loadContacts();
     } finally {
       setSaving(false);
       saveInFlight.current = false;

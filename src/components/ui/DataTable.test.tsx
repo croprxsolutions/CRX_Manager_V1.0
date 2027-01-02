@@ -111,6 +111,30 @@ describe('DataTable', () => {
     expect(screen.queryByText('Charlie')).not.toBeInTheDocument();
   });
 
+  it('offers to clear a local search that hides every row instead of suggesting a new record', () => {
+    render(
+      <DataTable data={data} columns={columns} searchable searchKeys={['name']}
+        emptyTitle="No customers yet" emptyAction={<button>Add customer</button>} />
+    );
+    const search = screen.getByRole('textbox');
+    fireEvent.change(search, { target: { value: 'missing' } });
+    expect(screen.getByText('No matches found')).toBeInTheDocument();
+    expect(screen.queryByText('No customers yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Add customer')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(search).toHaveValue('');
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
+
+  it('keeps the page’s own recovery action for controlled search', () => {
+    render(
+      <DataTable data={data} columns={columns} searchable searchKeys={['name']}
+        searchValue="missing" onSearchChange={vi.fn()} emptyAction={<button>Clear filters</button>} />
+    );
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeInTheDocument();
+    expect(screen.queryByText('Clear search')).not.toBeInTheDocument();
+  });
+
   it('uses custom search placeholder', () => {
     render(
       <DataTable

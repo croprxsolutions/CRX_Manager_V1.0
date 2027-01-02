@@ -704,6 +704,21 @@ describe('ProductDetail governed pricing flow', () => {
     });
   });
 
+  it('turns every cost-basis choice off for a no-cost item and says why', async () => {
+    productLoadResults.length = 0;
+    productLoadResults.push({ data: { ...product, current_cost: 0, no_cost_item: true } as typeof product, error: null });
+    render(<ProductDetail />);
+    expect(await screen.findByText(/Its cost stays at \$0 for good, so no other cost basis can be chosen/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Manual replacement cost')).toBeDisabled();
+    expect(screen.getByLabelText('Cost basis reason')).toBeDisabled();
+    expect(screen.getByLabelText('Pricing behavior')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Preview manual basis' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Select supplier evidence' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'This is a no-cost item. Its cost stays at $0, so no other cost basis can be chosen.'));
+    expect(mockPreviewPricing).not.toHaveBeenCalled();
+  });
+
   it('discards a stale cost-basis workspace after Product route navigation', async () => {
     let resolveFirst!: (value: unknown) => void;
     let resolveSecond!: (value: unknown) => void;

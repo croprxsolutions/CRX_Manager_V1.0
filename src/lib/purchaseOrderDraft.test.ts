@@ -13,6 +13,16 @@ describe('purchase order drafts', () => {
     expect(purchaseOrderDraftIdentity('Supplier', '', '', 'existing', [line])).not.toBe(key);
   });
 
+  it('keeps an incomplete line until staff clear the error or remove the row', () => {
+    const row = document.createElement('div');
+    row.innerHTML = '<input type="number"><input type="number">';
+    const inputs = row.querySelectorAll('input');
+    inputs[0].setCustomValidity('Finish the quantity.');
+    expect(validatePurchaseOrderItems([blank], [], inputs)).toEqual({ error: 'Finish the quantity for line 1.' });
+    inputs[0].setCustomValidity('');
+    expect(validatePurchaseOrderItems([blank, line], [], inputs)).toEqual({ validItems: [line] });
+  });
+
   it('skips untouched rows only and reports the original line number', () => {
     expect(validatePurchaseOrderItems([blank, line], [], undefined)).toEqual({ validItems: [line] });
     for (const details of [{ quantity_ordered: '1' }, { unit_cost: '0' }, { unit_size: 'Gal' }]) {

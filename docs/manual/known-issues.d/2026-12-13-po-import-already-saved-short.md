@@ -3,4 +3,4 @@
 **Severity:** MED. **Area:** Supplier PO import. **Status:** UNVERIFIED.
 **Owner:** unassigned. **Tracked:** #3613.
 
-Office staff should compare all lines and quantities with the original document before using an existing imported PO. Follow the usual correction process for discrepancies. This change only affects future imports. No historical orders were reviewed or changed.
+Office staff should compare all lines and quantities with the original document before using an existing imported PO. Follow the usual correction process for discrepancies. Retiring the import button (#3789) leaves this historical check open. No historical orders were reviewed or changed.

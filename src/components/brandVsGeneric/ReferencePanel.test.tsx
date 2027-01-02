@@ -308,3 +308,14 @@ it('allows read retries and ignores a late save after the role changes', async (
   expect(H.toast).not.toHaveBeenCalled();
   expect(reads()).toHaveLength(2);
 });
+
+it('says so and keeps the reviewed change when another shared choice is still saving', async () => {
+  render(<ReferencePanel onSaved={vi.fn()} submit={() => null} />);
+  await screen.findByLabelText('Reviewed generics');
+  choose('Reviewed generics', 'g1');
+  click('Review withdrawal');
+  click('Save for everyone');
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('still saving')));
+  expect(writes()).toHaveLength(0);
+  expect(screen.getByRole('button', { name: 'Save for everyone' })).toBeEnabled();
+});

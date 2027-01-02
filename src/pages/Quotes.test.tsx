@@ -3,12 +3,12 @@
  * and bulk selection (Quotes UI redesign, Task 7). Synthetic data only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin' }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, toast: vi.fn(), approval: [] as Array<{ isCurrent?: () => boolean } | undefined> }));
 
 // A query that ignores its filters and answers with the table's rows.
 function fixedQuery(rows: unknown): Record<string, unknown> {
@@ -26,7 +26,10 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
     from: (table: string) => fixedQuery(H.tables[table] ?? []),
-    rpc: () => fixedQuery({ success: true, bookings: [] }),
+    rpc: (name: string) => {
+      if (name === 'duplicate_quote') H.dupCalls += 1;
+      return name === 'duplicate_quote' && H.dup ? H.dup : fixedQuery({ success: true, bookings: [] });
+    },
   };
   return { ...actual, supabase: client, supabaseUntyped: client };
 });
@@ -38,9 +41,14 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'user-1', role: H.role, full_name: 'Signed-in user' }, role: H.role, deniedPages: [] }),
 }));
 vi.mock('../contexts/BelowCostApprovalContext', () => ({
-  useBelowCostApproval: () => ({ runWithBelowCostApproval: (run: (reason: string | null) => unknown) => run(null) }),
+  useBelowCostApproval: () => ({
+    runWithBelowCostApproval: (run: (reason: string | null) => unknown, options?: { isCurrent?: () => boolean }) => {
+      H.approval.push(options);
+      return run(null);
+    },
+  }),
 }));
-vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn(), getKeyFor: () => 'idem', resetKeyFor: vi.fn() }),
 }));
@@ -51,6 +59,7 @@ const quote = (n: number, status: string, over: Row = {}): Row => ({
   id: `q${n}`,
   quote_number: `Q-TEST-${n}`,
   status,
+  quote_sections: [{ confidence: 'firm' }],
   tier: 1,
   is_planned: false,
   customer_id: 'c1',
@@ -68,6 +77,39 @@ beforeEach(() => { H.tables = {}; H.role = 'admin'; });
 afterEach(cleanup);
 
 describe('Quotes list', () => {
+  it('keeps old status sort links working with the displayed levels', async () => {
+    H.tables.quotes = [quote(1, 'sent', { quote_sections: [] }), quote(2, 'sent')];
+    at('/quotes?sort=status:asc');
+    await screen.findByText('Q-TEST-1');
+    expect(screen.getAllByText(/^Q-TEST-/).map((el) => el.textContent)).toEqual(['Q-TEST-2', 'Q-TEST-1']);
+  });
+
+  it('filters sent quotes by level and reveals cancelled quotes without losing the others', async () => {
+    H.tables.quotes = [
+      quote(1, 'sent', { quote_sections: [{ confidence: null }] }),
+      quote(2, 'sent', { quote_sections: [{ confidence: 'maybe' }] }),
+      quote(3, 'sent'), quote(4, 'cancelled'), quote(5, 'cancelled'),
+    ];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show cancelled (2)' })).toBeVisible();
+    const search = screen.getByRole('textbox', { name: 'Search by quote number, customer or product' });
+    fireEvent.change(search, { target: { value: 'Farm 4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Show cancelled (1)' }));
+    expect(screen.queryByText('Q-TEST-5')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.getByText('Q-TEST-4')).toBeInTheDocument();
+    expect(screen.getByText('Q-TEST-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide cancelled (2)' }));
+    expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All Status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Presented' }));
+    expect(screen.getByText('Q-TEST-1')).toBeInTheDocument();
+    expect(screen.queryByText('Q-TEST-2')).not.toBeInTheDocument();
+    expect(screen.queryByText('Q-TEST-3')).not.toBeInTheDocument();
+  });
+
   it('Planned programs chip toggles the filter', async () => {
     H.tables.quotes = [quote(1, 'draft', { is_planned: true }), quote(2, 'sent')];
     at('/quotes');
@@ -91,6 +133,158 @@ describe('Quotes list', () => {
     await screen.findByText('Q-TEST-1');
     expect(screen.getByRole('button', { name: 'Planned programs' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('Q-TEST-2')).not.toBeInTheDocument();
+  });
+
+  it('Duplicate does not jump to the copy when the rep already left the page (#4209)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    const before = window.location.href;
+    window.history.pushState({}, '', '/deliveries'); // the browser address moves before the next page shows
+    try {
+      finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Quote duplicated as Q-COPY. Open it from Quotes.'));
+      expect(screen.queryByText('Quote page')).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, '', before);
+      H.dup = null;
+    }
+  });
+
+  it('Duplicate does not jump when the rep left and came back to Quotes before it finished (#4209)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.toast.mockClear();
+    H.tables.quotes = [quote(1, 'draft')];
+    const before = window.location.href;
+    const beforeState = window.history.state;
+    window.history.replaceState({ key: 'visit-1' }, '', '/quotes');
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    window.history.pushState({ key: 'visit-2' }, '', '/quotes'); // a later visit to the same address
+    try {
+      finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Quote duplicated as Q-COPY. Open it from Quotes.'));
+      expect(screen.queryByText('Quote page')).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState(beforeState, '', before);
+      H.dup = null;
+    }
+  });
+
+  it('Duplicate does not jump when the rep left and pressed Back before it finished (#4223)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.toast.mockClear();
+    H.tables.quotes = [quote(1, 'draft')];
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    // Back returns to the same entry, so the address and key match again; only the history move tells.
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    try {
+      finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Quote duplicated as Q-COPY. Open it from Quotes.'));
+      expect(screen.queryByText('Quote page')).not.toBeInTheDocument();
+    } finally {
+      H.dup = null;
+    }
+  });
+
+  it('a late Duplicate reloads the list so the saved copy shows (#4223 Luna)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    H.tables.quotes = [quote(1, 'draft'), quote(2, 'draft')]; // the copy is now saved
+    try {
+      finish({ data: { quote_id: 'q2', quote_number: 'Q-TEST-2' }, error: null });
+      expect(await screen.findByText('Q-TEST-2')).toBeInTheDocument();
+    } finally {
+      H.dup = null;
+    }
+  });
+
+  it('a second Duplicate click while the first is running sends no second request (#4226)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    for (let i = 0; i < 2; i += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    }
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(H.dupCalls).toBe(1);
+    finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+    H.dup = null;
+  });
+
+  it('tells the below-cost prompt the rep has left, so a late refusal never prompts on the next screen (#4224)', async () => {
+    H.dup = new Promise(() => {});
+    H.approval.length = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.approval).toHaveLength(1));
+    const isCurrent = H.approval[0]?.isCurrent;
+    expect(isCurrent?.()).toBe(true);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(isCurrent?.()).toBe(false);
+    H.dup = null;
   });
 
   it('row menu offers Draw whole booking only for sent (Booked) and revised', async () => {
@@ -258,7 +452,7 @@ describe('Quotes list', () => {
     expect(await screen.findByText('Closed short', { selector: 'span' })).not.toHaveClass('capitalize');
     fireEvent.click(screen.getByRole('button', { name: 'All Status' }));
     const options = screen.getAllByRole('option').map((el) => el.textContent);
-    expect(options).toEqual(['All', 'Draft', 'Booked', 'Revised', 'Accepted', 'Declined', 'Expired', 'Cancelled', 'Fulfilled', 'Closed short']);
+    expect(options).toEqual(['All', 'Draft', 'Presented', 'Maybe', 'Booked', 'All sent', 'Revised', 'Accepted', 'Declined', 'Expired', 'Cancelled', 'Fulfilled', 'Closed short']);
   });
 
   it('desktop search uses the long board placeholder, and Import quotes is reachable on phone too', async () => {
@@ -427,7 +621,7 @@ describe('Quotes list on a phone', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Total, high to low/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Status, A to Z' }));
-    expect(cards()).toEqual(['Q-TEST-5', 'Q-TEST-3', 'Q-TEST-2']); // draft, revised, sent
+    expect(cards()).toEqual(['Q-TEST-2', 'Q-TEST-5', 'Q-TEST-3']); // Booked, Draft, Revised
 
     fireEvent.click(screen.getByRole('button', { name: /^Status, A to Z/ }));
     fireEvent.click(screen.getByRole('option', { name: 'As listed' }));

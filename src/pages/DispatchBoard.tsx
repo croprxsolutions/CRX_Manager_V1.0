@@ -47,6 +47,7 @@ import CRXMap from '../components/map/CRXMap';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
 import ErrorBoundary from '../components/ErrorBoundary';
 import DispatchWizard from '../components/dispatch/DispatchWizard';
+import { DISPATCH_ACCESS_MESSAGE, dispatchAccessRemoved, expiredLicenseList } from '../components/dispatch/dispatchRetry';
 import MobileCardList from '../components/ui/MobileCardList';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useToast } from '../components/ui/Toast';
@@ -653,7 +654,7 @@ export default function DispatchBoard() {
         {/* MAIN PANEL */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Toolbar: section title + search + OPTIONS menu */}
-          <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-800 bg-slate-900/60">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-slate-800 bg-slate-900/60">
             <h1 className="text-lg font-semibold flex items-center gap-2 shrink-0">
               {section === 'map' && <><MapIcon className="w-5 h-5 text-crx-green-on-dark" /> Job Map</>}
               {section === 'list' && <><ListIcon className="w-5 h-5 text-crx-green-on-dark" /> Job List</>}
@@ -680,7 +681,7 @@ export default function DispatchBoard() {
             )}
 
             {section !== 'dispatched' && (
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
               {filtersActive && (
                 <button
                   onClick={() => setFilters(emptyDispatchFilters)}
@@ -806,7 +807,6 @@ export default function DispatchBoard() {
                 crews={crews}
                 performedBy={profile?.id || ''}
                 canDispatch={canDispatch}
-                isAdmin={profile?.role === 'admin'}
                 onChanged={fetchData}
               />
             ) : (
@@ -900,6 +900,7 @@ export default function DispatchBoard() {
                           <div className="space-y-2">
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
+                                <p className="text-sm font-semibold text-crx-green-on-dark">{job.job_number}</p>
                                 <p className="truncate text-sm font-semibold text-slate-100">{job.customer_name || 'Unknown customer'}</p>
                                 <p className="mt-0.5 truncate text-xs text-slate-400">{job.field_names || 'No field assigned'}</p>
                               </div>
@@ -1092,7 +1093,6 @@ export default function DispatchBoard() {
         applicators={applicatorOnly.map((a) => ({ id: a.id, full_name: a.full_name }))}
         crews={crews}
         performedBy={profile?.id || ''}
-        isAdmin={profile?.role === 'admin'}
         onDispatched={fetchData}
       />
     </div>
@@ -1160,7 +1160,7 @@ function reassignOutcome(
   if (now && assigneeValue(now) !== choice) {
     return ['info', `Your reassignment of ${label} was saved earlier, but it has been changed since. The list shows who has it now.`];
   }
-  return ['success', `Reassigned ${label}${licenseOverride ? ' (license override)' : ''}`];
+  return ['success', `Reassigned ${label}${licenseOverride ? ' (expired license warning confirmed)' : ''}`];
 }
 
 /**
@@ -1285,8 +1285,6 @@ interface DispatchedListProps {
   performedBy: string;
   /** Only dispatchers (admin/sales_rep) get the reassign/undispatch controls. */
   canDispatch: boolean;
-  /** Admins may override an expired-license reassign (mirrors the dispatch wizard). */
-  isAdmin: boolean;
   /** Re-fetch the board after a change so the job-row 'Assigned To' label stays in sync. */
   onChanged: () => void;
 }
@@ -1304,7 +1302,7 @@ interface DispatchedListProps {
  * server-side and is RLS-gated — so NO client-side unbounded id-list (the board's
  * URL caps ~19KB; a 500-uuid id.in list already fails the gateway — #36 lesson).
  */
-function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin, onChanged }: DispatchedListProps) {
+function DispatchedList({ applicators, crews, performedBy, canDispatch, onChanged }: DispatchedListProps) {
   const { toast } = useToast();
   // PER-ROW idempotency keys (NOT one component-scoped key shared across rows).
   // A single shared key let a generic-but-committed error on row A leave a stale
@@ -1371,9 +1369,9 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // The row pending undispatch confirmation.
   const [undispatchFor, setUndispatchFor] = useState<DispatchedListRow | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  // License-override prompt for a reassign blocked by LICENSE_EXPIRED (admin only).
+  // Expired-license warning for a reassign; anyone who can dispatch may continue (#3541).
   // Keeps the refused change's own assignee, never whatever picker happens to be open (#3543).
-  const [licensePrompt, setLicensePrompt] = useState<{ row: ReassignTarget; choice: string } | null>(null);
+  const [licensePrompt, setLicensePrompt] = useState<{ row: ReassignTarget; choice: string; expired: string | null } | null>(null);
 
   // Only the newest list load may update the screen (#3542).
   const fetchSeqRef = useRef(0);
@@ -1478,6 +1476,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
       return;
     }
+    const retrying = kept.unresolvedFor(row.job_field_id) !== null;
     setBusyId(row.job_field_id);
     // Mark THIS scope in flight so a concurrent fetchRows() (Reload / filter change)
     // preserves only this key, not a stale one (Codex #37 final-8/9). Cleared when the RPC resolves.
@@ -1515,23 +1514,20 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
       // A definitive refusal saved nothing, so there is nothing to finish later; a lost reply stays kept.
-      if (isDefinitiveRpcRejection(err)) kept.settle(key, pendingRequest);
+      // Page access is checked before the receipt, so on a retry that refusal says nothing about the first send.
+      if (isDefinitiveRpcRejection(err) && !(retrying && dispatchAccessRemoved(err))) kept.settle(key, pendingRequest);
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // The override retry is a DIFFERENT intent (licenseOverride flips true), so it
         // already maps to a DIFFERENT scope/key — no stale-key reuse. Drop this
         // (non-override) intent's key so it can't linger.
         reassignKeysRef.current.delete(scope);
-        if (isAdmin) {
-          setReassignFor(null);
-          setLicensePrompt({ row, choice });
-        } else {
-          toast('error', "An applicator's license has expired — an admin can override if needed.");
-        }
+        setReassignFor(null);
+        setLicensePrompt({ row, choice, expired: expiredLicenseList(err) });
         setBusyId(null);
         return;
       }
       Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations_reassign' } });
-      toast('error', 'Failed to reassign. Please try again.');
+      toast('error', dispatchAccessRemoved(err) ? DISPATCH_ACCESS_MESSAGE : 'Failed to reassign. Please try again.');
     }
     setBusyId(null);
   }
@@ -1542,6 +1538,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       toast('error', `Finish or dismiss the unfinished reassignment of ${row.field_name || 'this location'} first.`);
       return;
     }
+    // A kept key means an earlier removal of this row was never confirmed.
+    const retry = undispatchKeysRef.current.has(row.job_field_id);
     setBusyId(row.job_field_id);
     // In flight → a concurrent fetchRows() preserves only THIS key (Codex #37 final-8/9).
     activeScopeRef.current = { kind: 'undispatch', scope: row.job_field_id };
@@ -1569,8 +1567,12 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
       onChanged(); // the job-row 'Assigned To' label drops this assignee (criterion #4)
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
+      // A first try that was definitely refused saved nothing, so the next click is a new removal, not a retry.
+      if (!retry && isDefinitiveRpcRejection(err)) undispatchKeysRef.current.delete(row.job_field_id);
       Sentry.captureException(err, { tags: { source: 'action', action: 'undispatch_job_locations' } });
-      toast('error', 'Failed to undispatch. Please try again.');
+      toast('error', !dispatchAccessRemoved(err) ? 'Failed to undispatch. Please try again.'
+        : retry ? `${DISPATCH_ACCESS_MESSAGE} The earlier removal may have been saved, so have them check the dispatched list.`
+        : DISPATCH_ACCESS_MESSAGE);
     }
     setBusyId(null);
   }
@@ -1805,7 +1807,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         loading={busyId !== null && undispatchFor?.job_field_id === busyId}
       />
 
-      {/* License-expired override for a reassign (admin only) */}
+      {/* Expired-license warning for a reassign (#3541) */}
       <ConfirmModal
         open={licensePrompt !== null}
         onClose={() => setLicensePrompt(null)}
@@ -1815,7 +1817,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
           if (prompt) doReassign(prompt.row, prompt.choice, true);
         }}
         title="Applicator License Expired"
-        message="The chosen applicator has an expired license. Reassign anyway? The override is recorded."
+        message={`${licensePrompt?.expired ? `Expired license: ${licensePrompt.expired}.` : 'The chosen applicator has an expired license.'} Reassign anyway? This is recorded in the job history.`}
         confirmLabel="Reassign Anyway"
         variant="warning"
       />

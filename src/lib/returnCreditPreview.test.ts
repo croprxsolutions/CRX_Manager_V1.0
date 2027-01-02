@@ -70,6 +70,16 @@ describe('previewReturnCredit (A2: the same per-line rule as create_return)', ()
 describe('previewReturnCredit (X9: a return comes off the units on no invoice first)', () => {
   const off = (rows: ReturnLineSource[], qty: number) => rows.map((r) => ({ ...r, unbilled_first_qty: qty }));
 
+  it('#4025 shows the billed rate even when the first four gallons earn no credit', () => {
+    const lines = off([lot('a', 6, 28080)], 4);
+    expect(billedRateLabel(lines, 'gal')).toMatch(/billed \$46\.80\/gal.*4 gal unbilled/);
+    expect([4, 5, 10].map(qty => previewReturnCredit(lines, qty).totalCents)).toEqual([0, 4680, 28080]);
+  });
+
+  it('names the unbilled units first when the billed rest is only on a draft invoice', () => {
+    expect(billedRateLabel(off([draft('d', 3, 14040)], 4), 'gal')).toBe('on a draft invoice: post it first · 4 gal unbilled first (no credit)');
+  });
+
   it('10 delivered, 6 billed, 4 returned: the 4 are the unbilled ones, no credit (Taha, 30 Nov Q1)', () => {
     const p = previewReturnCredit(off([lot('a', 6, 28080)], 4), 4);
     expect(p).toEqual({ parts: [], draftQty: 0, unbilledQty: 4, totalCents: 0 });
@@ -97,7 +107,15 @@ describe('repReturnableQty (Sol r2 #19: a sales rep may return only billed units
 });
 
 describe('billedRateLabel (Sol r4 #16)', () => {
+  it('skips a billed line exhausted by an old unlinked credit', () => {
+    const lines = [lot('a', 1, 3000), lot('b', 2, 9000)].map(line => ({
+      ...line, unlinked_qty: 1, unlinked_cents: 3000,
+    }));
+    expect(billedRateLabel(lines, 'gal')).toBe('billed $45.00/gal');
+  });
+
   it('a failed preview read says the preview is unavailable, never a $0 "not billed"', () => {
+    expect(billedRateLabel([lot('a', 1, 123456)], 'gal')).toBe('billed $1,234.56/gal');
     expect(billedRateLabel(null, 'gal')).toBe('credit preview unavailable');
     expect(billedRateLabel([], 'gal')).toBe('not billed yet: no credit');
     expect(billedRateLabel([draft('d', 3, 14040)], 'gal')).toBe('on a draft invoice: post it first');

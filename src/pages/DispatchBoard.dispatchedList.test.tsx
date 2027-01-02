@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import DispatchBoard from './DispatchBoard';
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'admin-1', full_name: 'Test Admin', role: 'admin' }, session: { user: { id: 'admin-1' } } }),
+  useAuth: () => ({ profile: { id: 'admin-1', full_name: 'Test Admin', role: h.role.value }, session: { user: { id: 'admin-1' } } }),
 }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: vi.fn() }));
 const { stableToast } = vi.hoisted(() => ({ stableToast: { toast: vi.fn() } }));
@@ -26,6 +26,7 @@ const h = vi.hoisted(() => {
   });
   return {
     row,
+    role: { value: 'admin' },
     APPLICATORS: [
       { id: 'app-bob', full_name: 'Bob Applicator', role: 'applicator', is_active: true },
       { id: 'app-amy', full_name: 'Amy Applicator', role: 'applicator', is_active: true },
@@ -81,6 +82,7 @@ function deferred<T>() {
 describe('Dispatched List', () => {
   beforeEach(() => {
     sessionStorage.clear();
+    h.role.value = 'admin';
     h.dispatchCalls.length = 0;
     stableToast.toast.mockClear();
     h.dispatchHandler.fn = () => Promise.resolve({ data: { dispatched: 1 }, error: null });
@@ -118,6 +120,71 @@ describe('Dispatched List', () => {
     await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
   }
   const northCard = () => screen.getByText('North 80').closest('div.rounded-xl') as HTMLElement;
+
+  it('a sales rep continues a reassign past the expired-license warning (#3541)', async () => {
+    h.role.value = 'sales_rep';
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: 'P0001', message: 'LICENSE_EXPIRED: Amy Applicator (expired 2026-01-31)' } });
+    renderList();
+    await loseReplyOnReassign(northCard);
+    expect(await screen.findByText(/Expired license: Amy Applicator \(expired 2026-01-31\)/)).toBeInTheDocument();
+    h.dispatchHandler.fn = () => Promise.resolve({ data: { dispatched: 1 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Reassign Anyway' }));
+    await waitFor(() => expect(h.dispatchCalls).toHaveLength(2));
+    expect(h.dispatchCalls[1]).toMatchObject({ p_license_override: true, p_assignments: h.dispatchCalls[0].p_assignments });
+    expect(h.dispatchCalls[1].p_idempotency_key).not.toBe(h.dispatchCalls[0].p_idempotency_key);
+  });
+
+  it('a reassign after the Dispatch Board page was turned off says so (#3544)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+    renderList();
+    await loseReplyOnReassign(northCard);
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', expect.stringContaining('do not have access to the Dispatch Board')));
+    expect(screen.queryByText(/may not have finished/)).not.toBeInTheDocument();
+  });
+
+  it('keeps an unconfirmed reassign when only its retry is refused for page access (#3544)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    renderList();
+    await loseReplyOnReassign(northCard);
+    expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+    fireEvent.click(screen.getByRole('button', { name: /Finish it/ }));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', expect.stringContaining('do not have access to the Dispatch Board')));
+    expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
+  });
+
+  it('says an earlier removal may be saved when only its retry is refused for page access (#3544)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: /Undispatch/ }));
+    const confirm = () => screen.getAllByRole('button', { name: 'Undispatch' }).at(-1)!;
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', 'Failed to undispatch. Please try again.'));
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/do not have access.*earlier removal may have been saved/)));
+  });
+
+  it('never says a removal may be saved when every try was refused for page access (#3544)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: /Undispatch/ }));
+    const confirm = () => screen.getAllByRole('button', { name: 'Undispatch' }).at(-1)!;
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledTimes(2));
+    expect(stableToast.toast).toHaveBeenLastCalledWith('error', expect.stringContaining('do not have access to the Dispatch Board'));
+    expect(stableToast.toast).not.toHaveBeenCalledWith('error', expect.stringContaining('may have been saved'));
+    expect(h.dispatchCalls[1].p_idempotency_key).not.toBe(h.dispatchCalls[0].p_idempotency_key);
+  });
 
   it('after a reload, a lost-reply reassign the list already shows is reported saved, not re-sent (#3543)', async () => {
     let committed = false;

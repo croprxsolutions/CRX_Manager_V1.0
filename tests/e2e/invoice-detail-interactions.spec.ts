@@ -307,7 +307,7 @@ test.describe('Invoice Detail Interactions', () => {
       if (modalVisible) {
         // Look for amount input and reason textarea
         const amountInput = page.locator(
-          '[role="dialog"] input[type="number"], [class*="modal"] input[type="number"], [role="dialog"] input[placeholder*="amount" i], [class*="modal"] input[placeholder*="amount" i]'
+          '[role="dialog"] input[inputmode="decimal"], [class*="modal"] input[inputmode="decimal"], [role="dialog"] input[placeholder*="amount" i], [class*="modal"] input[placeholder*="amount" i]'
         ).first();
         const reasonField = page.locator(
           '[role="dialog"] textarea, [class*="modal"] textarea, [role="dialog"] input[placeholder*="reason" i], [class*="modal"] input[placeholder*="reason" i]'
@@ -438,7 +438,7 @@ test.describe('Invoice Detail Interactions', () => {
 
       // Look for payment form fields: amount input, method select, reference input
       const amountInput = page.locator(
-        'input[placeholder*="amount" i], input[placeholder*="payment" i], input[type="number"]'
+        'input[placeholder*="amount" i], input[placeholder*="payment" i], input[inputmode="decimal"]'
       );
       const methodSelect = page.locator(
         'select, [role="combobox"], [class*="select"]'

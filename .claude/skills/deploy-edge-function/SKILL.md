@@ -34,15 +34,15 @@ mcp__<supabase>__get_edge_function
 Before deploying, verify ALL of the following. If any fails, STOP and report to user.
 
 ### 1a. CORS hardening present
-Read `supabase/functions/<name>/index.ts`. Every current function gets CORS from the shared
-helper, and that is the shape to require:
+Read `supabase/functions/<name>/index.ts`. Every function the browser calls gets CORS from
+the shared helper, and that is the shape to require:
 
 ```ts
 import { corsHeaders, preflightResponse } from "../_shared/cors.ts";
 ```
 
 `_shared/cors.ts` is the only place that reads `ALLOWED_ORIGIN` — do **not** expect
-`Deno.env.get('ALLOWED_ORIGIN')` inside the function's own `index.ts`; none of the seven have it,
+`Deno.env.get('ALLOWED_ORIGIN')` inside the function's own `index.ts`; no function has it there,
 so a literal grep for it there fails on correct code. Verify instead that:
 
 - the function imports `corsHeaders` / `preflightResponse` from `../_shared/cors.ts` (not a
@@ -50,7 +50,8 @@ so a literal grep for it there fails on correct code. Verify instead that:
 - it handles the OPTIONS preflight via `preflightResponse`.
 
 If the function hand-rolls CORS or wildcards the origin: refuse to deploy and say what to change.
-A function with genuinely no browser caller (pure webhook/cron target) may not need CORS at all —
+A function with genuinely no browser caller (pure webhook/cron target, such as
+`send-delivery-receipts`) may not need CORS at all —
 say that explicitly rather than reporting a false FAIL.
 
 ### 1b. Frontend caller verification (B8 protection)
@@ -82,8 +83,9 @@ Read supabase/functions/_shared/<any-imported-file>.ts (if imported)
 ```
 
 Every `_shared/*` file the function imports must be included in the deploy payload — the deployed
-bundle has no access to files you did not send. All seven current functions import
-`../_shared/cors.ts`, and most also import `../_shared/sentry.ts`. Missing one produces a function
+bundle has no access to files you did not send. Browser-called functions import
+`../_shared/cors.ts`, and functions import `../_shared/sentry.ts`; read this function's own imports
+for the full list. Missing one produces a function
 that deploys cleanly and then fails at runtime on its first request.
 
 For functions over ~40KB, you may need to use Bash + node to JSON-encode the file content (the

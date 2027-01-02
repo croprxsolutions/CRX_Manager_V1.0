@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useCallback, type ReactNode } from 'react';
 import { X, type LucideIcon } from 'lucide-react';
+import { lockPageScroll } from '../../lib/scrollLock';
 
 interface ModalProps {
   open: boolean;
@@ -106,15 +107,12 @@ export default function Modal({
     };
   }, [open, handleKeyDown]);
 
-  // Separate effect for focus + body overflow (only runs when open changes)
+  // Separate effect for focus + page scroll lock (only runs when open changes).
   useEffect(() => {
-    if (!open) {
-      document.body.style.overflow = '';
-      return;
-    }
+    if (!open) return;
     // Remember what had focus so closing hands it back (the button that opened the dialog).
     const opener = document.activeElement;
-    document.body.style.overflow = 'hidden';
+    const unlockPageScroll = lockPageScroll();
     const frame = requestAnimationFrame(() => {
       const panel = dialogRef.current;
       const preferred = panel?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled, input[type="hidden"])');
@@ -129,7 +127,7 @@ export default function Modal({
     });
     return () => {
       cancelAnimationFrame(frame);
-      document.body.style.overflow = '';
+      unlockPageScroll();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, [open]);

@@ -27,6 +27,10 @@ If the user already described the change before invoking this skill, skip the qu
 npm run next-migration-stamp -- --live <live high-water>
 ```
 
+   For a hotfix (`hotfix/<name>` from `main`) run
+   `npm run next-migration-stamp -- --hotfix --live <live high-water>` instead (`--hotfix` goes first),
+   so its stamp sorts below the migrations waiting on staging (`.claude/commands/ship.md` › Staging).
+
    Create the file right away so the pre-commit stamp check sees it. Do not use `date` for the stamp. If the helper prints `NO STAMP` (for example `gh` is missing),
    say so and do not guess one.
 
@@ -37,6 +41,33 @@ npm run next-migration-stamp -- --live <live high-water>
 3. Write the SQL with these conventions (match existing migrations):
    - Always include a comment header explaining the purpose
    - Use `public` schema explicitly
+   - Start the SQL, before any other statement, with this header: the file then runs as one
+     transaction or not at all, and gives up after 5 seconds instead of queueing behind a long lock.
+     It relies on a runner that stops at the first error, as the CRX apply scripts do; by hand use
+     `psql -1 -v ON_ERROR_STOP=1`, because plain `psql -f` prints the refusal and carries on.
+     Rename both `my_change` names to this migration. Write it now: adding it after review voids the
+     review. Exception: a file that cannot run inside a transaction (`CREATE INDEX CONCURRENTLY`).
+
+     ```sql
+     SET LOCAL lock_timeout = '5s';
+
+     CREATE TEMP TABLE my_change_tx ON COMMIT DROP AS
+     SELECT pg_current_xact_id()::text AS transaction_id;
+
+     DO $tx$
+     BEGIN
+       -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
+       IF to_regclass('pg_temp.my_change_tx') IS NULL THEN
+         RAISE EXCEPTION 'MY_CHANGE_NOT_IN_TRANSACTION: apply this file as one transaction';
+       END IF;
+       -- Keep this a second IF: joined with OR it fails on the missing table instead.
+       IF (SELECT transaction_id FROM pg_temp.my_change_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+         RAISE EXCEPTION 'MY_CHANGE_NOT_IN_TRANSACTION: apply this file as one transaction';
+       END IF;
+     END
+     $tx$;
+     ```
+
    - Use `IF NOT EXISTS` / `IF EXISTS` to make a migration safely re-runnable — but **not
      reflexively**. A blanket guard silently swallows schema drift: if an object already exists
      in a shape you did not expect, `IF NOT EXISTS` leaves the wrong object in place and records
@@ -161,7 +192,7 @@ Docs updated:
     its final Sol review is clean (Mason's autonomous-landing rule, 2026-09-26;
     CodeRabbit is advisory since 2026-10-19:
     non-destructive = no per-migration ask once the full proof + Sol gate
-    passes; destructive, data-overwriting or access-changing = only after Mason's own `I approve` chat reply for that exact file (`scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply)). NEVER `supabase db push` and
+    passes; destructive, using dynamic SQL, or unreadable = only after Mason's own `yes` or `I approve` chat reply for that exact file (`ship.md` Step 5; `scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply)). NEVER `supabase db push` and
     NEVER the dashboard SQL editor — both bypass the review gate and are blocked.
     After a live apply that changes tables, columns, constraints, or
     status values, refresh the schema registry (/regen-schema-registry).
@@ -170,8 +201,8 @@ Docs updated:
 ## Important Safety Rules
 
 - NEVER modify an existing migration file — only create new ones
-- NEVER apply the migration automatically from this skill — this skill only writes the file. Applying goes through `/migration-review` + migration-apply-guard under Mason's autonomous-landing rule (2026-09-26): non-destructive = full proof + Sol gate, no per-migration ask, after the PR's final reviews are clean; destructive, data-overwriting or access-changing = only after Mason's own `I approve` chat reply for that exact file (`scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply). Never send or relay that reply yourself; only Mason's own message counts.
-- NEVER commit automatically — the user decides when to commit
+- NEVER apply the migration automatically from this skill — this skill only writes the file. Applying goes through `/migration-review` + migration-apply-guard under Mason's autonomous-landing rule (2026-09-26): non-destructive = full proof + Sol gate, no per-migration ask, after the PR's final reviews are clean; destructive, using dynamic SQL, or unreadable = only after Mason's own `yes` or `I approve` chat reply for that exact file (`ship.md` Step 5; `scripts/owner-approve-migration.mjs` builds the request; the apply gate enforces the recorded reply). Never send or relay that reply yourself; only Mason's own message counts.
+- This skill does not commit. Commits follow `ship.md` Step 7.
 - NEVER report a migration verified on `npm run typecheck` alone — typecheck does not read SQL
 - NEVER create a new table without RLS, real policies, and the `updated_at` trigger in the same file
 - NEVER make a read-only function `SECURITY DEFINER` by default; that silently bypasses RLS

@@ -379,6 +379,24 @@ describe('Reports commission history', () => {
     });
   });
 
+  it.each([
+    ['2026-03-16T02:00:00Z', '2026-02-14', '2025-12-16', '2026-03-15'],
+    ['2026-12-16T03:00:00Z', '2026-11-16', '2026-09-17', '2026-12-15'],
+  ])('includes today once across Chicago clock changes at %s', (instant, first30, first90, today) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(instant));
+    try {
+      renderReports();
+      for (const [name, first] of [['Last 30d', first30], ['Last 90d', first90]]) {
+        fireEvent.click(screen.getByRole('button', { name }));
+        expect(screen.getByLabelText('Start Date')).toHaveValue(first);
+        expect(screen.getByLabelText('End Date')).toHaveValue(today);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('derives every date preset from the Chicago business day, not the viewer clock', async () => {
     // 2026-10-01T02:00:00Z is 2026-09-30 21:00 in Chicago — the final evening of
     // season 2026. A viewer whose OWN clock has already rolled into October 1
@@ -411,11 +429,11 @@ describe('Reports commission history', () => {
       expect(dates()[1].value).toBe('2026-09-30');
 
       fireEvent.click(screen.getByRole('button', { name: 'Last 30d' }));
-      expect(dates()[0].value).toBe('2026-08-31');
+      expect(dates()[0].value).toBe('2026-09-01');
       expect(dates()[1].value).toBe('2026-09-30');
 
       fireEvent.click(screen.getByRole('button', { name: 'Last 90d' }));
-      expect(dates()[0].value).toBe('2026-07-02');
+      expect(dates()[0].value).toBe('2026-07-03');
       expect(dates()[1].value).toBe('2026-09-30');
     } finally {
       vi.useRealTimers();
@@ -437,7 +455,7 @@ describe('Reports commission history', () => {
     try {
       fireEvent.click(screen.getByRole('button', { name: 'Last 30d' }));
       const dates = document.querySelectorAll<HTMLInputElement>('input[type="date"]');
-      expect(dates[0].value).toBe('2026-08-31');
+      expect(dates[0].value).toBe('2026-09-01');
       expect(dates[1].value).toBe('2026-09-30');
     } finally {
       businessToday.mockRestore();

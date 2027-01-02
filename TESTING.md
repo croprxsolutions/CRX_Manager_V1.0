@@ -180,12 +180,13 @@ This keeps running and automatically re-tests when you save a file. Great during
 - **Offline support:** IndexedDB queue operations, sync logic
 - **Utilities:** Unit conversions, idempotency keys, image compression
 - **UI components:** SignatureCanvas, ActivityFeed, CommentsSection
-- **Bulk and worksheet import:** BulkCustomerImport, BulkOrderImport, BulkProductImport, BulkPOImport, BulkQuoteImport, BulkTicketUpload, ManualTicketCreate, and the governed product-pricing `.xlsx` round trip
+- **Bulk and worksheet import:** BulkCustomerImport, BulkOrderImport, BulkProductImport, BulkQuoteImport, BulkTicketUpload, ManualTicketCreate, and the governed product-pricing `.xlsx` round trip
+- **Retired PO import (#3789)** — BulkPOImport still has component tests. The Purchase Orders browser tests check that Import from PDF is absent and that New PO and Edit PO save and reopen manual drafts.
 
 ### What Runs Automatically
 
 - **On every commit (pre-commit hook):** fast checks — the SQL and frontend validators and the ledger check on the staged files, and the private-artifact containment check, which also scans untracked and modified files (plus agent-workflow and dependency checks when those files changed). It does **not** build the app or run the tests.
-- **On every push (pre-push hook):** private-artifact containment, `npm run typecheck`, and `npm run build`. If any fails, the push is **blocked**.
+- **On every push (pre-push hook):** private-artifact containment; when app files changed, also the whole-app list tests, `npm run typecheck`, `npm run check:code-health` and `npm run build`, run side by side. If any fails, the push is **blocked**.
 - **On every pull request (CI):** the documentation and SQL checks always; lint, typecheck, the full unit-test suite with coverage, and the build when the `ci-scope` job routes the pull request to full CI (a docs-only change skips them). Run `npm test` yourself before pushing if you want the test answer early.
 
 The hooks live in the tracked `.husky/` folder. See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#pre-commit-checks) for the full list.

@@ -20,4 +20,6 @@
 13. During setup, run a fresh check for packages added to an existing family or moved before rollout. The comparison now waits for a check of the affected family or size. An ungrouped registration edit made before the family existed does not disqualify its later check.
 14. If conflicting pricing records make a zero amount uncertain, the comparison now withholds that figure. Reconcile the history before relying on the amount. An unverified cost leaves an otherwise valid selling price available.
 
+15. A shared save whose reply never arrives keeps further shared saves closed for that person until the app is reloaded. Reload, check the saved choice, then change it again if needed. The server refuses a change made from an outdated copy.
+
 See the [package A contract](../../plans/2026-12-09-product-CMP2A-CONTRACT.md) for the evidence, unit and ranking rules.

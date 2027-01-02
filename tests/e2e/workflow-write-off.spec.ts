@@ -96,7 +96,7 @@ test.describe.serial('Write-Off Workflow', () => {
     await waitForPage(page, 1000);
 
     // Fill in write-off amount (use a small amount like $1.00)
-    const amountInput = page.locator('input[type="number"]').first();
+    const amountInput = page.getByLabel('Write-Off Amount ($)');
     await expect(amountInput).toBeVisible({ timeout: 5000 });
     await amountInput.fill('1.00');
 
@@ -161,7 +161,7 @@ test.describe.serial('Write-Off Workflow', () => {
       await waitForPage(page, 1000);
 
       // Fill amount but NOT reason
-      const amountInput = page.locator('input[type="number"]').first();
+      const amountInput = page.getByLabel('Write-Off Amount ($)');
       await amountInput.fill('1.00');
 
       // Try to apply without reason
@@ -190,7 +190,7 @@ test.describe.serial('Write-Off Workflow', () => {
       await waitForPage(page, 1000);
 
       // Fill amount exceeding balance
-      const amountInput = page.locator('input[type="number"]').first();
+      const amountInput = page.getByLabel('Write-Off Amount ($)');
       await amountInput.fill('999999.99');
 
       const reasonInput = page.locator('textarea').first();

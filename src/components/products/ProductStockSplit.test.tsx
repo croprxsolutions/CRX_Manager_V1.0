@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ProductStockSplit from './ProductStockSplit';
-import { splitErrorMessage } from './productStockSplitMessages';
+import { isKnownSplitRefusal, splitErrorMessage } from './productStockSplitMessages';
 
 const rpc = vi.hoisted(() => vi.fn());
 // The "was it recorded?" read: from('product_stock_splits').select(...).eq(key).eq(actor).maybeSingle().
@@ -451,6 +451,13 @@ describe('splitErrorMessage', () => {
   it('passes the free, booked and held amounts through', () => {
     expect(splitErrorMessage({ message: 'STOCK_SPLIT_NOT_FREE: only 4 gal of "X" is free (on hand 9 less 5 booked and 0 held)' }).message)
       .toBe('Not enough free stock: only 4 gal of "X" is free (on hand 9 less 5 booked and 0 held).');
+  });
+
+  it('words the busy refusal plainly and counts it as a known refusal', () => {
+    const { code, message } = splitErrorMessage({ message: 'STOCK_SPLIT_BUSY: another stock change is in progress; try again in a moment' });
+    expect(code).toBe('STOCK_SPLIT_BUSY');
+    expect(message).toMatch(/Another stock change is in progress/);
+    expect(isKnownSplitRefusal(code)).toBe(true);
   });
 
   it('words the brand refusal plainly', () => {

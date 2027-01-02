@@ -30,7 +30,7 @@ function finish(order: string[]) {
 const onClose = vi.fn();
 const onDispatched = vi.fn();
 const wizard = (open: boolean, choices = locations, filtered = false) => <DispatchWizard open={open} locations={choices} filtered={filtered} onClose={onClose}
-  onDispatched={onDispatched} applicators={[]} crews={[{ id: 'c', name: 'Crew' }]} performedBy="admin" isAdmin />;
+  onDispatched={onDispatched} applicators={[]} crews={[{ id: 'c', name: 'Crew' }]} performedBy="admin" />;
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 it('lets a slow dispatch finish even after the dispatcher can leave', async () => {
@@ -227,4 +227,62 @@ it.each(['wall', 'elapsed'])('requires confirmation again for a lost override an
   await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled());
   expect(rpc.mock.calls[3][1].p_license_override).toBe(false);
   expect(rpc.mock.calls[3][1].p_idempotency_key).not.toBe(rpc.mock.calls[2][1].p_idempotency_key);
+});
+
+it('names every expired applicator and lets the dispatcher continue with a new key (#3541)', async () => {
+  const list = 'Pat Example (expired 2026-01-31); Sam Example (expired 2026-02-28)';
+  rpc.mockReset().mockResolvedValueOnce({ error: { code: 'P0001', message: `LICENSE_EXPIRED: ${list}` } })
+    .mockResolvedValueOnce({ data: { dispatched: 1 }, error: null });
+  render(wizard(true));
+  finish(['North']);
+  expect(await screen.findByText(new RegExp(list.replace(/[\\()]/g, '\\$&')))).toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Dispatch Anyway' }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(rpc.mock.calls[1][1].p_license_override).toBe(true);
+  expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
+});
+
+it('shows the retried dispatch its own warning, not the last one seen', async () => {
+  const expired = (name: string) => ({ error: { code: 'P0001', message: `LICENSE_EXPIRED: ${name} (expired 2026-01-31)` } });
+  rpc.mockReset().mockResolvedValueOnce(expired('Sam Example')).mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValueOnce(expired('Pat Example'));
+  const view = render(wizard(true));
+  finish(['North']);
+  fireEvent.click(await screen.findByRole('button', { name: 'Dispatch Anyway' }));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('could not be confirmed')));
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['South']);
+  expect(await screen.findByText(/Pat Example/)).toBeInTheDocument();
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North']);
+  expect(await screen.findByText(/Sam Example/)).toBeInTheDocument();
+  expect(screen.queryByText(/Pat Example/)).not.toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+it('says the earlier attempt may be saved when the page was turned off before the retry', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValue({ error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+  render(wizard(true));
+  finish(['North']);
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/do not have access to the Dispatch Board.*earlier attempt may have been saved/)));
+  // The attempt is kept, so once access is back the same key finishes it.
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+  expect(rpc.mock.calls[2][1].p_idempotency_key).toBe(rpc.mock.calls[0][1].p_idempotency_key);
+});
+
+it('says so when the Dispatch Board page was turned off meanwhile (#3544)', async () => {
+  rpc.mockReset().mockResolvedValueOnce({ error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+  render(wizard(true));
+  finish(['North']);
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('do not have access to the Dispatch Board')));
+  expect(onClose).not.toHaveBeenCalled();
 });

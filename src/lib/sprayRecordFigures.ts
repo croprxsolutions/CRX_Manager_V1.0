@@ -25,6 +25,7 @@ interface SprayRecordRow {
   job_applied_record_id: string | null;
   job_applied_record: { job_applied_record_fields: Array<{ field_id: string | null; extra_field: boolean }> } | null;
   customer_id: string | null;
+  being_corrected?: boolean;
   product_data: unknown;
   application_record_fields: RecordedField[] | null;
 }
@@ -32,7 +33,7 @@ interface SprayRecordRow {
 type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit' | 'rate_unit' | 'epa_registration'>
   & { total_quantity: number; rate_per_acre: number };
 
-type FiledSourceLine = { product: FiledProduct; source: FiledProductSource; vendor: string | null };
+type FiledSourceLine = { product: FiledProduct; source: FiledProductSource; split?: { crx: number; customer: number }; vendor: string | null };
 
 interface BatchFigures {
   fields: Map<string, RawSheetField>;
@@ -57,11 +58,15 @@ function incompleteBatch(): Error {
   return new SprayReportUnavailableError('The filed batch spray records are incomplete or unavailable. Ask the office to verify the job before printing.');
 }
 
+function correctionOpen(): Error {
+  return new SprayReportUnavailableError('A correction is open on this job. Finish it before printing the spray record.');
+}
+
 async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
     .select(`id, created_at, record_number, application_date, application_time, applicator_name,
-      sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
+      sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data, being_corrected,
       job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
       application_record_fields(field_id, acres, field:fields(field_name, county, state))`, { count: 'exact' })
     .eq('source_type', 'job')
@@ -88,6 +93,13 @@ export async function readSprayedFigures(jobId: string, options: SprayedReadOpti
   return includeBatch && (office || rows.length === 0) ? readMissingSprayRecord(jobId, office) : null;
 }
 
+interface UnfiledJob {
+  stock_path: string;
+  status: string;
+  field_ended_unsprayed_at: string | null;
+  field_job_corrections: { closed_at: string | null }[] | null;
+}
+
 async function readMissingSprayRecord(jobId: string, office: boolean): Promise<SprayedFigures | null> {
   if (!office) {
     const { data: job, error: jobError } = await supabase.from('jobs_crew').select('status').eq('id', jobId).maybeSingle();
@@ -95,10 +107,14 @@ async function readMissingSprayRecord(jobId: string, office: boolean): Promise<S
     if (!job || job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
     return null;
   }
-  const { data: job, error: jobError } = await supabase.from('jobs')
-    .select('stock_path, status, field_ended_unsprayed_at').eq('id', jobId).maybeSingle();
+  // With no filed record there is no row to carry the being-corrected mark, so the job is read with its corrections in
+  // the same query: a Finish in between cannot pass an emptied job off as "ended unsprayed".
+  const { data, error: jobError } = await supabase.from('jobs')
+    .select('stock_path, status, field_ended_unsprayed_at, field_job_corrections(closed_at)').eq('id', jobId).maybeSingle();
   if (jobError) throw jobError;
+  const job = data as unknown as UnfiledJob | null;
   if (job?.stock_path !== 'batch') return null;
+  if ((job.field_job_corrections ?? []).some((correction) => correction.closed_at == null)) throw correctionOpen();
   if (job.field_ended_unsprayed_at) return gatherBatchFigures([]);
   if (job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
   return null;
@@ -113,16 +129,31 @@ function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
   return { fieldAcres, plannedAcres: record.planned_acres == null ? null : Number(record.planned_acres), sprayedAcres };
 }
 
+function filedSource(customerSupplied: unknown): FiledProductSource {
+  return customerSupplied === true ? 'customer' : customerSupplied === false ? 'crx' : 'unrecorded';
+}
+
+/** Field 2.5 files one line per product; a line holding CRX stock and the grower's product carries each part. */
+function mixedSplit(crx: unknown, customer: unknown): { crx: number; customer: number } {
+  if (typeof crx !== 'number' || !Number.isFinite(crx) || typeof customer !== 'number' || !Number.isFinite(customer)) {
+    throw incompleteBatch();
+  }
+  return { crx, customer };
+}
+
 function filedSourceLine(value: unknown): FiledSourceLine {
   if (!value || typeof value !== 'object') throw incompleteBatch();
-  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name } = value as Record<string, unknown>;
+  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name,
+    mixed_sources, crx_quantity, customer_quantity } = value as Record<string, unknown>;
   if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
     || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
     || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
+  const split = mixed_sources === true ? mixedSplit(crx_quantity, customer_quantity) : undefined;
   return {
     product: { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
       epa_registration: typeof epa_registration === 'string' ? epa_registration : null },
-    source: customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
+    source: split ? 'mixed' : filedSource(customer_supplied),
+    ...(split ? { split } : {}),
     vendor: typeof source_vendor_name === 'string' ? source_vendor_name.trim() || null : null,
   };
 }
@@ -149,8 +180,9 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     for (const product of combinePassProducts(lines)) addFiledQuantity(products, product);
     filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
-      products: lines.map(({ product, source, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
-        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source, vendor })) });
+      products: lines.map(({ product, source, split, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
+        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source,
+        ...(split ? { split } : {}), vendor })) });
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: null, sprayedAcres,
@@ -191,6 +223,8 @@ function filedField({ field_id, acres: value, field }: RecordedField): RawSheetF
 }
 
 async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office: boolean): Promise<SprayedFigures> {
+  // The mark comes with the rows, so a Finish between two reads can never pass old numbers off as current.
+  if (passes.some((pass) => pass.being_corrected)) throw correctionOpen();
   const query = office ? supabase.from('jobs').select('applied_acres') : supabase.from('jobs_crew').select('applied_acres');
   const { data: job, error } = await query.eq('id', jobId).maybeSingle();
   if (error) throw error;
@@ -204,6 +238,17 @@ async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office:
 /** A job field's sprayed acres when the record kept them, else its planned acres. */
 export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, planned: number): number {
   return figures ? figures.fieldAcres.get(fieldId) ?? 0 : planned;
+}
+
+/**
+ * The crop to print for a job field. A finished or sprayed job prints only the crop saved on the job, or blank when none was
+ * saved: the field's current crop may be from a later rotation (#3482). A job still to be sprayed can use the field's crop.
+ */
+export function reportCrop(
+  saved: string | null, current: string | null | undefined, figures: SprayedFigures | null, finished: boolean,
+): string | null {
+  if (saved) return saved;
+  return finished || figures ? null : current ?? null;
 }
 
 /**

@@ -162,8 +162,8 @@ BEGIN
   INSERT INTO quotes (quote_number, customer_id, created_by, status, is_planned, commission_split)
   VALUES ('SMK-DLR-Q1', v_customer, v_admin, 'sent', true, '{"splits": []}'::jsonb)
   RETURNING id INTO v_q1;
-  INSERT INTO quote_sections (quote_id, section_name)
-  VALUES (v_q1, 'Main') RETURNING id INTO v_sec;
+  INSERT INTO quote_sections (quote_id, section_name, confidence)
+  VALUES (v_q1, 'Main', 'firm') RETURNING id INTO v_sec;
   INSERT INTO quote_items (quote_id, section_id, product_id,
     price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
   VALUES (v_q1, v_sec, v_product, 10, v_cost, 500, 'gal', 'units_direct', 10);
@@ -182,7 +182,8 @@ BEGIN
   -- ══ S1: partial draw 200/500 → VOID the draw order ═══════════════════════
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
-    v_admin, 'smk-dlr-s1-first-' || v_q1::text)
+    v_admin, 'smk-dlr-s1-first-' || v_q1::text,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S1: draw failed: %', v_res;
@@ -223,7 +224,8 @@ BEGIN
   -- balance restored: drawing 200 again must succeed
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
-    v_admin, 'smk-dlr-s1-redraw-' || v_q1::text)
+    v_admin, 'smk-dlr-s1-redraw-' || v_q1::text,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S1: re-draw after void failed: %', v_res;
@@ -308,7 +310,8 @@ BEGIN
   -- ══ S2: full draw (200 + final 300) → VOID the final draw → reopen ═══════
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
-    v_admin, 'smk-dlr-s2-first-' || v_q1::text)
+    v_admin, 'smk-dlr-s2-first-' || v_q1::text,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   v_o3a := (v_res->>'order_id')::uuid;
   IF COALESCE((v_res->>'fully_drawn')::boolean, true) THEN
@@ -317,7 +320,8 @@ BEGIN
 
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 300)),
-    v_admin, 'smk-dlr-s2-final-' || v_q1::text)
+    v_admin, 'smk-dlr-s2-final-' || v_q1::text,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   v_o3b := (v_res->>'order_id')::uuid;
   IF COALESCE((v_res->>'fully_drawn')::boolean, false) IS NOT TRUE THEN
@@ -355,7 +359,8 @@ BEGIN
   -- (passes enforce_quote_accepted_fully_drawn because the ledger is full)
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 300)),
-    v_admin, 'smk-dlr-s2-redraw-' || v_q1::text)
+    v_admin, 'smk-dlr-s2-redraw-' || v_q1::text,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'fully_drawn')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S2: re-draw of restored 300 did not close the booking: %', v_res;

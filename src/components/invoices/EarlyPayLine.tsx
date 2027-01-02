@@ -1,7 +1,7 @@
 import { forwardRef } from 'react';
 import { AlertCircle, Check, Tag } from 'lucide-react';
 import Button from '../ui/Button';
-import { formatCents as fmt } from '../../lib/money';
+import { formatExactCents } from '../../lib/money';
 import { earlyPayBlockedWhy, formatEarlyPayDate, type EarlyPayLineState } from '../../lib/earlyPay';
 
 interface Props {
@@ -16,6 +16,9 @@ interface Props {
   /** Record Payment: what a near-miss Fill frees goes to prepay. The single-invoice form replaces the amount instead. */
   showPrepay?: boolean;
 }
+
+const formatHintCents = (cents: number) =>
+  Number.isSafeInteger(cents) ? formatExactCents(BigInt(cents)) : 'Amount out of range';
 
 const btn = 'min-h-11 shrink-0 md:min-h-0';
 
@@ -59,7 +62,7 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
       <div id={id} className={row}>
         <span className={`${text} text-emerald-800`}>
           <Check aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span><span className="font-semibold">{fmt(state.filledCents)} filled: pays in full with the early-pay discount.</span> {fmt(state.offerCents)} comes off when you apply this payment; balance $0.00.</span>
+          <span><span className="font-semibold">{formatHintCents(state.filledCents)} filled: pays in full with the early-pay discount.</span> {formatHintCents(state.offerCents)} comes off when you apply this payment; balance $0.00.</span>
         </span>
         {onUndo && (
           <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled}
@@ -75,7 +78,7 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
       <div id={id} className={row}>
         <span className={text}>
           {tag}
-          <span>Part payment: no discount yet. It is taken if the rest ({fmt(state.restCents)}) is paid by <span className="font-semibold text-nav-dark">{formatEarlyPayDate(state.discountDate)}</span>.</span>
+          <span>Part payment: no discount yet. It is taken if the rest ({formatHintCents(state.restCents)}) is paid by <span className="font-semibold text-nav-dark">{formatEarlyPayDate(state.discountDate)}</span>.</span>
         </span>
       </div>
     );
@@ -87,16 +90,16 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
           <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>
             <span className="font-semibold text-nav-dark">
-              {state.owingCents > 0 ? `Leaves ${fmt(state.owingCents)} owing, so no early-pay discount.` : 'Pays the full price, so no early-pay discount.'}
+              {state.owingCents > 0 ? `Leaves ${formatHintCents(state.owingCents)} owing, so no early-pay discount.` : 'Pays the full price, so no early-pay discount.'}
             </span>{' '}
-            Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)}{showPrepay && state.toPrepayCents > 0 ? ` (${fmt(state.toPrepayCents)} of the check goes to prepay)` : ''}.
+            Fill {formatHintCents(state.fillCents)} to take {formatHintCents(state.offerCents)}{showPrepay && state.toPrepayCents > 0 ? ` (${formatHintCents(state.toPrepayCents)} of the check goes to prepay)` : ''}.
           </span>
         </span>
         <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled || !state.canFill}
-          aria-label={`Fill ${fmt(state.fillCents)} on ${invoiceNumber} to take the ${fmt(state.offerCents)} discount`}
+          aria-label={`Fill ${formatHintCents(state.fillCents)} on ${invoiceNumber} to take the ${formatHintCents(state.offerCents)} discount`}
           aria-describedby={state.canFill ? undefined : `${id}-why`}
           onClick={() => onFill(state.fillCents)}>
-          Fill {fmt(state.fillCents)}
+          Fill {formatHintCents(state.fillCents)}
         </Button>
         {!state.canFill && <span id={`${id}-why`} className="text-xs text-secondary">The check does not cover it</span>}
       </div>
@@ -106,13 +109,13 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
     <div id={id} className={row}>
       <span className={text}>
         {tag}
-        <span>Early-pay discount <span className="font-semibold text-nav-dark">{fmt(state.offerCents)}</span> if paid in full by <span className="font-semibold text-nav-dark">{formatEarlyPayDate(state.discountDate)}</span>.</span>
+        <span>Early-pay discount <span className="font-semibold text-nav-dark">{formatHintCents(state.offerCents)}</span> if paid in full by <span className="font-semibold text-nav-dark">{formatEarlyPayDate(state.discountDate)}</span>.</span>
       </span>
       <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled || !state.canFill}
-        aria-label={`Fill ${fmt(state.fillCents)} on ${invoiceNumber} to take the ${fmt(state.offerCents)} discount`}
+        aria-label={`Fill ${formatHintCents(state.fillCents)} on ${invoiceNumber} to take the ${formatHintCents(state.offerCents)} discount`}
         aria-describedby={state.canFill ? undefined : `${id}-why`}
         onClick={() => onFill(state.fillCents)}>
-        Fill {fmt(state.fillCents)}
+        Fill {formatHintCents(state.fillCents)}
       </Button>
       {!state.canFill && <span id={`${id}-why`} className="text-xs text-secondary">Not enough left of this check</span>}
     </div>

@@ -220,7 +220,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
         onPick={(product) => pickerSection && pickInto(pickerSection.key, product)}
         keepOpen={keepOpen}
         onKeepOpenChange={setKeepOpen}
-        resetKey={String(pickerSection?.items.length ?? 0)}
+        showTier2
       />
     </div>
   );

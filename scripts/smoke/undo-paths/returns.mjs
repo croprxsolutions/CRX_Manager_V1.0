@@ -8,6 +8,8 @@ const CUST = id('5c1'); const PROD = id('5d2'); const ORDER = id('5e1'); const L
 // receive: approved, waiting to be received. credit: already received, waiting for its credit.
 const RET = { receive: ref('ret-receive'), credit: ref('ret-credit') };
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
+// Roles the shared harness has no user for; every role but admin and sales rep is refused (#4359).
+const EXTRA = { office: id('5b5'), entity_recipient: id('5b6') };
 const NO_PROOF_SIGNER = 'No proof — recorded by office';
 
 /** Stock, stock movements, both returns and the customer's live invoices, read as postgres. */
@@ -25,6 +27,8 @@ function seedReturns() {
       jsonb_build_array(jsonb_build_object('order_item_id', '${LINE}', 'quantity', ${qty}, 'condition', 'unopened', 'restock', true, 'sort_order', 0)),
       'undo-seed-ret-${k}')->>'return_id')::uuid;
     SELECT public.approve_return(${RET[k]}, '${ADMIN}', 'undo-seed-ret-approve-${k}');`;
+  seed('returns-roles', Object.entries(EXTRA).map(([role, uid]) => `INSERT INTO auth.users (id, email, raw_user_meta_data)
+    VALUES ('${uid}', 'undo-${role}@example.invalid', '{"full_name":"[UNDO] ${role}","role":"${role}"}'::jsonb);`).join('\n'));
   seed('returns', `INSERT INTO public.customers (id, farm_name, account_number) VALUES ('${CUST}', '[UNDO] Return Farm', '[UNDO]-RET-1');
     INSERT INTO public.products (id, product_name, unit_size, epa_registration, product_form, inventory_unit)
       VALUES ('${PROD}', '[UNDO] Return Product', 'Gal', '999999-99997', 'liquid', 'Gal');
@@ -74,6 +78,18 @@ export function run() {
     v := f1 || '|replay_same=' || (r = r3) || '|replay_unchanged=' || (f1 = f2) || '|again=' || t || '|again_unchanged=' || (f1 = ${fp()})
       || '|driver=' || t2;`));
 
+  // Who may receive (Mason, 2026-12-22, #4359): admins and sales reps. A rep's receive restocks once too.
+  const trail = `(SELECT received_by::text || '/' || (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = ${RET.receive} AND event_type = 'return_received') FROM public.returns WHERE id = ${RET.receive})`;
+  const byRep = show('receive as rep', attempt(REP, `${asUser(rcv(REP, 'undo-rcv-rep'))} f1 := ${fp()} || '|by=' || ${trail}; r3 := r;
+    ${asUser(rcv(REP, 'undo-rcv-rep'))} v := f1 || '|replay_same=' || (r = r3) || '|replay_unchanged=' || (f1 = ${fp()} || '|by=' || ${trail});`));
+  const roles = scalar(`SELECT string_agg(m[1], ',' ORDER BY m[1]) FROM pg_constraint c, regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g') m WHERE c.conname = 'profiles_role_check';`);
+  assert.equal(roles, 'admin,applicator,driver,entity_recipient,office,sales_rep', 'a new role needs a receive case here');
+  for (const [role, uid] of Object.entries({ driver: DRIVER, applicator: USERS.applicator, ...EXTRA })) {
+    assert.equal(scalar(`SELECT role FROM public.profiles WHERE id = '${uid}';`), role);
+    assert.equal(show(`receive as ${role}`, attempt(uid, `f0 := ${fp()}; ${refuse(rcv(uid, `undo-rcv-${role}`))} v := t || '|unchanged=' || (f0 = ${fp()});`)),
+      'ok|INSUFFICIENT_ROLE|unchanged=true');
+  }
+
   // issue_return_credit: one credit memo for the 4 returned units; replay; again refused; rep refused.
   const crd = (who, key) => `r := public.issue_return_credit(${RET.credit}, '${who}', '${key}');`;
   const cr = show('credit', attempt(ADMIN, `
@@ -90,6 +106,7 @@ export function run() {
   // Receiving puts the 3 returned units back exactly once and moves no money.
   assert.equal(rc, 'ok|inv=chemical_sale:posted:10000 moves=delivered:10,returned:3.00,returned:4.00 retC=received:0 retR=received:0 stock=37.00/0'
     + '|replay_same=true|replay_unchanged=true|again=RETURN_NOT_APPROVED:received|again_unchanged=true|driver=INSUFFICIENT_ROLE|driver_unchanged=true');
+  assert.equal(byRep, `ok|inv=chemical_sale:posted:10000 moves=delivered:10,returned:3.00,returned:4.00 retC=received:0 retR=received:0 stock=37.00/0|by=${REP}/1|replay_same=true|replay_unchanged=true`);
   // Crediting 4 units at $10.00 posts one $40.00 credit memo and moves no stock.
   assert.equal(cr, 'ok|inv=chemical_sale:posted:10000,credit_memo:posted:-4000 moves=delivered:10,returned:4.00 retC=credited:4000 retR=approved:0 stock=34.00/0'
     + '|replay_same=true|replay_unchanged=true|again=RETURN_NOT_CREDITABLE|again_unchanged=true|rep=ADMIN_REQUIRED|rep_unchanged=true');

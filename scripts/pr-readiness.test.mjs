@@ -2,7 +2,8 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { readFileSync } from "node:fs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, geminiReport, headRuns, mainCiLine, openThreads, ownerHoldLine, planChallengeLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -156,6 +157,9 @@ assert.equal(tahaLaneLine(7, { files: [{ filename: "docs/a.md" }], tahaApproved:
 assert.match(tahaLaneLine(7, { files: [migration], tahaApproved: no }), /^  TAHA LANE: needs Taha's GitHub Approve - NOT READY: it changes Taha's areas \(supabase\/migrations\/20270413190000_x\.sql\).*--add-reviewer TahaKhanAbdalli/);
 assert.match(tahaLaneLine(7, { files: [{ filename: "src/pages/Quotes.tsx" }], tahaApproved: no }), /NOT READY/);
 assert.equal(tahaLaneLine(7, { files: [migration], tahaApproved: yes }), "  TAHA LANE: Taha APPROVED this head");
+const guardOnlyFiles = [{ filename: ".claude/hooks/pr-claim-lib.mjs" }];
+assert.equal(tahaLaneLine(7, { files: guardOnlyFiles, tahaApproved: yes }), "  TAHA LANE: Taha or Max APPROVED this head");
+assert.match(tahaLaneLine(7, { files: guardOnlyFiles, tahaApproved: no }), /needs Taha's or Max's \(kalin-mv\) GitHub Approve - NOT READY/);
 // Unreadable SQL: his Approve is not enough; the line names Mason's override code, not a review request (Terra r1 MED).
 // Unreadable files or the block's own files: no override either, a hand merge (Mason, 2026-12-08).
 for (const [files, expected] of [
@@ -238,36 +242,86 @@ assert.equal(badCheckLinks([failRun, failStatus, okRun]),
   "  bad check links:\n    - test: https://github.com/o/r/actions/runs/9/job/1\n    - Vercel: https://vercel.com/x");
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /1 bad \(test\)\n  bad check links:\n    - test: https:\/\/github\.com/);
-// Final Opus review line (ship.md › Final Opus review): shared logic, a warning, never a READY signal.
-{
-  const { finalOpusLine } = await import("./pr-readiness.mjs");
-  const H = "d".repeat(40);
-  const rec = `Final Opus review: head: ${H} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: CLEAN | findings: none | unresolved: none`;
-  const view = (proof, over = {}) => ({ body: `## Proof\n${proof}\n`, headRefOid: H, headRefName: "ship/x", commits: [], ...over });
-  const line = (proof, over = {}, files = ["src/x.ts"], cleanReceipt = () => true) => finalOpusLine({ view: view(proof, over), files, cleanReceipt });
-  assert.equal(line(`Builder: Codex Terra\n${rec}`), "  final Opus review: recorded for this head (self-reported; not proof)");
-  assert.equal(line("Builder: Claude only"), "  final Opus review: not needed (Builder says Claude only)");
-  assert.equal(line("", { author: { login: "TahaKhanAbdalli" } }), "  final Opus review: not needed (Taha's own PR)");
-  assert.match(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "x", messageBody: "built by Terra" }] }), /WARNING - .*a commit message says a Codex model built or wrote code/, "readiness-only commit hint");
-  // Opus review LOW 2 (2026-12-13): naming a reviewer in a commit is not authorship.
-  assert.equal(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "Fix Luna round 1 and Sol findings", messageBody: "Codex review comments addressed" }] }),
-    "  final Opus review: not needed (Builder says Claude only)", "a reviewer name alone is not a commit hint");
-  // Opus review LOW 6 (2026-12-13): the main back-merge is outside the pilot, so no misleading "no Builder line".
-  assert.equal(line("", { headRefName: "main" }), "  final Opus review: not needed (back-merge from main)");
-  // Opus review LOW 1 (2026-12-13): the PR template's ordinary comments above Proof no longer warn.
-  assert.equal(finalOpusLine({ view: view(`Builder: Codex Terra\n${rec}`, { body: `<!-- PRs go to \`staging\` (squash). -->\n## What this does\n\n## Staging proof\n<!-- After it's merged,\nadd the line below. -->\nStaging proof: <link>\n\n## Proof\nBuilder: Codex Terra\n${rec}\n` }), files: ["src/x.ts"], cleanReceipt: () => true }),
-    "  final Opus review: recorded for this head (self-reported; not proof)");
-  assert.match(line(`Builder: Codex Terra\n${rec}\n\n## Proof\nBuilder: Claude only`), /WARNING - the description has more than one Proof heading/);
-  assert.equal(line("", { author: { login: "someone-else" } }), "  final Opus review: not needed (not Mason's PR; the pilot covers his)");
-  assert.equal(line("Builder: Codex Terra", {}, ["docs/a.md"]), "  final Opus review: not needed (docs only)");
-  // The coordinator's four quiet results now warn through readiness too.
-  assert.match(line(`Builder: Codex Terra\n${rec.replace("claude-opus-5-5", "claude-sonnet-5-5").replace("high", "low")}`), /WARNING - .*`model` is not `claude-opus-5-5`.*`effort` is not `high`/);
-  assert.match(line(`Builder: Codex Terra\nFinal Opus review: head: ${H} | verdict: SETTLED`), /WARNING - .*no `findings` field/);
-  assert.match(line(`Builder: Codex Terra\nBuilder: Claude\n${rec}`), /WARNING - `## Proof` has more than one `Builder:` line/);
-  assert.match(line("Builder: Codex Terra", {}, [{ filename: "docs/d.md", previous_filename: "src/app.ts" }]), /WARNING - .*no column-one `Final Opus review:` line/);
-  assert.match(line(`Builder: Codex Terra\n${rec}`, {}, null), /WARNING - the PR's file list was not read/);
-  assert.match(line(`Builder: Codex Terra\n${rec}`, {}, ["src/x.ts"], () => false), /WARNING - no clean Opus receipt/);
-  assert.match(line(`Builder: Codex Terra\n${rec.replace("CLEAN", "SETTLED").replace("findings: none", "findings: 1 LOW fixed")}`), /CHECK BY HAND - .*real output/, "SETTLED is a check-by-hand line, never recorded");
-}
 
+// Pin the whole small policy so a later edit cannot silently re-enable open events or memory.
+assert.equal(readFileSync(new URL("../.gemini/config.yaml", import.meta.url), "utf8")
+  .replaceAll("\r\n", "\n").replace(/^#.*\n/gm, "").trimEnd(), `memory_config:
+  disabled: true
+code_review:
+  disable: false
+  comment_severity_threshold: LOW
+  pull_request_opened:
+    include_drafts: false
+    code_review: false
+    summary: false
+    help: false`);
+
+{
+  const view = { baseRefName: "staging", state: "OPEN", headRefOid: HEAD };
+  const bot = { login: "gemini-code-assist", __typename: "Bot" };
+  const current = { author: bot, state: "COMMENTED", commit: { oid: HEAD }, url: "review-url" };
+  const request = { author: { login: "github-actions", __typename: "Bot" },
+    body: `/gemini review\n<!-- crx-gemini-request pr=7 sha=${HEAD} -->`, url: "request-url" };
+  const thread = { comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: bot, url: "inline-url" }] }, isResolved: false, isOutdated: false };
+  const page = (nodes) => ({ pageInfo: { hasPreviousPage: false }, nodes });
+  function report({ comments = [], reviews = [], nodes = [], files = [], patch = {}, change = {} } = {}) {
+    const pullRequest = { headRefOid: HEAD, comments: page(comments), reviews: page(reviews), ...change };
+    return geminiReport(7, { ...view, ...patch }, { nodes }, files, () => JSON.stringify({ data: { repository: { pullRequest } } }));
+  }
+  assert.equal(report({ patch: { baseRefName: "main" } }), null);
+  assert.match(report(), /unavailable/);
+  assert.match(report({ patch: { isDraft: true } }), /outside automatic/);
+  assert.match(report({ comments: [request] }), /requested.*unconfirmed.*request-url/);
+  assert.match(report({ comments: [{ ...request, body: request.body.replace(/\n/g, "\r\n") }] }), /requested/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit.*late feedback/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    comments: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] }), /late feedback/);
+  assert.doesNotMatch(report({ comments: [{ ...request, body: request.body.replace(HEAD, OLD) }] }), /requested/);
+  assert.match(report({ reviews: [current], comments: [request] }), /review on current commit.*inspect summaries.*review-url/);
+  assert.match(report({ reviews: [{ ...current, commit: { oid: OLD } }] }), /outdated review/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    reviews: [{ ...current, submittedAt: "2026-12-16T13:01:00Z" }] }), /late review/);
+  assert.match(report({ reviews: [{ ...current, author: { ...bot, __typename: "User" } }] }), /unavailable/);
+  assert.match(report({ comments: [{ author: bot, url: "summary-url" }] }), /feedback without verified.*summary-url/);
+  assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /NOT READY.*1 open thread.*investigate.*inline-url/);
+  assert.doesNotMatch(report({ reviews: [current] }), /NOT READY/);
+  const replies = [{ author: { login: "staff" } }, { author: bot, url: "reply-url" }, { author: bot, url: "more-url" }];
+  assert.match(report({ nodes: [{ comments: { ...thread.comments, nodes: replies } }] }), /1 open thread.*reply-url.*more-url/);
+  assert.match(report({ nodes: [{ comments: { nodes: [], pageInfo: { hasNextPage: true } } }] }), /coverage unverified.*inspect full history/);
+  assert.match(report({ files: null }), /file list unavailable/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    nodes: [{ ...thread, comments: { nodes: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] } }] }), /late feedback/);
+  assert.match(report({ files: [{ previous_filename: ".github/workflows/ci.yml" }] }), /workflow files separately/);
+  assert.match(report({ change: { headRefOid: OLD }, reviews: [current] }), /coverage unverified/);
+  const partial = { headRefOid: HEAD, comments: page([]), reviews: page([current]) };
+  assert.match(geminiReport(7, view, {}, [], () => JSON.stringify({ errors: [{}],
+    data: { repository: { pullRequest: partial } } })), /coverage unverified/);
+  assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);
+  assert.match(geminiReport(7, view, {}, [], () => { throw new Error("offline"); }), /coverage unverified/);
+}
+// A changed plan contract with no recorded cold challenge gets a warning (2026-12-22).
+{
+  const plan = "docs/plans/2026-12-22-example-CONTRACT.md";
+  const line = (text, filename = plan) => planChallengeLine([{ filename }], () => text);
+  assert.match(line("# Contract\nScreen only, no migration."), /WARNING - no challenge recorded, or it was skipped, in docs\/plans\/2026-12-22-example-CONTRACT\.md/);
+  assert.match(line("## Challenge: not run"), /WARNING/);
+  assert.match(line("Astra challenge skipped"), /WARNING/);
+  assert.match(line("Cold challenge: skipped (screen-only, no server change)."), /WARNING/);
+  assert.equal(line("The two plan challenges called for native validation and proof of the separate start; browser check pending."), null);
+  // A bare heading is not a record; what follows it is.
+  assert.match(line("## Challenge\n\nNot yet run."), /WARNING/);
+  assert.match(line("## Challenge\n"), /WARNING/);
+  assert.match(line("## Cold challenge\nNot run. No Codex here, so the Astra challenge could not start."), /WARNING/);
+  assert.match(line("## Challenge record\n\n## Risks"), /WARNING/);
+  assert.equal(line("## Challenge record\n\nAstra (high), 2026-12-21: 62 items."), null);
+  assert.equal(line("## Challenge\nNone needed: the behavior is unchanged."), null);
+  assert.equal(line("## Cold challenge (Astra, high, 24 findings)"), null);
+  assert.equal(line("The behavior is unchanged, so no new challenge was needed."), null);
+  assert.equal(line("Challenged once by Astra.\nBrowser test: not run"), null);
+  assert.equal(line("no mention", "docs/plans/2026-12-22-example.md"), null);
+  assert.equal(line("no mention", "src/lib/contract.ts"), null);
+  assert.match(planChallengeLine([{ filename: plan }], () => { throw new Error("404"); }), /could not read/);
+  assert.match(planChallengeLine(null, () => ""), /UNREADABLE/);
+}
 console.log("pr-readiness.test: all assertions passed");

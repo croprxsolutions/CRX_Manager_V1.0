@@ -20,6 +20,9 @@ export const unitOptions = (form: string) => [
   ...(form === 'liquid' ? [{ value: 'lb_per_gal', label: 'lb/gal' }] : []),
 ];
 export const ingredientIdentity = (row: Pick<ParentChemistryIngredientRow, 'name' | 'cas' | 'is_parent_form' | 'canonical_name' | 'canonical_fraction'>) => ingredientLine(row);
+/** Another save holds the EPA registration row. The database refuses at once instead of waiting, and writes nothing. */
+export const isRecordBusy = (error: unknown) => !!error && typeof error === 'object' && (error as { code?: unknown }).code === '55P03';
+export const RECORD_BUSY = 'This label record is being updated by someone else. Nothing was saved. Wait a moment, then try again.';
 export const modeKey = (scheme: string, code: string) => `${scheme}:${code}`;
 export const errorOf = (error: unknown) => (error instanceof Error ? error : new Error(sanitizeError(error)));
 /** A preview's refusal in plain words, without the "Nothing was saved." a real save would add. */
@@ -37,6 +40,10 @@ export function reportSaveError(error: unknown, toast: (type: 'error' | 'warning
   }
   if (isChemistryAuthorizationRefusal(error)) {
     toast('error', chemistryAuthorizationMessage(false));
+    return 'refused';
+  }
+  if (isRecordBusy(error)) {
+    toast('warning', RECORD_BUSY);
     return 'refused';
   }
   toast('error', sanitizeError(error));

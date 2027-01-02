@@ -110,25 +110,36 @@ export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined,
   };
 }
 
+/** What could be read of a pass: 'tooLong' when a tank it sprayed is past the carry limit, so its mix is not worked out. */
+export interface PassReading { status: 'complete' | 'missing' | 'tooLong'; facts: Record<string, string> }
+/**
+ * What the office may do with a possible duplicate. compared: decide freely. missing: something could not be read.
+ * removeOnly: this pass alone is past the carry limit, so close refuses it unless it is removed. held: another pass is
+ * past the limit; `overlong` holds the visible pass numbers that are.
+ */
+export interface LookAlikes { state: 'compared' | 'missing' | 'removeOnly' | 'held'; lines: string[]; overlong: number[] }
+
 /** Numbers refer to the visible list, even when a note or removed pass sits between two matches. */
-export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string> | 'missing' | 'tooLong') {
-  const peers = passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0
+export function compareLookAlikes(pass: FieldWorkPass, passes: FieldWorkPass[], read: (p: FieldWorkPass) => PassReading): LookAlikes {
+  const others = passes.filter((p) => p !== pass && p.review_decision !== 'removed' && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
-  const mine = facts(pass);
-  if (mine === 'missing') return null;
-  if (mine === 'tooLong' || peers.some((peer) => facts(peer) === 'tooLong')) return 'tooLong';
-  const lines: string[] = [];
-  for (const peer of peers) {
-    if (peer === pass) continue;
-    const other = facts(peer);
-    if (typeof other === 'string') return null;
-    const differences = Object.keys(mine).filter((key) => mine[key] !== other[key]);
-    const label = peers.length > 2 ? `pass ${passes.indexOf(peer) + 1}` : 'the other pass on this field and day';
-    lines.push(differences.length
-      ? `Differs from ${label} in${peers.length > 2 ? '' : ':'} ${differences.join(', ')}.`
-      : `Matches ${label} in every detail shown.`);
-  }
-  return lines;
+  const group = passes.filter((p) => p === pass || others.includes(p));
+  const number = (p: FieldWorkPass) => passes.indexOf(p) + 1;
+  // An unreadable pass comes first: nothing in the group is decided, not even an over-long one, until it can be read.
+  if (group.some((p) => read(p).status === 'missing')) return { state: 'missing', lines: [], overlong: [] };
+  const overlong = group.filter((p) => read(p).status === 'tooLong');
+  const removeOnly = overlong.length === 1 && overlong[0] === pass && others.length > 0;
+  if (overlong.length > 0 && !removeOnly) return { state: 'held', lines: [], overlong: overlong.map(number) };
+  const mine = read(pass).facts;
+  const lines = others.map((other) => {
+    const theirs = read(other).facts;
+    const differences = Object.keys(mine).filter((key) => mine[key] !== theirs[key]);
+    const label = others.length > 1 ? `pass ${number(other)}` : 'the other pass on this field and day';
+    return differences.length
+      ? `Differs from ${label} in${others.length > 1 ? '' : ':'} ${differences.join(', ')}.`
+      : `Matches ${label} in every detail shown.`;
+  });
+  return { state: removeOnly ? 'removeOnly' : 'compared', lines, overlong: overlong.map(number) };
 }
 
 export type Names = (id: string | null, name: string) => string;

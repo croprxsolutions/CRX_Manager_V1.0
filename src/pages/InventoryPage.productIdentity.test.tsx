@@ -416,6 +416,40 @@ describe('InventoryPage Product identity writers', () => {
     expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
   });
 
+  // The cards and the grid as the user reads them, for one set of synthetic stock rows (#4019).
+  async function summaryCardLines(rows: InventoryPositionRow[]) {
+    mocks.positions = rows;
+    renderInventoryAt('/inventory');
+    await screen.findByText('Net Position', { selector: 'p' });
+    return (label: string) => {
+      const card = screen.getByText(label, { selector: 'p' }).parentElement as HTMLElement;
+      return { card, lines: [...card.querySelectorAll('p')].slice(1).map((p) => p.textContent) };
+    };
+  }
+
+  it('totals each unit apart, so extra pounds never hide a gallon shortage (#4019)', async () => {
+    const read = await summaryCardLines([
+      inventoryPosition({ inventory_unit: 'Gal', net_position: -3, quantity_on_order: 2, quantity_available: 0 }),
+      inventoryPosition({ inventory_id: 'inventory-b', product_id: 'product-b', product_name: 'Product B', inventory_unit: 'Lb', net_position: 10, quantity_on_order: 8, quantity_available: 0 }),
+    ]);
+    expect(read('Net Position').lines).toEqual(['-3 Gal', '10 Lb']);
+    expect(read('Net Position').card.querySelector('.bg-red-50')).not.toBeNull();
+    expect(read('On Order').lines).toEqual(['2 Gal', '8 Lb']);
+    expect(read('Planned').lines).toEqual(['0']);
+  });
+
+  it('adds one unit across products and keeps a small balance visible in cards, grid and phone cards (#4019)', async () => {
+    const read = await summaryCardLines([
+      inventoryPosition({ inventory_unit: 'Gal', net_position: 0.04, quantity_available: 0.04, planned_qty: 0.1 }),
+      inventoryPosition({ inventory_id: 'inventory-b', product_id: 'product-b', product_name: 'Product B', inventory_unit: 'GAL', net_position: 0, quantity_available: 0, planned_qty: 0.2 }),
+    ]);
+    expect(read('Net Position').lines).toEqual(['0.04 Gal']);
+    expect(read('Net Position').card.querySelector('.bg-emerald-50')).not.toBeNull();
+    expect(read('Planned').lines).toEqual(['0.3 Gal']);
+    expect(inventoryTableRow(screen.getByRole('table'), 'Product A').getAllByText('0.04')).toHaveLength(2);
+    expect(within(screen.getByTestId('inventory-mobile-cards')).getByText('0.04')).toBeInTheDocument();
+  });
+
   it('clears selected inventory rows when the product parameter changes', async () => {
     mocks.rpc.mockImplementation(async (name: string) => name === 'get_inventory_position'
       ? { data: [inventoryPosition()], error: null }

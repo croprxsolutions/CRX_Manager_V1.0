@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 
 export interface SearchableSelectOption {
@@ -35,6 +35,7 @@ export default function SearchableSelect({
   const selectedOption = options.find((option) => option.value === value);
   const [query, setQuery] = useState(selectedOption?.label || '');
   const [isOpen, setIsOpen] = useState(false);
+  const activeOption = useRef<HTMLButtonElement>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   useEffect(() => {
@@ -53,6 +54,17 @@ export default function SearchableSelect({
   useEffect(() => {
     setHighlightedIndex((current) => Math.min(current, Math.max(filteredOptions.length - 1, 0)));
   }, [filteredOptions.length]);
+
+  useEffect(() => {
+    const option = activeOption.current;
+    const list = option?.parentElement;
+    if (!option || !list) return;
+    // Scroll only the list so the surrounding form stays put.
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [isOpen, highlightedIndex, query]);
 
   const selectOption = (option: SearchableSelectOption) => {
     onChange(option.value);
@@ -81,7 +93,7 @@ export default function SearchableSelect({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setIsOpen(true);
-      setHighlightedIndex((current) => Math.min(current + 1, filteredOptions.length - 1));
+      setHighlightedIndex((current) => Math.min(current + 1, Math.max(0, filteredOptions.length - 1)));
       return;
     }
 
@@ -100,6 +112,10 @@ export default function SearchableSelect({
     }
 
     if (event.key === 'Escape') {
+      // An open list takes this Escape; a dialog around the box (it listens on document) closes on the next one.
+      if (isOpen) event.nativeEvent.stopPropagation();
+      // Typed text that was never picked goes, so the box always names the option in effect.
+      setQuery(selectedOption?.label || '');
       setIsOpen(false);
     }
   };
@@ -151,6 +167,7 @@ export default function SearchableSelect({
               <button
                 id={`${listId}-option-${index}`}
                 key={option.value}
+                ref={index === highlightedIndex ? activeOption : null}
                 type="button"
                 role="option"
                 aria-selected={option.value === value}

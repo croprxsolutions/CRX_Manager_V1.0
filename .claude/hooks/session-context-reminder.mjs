@@ -63,8 +63,7 @@ const COMPACT_REANCHOR =
   "binary-floating-point rounding is prohibited for money; .update()/.delete() need " +
   "checkMutationResult; RPC usage needs assertRpcResult; SECURITY DEFINER functions need " +
   "SET search_path = public, pg_temp. Treat files changed before the compact as UNVERIFIED " +
-  "unless the summary says they were run and observed. Mason cannot read code or safely review a diff — " +
-  "explain in plain English.";
+  "unless the summary says they were run and observed.";
 
 // Only Claude (or the legacy unset entry) loads CLAUDE.md; Codex and any other marker must not be told it is in context.
 const SURFACE = process.env.CRX_AGENT_SURFACE;
@@ -75,14 +74,13 @@ const CONTEXT_ALREADY_LOADED = !SURFACE || SURFACE === "claude"
 const SESSION_ONBOARDING =
   "You are starting a new session on the CRX Manager project. " + CONTEXT_ALREADY_LOADED +
   "Load only the workflow and reference documents that AGENTS.md routes for the current task. " +
-  "CRITICAL CONTEXT: Mason cannot read code or safely review a diff. Own routine technical choices, " +
-  "and explain outcomes and risk in plain English. Post a short plan, then continue routine implementation " +
+  // The owner profile and the CodeRabbit rule live in AGENTS.md, already in context: not repeated here.
+  "Post a short plan, then continue routine implementation " +
   "without waiting for approval or repeated pauses (Mason, 2026-10-03). Every hard-gated live action listed in AGENTS.md—including each destructive migration, " +
   "Edge Function deployment, and data deletion—requires Mason's current approval immediately beforehand. " +
   "Landing follows AGENTS.md and .claude/commands/ship.md: Codex follows the pre-push reviews; " +
-  "Claude and Codex both land guarded staging merges, and Codex never touches production. Mason's explicit holds apply to both roles. CodeRabbit is advisory. " +
-  "A change touching no file on docs/reference/sol-required-paths.md needs no Sol proof; the merge gates check its file list. " +
-  "Clearly identify the rare action or business decision only Mason can make.";
+  "Claude and Codex both land guarded staging merges, and Codex never touches production. Mason's explicit holds apply to both roles. " +
+  "A change touching no file on docs/reference/sol-required-paths.md needs no Sol proof; the merge gates check its file list.";
 
 // A side session's hooks and skills can load from the folder its parent started in, not its own
 // worktree. On 2026-11-01 that made a merge guard enforce a rule replaced two days earlier.

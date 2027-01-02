@@ -1,6 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { getStatementAccountPosition, reminderCoveredByCredit } from './statementBalance';
+import { getStatementAccountPosition as gate, reminderCoveredByCredit, statementAging4 } from './statementBalance';
 import type { DetailedStatementData } from '../types';
+
+// Most cases here are not about aging: a payload without one gets aging that matches its open total. The aging
+// gate itself (Sol round 4 MED 2) is tested against `gate` directly below.
+const getStatementAccountPosition = (data: DetailedStatementData, request?: Parameters<typeof gate>[1]) => {
+  const d = data as Partial<DetailedStatementData> | null;
+  return gate((d && typeof d === 'object' && d.aging === undefined ? { ...d, aging: {
+    current_cents: d.outstanding_balance_cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
+  } } : data) as DetailedStatementData, request);
+};
 
 /**
  * getStatementAccountPosition is the fail-closed gate between a statement RPC
@@ -185,6 +194,95 @@ describe('getStatementAccountPosition with available prepayment (#3629)', () => 
   });
 });
 
+/** T2.1: every invoice's printed rows must take its total to its balance, or the statement is not printed. */
+describe('getStatementAccountPosition at ~9e15 cents (exact figures)', () => {
+  const max = Number.MAX_SAFE_INTEGER; // 9,007,199,254,740,991
+  const at = (gross: number, credits: number, prepay: number, net: number, due: number) => ({
+    ...base, outstanding_balance_cents: gross, open_credit_cents: credits, prepay_available_cents: prepay,
+    net_account_position_cents: net, amount_due_cents: due, transactions: [],
+  }) as unknown as DetailedStatementData;
+
+  it('accepts figures that add up exactly at the largest safe amounts', () => {
+    expect(getStatementAccountPosition(at(max, max - 3, 1, 3, 2)).netAccountPositionCents).toBe(2);
+    expect(getStatementAccountPosition(at(max, 0, max - 1, max, 1)).netAccountPositionCents).toBe(1);
+    expect(getStatementAccountPosition(at(-max, 0, 0, -max, -max)).netAccountPositionCents).toBe(-max);
+  });
+
+  it.each([
+    ['amount due one cent off', at(max, max - 3, 1, 3, 1)],
+    ['net position one cent off', at(max, max - 3, 1, 2, 2)],
+    ['a true result below the safe range (gross -max less a cent of credit)', at(-max, 1, 0, -max - 1, -max - 1)],
+    ['prepayment taking the amount due below the safe range', at(-max, 0, 1, -max, -max - 1)],
+  ])('refuses %s', (_label, data) => {
+    expect(() => getStatementAccountPosition(data)).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+describe('getStatementAccountPosition activity rows (T2.1)', () => {
+  const tx = (total: number, balance: number, amounts: unknown[] | undefined) => ({
+    invoice_number: 'INV-1',
+    total_amount_cents: total,
+    balance_cents: balance,
+    activity: amounts?.map((amount_cents) => ({
+      kind: 'payment', date: '2026-07-15', reference: null, description: 'Payment received: Check #1', amount_cents, is_summary: false,
+    })),
+  });
+  const payload = (...transactions: unknown[]) => ({ ...base, transactions }) as unknown as DetailedStatementData;
+
+  it('accepts invoices whose total plus activity equals the balance', () => {
+    expect(() => getStatementAccountPosition(payload(tx(369_136, 69_136, [-300_000]), tx(500, 500, [])))).not.toThrow();
+  });
+
+  it('accepts a positive (returned check) row', () => {
+    expect(() => getStatementAccountPosition(payload(tx(10_000, 10_000, [-10_000, 10_000])))).not.toThrow();
+  });
+
+  it('sums the activity exactly at the largest safe amounts (Sol 6)', () => {
+    const max = Number.MAX_SAFE_INTEGER; // 9,007,199,254,740,991
+    expect(() => getStatementAccountPosition(payload(tx(max, max - 2, [-max, -2, max])))).not.toThrow();
+    expect(() => getStatementAccountPosition(payload(tx(max, max - 1, [-max, -2, max])))).toThrow(/balance disclosure is not ready/);
+  });
+
+  it.each([
+    ['one cent short', tx(369_136, 69_136, [-299_999])],
+    ['activity missing (database not yet updated)', tx(10_000, 10_000, undefined)],
+    ['an amount that is not whole cents', tx(10_000, 9_999.5, [-0.5])],
+  ])('throws the not-ready message when an invoice does not add up: %s', (_label, bad) => {
+    expect(() => getStatementAccountPosition(payload(tx(500, 500, []), bad))).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+describe('getStatementAccountPosition own-share figures (Sol round 2, own share only from round 3)', () => {
+  const tx = (extra: Record<string, unknown>) => ({
+    invoice_number: 'INV-1', total_amount_cents: 500, balance_cents: 500, activity: [], finance_charge_cents: 0, shares: [], ...extra,
+  });
+  const payload = (t: unknown) => ({ ...base, transactions: [t] }) as unknown as DetailedStatementData;
+  const share = (amount_cents: unknown) => ({ customer_id: 'c', customer_name: 'ZZ (fake)', amount_cents, price_per_acre_cents: null });
+
+  it('accepts a whole-cent own share and no share at all', () => {
+    expect(() => getStatementAccountPosition(payload(tx({ shares: [share(500)] })))).not.toThrow();
+    expect(() => getStatementAccountPosition(payload(tx({ shares: [] })))).not.toThrow();
+  });
+
+  it.each([
+    ['a share amount in fractional cents', tx({ shares: [share(500.5)] })],
+    ['a share amount beyond the safe range', tx({ shares: [share(Number.MAX_SAFE_INTEGER + 2)] })],
+    ['a share amount as text', tx({ shares: [share('500')] })],
+    ['a share price per acre in fractional cents', tx({ shares: [{ ...share(500), price_per_acre_cents: 2.5 }] })],
+    ['a fractional finance charge', tx({ finance_charge_cents: 1.5 })],
+  ])('refuses %s', (_label, bad) => {
+    expect(() => getStatementAccountPosition(payload(bad))).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+describe('statementAging4 (the stub\'s four buckets)', () => {
+  it('folds 90-119 and 120+ into 90+ and totals the five buckets', () => {
+    expect(statementAging4({
+      current_cents: 207190, days_30_cents: 430395, days_60_cents: 227865, days_90_cents: 500000, over_120_cents: 312811,
+    })).toEqual({ d0_29: 207190, d30_59: 430395, d60_89: 227865, d90_plus: 812811, total: 1678261 });
+  });
+});
+
 describe('reminderCoveredByCredit (dunning hold, D1=B)', () => {
   it('holds when credit memos plus prepayment cover the overdue total', () => {
     expect(reminderCoveredByCredit(10_000, 4_000, 6_000)).toBe(true);
@@ -195,5 +293,33 @@ describe('reminderCoveredByCredit (dunning hold, D1=B)', () => {
     expect(reminderCoveredByCredit(10_000, 4_000, 5_999)).toBe(false);
     expect(reminderCoveredByCredit(10_000, 0, 0)).toBe(false);
     expect(reminderCoveredByCredit(0, 5_000, 5_000)).toBe(false);
+  });
+});
+
+describe('getStatementAccountPosition aging buckets (Sol round 4 MED 2)', () => {
+  const aging = (c: unknown, d30: unknown = 0, d60: unknown = 0, d90: unknown = 0, d120: unknown = 0) => ({
+    current_cents: c, days_30_cents: d30, days_60_cents: d60, days_90_cents: d90, over_120_cents: d120,
+  });
+  const at = (a: unknown) => ({ ...base, aging: a }) as unknown as DetailedStatementData;
+  const max = Number.MAX_SAFE_INTEGER;
+
+  it('accepts buckets that add up exactly to the open-invoice total, at the largest safe amounts too', () => {
+    expect(() => gate(at(aging(100_00, 50_00, 50_00, 25_00, 25_00)))).not.toThrow();
+    const big = { ...base, outstanding_balance_cents: max, open_credit_cents: 0, net_account_position_cents: max, amount_due_cents: max };
+    expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 0) } as unknown as DetailedStatementData)).not.toThrow();
+    expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 1) } as unknown as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
+  });
+
+  it.each([
+    ['buckets that sum to more than the open total', aging(250_00, 1)],
+    ['buckets that sum to less', aging(249_99)],
+    ['no open invoices but $100.00 aged', aging(100_00)],
+    ['a missing bucket', { current_cents: 250_00, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0 }],
+    ['a fractional bucket', aging(249_99.5, 0.5)],
+    ['a bucket as text', aging('250_00')],
+    ['no aging at all', undefined],
+  ])('refuses %s', (label, a) => {
+    const data = label.startsWith('no open') ? { ...at(a), outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0 } : at(a);
+    expect(() => gate(data as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
   });
 });

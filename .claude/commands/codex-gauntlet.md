@@ -70,7 +70,7 @@ git ls-files --others --exclude-standard -- supabase/migrations    # untracked n
 
 (Diff the **merge-base**, never `origin/main` directly: a two-dot `git diff origin/main HEAD` on a behind branch reports every migration main added since the fork as a deletion from `HEAD` — the exact false finding this rule exists to prevent.)
 
-The remedy for a stale branch is to **rebase/refresh it onto `main`** (or re-point the gauntlet's baseline at `main`) — NOT to import the live migrations onto the branch, which manufactures duplicate-version drift. The live-row-count vs disk-file-count gap is pre-existing MCP-stamp/rename drift and is out of scope.
+The remedy for a stale branch is to judge drift against `origin/main` as above, and to refresh the branch only from its own PR base (`origin/staging` for a feature; never merge `main` into one) — NOT to import the live migrations onto the branch, which manufactures duplicate-version drift. The live-row-count vs disk-file-count gap is pre-existing MCP-stamp/rename drift and is out of scope.
 
 ## Per-Change Mode
 
@@ -78,11 +78,11 @@ The remedy for a stale branch is to **rebase/refresh it onto `main`** (or re-poi
 
 Choose one per run:
 
-- `--base origin/main` (after `git fetch origin`) for a branch review before push — never bare `main`; a stale local main distorts the diff (see Step 0).
+- The whole branch (after `git fetch origin`) against its PR base, for a review before push: `origin/staging` for a feature, `origin/main` for a hotfix or release. Never a bare local branch name; a stale one distorts the diff.
 - `--uncommitted` for staged, unstaged, and untracked working-tree changes.
 - `--commit <sha>` for one commit.
 
-If the branch has both committed and uncommitted work and Mason did not specify scope, run two passes, `--base origin/main` then `--uncommitted`, and say so in one line; do not stop to ask.
+If the branch has both committed and uncommitted work and Mason did not specify scope, run two passes, the whole branch then `--uncommitted`, and say so in one line; do not stop to ask.
 
 ### Step 2: Evidence Gates
 
@@ -110,11 +110,13 @@ Use `/codex-review` with the selected scope. If the direct Codex CLI fails to re
 
 **The fallback packet defaults to Luna/xhigh too — for a risky change you must say so and run it on Sol.** `/codex-cross-review` produces a paste-able packet whose reviewer tier is whatever the packet states. A clean Luna packet is an advisory round, not the exact-SHA `gpt-6.2-sol` proof the push and apply guards require, and the CLI being unavailable does not lower that bar: if the CLI cannot run at all, the Sol proof cannot be minted and the risky change parks until it can.
 
-**Order matters: Luna rounds first, the Sol proof last.** Iterate on `/codex-review` **Step 3A**
-(`gpt-6-luna` at xhigh, advisory, mints nothing) until it comes back clean. `write-codex-push-proof.mjs`
-is **Step 3B** — the Sol proof — and running it before the diff is settled wastes a Sol pass and is
-self-defeating: the proof binds to the HEAD it reviewed, so the very next fix commit voids it. For
-ordinary reversible work Step 3A is the whole review; Step 3B is only for a risky diff.
+**Order matters: the Sol proof comes last.** `.claude/commands/ship.md` (The review ladder and Step 6)
+sets which review a change gets and how many Luna rounds. A Sol-list change gets at most two rounds of
+`/codex-review` **Step 3A** (`gpt-6-luna` at xhigh, advisory, mints nothing), then **Step 3B**, the Sol
+proof (`write-codex-push-proof.mjs`), rerun after each fix until clean. Other code gets the
+final review `ship.md` Step 6 names, normally Terra; code Terra helped build gets another reviewer.
+Codex also needs the pre-push review in `ship.md` › Codex delivery policy; Terra does not count for it.
+Settle known findings before running Step 3B: the proof binds to the HEAD it reviewed.
 
 **Do not invoke `codex review <scope>` directly — it self-recurses in this repo.** It loads this
 file and `AGENTS.md` as context, follows their "run a Codex review" instruction into a *nested*
@@ -122,16 +124,16 @@ review, then kills its own process tree while still exiting 0 with no verdict (2
 Use Step 3A or Step 3B, both of which review a sanitized snapshot or a frozen diff with no
 agent-instruction files in it. Full detail in `.claude/skills/codex-review/SKILL.md`.
 
-**That wrapper serves the `--base origin/main` scope only.** Its base is pinned to
-`origin/main...HEAD` by design and it fails closed on a dirty worktree, so it cannot honor the
-`--uncommitted` or `--commit <sha>` scopes offered in Step 1. For those, commit onto a branch and
-review against `origin/main`, or fall back to `/codex-cross-review` — never substitute the legacy
+**The Sol wrapper serves the whole-branch scope only.** It picks the base itself (`origin/staging` for
+a named feature branch, `origin/main` for a hotfix or release) and fails closed on a dirty worktree, so
+it cannot honor the `--uncommitted` or `--commit <sha>` scopes offered in Step 1. For those, use Step
+3A, commit onto a branch first, or fall back to `/codex-cross-review` — never substitute the legacy
 `codex review --uncommitted`, which self-recurses the same way.
 
 **A zero exit code is not a verdict — and neither is the bare token, which also spells
 `BLOCKERS`.** The gate is the proof file: the wrapper mints it *only* on a terminal
 `CODEX_PROOF_VERDICT: CLEAN` and refuses on `BLOCKERS`, on a duplicate token, on a worktree that
-moved mid-review, or on an `origin/main` that moved anywhere but forward (a forward move keeps the
+moved mid-review, or on a base branch that moved anywhere but forward (a forward move keeps the
 proof, bound to the starting base). **No proof for the current HEAD = not passed.** As a secondary check on
 the capture, match `CLEAN` specifically:
 
@@ -143,10 +145,9 @@ grep -cE '^CODEX_PROOF_VERDICT:[[:space:]]*CLEAN[[:space:]]*$' .claude/session-s
 1": a clean run legitimately reports `2`, because the capture holds both a structured section and
 the raw transcript. Anything with `0` is `UNVERIFIED`/`BLOCKED` per Step 2, never clean.
 
-Adversarial review runs on `gpt-6-luna` at xhigh by default (Mason's standing review-tier
-decision, 2026-09-20) — a gauntlet is many rounds, and the cheap tier is what makes that
-affordable. Iterate on Luna until it comes back clean. The re-review in Step 5 (sub-item 2) must
-use the same Codex scope and the same Luna/xhigh settings.
+Adversarial rounds on a Sol-list change run on `gpt-6-luna` at xhigh (Mason's standing review-tier
+decision, 2026-09-20), within the round limits in `ship.md`; other code uses the reviewer named above.
+The re-review in Step 5 (sub-item 2) must use the same Codex scope, model and effort as the round it follows.
 
 The **hard gate** is unchanged: a separate ephemeral `gpt-6.2-sol` high-effort session
 (`node scripts/write-codex-push-proof.mjs`) for a change touching
@@ -179,7 +180,7 @@ Fix confirmed BLOCKER/HIGH findings through the normal safe development workflow
 After fixes:
 
 1. run the narrowest useful checks;
-2. re-run the same Codex review scope;
+2. re-run the same Codex review scope, within the round limits in `ship.md` Step 6: on a Sol-list change, fix what the second Luna round finds and go to Sol instead of a third;
 3. repeat until verdict is `SHIP` or `SHIP-WITH-FOLLOWUPS`.
 
 ### Step 6: Learning Capture

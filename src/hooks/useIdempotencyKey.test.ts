@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useIdempotencyKey } from './useIdempotencyKey';
 import { fingerprintIntentPayload } from '../lib/idempotency';
@@ -184,5 +184,132 @@ describe('useIdempotencyKey', () => {
     let newIntentKey: string;
     act(() => { newIntentKey = result.current.getKeyFor(scopeFor(differentBoundary)); });
     expect(newIntentKey!).not.toBe(lostKey!);
+  });
+});
+
+describe('useIdempotencyKey persist (#4225)', () => {
+  it('keeps an unresolved key across unmount and reopen, and clears it on reset', () => {
+    window.sessionStorage.clear();
+    const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    const key = first.result.current.getKeyFor('quote-1');
+    first.unmount();
+
+    const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    expect(reopened.result.current.hasKeyFor('quote-1')).toBe(true);
+    expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+    expect(reopened.result.current.getKeyFor('quote-2')).not.toBe(key);
+
+    act(() => reopened.result.current.resetKeyFor('quote-1'));
+    reopened.unmount();
+    const afterSuccess = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    expect(afterSuccess.result.current.hasKeyFor('quote-1')).toBe(false);
+    expect(afterSuccess.result.current.getKeyFor('quote-1')).not.toBe(key);
+  });
+
+  it('treats a click more than 10 minutes later as a new copy (Mason, 2026-12-20)', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = first.result.current.getKeyFor('quote-1');
+      now.mockReturnValue(1_000_000 + 9 * 60 * 1000);
+      expect(first.result.current.getKeyFor('quote-1')).toBe(key); // same visit, inside the window
+      first.unmount();
+      const within = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(within.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(within.result.current.hasKeyFor('quote-1')).toBe(false);
+      expect(within.result.current.getKeyFor('quote-1')).not.toBe(key); // even on the same open page
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not store keys unless persist is on', () => {
+    window.sessionStorage.clear();
+    const { result, unmount } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1'));
+    const key = result.current.getKeyFor('quote-1');
+    expect(window.sessionStorage.length).toBe(0);
+    unmount();
+    const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1'));
+    expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+  });
+
+  it('keeps one key when storage can be read but not written (full quota)', () => {
+    window.sessionStorage.clear();
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = result.current.getKeyFor('quote-1');
+      expect(result.current.getKeyFor('quote-1')).toBe(key);
+      expect(result.current.hasKeyFor('quote-1')).toBe(true);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it('stores the same key once storage accepts writes again, until its 10 minutes end', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      const { result, unmount } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = result.current.getKeyFor('quote-1');
+      set.mockRestore();
+      expect(result.current.getKeyFor('quote-1')).toBe(key);
+      unmount();
+      const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+    } finally {
+      set.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('keeps a restored key and its window when storage later becomes unreadable (#4244 Codex review)', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    let get: ReturnType<typeof vi.spyOn> | null = null;
+    try {
+      const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = first.result.current.getKeyFor('quote-1');
+      first.unmount();
+      const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+      now.mockReturnValue(1_000_000 + 5 * 60 * 1000);
+      expect(reopened.result.current.hasKeyFor('quote-1')).toBe(true);
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+    } finally {
+      get?.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('keeps working in memory when storage is blocked', () => {
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      try {
+        const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+        const key = result.current.getKeyFor('quote-1');
+        expect(result.current.getKeyFor('quote-1')).toBe(key);
+        expect(result.current.hasKeyFor('quote-1')).toBe(true);
+        // The 10-minute window still applies when storage cannot be read (#4244 Codex review).
+        now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+        expect(result.current.hasKeyFor('quote-1')).toBe(false);
+        expect(result.current.getKeyFor('quote-1')).not.toBe(key);
+      } finally {
+        now.mockRestore();
+      }
+    } finally {
+      spy.mockRestore();
+      set.mockRestore();
+    }
   });
 });

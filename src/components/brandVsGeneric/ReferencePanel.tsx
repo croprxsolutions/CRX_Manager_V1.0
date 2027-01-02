@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { assertRpcResult, hasRpcCode, RpcErrorCodes, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
+import { reportCmpFailure } from '../../lib/cmpFailureReport';
 import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import ConfirmModal from '../ui/ConfirmModal';
@@ -294,8 +295,9 @@ function AdminChoices({ actor, onSaved, submit, onDetached, onRead, onUncertain,
         if (![result.generic_parents, result.references, result.copies].every(Array.isArray)) throw new Error('Invalid management response');
         if (!cancelled) { setChoices(result); setLoadedRevision(revision); }
         return true;
-      } catch {
+      } catch (error) {
         if (!cancelled) {
+          reportCmpFailure('list_cmp_reference_generics', error);
           setChoices('failed');
           setLoadedRevision(revision);
         }
@@ -327,7 +329,10 @@ function AdminChoices({ actor, onSaved, submit, onDetached, onRead, onUncertain,
     try {
       const send = async () => saveChange(change, getKey());
       const write = submit ? submit(send) : send();
-      if (!write) return;
+      if (!write) {
+        toast('warning', 'Another shared choice is still saving. Nothing new was sent. Try again when it finishes.');
+        return;
+      }
       await write;
       if (!active.current) return;
       resetKey();

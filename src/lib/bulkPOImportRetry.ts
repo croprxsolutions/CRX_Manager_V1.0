@@ -47,7 +47,7 @@ export function hasBulkPOIdentityText(value: string): boolean {
   return trimBulkPOIdentityBoundary(value).length > 0;
 }
 
-export function normalizeIdentityText(value: string): string {
+function normalizeIdentityText(value: string): string {
   // Normalize compatibility-equivalent Unicode for browser retry hints. The
   // PostgreSQL writer independently derives the authoritative durable claim,
   // so cross-runtime Unicode differences cannot reject or duplicate an import.

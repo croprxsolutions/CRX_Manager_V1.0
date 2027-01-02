@@ -71,7 +71,7 @@ export function refundRetryKey(r: { actorId: string; customerId: string; creditI
 export const drawText = (parts: DrawPart[]) => parts.map((p) => `${p.label} ${fmt(p.cents)}`).join(', then ');
 
 export interface RefundInput {
-  /** parseDollarsToCents of the amount field: null = more than two decimals. */
+  /** The amount field in cents; null = refused. The form shows the reader's own message for a refusal. */
   amountCents: number | null;
   availableCents: number;
   paidOn: string | null;

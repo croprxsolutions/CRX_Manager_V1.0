@@ -6,6 +6,7 @@ import {
   cmpProductLabel,
   cmpStaleSwapIdentities,
   cmpProfitVerdict,
+  formatCmpDifference,
   formatCmpMoney,
   formatCmpPercent,
   formatCmpQuantity,
@@ -79,7 +80,13 @@ describe('Brand vs Generic comparisons', () => {
       status: 'no-saving',
       text: 'Generic copy offers no saving ($2.00/acre)',
     });
-    expect(cmpPriceVerdict(program({ savings: ratio(1, 3), savings_percent: ratio(1, 30) })).status).toBe('saving');
+    expect(cmpPriceVerdict(program({ savings: ratio(1, 3), savings_percent: ratio(1, 30) }))).toEqual({
+      status: 'saving', text: 'Build saves less than $0.01/acre (0.03% off the brand price)',
+    });
+    expect(cmpPriceVerdict(program({ savings: ratio(-1, 3) })).text).toBe('Not a saving to build (less than $0.01/acre)');
+    expect(formatCmpDifference(ratio(0))).toBe('$0.00');
+    expect(formatCmpDifference(ratio(1, 2))).toBe('$0.01');
+    expect(formatCmpDifference(null)).toBe('Unavailable');
     expect(cmpPriceVerdict(null).status).toBe('unavailable');
   });
 
@@ -210,4 +217,32 @@ it('retains only editor identities and label warnings while waiting for a new pr
   const editors = cmpEditors({ is_admin: true, rows: [original], unknown_category: null, duplicate_parent_ids: [], unknown_parent_ids: [], dropped_rate_parent_ids: [] });
   expect(editors.rows[0]).toMatchObject({ product_id: 'pending', warnings: ['Safener differs'], build: null, copy: null });
   expect(JSON.stringify(editors)).not.toMatch(/87137|profit_winners/);
+});
+
+it('sorts Brand A-Z by the brand, not by how a package happens to be named', () => {
+  const rows = [
+    row('1', { parent_id: 'b', parent_name: 'Bravo', product_name: 'A 1 gal' }),
+    row('2', { parent_id: 'a', parent_name: 'Alpha', product_name: 'Z 2.5 gal' }),
+    row('3', { parent_id: 'b', parent_name: 'Bravo', product_name: 'Z bulk' }),
+    row('4', { parent_id: 'a', parent_name: 'Alpha', product_name: 'M 1 gal' }),
+  ];
+  expect(selectCmpRows(rows).rows.map(r => r.product_id)).toEqual(['4', '2', '1', '3']);
+  expect(selectCmpRows(rows).unranked).toBe(0);
+});
+
+it.each([
+  'Ingredient weight exceeds approved density',
+  'No chemistry entered · Ingredient weight exceeds approved density',
+  'EPA registration cancelled: current label evidence required',
+  'Ingredient list not confirmed: verification required for this registration and package',
+])('lists a row last and counts it as unranked for a brand-only sort when %s', problem => {
+  const rows = [
+    row('blocked', { problems: [problem], brand: program({ price_per_acre: ratio(1) }) }),
+    row('dear', { brand: program({ price_per_acre: ratio(900) }) }),
+    row('cheap', { brand: program({ price_per_acre: ratio(100) }) }),
+  ];
+  const result = selectCmpRows(rows, { sort: 'brand_price', pageSize: 1 });
+  expect(result.rows[0].product_id).toBe('cheap');
+  expect(result.unranked).toBe(1);
+  expect(selectCmpRows(rows, { sort: 'brand_price' }).rows.at(-1)?.product_id).toBe('blocked');
 });

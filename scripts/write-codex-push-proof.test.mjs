@@ -74,6 +74,7 @@ import {
   GUARDED_BASE,
   STAGING_BASE,
   solTargetRef,
+  detachedSolWarning,
   isCodexSandboxStartupFailure,
   isTrustedStoreCodexPath,
   storeCodexInstallDirs,
@@ -2786,6 +2787,11 @@ not json
     assert.equal(solTargetRef(branch, true), ref, `target ref: ${branch || "(detached)"} → ${ref}`);
   }
   assert.equal(solTargetRef("claude/x", false), "origin/main", "target ref: no origin/staging keeps origin/main (the wider diff)");
+  // A detached feature checkout warns before the slow run (Mason, 2026-12-20, #4111); named, release and no-staging stay quiet.
+  for (const branch of ["", "HEAD"]) assert.match(detachedSolWarning(branch, true, false), /not on a named branch.*git checkout -B/, `detached warning: ${branch || "(empty)"}`);
+  for (const [branch, staging, release] of [["claude/x", true, false], ["", true, true], ["", false, false]]) {
+    assert.equal(detachedSolWarning(branch, staging, release), "", `no detached warning: ${branch || "(detached)"} staging=${staging} release=${release}`);
+  }
   assert.equal(STAGING_BASE, "origin/staging");
   {
     const repo = tempDir("crx-staging-base-");

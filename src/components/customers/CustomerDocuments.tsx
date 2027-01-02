@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react';
 import { AlertTriangle, Archive, Download, FileText, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
-import { downloadCustomerDocumentFile, uploadCustomerDocumentFile } from '../../lib/customerDocumentFiles';
+import { downloadCustomerDocumentFile, FILE_NOT_FOUND, uploadCustomerDocumentFile } from '../../lib/customerDocumentFiles';
+import { CHANGED_FILE, checkSavedFile, deliverUploadNotice, fileCheckToast, fileProblemsFor, LATE_FAILURE, listenForUploadNotices, noticeToast, onFileProblemsChange, recordFileCheck, RETRY_STOPPED, UPLOAD_STOPPED, type UploadNotice } from '../../lib/customerDocumentNotices';
+import { findUpload, possibleDuplicate, saveUpload, UploadRefused, type DocumentType, type UploadAttempt } from '../../lib/customerDocumentUploads';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
+import CustomerDocumentFileProblem from './CustomerDocumentFileProblem';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import Card, { CardHeader } from '../ui/Card';
@@ -19,9 +22,8 @@ import { toSentryError } from '../../lib/sentryError';
 // Mirrors the bucket limits and supabase/functions/customer-document-files/logic.ts; keep all three in step.
 const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'] as const;
-const DOCUMENT_TYPES = ['license', 'permit', 'contract', 'map', 'invoice_copy', 'other'] as const;
+const DOCUMENT_TYPES: readonly DocumentType[] = ['license', 'permit', 'contract', 'map', 'invoice_copy', 'other'];
 
-type DocumentType = (typeof DOCUMENT_TYPES)[number];
 type AllowedMimeType = (typeof ALLOWED_MIME_TYPES)[number];
 
 interface CustomerDocumentRow {
@@ -43,60 +45,6 @@ interface CustomerDocumentsProps {
   customerId: string;
   userId: string;
   open?: boolean;
-}
-
-interface UploadAttempt {
-  retryRefused?: boolean;
-  file: Pick<File, 'name' | 'type' | 'size'>;
-  selection: number;
-  path: string;
-  edits: { documentType: number; effectiveDate: number; expirationDate: number; notes: number };
-  fields: { document_type: DocumentType; effective_date: string | null; expiration_date: string | null; notes: string | null };
-}
-
-async function findUpload(customerId: string, userId: string, path: string) {
-  const { data, error } = await supabase.from('customer_documents')
-    .select('id, document_type')
-    .eq('customer_id', customerId).eq('uploaded_by', userId).eq('storage_path', path)
-    .is('deleted_at', null).limit(1);
-  if (error) throw error;
-  return data?.[0];
-}
-
-class UploadRefused extends Error {}
-
-async function saveUpload(customerId: string, userId: string, attempt: UploadAttempt) {
-  const { file, path, fields } = attempt;
-  try {
-    const result = await supabase.from('customer_documents').insert({
-      customer_id: customerId, storage_path: path, filename: file.name, mime_type: file.type,
-      size_bytes: file.size, uploaded_by: userId, source: 'rep', ...fields,
-    }).select().single();
-    checkMutationResult(result, 'Save customer document');
-    return result.data;
-  } catch (error) {
-    // Only a refused insert settles the write. A refused receipt read can follow a committed save.
-    const code = (error as { code?: string } | null)?.code;
-    if (code !== '23505' && isDefinitiveRpcRejection(error)) {
-      throw new UploadRefused(code === '42501'
-        ? 'You do not have permission to save this document. Check with an admin.'
-        : 'The server refused this document save. Check the details or contact an admin.');
-    }
-    const saved = await findUpload(customerId, userId, path);
-    if (saved) return saved;
-    if (code === '23505') {
-      throw new UploadRefused('This upload already exists but is no longer visible. Refresh and check with an admin.');
-    }
-    throw error;
-  }
-}
-
-async function possibleDuplicate(customerId: string, file: File) {
-  const { data, error } = await supabase.from('customer_documents').select('id')
-    .eq('customer_id', customerId).eq('filename', file.name).eq('size_bytes', file.size)
-    .is('deleted_at', null).limit(1);
-  if (error || !data) throw new Error('Could not check for a previous upload. Try again.');
-  return data.length > 0;
 }
 
 const errorMessage = (error: unknown, fallback: string) => (
@@ -158,6 +106,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     return () => { active.current = false; };
   }, [customerId, userId]);
   const [duplicate, setDuplicate] = useState<File | null>(null);
+  const fileProblems = useSyncExternalStore(onFileProblemsChange, () => fileProblemsFor(userId, customerId));
   const [saving, setSaving] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -217,6 +166,21 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     void loadDocuments();
   }, [loadDocuments, open]);
 
+  // Results of uploads this person left running for this customer, and nobody else's.
+  // A layout effect, so a closed page stops receiving them before the next one shows.
+  useLayoutEffect(() => listenForUploadNotices(userId, customerId, ({ outcome, documentId }) => {
+    // The file may have been found or lost since the result was kept.
+    toast(...noticeToast(documentId ? fileProblemsFor(userId, customerId).get(documentId) ?? 'saved' : outcome));
+    if (visible.current) void currentList.current();
+  }), [currentList, customerId, toast, userId, visible]);
+
+  // The page has closed. Keep the details for its own customer; elsewhere say only, to the same person, that it stopped.
+  const reportLate = async (notice: UploadNotice, elsewhere?: string) => {
+    if (deliverUploadNotice(userId, customerId, notice) || !elsewhere) return;
+    const signedIn = await supabase.auth.getSession().catch(() => null);
+    if (signedIn?.data.session?.user.id === userId) toast('warning', elsewhere);
+  };
+
   // Admins and sales reps remove documents of ANY customer (Mason, 2026-10-13;
   // soft_delete_customer_document enforces the same rule since 20261013220000).
   const canDelete = profile?.role === 'admin' || profile?.role === 'sales_rep';
@@ -261,11 +225,16 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       },
     };
     const pending = uncertain.some((item) => item.file.name === file.name && item.file.size === file.size);
-    if (!confirmed && (await possibleDuplicate(customerId, file) || pending)) {
-      if (fileSelectionSeq.current === selection) setDuplicate(file);
+    const ask = !confirmed && (await possibleDuplicate(customerId, file) || pending);
+    if (!active.current) {
+      await reportLate({ outcome: 'stopped' }, UPLOAD_STOPPED);
       return;
     }
-    if (!active.current) return;
+    if (ask) {
+      if (fileSelectionSeq.current === selection) setDuplicate(file);
+      else toast('info', CHANGED_FILE);
+      return;
+    }
     return { ...draft, path: await uploadCustomerDocumentFile(customerId, file) };
   };
 
@@ -275,9 +244,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     try {
       const existing = retry ? await findUpload(customerId, userId, attempt.path) : undefined;
       if (!active.current && !existing) {
-        toast('warning', retry
-          ? 'Document retry stopped when the customer page closed. Check Documents before uploading again.'
-          : 'Upload stopped when the customer page closed. The document was not saved.');
+        await reportLate({ outcome: retry ? 'unconfirmed' : 'stopped' }, retry ? RETRY_STOPPED : UPLOAD_STOPPED);
         return;
       }
       saved = existing ?? await saveUpload(customerId, userId, attempt);
@@ -300,10 +267,27 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
       entityId: saved.id,
       customerId,
     });
+    return saved.id as string;
+  };
+
+  const finishUpload = async (attempt: UploadAttempt, documentId: string) => {
+    const file = await checkSavedFile(userId, customerId, documentId);
+    if (!active.current) return reportLate({ outcome: file === 'available' ? 'saved' : file, documentId });
+    // A missing file has to be sent again, so keep the draft that holds it.
+    if (file !== 'missing') clearSubmittedFields(attempt);
+    if (file === 'available') toast('success', 'Document uploaded');
+    else toast(...noticeToast(file));
+    // The new file is a current document: leave the removed view so the admin sees it.
+    setShowRemoved(false);
+    if (visible.current && !showRemoved) await loadDocuments();
   };
 
   const handleUpload = async (retry?: UploadAttempt, confirmed?: File) => {
-    if (submitting.current || !open || documentToDelete || (confirmed && confirmed !== selectedFile)) return;
+    if (submitting.current || !open || documentToDelete) return;
+    if (confirmed && confirmed !== selectedFile) {
+      toast('info', CHANGED_FILE);
+      return;
+    }
     const problem = retry ? null : uploadProblem(selectedFile, effectiveDate, expirationDate);
     if (problem) {
       toast('error', problem);
@@ -314,22 +298,21 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     setSaving(true);
     try {
       const attempt = retry ?? (selectedFile && await prepare(selectedFile, Boolean(confirmed)));
-      if (!attempt) return;
-      await upload(attempt, Boolean(retry));
-      if (!active.current) return;
-      clearSubmittedFields(attempt);
-      toast('success', 'Document uploaded');
-      // The new file is a current document: leave the removed view so the admin sees it.
-      setShowRemoved(false);
-      if (visible.current && !showRemoved) await loadDocuments();
+      const documentId = attempt && await upload(attempt, Boolean(retry));
+      if (!documentId) return;
+      await finishUpload(attempt, documentId);
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), {
         extra: { context: 'CustomerDocuments.upload' },
       });
+      if (!active.current) {
+        await reportLate({ outcome: 'unconfirmed' }, LATE_FAILURE);
+        return;
+      }
       toast('error', errorMessage(error, 'Failed to upload document'));
       // A save can fail in the browser after the row committed; refresh so the
       // list shows what the server holds before anyone uploads a duplicate.
-      if (active.current && visible.current) void currentList.current();
+      if (visible.current) void currentList.current();
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -348,15 +331,26 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     if (draftEdits.current.notes === edits.notes) setNotes('');
   };
 
+  const handleCheckFile = async (id: string) => {
+    const result = await checkSavedFile(userId, customerId, id);
+    // The page may have closed during the check: the answer is kept, but shown to no other customer or user.
+    if (!active.current) return;
+    toast(...fileCheckToast(result));
+    // An unclear answer can mean the document was removed elsewhere; drop stale rows.
+    if (result === 'unchecked' && visible.current) void currentList.current();
+  };
+
   const handleDownload = async (document: CustomerDocumentRow) => {
     setDownloadingId(document.id);
     try {
       await downloadCustomerDocumentFile(document.id, document.filename, document.mime_type);
+      recordFileCheck(userId, customerId, document.id, 'available');
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), {
         extra: { context: 'CustomerDocuments.download', documentId: document.id },
       });
       toast('error', errorMessage(error, 'Failed to download document'));
+      if (error instanceof Error && error.message === FILE_NOT_FOUND) recordFileCheck(userId, customerId, document.id, 'missing');
       // The document may have been removed elsewhere; drop stale rows from the list.
       if (active.current && visible.current) void currentList.current();
     } finally {
@@ -568,6 +562,9 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
                     <div><span className="block font-medium text-nav-dark">Size</span>{formatBytes(document.size_bytes)}</div>
                     <div><span className="block font-medium text-nav-dark">Uploaded</span>{formatDate(document.created_at)}</div>
                   </div>
+                  {!document.deleted_at && fileProblems.has(document.id) && (
+                    <CustomerDocumentFileProblem filename={document.filename} missing={fileProblems.get(document.id) === 'missing'} onCheck={() => handleCheckFile(document.id)} />
+                  )}
                   {document.notes && <p className="mt-3 whitespace-pre-wrap text-sm text-secondary">{document.notes}</p>}
                 </div>
               );

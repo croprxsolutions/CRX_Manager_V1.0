@@ -1,85 +1,119 @@
 /**
- * statementPdf.ts — generates CRX-branded Customer Statement PDFs
+ * statementPdf.ts — the customer Statement of Account PDF (Chem Man style, T2.1; approved canvas 15 Dec).
  *
- * Two modes:
- *   1. Summary — compact transaction list with aging (one line per invoice)
- *   2. Detailed — full product tables, shares, finance charges per invoice (Chem-Man style)
+ * Two layouts on US Letter:
+ *   1. Condensed (mode 'summary') — one block per open invoice: the invoice, its payments/credits, its Net Due.
+ *   2. Full (mode 'detailed') — the same blocks plus each invoice's products, price per acre and this customer's own share.
  *
- * Both modes include a tear-off remittance stub on the final page.
- *
- * Sprint 12: Invoice & Statement PDF Redesign
+ * Both end with a totals box and a tear-off remittance stub (4-bucket aging) on the last page. Every page after
+ * the first repeats "<company> – for <farm>", "n of N" and the column header. Figures come from
+ * getStatementAccountPosition, which refuses a payload whose invoice activity does not add up.
  */
 
 import type {
+  DetailedStatementActivity,
   DetailedStatementData,
   DetailedStatementTransaction,
   StatementOptions,
-  InvoiceShare,
 } from '../types';
-import { CRX_GREEN, CHARCOAL, GRAY, LIGHT_BG, RED, TABLE_HEADER_BG, ALT_ROW_BG, type JsPDFWithAutoTable } from './pdfTheme';
-import type { autoTable as autoTableFn } from 'jspdf-autotable';
-import {
-  companyTaglineHeader,
-  COMPANY_REMIT_ADDRESS,
-  COMPANY_LEGAL_NAME,
-  COMPANY_PHONE,
-  COMPANY_WEBSITE,
-  fitCompanyNameFont,
-} from './companyInfo';
+import type { JsPDFWithAutoTable } from './pdfTheme';
+import type { autoTable as autoTableFn, CellDef, RowInput, UserOptions } from 'jspdf-autotable';
+import { COMPANY_PHONE, COMPANY_REMIT_ADDRESS, COMPANY_WEBSITE, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
-import { formatCents as fmt, formatExactCents } from './money';
+import { loadLogoDrawer, type LogoDrawer } from './pdfBrand';
+import { formatExactCents } from './money';
+import { getStatementAccountPosition, statementAging4 } from './statementBalance';
 
-// Prepayment and amount due are formatted from exact integer cents (no floating-point division).
+// Money is printed from exact integer cents (no floating-point division). A negative prints "-$3,000.00": the
+// built-in PDF font has no U+2212 minus (jsPDF garbles the whole line), and the invoice PDF uses "-$" too.
 const exactMoney = (cents: number): string => formatExactCents(BigInt(cents));
-import { getStatementAccountPosition } from './statementBalance';
-import { AR_AGING_LABELS } from './arAging';
+/** A reduction printed as a negative; zero stays "$0.00". */
+const less = (cents: number): string => exactMoney(cents === 0 ? 0 : -cents);
 
+// ── Layout (canvas px x 0.75 = points) ───────────────────────────────────
 
+type RGB = [number, number, number];
+const INK: RGB = [31, 31, 31];
+const MUTED: RGB = [58, 58, 58];
+const HEAD_BG: RGB = [236, 236, 236];
+const INVOICE_BG: RGB = [239, 239, 239];
+const ACTIVITY_BG: RGB = [247, 247, 247];
+const BALANCE_BG: RGB = [227, 242, 232];
+const RULE_DARK: RGB = [58, 58, 58];
+const RULE_MID: RGB = [154, 154, 154];
+const RULE_LIGHT: RGB = [220, 220, 220];
+const RULE_PAGE: RGB = [200, 200, 200];
 
-// ── Helpers ──────────────────────────────────────────────────────────────
+const M = 30; // side margin
+const BOTTOM = 33;
+const GRID_TOP_CONT = 42; // the column header on pages after the first
+const HEAD_H = 24;
+const CONT_TOP = GRID_TOP_CONT + HEAD_H;
+const RIGHT_COL_W = 170;
+const COL_W = [69, 52.5, 0, 34.5, 69]; // Transaction, Date, Description (auto), Days aged, Amount
+const PAD = { top: 3.75, bottom: 3.75, left: 4.5, right: 4.5 };
 
+const KIND_LABEL: Record<DetailedStatementActivity['kind'], string> = {
+  payment: 'Payment',
+  prepay: 'Prepay',
+  credit: 'Credit',
+  write_off: 'Write-off',
+  discount: 'Discount',
+  returned_check: 'Returned',
+};
 
-const fmtNum = (n: number, decimals = 4) =>
+const fmtNum = (n: number, decimals = 2) =>
   new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(n);
+/** Quantities and rates: two decimals, up to four when the value needs them (0.0625 GAL stays exact). */
+const fmtQty = (n: number) =>
+  new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(n);
 
 const fmtDate = (d: string) =>
   new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
-const ACCOUNT_POSITION_BLOCK_HEIGHT = 64;
-const PREPAY_LINE_HEIGHT = 14;
-const FOOTER_SAFE_BOTTOM_OFFSET = 32;
+type Position = ReturnType<typeof getStatementAccountPosition>;
+type Ctx = {
+  doc: JsPDFWithAutoTable;
+  autoTable: typeof autoTableFn;
+  data: DetailedStatementData;
+  pos: Position;
+  asOfDate: string;
+  pageW: number;
+  pageH: number;
+  /** Pages whose column header is already drawn. */
+  headed: Set<number>;
+  /** The invoice being drawn and the last page it reached, so a page break can say it continues. The page is null
+   *  until its first row is drawn: a block moved whole to the next page is not "continued". */
+  continuing: { tx: DetailedStatementTransaction; page: number | null } | null;
+};
 
-function reserveAccountPositionSpace(
-  doc: JsPDFWithAutoTable,
-  currentY: number,
-  margin: number,
-  pageH: number,
-  hasPrepay: boolean,
-): number {
-  const blockHeight = ACCOUNT_POSITION_BLOCK_HEIGHT + (hasPrepay ? PREPAY_LINE_HEIGHT : 0);
-  if (currentY + blockHeight <= pageH - FOOTER_SAFE_BOTTOM_OFFSET) {
-    return currentY;
-  }
+const pageNo = (doc: JsPDFWithAutoTable) => doc.getCurrentPageInfo().pageNumber;
 
-  doc.addPage();
-  return margin;
+/** Shrinks the font until the text fits, never below 5pt. */
+function fitFont(doc: JsPDFWithAutoTable, text: string, maxW: number, size: number) {
+  doc.setFontSize(size);
+  while (size > 5 && doc.getTextWidth(text) > maxW) doc.setFontSize((size -= 0.25));
+}
+
+/** One line, cut with "..." when it is wider than maxW at the current font. */
+function oneLine(doc: JsPDFWithAutoTable, text: string, maxW: number): string {
+  const lines = doc.splitTextToSize(text, maxW) as string[];
+  return lines.length > 1 ? `${lines[0].replace(/\s*\S{0,3}$/, '')}...` : lines[0] ?? '';
 }
 
 // ── Main Generator ──────────────────────────────────────────────────────
 
-/** Wrapped customer lines and the grey box height. The farm name takes at most 3 lines; the billing address keeps every
- *  wrapped line and the box grows to hold it, so nothing is cut. */
-function customerBlockLayout(doc: JsPDFWithAutoTable, c: DetailedStatementData['customer'], minBoxH: number) {
-  const allFarmLines = doc.splitTextToSize(c.farm_name.toUpperCase(), 300) as string[];
-  const farmLines = allFarmLines.slice(0, 3);
-  // A longer name is cut visibly, never silently (the remittance stub still prints it whole).
-  if (allFarmLines.length > 3) farmLines[2] = `${farmLines[2].replace(/\s*\S{0,3}$/, '')}...`;
-  doc.setFontSize(9);
+/** The mailing block, upper case: contact, farm name (at most 3 lines, a longer one is cut visibly with "..."; the
+ *  stub still prints it whole), every wrapped billing-address line, then city/state/zip. */
+function customerBlockLayout(doc: JsPDFWithAutoTable, c: DetailedStatementData['customer']): string[] {
   doc.setFont('helvetica', 'normal');
-  const addrLines = c.billing_address ? (doc.splitTextToSize(c.billing_address, 300) as string[]) : [];
-  const cityLine = [c.city, c.state, c.zip].filter(Boolean).join(', ');
-  const leftBottom = 46 + (farmLines.length - 1) * 14 + (c.contact_name ? 12 : 0) + 12 * addrLines.length + (cityLine ? 12 : 0) + 6;
-  return { farmLines, addrLines, cityLine, boxH: Math.max(minBoxH, leftBottom) };
+  doc.setFontSize(8.25);
+  const allFarmLines = doc.splitTextToSize(c.farm_name.toUpperCase(), 260) as string[];
+  const farmLines = allFarmLines.slice(0, 3);
+  if (allFarmLines.length > 3) farmLines[2] = `${farmLines[2].replace(/\s*\S{0,3}$/, '')}...`;
+  const addrLines = c.billing_address ? (doc.splitTextToSize(c.billing_address.toUpperCase(), 260) as string[]) : [];
+  const cityLine = [c.city, [c.state, c.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ').toUpperCase();
+  return [...(c.contact_name ? [c.contact_name.toUpperCase()] : []), ...farmLines, ...addrLines, ...(cityLine ? [cityLine] : [])];
 }
 
 export async function generateStatementPdf(
@@ -91,842 +125,620 @@ export async function generateStatementPdf(
   const company = await loadCompanyInfoForPdf();
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-  const pageW = doc.internal.pageSize.getWidth();
-  const pageH = doc.internal.pageSize.getHeight();
-  const margin = 40;
   const mode = options?.mode ?? data.mode ?? 'summary';
-  const showShares = options?.show_shares ?? true;
-  const asOfDate = options?.as_of_date ?? data.as_of_date;
-  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
-    getStatementAccountPosition(data);
-
-  let y = 0;
-
-  // ── Page footer callback ───────────────────────────────────────────
-  const drawPageFooter = () => {
-    try {
-      const pageNum = doc.getCurrentPageInfo().pageNumber;
-      const footerY = pageH - 20;
-      doc.setDrawColor(200, 200, 200);
-      doc.line(margin, footerY - 6, pageW - margin, footerY - 6);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      doc.setTextColor(160, 160, 160);
-      doc.text(
-        `${COMPANY_LEGAL_NAME}  •  Statement generated ${new Date().toLocaleDateString()}  •  Page ${pageNum}`,
-        pageW / 2,
-        footerY,
-        { align: 'center' },
-      );
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.error('statementPdf: drawPageFooter failed', e);
-    }
+  const ctx: Ctx = {
+    doc,
+    autoTable,
+    data,
+    pos: getStatementAccountPosition(data),
+    asOfDate: options?.as_of_date ?? data.as_of_date,
+    pageW: doc.internal.pageSize.getWidth(),
+    pageH: doc.internal.pageSize.getHeight(),
+    headed: new Set(),
+    continuing: null,
   };
+  const drawLogo = await loadLogoDrawer(doc);
 
-  // ── Header Bar ─────────────────────────────────────────────────────
-  const drawHeader = () => {
-    doc.setFillColor(...CRX_GREEN);
-    doc.rect(0, 0, pageW, 70, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(255, 255, 255);
-    fitCompanyNameFont(doc, company.name.toUpperCase(), pageW - margin * 2 - 200, 22);
-    doc.text(company.name.toUpperCase(), margin, 35);
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    // Two lines fill the 70pt green bar; more would spill into the page body.
-    doc.text(doc.splitTextToSize(companyTaglineHeader(company), pageW - margin * 2 - 170).slice(0, 2), margin, 53);
-
-    // Statement label (right)
-    doc.setFontSize(14);
-    doc.setFont('helvetica', 'bold');
-    const label = mode === 'detailed' ? 'DETAILED STATEMENT' : 'STATEMENT OF ACCOUNT';
-    doc.text(label, pageW - margin, 28, { align: 'right' });
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`As of ${fmtDate(asOfDate)}`, pageW - margin, 48, { align: 'right' });
-  };
-
-  drawHeader();
-  y = 90;
-
-  // ── Customer Info + Balance Box ────────────────────────────────────
-  const c = data.customer;
-  const { farmLines, addrLines, cityLine, boxH } = customerBlockLayout(doc, c, availablePrepayCents > 0 ? 127 : 112);
-  doc.setFillColor(...LIGHT_BG);
-  doc.roundedRect(margin, y, pageW - margin * 2, boxH, 4, 4, 'F');
-
-  // Left: Customer address
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...GRAY);
-  doc.text('CUSTOMER', margin + 12, y + 16);
-  doc.setFontSize(12);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text(farmLines, margin + 12, y + 33);
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-
-  let addrY = y + 46 + (farmLines.length - 1) * 14;
-  if (c.contact_name) {
-    doc.text(`Attn: ${c.contact_name}`, margin + 12, addrY);
-    addrY += 12;
+  let y = drawFirstPageHeader(ctx, company, drawLogo);
+  drawGridHead(ctx, y);
+  y += HEAD_H;
+  for (const tx of data.transactions) {
+    y = mode === 'detailed' ? drawFullInvoice(ctx, tx, y) : drawCondensedInvoice(ctx, tx, y);
   }
-  if (addrLines.length) {
-    doc.text(addrLines, margin + 12, addrY);
-    addrY += 12 * addrLines.length;
+  // The totals box and the stub share the last page (about 60pt of totals above the stub).
+  if (y + 9 + 60 + stubHeight(ctx) > ctx.pageH - BOTTOM) {
+    doc.addPage();
+    y = GRID_TOP_CONT;
   }
-  if (cityLine) {
-    doc.text(cityLine, margin + 12, addrY);
-  }
-
-  // Right side: Account info + Balance
-  const rightX = pageW - margin - 12;
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...GRAY);
-  if (c.account_number) {
-    doc.text(`ACCT #: ${c.account_number}`, rightX, y + 16, { align: 'right' });
-  }
-  if (c.payment_terms) {
-    doc.text(`TERMS: ${c.payment_terms}`, rightX, y + 28, { align: 'right' });
-  }
-
-  // Gross invoices and separate credit position (gross AR stays intact by design).
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...GRAY);
-  doc.text('GROSS OPEN INVOICES', rightX, y + 42, { align: 'right' });
-  doc.setFontSize(18);
-  doc.setFont('helvetica', 'bold');
-  const balColor = grossOpenInvoiceCents > 0 ? RED : CRX_GREEN;
-  doc.setTextColor(...balColor);
-  doc.text(fmt(grossOpenInvoiceCents), rightX, y + 60, { align: 'right' });
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text(`${data.transactions.length} open invoice(s)`, rightX, y + 74, { align: 'right' });
-  doc.text(`Unapplied credits: ${fmt(openCreditCents)}`, rightX, y + 89, { align: 'right' });
-  let netLineY = y + 104;
-  if (availablePrepayCents > 0) {
-    doc.text(`Available prepayment: ${exactMoney(availablePrepayCents)}`, rightX, netLineY, { align: 'right' });
-    netLineY += 15;
-  }
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text(`Net account position: ${exactMoney(netAccountPositionCents)}`, rightX, netLineY, { align: 'right' });
-
-  y += boxH + 15;
-
-  // ── Aging Summary Bar ──────────────────────────────────────────────
-  const aging = data.aging;
-  const agingW = (pageW - margin * 2) / 5;
-  const agingH = 36;
-
-  doc.setFillColor(...TABLE_HEADER_BG);
-  doc.rect(margin, y, pageW - margin * 2, agingH, 'F');
-
-  const agingBuckets = [
-    { label: AR_AGING_LABELS.current, cents: aging.current_cents },
-    { label: AR_AGING_LABELS.days30, cents: aging.days_30_cents },
-    { label: AR_AGING_LABELS.days60, cents: aging.days_60_cents },
-    { label: AR_AGING_LABELS.days90, cents: aging.days_90_cents },
-    { label: AR_AGING_LABELS.over120, cents: aging.over_120_cents },
-  ];
-
-  agingBuckets.forEach((bucket, i) => {
-    const cx = margin + agingW * i + agingW / 2;
-    doc.setFontSize(7);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...GRAY);
-    doc.text(bucket.label, cx, y + 13, { align: 'center' });
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'bold');
-    const bucketColor = bucket.cents > 0 ? CHARCOAL : GRAY;
-    doc.setTextColor(...bucketColor);
-    doc.text(fmt(bucket.cents), cx, y + 27, { align: 'center' });
-
-    // Vertical separator (except last)
-    if (i < agingBuckets.length - 1) {
-      doc.setDrawColor(210, 210, 210);
-      doc.line(margin + agingW * (i + 1), y + 6, margin + agingW * (i + 1), y + agingH - 6);
-    }
-  });
-
-  y += agingH + 15;
-
-  // ── Transaction Section ────────────────────────────────────────────
-  if (mode === 'summary') {
-    y = drawSummaryTransactions(doc, data, y, margin, pageW, pageH, autoTable);
-  } else {
-    y = drawDetailedTransactions(doc, data, y, margin, pageW, pageH, showShares, autoTable);
-  }
-
-  // ── Remittance Stub (on last page) ─────────────────────────────────
-  drawRemittanceStub(doc, data, margin, pageW, pageH, asOfDate, y);
-
-  // One footer per page, drawn once every page exists. Drawing it per table
-  // chunk as well stacked duplicate footers (to-do 9.7).
-  for (let page = 1; page <= doc.getNumberOfPages(); page++) {
-    doc.setPage(page);
-    drawPageFooter();
-  }
-
+  y = drawTotalsBox(ctx, y + 9);
+  drawRemittanceStub(ctx, y);
+  drawPageHeaders(ctx, company.name);
   return doc;
 }
 
-// ── Summary Mode ─────────────────────────────────────────────────────────
+// ── Page 1 header and later page headers ────────────────────────────────
 
-function drawSummaryTransactions(
-  doc: JsPDFWithAutoTable,
-  data: DetailedStatementData,
-  startY: number,
-  margin: number,
-  pageW: number,
-  pageH: number,
-  autoTable: typeof autoTableFn,
-): number {
-  let y = startY;
-
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text('TRANSACTION SUMMARY', margin, y);
-  y += 12;
-
-  const rows = data.transactions.map((tx) => {
-    // Short description: "Corn - 91.90 ac - Pole Field"
-    const desc = buildShortDescription(tx);
-    return [
-      tx.invoice_number,
-      fmtDate(tx.invoice_date),
-      desc,
-      `${tx.days_aged}`,
-      fmt(tx.balance_cents),
-    ];
-  });
-
-  autoTable(doc, {
-    startY: y,
-    margin: { left: margin, right: margin },
-    head: [['Transaction #', 'Date', 'Description', 'Days', 'Amount']],
-    body: rows,
-    theme: 'plain',
-    styles: { fontSize: 8.5, cellPadding: 5, textColor: CHARCOAL },
-    headStyles: {
-      fillColor: TABLE_HEADER_BG,
-      textColor: CHARCOAL,
-      fontStyle: 'bold',
-      fontSize: 8,
-    },
-    columnStyles: {
-      0: { cellWidth: 85, fontStyle: 'bold' },
-      1: { cellWidth: 70 },
-      2: { cellWidth: 'auto' },
-      3: { halign: 'center', cellWidth: 40 },
-      4: { halign: 'right', fontStyle: 'bold', cellWidth: 80 },
-    },
-    alternateRowStyles: { fillColor: ALT_ROW_BG },
-  });
-
-  y = doc.lastAutoTable.finalY + 10;
-
-  // Keep the complete account-position block above the footer. autoTable can
-  // finish close enough to the page bottom that drawing these rows in place
-  // would overlap the footer or put the net position off-page.
-  // Account position summary: gross invoices remain separate from credits.
-  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
-    getStatementAccountPosition(data);
-  y = reserveAccountPositionSpace(doc, y, margin, pageH, availablePrepayCents > 0);
-  doc.setDrawColor(200, 200, 200);
-  doc.line(pageW - margin - 200, y, pageW - margin, y);
-  y += 14;
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text('Gross Open Invoices:', pageW - margin - 200, y);
-  doc.text(fmt(grossOpenInvoiceCents), pageW - margin, y, { align: 'right' });
-  y += 14;
-  doc.setFont('helvetica', 'normal');
-  doc.text('Unapplied Credits:', pageW - margin - 200, y);
-  doc.text(fmt(openCreditCents), pageW - margin, y, { align: 'right' });
-  if (availablePrepayCents > 0) {
-    y += 14;
-    doc.text('Available Prepayment:', pageW - margin - 200, y);
-    doc.text(exactMoney(availablePrepayCents), pageW - margin, y, { align: 'right' });
-  }
-  y += 16;
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'bold');
-  doc.text('Net Account Position:', pageW - margin - 200, y);
-  doc.text(exactMoney(netAccountPositionCents), pageW - margin, y, { align: 'right' });
-
-  return y + 20;
-}
-
-// ── Detailed Mode ────────────────────────────────────────────────────────
-
-function drawDetailedTransactions(
-  doc: JsPDFWithAutoTable,
-  data: DetailedStatementData,
-  startY: number,
-  margin: number,
-  pageW: number,
-  pageH: number,
-  showShares: boolean,
-  autoTable: typeof autoTableFn,
-): number {
-  let y = startY;
-  // Lines drawn after a product table can otherwise land on the page footer.
-  const ensureRoomAboveFooter = (height: number) => {
-    if (height > 0 && y + height > pageH - FOOTER_SAFE_BOTTOM_OFFSET) {
-      doc.addPage();
-      y = margin;
-    }
-  };
-
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text('DETAILED TRANSACTIONS', margin, y);
-  y += 14;
-
-  for (let i = 0; i < data.transactions.length; i++) {
-    const tx = data.transactions[i];
-
-    // Check page space — need at least ~180pt for a transaction header + small table
-    if (y + 180 > pageH - 100) {
-      doc.addPage();
-      y = margin;
-    }
-
-    // ── Transaction header row ────────────────────────────────────
-    doc.setFillColor(...TABLE_HEADER_BG);
-    doc.rect(margin, y, pageW - margin * 2, 20, 'F');
-
-    doc.setFontSize(9);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...CHARCOAL);
-    doc.text(tx.invoice_number, margin + 6, y + 14);
-    doc.setFont('helvetica', 'normal');
-    doc.text(fmtDate(tx.invoice_date), margin + 100, y + 14);
-
-    // Description
-    const desc = buildShortDescription(tx);
-    doc.text(desc, margin + 180, y + 14);
-
-    // Days aged + amount (right side)
-    doc.setFont('helvetica', 'normal');
-    doc.text(`${tx.days_aged} days`, pageW - margin - 100, y + 14, { align: 'right' });
-    doc.setFont('helvetica', 'bold');
-    doc.text(fmt(tx.balance_cents), pageW - margin - 6, y + 14, { align: 'right' });
-
-    y += 26;
-
-    // ── Grower line ───────────────────────────────────────────────
-    if (tx.grower_names && tx.grower_names.length > 0) {
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...GRAY);
-      const growerLine = tx.grower_names.map(n => `Grower: ${n}`).join('    ');
-      doc.text(growerLine, margin + 10, y);
-      y += 12;
-    }
-
-    // ── Product detail table (based on invoice type) ─────────────
-    if (tx.items && tx.items.length > 0) {
-      if (tx.invoice_type === 'field_application') {
-        y = drawFieldApplicationItems(doc, tx, y, margin, pageW, autoTable);
-      } else if (tx.invoice_type === 'chemical_sale') {
-        y = drawChemicalSaleItems(doc, tx, y, margin, pageW, autoTable);
-      } else {
-        y = drawMiscItems(doc, tx, y, margin, pageW, autoTable);
-      }
-    }
-
-    // ── Price per acre ────────────────────────────────────────────
-    if (tx.price_per_acre && tx.price_per_acre > 0 && tx.invoice_type === 'field_application') {
-      ensureRoomAboveFooter(12);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...GRAY);
-      doc.text(`Price per acre: $${fmtNum(tx.price_per_acre, 2)}`, margin + 10, y);
-      y += 12;
-    }
-
-    // ── Shares table ──────────────────────────────────────────────
-    if (showShares && tx.shares && tx.shares.length > 1) {
-      if (y + 60 > pageH - 100) {
-        doc.addPage();
-        y = margin;
-      }
-
-      const hasPerAcrePricing = tx.shares.some((s: InvoiceShare) => s.price_per_acre_cents != null);
-      autoTable(doc, {
-        startY: y,
-        margin: { left: margin + (hasPerAcrePricing ? 120 : 180), right: margin },
-        head: [hasPerAcrePricing
-          ? ['', '$/Acre', 'Shares', 'Acres', 'Total']
-          : ['', 'Shares', 'Acres', 'Total']],
-        body: tx.shares.map((s: InvoiceShare) => {
-          const name = s.pricing_note
-            ? `${s.customer_name}\n${s.pricing_note}`
-            : s.customer_name;
-          return hasPerAcrePricing
-            ? [
-                name,
-                s.price_per_acre_cents != null ? fmt(s.price_per_acre_cents) : '',
-                `${fmtNum(s.split_percentage, 2)}%`,
-                s.acres != null ? fmtNum(s.acres, 2) : '',
-                fmt(s.amount_cents),
-              ]
-            : [
-                name,
-                `${fmtNum(s.split_percentage, 2)}%`,
-                s.acres != null ? fmtNum(s.acres, 2) : '',
-                fmt(s.amount_cents),
-              ];
-        }),
-        theme: 'plain',
-        styles: { fontSize: 7.5, cellPadding: 2, textColor: CHARCOAL },
-        headStyles: { fillColor: [248, 248, 248], textColor: GRAY, fontStyle: 'bold', fontSize: 7 },
-        columnStyles: hasPerAcrePricing
-          ? {
-              0: { cellWidth: 'auto' },
-              1: { halign: 'right', cellWidth: 40 },
-              2: { halign: 'right', cellWidth: 40 },
-              3: { halign: 'right', cellWidth: 40 },
-              4: { halign: 'right', fontStyle: 'bold', cellWidth: 55 },
-            }
-          : {
-              0: { cellWidth: 'auto' },
-              1: { halign: 'right', cellWidth: 50 },
-              2: { halign: 'right', cellWidth: 50 },
-              3: { halign: 'right', fontStyle: 'bold', cellWidth: 60 },
-            },
-      });
-      y = doc.lastAutoTable.finalY + 4;
-    }
-
-    // ── Finance charges ───────────────────────────────────────────
-    const showNetDue = tx.net_due_cents > 0 && (tx.finance_charge_cents > 0 || (tx.shares && tx.shares.length > 1));
-    // Keep Finance Charges and Net Due together on one page.
-    ensureRoomAboveFooter((tx.finance_charge_cents > 0 ? 12 : 0) + (showNetDue ? 14 : 0));
-    if (tx.finance_charge_cents > 0) {
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...CHARCOAL);
-      doc.text('FIN', margin + 10, y);
-      doc.text('Finance Charges', margin + 50, y);
-      doc.text(fmt(tx.finance_charge_cents), pageW - margin - 10, y, { align: 'right' });
-      y += 12;
-    }
-
-    // ── Net Due line ──────────────────────────────────────────────
-    if (showNetDue) {
-      doc.setFontSize(8.5);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(...CHARCOAL);
-      doc.text(`Net Due (${tx.invoice_number}):`, margin + 50, y);
-      doc.text(fmt(tx.net_due_cents), pageW - margin - 10, y, { align: 'right' });
-      y += 14;
-    }
-
-    // ── Separator between transactions ────────────────────────────
-    if (i < data.transactions.length - 1) {
-      y += 4;
-      doc.setDrawColor(220, 220, 220);
-      doc.setLineDashPattern([3, 2], 0);
-      doc.line(margin, y, pageW - margin, y);
-      doc.setLineDashPattern([], 0);
-      y += 10;
-    }
-  }
-
-  // ── Account Position ───────────────────────────────────────────
-  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
-    getStatementAccountPosition(data);
-  y += 10;
-  y = reserveAccountPositionSpace(doc, y, margin, pageH, availablePrepayCents > 0);
-  doc.setDrawColor(200, 200, 200);
-  doc.line(pageW - margin - 220, y, pageW - margin, y);
-  y += 14;
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text('Gross Open Invoices:', pageW - margin - 220, y);
-  doc.text(fmt(grossOpenInvoiceCents), pageW - margin, y, { align: 'right' });
-  y += 14;
-  doc.setFont('helvetica', 'normal');
-  doc.text('Unapplied Credits:', pageW - margin - 220, y);
-  doc.text(fmt(openCreditCents), pageW - margin, y, { align: 'right' });
-  if (availablePrepayCents > 0) {
-    y += 14;
-    doc.text('Available Prepayment:', pageW - margin - 220, y);
-    doc.text(exactMoney(availablePrepayCents), pageW - margin, y, { align: 'right' });
-  }
-  y += 16;
-  doc.setFontSize(12);
-  doc.setFont('helvetica', 'bold');
-  doc.text('Net Account Position:', pageW - margin - 220, y);
-  const totalColor = netAccountPositionCents > 0 ? RED : CRX_GREEN;
-  doc.setTextColor(...totalColor);
-  doc.text(exactMoney(netAccountPositionCents), pageW - margin, y, { align: 'right' });
-
-  return y + 20;
-}
-
-// ── Embedded Product Tables for Detailed Mode ────────────────────────────
-
-function drawFieldApplicationItems(
-  doc: JsPDFWithAutoTable,
-  tx: DetailedStatementTransaction,
-  startY: number,
-  margin: number,
-  pageW: number,
-  autoTable: typeof autoTableFn,
-): number {
-  const indent = margin + 10;
-
-  const head = [['Product', 'EPA Reg', 'Rate/Acre', 'Total Applied', 'GL/LB', 'Unit Price', 'Total']];
-
-  const rows = tx.items.map((item) => {
-    const rateStr = item.rate_per_acre != null
-      ? `${fmtNum(item.rate_per_acre, 4)} ${item.rate_unit || ''}`
-      : '';
-
-    const totalApplied = item.total_applied != null
-      ? `${fmtNum(item.total_applied, item.total_applied === Math.round(item.total_applied) ? 2 : 4)} ${item.total_applied_unit || ''}`
-      : item.is_application_fee
-        ? `${fmtNum(item.quantity, 2)} AC`
-        : '';
-
-    const glLb = item.total_applied_gl_lb != null
-      ? `${fmtNum(item.total_applied_gl_lb, 4)} ${item.gl_lb_unit || ''}`
-      : '';
-
-    const unitPrice = item.is_application_fee
-      ? `${fmtNum(item.unit_price_cents / 100, 2)} /AC`
-      : `${fmtNum(item.unit_price_cents / 100, 2)} /${item.unit_size || item.gl_lb_unit || ''}`; // per the line's own (sold) unit
-
-    return [
-      item.product_name,
-      item.epa_registration || '',
-      rateStr,
-      totalApplied,
-      glLb,
-      unitPrice,
-      fmt(item.total_cost_cents),
-    ];
-  });
-
-  autoTable(doc, {
-    startY: startY,
-    margin: { left: indent, right: margin },
-    head,
-    body: rows,
-    theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 3, textColor: CHARCOAL },
-    headStyles: {
-      fillColor: [248, 248, 248],
-      textColor: GRAY,
-      fontStyle: 'bold',
-      fontSize: 7,
-    },
-    columnStyles: {
-      0: { cellWidth: 'auto' },
-      1: { cellWidth: 50, fontSize: 7 },
-      2: { halign: 'right', cellWidth: 60 },
-      3: { halign: 'right', cellWidth: 62 },
-      4: { halign: 'right', cellWidth: 58 },
-      5: { halign: 'right', cellWidth: 55 },
-      6: { halign: 'right', fontStyle: 'bold', cellWidth: 55 },
-    },
-    alternateRowStyles: { fillColor: ALT_ROW_BG },
-  });
-
-  return doc.lastAutoTable.finalY + 4;
-}
-
-function drawChemicalSaleItems(
-  doc: JsPDFWithAutoTable,
-  tx: DetailedStatementTransaction,
-  startY: number,
-  margin: number,
-  pageW: number,
-  autoTable: typeof autoTableFn,
-): number {
-  const indent = margin + 10;
-
-  const head = [['Chemical', 'EPA Reg', 'Quantity', 'Cost', 'Total']];
-
-  const rows = tx.items.map((item) => {
-    const qtyStr = `${fmtNum(item.quantity, 2)} ${item.unit_size || item.rate_unit || ''}`;
-    const costStr = fmt(item.unit_price_cents);
-
-    return [
-      item.product_name,
-      item.epa_registration || '',
-      qtyStr,
-      costStr,
-      fmt(item.total_cost_cents),
-    ];
-  });
-
-  autoTable(doc, {
-    startY: startY,
-    margin: { left: indent, right: margin },
-    head,
-    body: rows,
-    theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 3, textColor: CHARCOAL },
-    headStyles: {
-      fillColor: [248, 248, 248],
-      textColor: GRAY,
-      fontStyle: 'bold',
-      fontSize: 7,
-    },
-    columnStyles: {
-      0: { cellWidth: 'auto' },
-      1: { cellWidth: 55, fontSize: 7 },
-      2: { halign: 'right', cellWidth: 70 },
-      3: { halign: 'right', cellWidth: 70 },
-      4: { halign: 'right', fontStyle: 'bold', cellWidth: 65 },
-    },
-    alternateRowStyles: { fillColor: ALT_ROW_BG },
-  });
-
-  return doc.lastAutoTable.finalY + 4;
-}
-
-function drawMiscItems(
-  doc: JsPDFWithAutoTable,
-  tx: DetailedStatementTransaction,
-  startY: number,
-  margin: number,
-  pageW: number,
-  autoTable: typeof autoTableFn,
-): number {
-  const indent = margin + 10;
-
-  autoTable(doc, {
-    startY: startY,
-    margin: { left: indent, right: margin },
-    head: [['Description', 'Amount']],
-    body: tx.items.map(item => [
-      item.product_name,
-      fmt(item.total_cost_cents),
-    ]),
-    theme: 'plain',
-    styles: { fontSize: 8, cellPadding: 3, textColor: CHARCOAL },
-    headStyles: { fillColor: [248, 248, 248], textColor: GRAY, fontStyle: 'bold', fontSize: 7 },
-    columnStyles: {
-      0: { cellWidth: 'auto' },
-      1: { halign: 'right', fontStyle: 'bold', cellWidth: 80 },
-    },
-  });
-
-  return doc.lastAutoTable.finalY + 4;
-}
-
-// ── Remittance Stub ──────────────────────────────────────────────────────
-
-function drawRemittanceStub(
-  doc: JsPDFWithAutoTable,
-  data: DetailedStatementData,
-  margin: number,
-  pageW: number,
-  pageH: number,
-  asOfDate: string,
-  currentY: number,
-) {
-  // No try/catch: a failure printing the stub's prepayment or net figure must abort the PDF, never print a partial stub.
+/** Company block, title and logo, account box with the Balance, then the mailing block. Returns where the grid starts. */
+function drawFirstPageHeader(ctx: Ctx, company: CompanyInfo, drawLogo: LogoDrawer): number {
+  const { doc, data, pos, pageW } = ctx;
   const c = data.customer;
-  const aging = data.aging;
-  const { grossOpenInvoiceCents, openCreditCents, availablePrepayCents, netAccountPositionCents } =
-    getStatementAccountPosition(data);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  const accountNameLines = doc.splitTextToSize(c.farm_name, 190) as string[];
-  const accountNameExtraHeight = Math.max(0, accountNameLines.length - 1) * 10;
-  const stubH = 160 + accountNameExtraHeight;
-  let stubY = pageH - stubH - 15;
+  doc.setTextColor(...INK);
 
-  // Check if we need space — the stub needs a 160pt base plus any wrapped
-  // account-name height. If the transaction content would reach that zone, push the
-  // stub onto a fresh page so the tear-off block never overprints the last
-  // rows. stubY recomputes to the same bottom-of-page position on the new
-  // (empty) page. (Audit M2 + P2-B/C, 2026-05-30.)
-  if (currentY > stubY - 15) {
-    doc.addPage();
-    stubY = pageH - stubH - 15;
+  // Left: the Settings company name, address and phone.
+  doc.setFont('helvetica', 'bold');
+  fitFont(doc, company.name, 165, 8.6);
+  doc.text(company.name, M, 45);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.9);
+  const companyLines = [...(doc.splitTextToSize(company.address, 165) as string[]).slice(0, 3), company.phone];
+  doc.text(companyLines, M, 56);
+
+  // Centre: title and logo.
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.25);
+  doc.text('Statement of Account', pageW / 2, 38, { align: 'center' });
+  drawLogo(pageW / 2 - 71.25, 44, 142.5);
+
+  // Right: Date / Acct Nbr / Terms, then the Balance box.
+  const rx = pageW - M - RIGHT_COL_W;
+  const rows: Array<[string, string]> = [['Date', fmtDate(ctx.asOfDate)], ['Acct Nbr', c.account_number ?? ''], ['Terms', c.payment_terms ?? '']];
+  doc.setFontSize(7.5);
+  // Saved terms are free text (Sol round 4 LOW 7): up to TERMS_MAX lines, the last cut with "…" if there is more, so
+  // the Balance box and the mailing address stay on page 1. Their extra lines push the Balance box down.
+  const wrapped = doc.splitTextToSize(c.payment_terms ?? '', RIGHT_COL_W - 50) as string[];
+  const termLines = wrapped.length > TERMS_MAX
+    ? [...wrapped.slice(0, TERMS_MAX - 1), `${wrapped[TERMS_MAX - 1].replace(/\s*\S{0,3}$/, '')}\u2026`]
+    : wrapped;
+  const shift = Math.max(0, termLines.length - 1) * 9;
+  rows.forEach(([label, value], i) => {
+    doc.setFont('helvetica', 'bold');
+    doc.text(label, rx, 44 + i * 10);
+    doc.setFont('helvetica', 'normal');
+    if (label === 'Terms') termLines.forEach((line, j) => doc.text(line, rx + 50, 44 + i * 10 + j * 9));
+    else doc.text(oneLine(doc, value, RIGHT_COL_W - 50), rx + 50, 44 + i * 10);
+  });
+  drawBalanceBox(doc, rx, 69 + shift, RIGHT_COL_W, pos.netAccountPositionCents);
+  const after = [
+    pos.openCreditCents > 0 ? `${less(pos.openCreditCents)} unapplied credit memos` : '',
+    pos.availablePrepayCents > 0 ? `${less(pos.availablePrepayCents)} available prepayment` : '',
+  ].filter(Boolean);
+  let rightBottom = 92 + shift;
+  if (after.length) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(...MUTED);
+    const noteLines = doc.splitTextToSize(`After ${after.join(' and ')}`, RIGHT_COL_W) as string[];
+    noteLines.forEach((line, i) => doc.text(line, pageW - M, 97 + shift + i * 9, { align: 'right' }));
+    rightBottom = 97 + shift + noteLines.length * 9;
   }
 
-  // Dotted tear-off line
-  doc.setDrawColor(150, 150, 150);
-  doc.setLineDashPattern([4, 3], 0);
-  doc.line(margin, stubY, pageW - margin, stubY);
+  // The mailing block, placed for a window envelope.
+  doc.setTextColor(...INK);
+  const mailing = customerBlockLayout(doc, c);
+  const mailingTop = Math.max(122, rightBottom + 12);
+  doc.text(mailing, M + 39, mailingTop);
+  return mailingTop + (mailing.length - 1) * 11.5 + 14;
+}
+
+/** The green Balance box: label left, figure right, the figure shrunk to fit so the two never overprint. */
+function drawBalanceBox(doc: JsPDFWithAutoTable, x: number, top: number, w: number, cents: number) {
+  doc.setFillColor(...BALANCE_BG);
+  doc.rect(x, top, w, 19, 'F');
+  doc.setDrawColor(...INK);
+  doc.setLineWidth(1.1);
+  doc.line(x, top, x + w, top);
+  doc.line(x, top + 19, x + w, top + 19);
+  doc.setLineWidth(0.2);
+  doc.setTextColor(...INK);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.75);
+  doc.text('Balance', x + 4.5, top + 13.5);
+  const labelW = doc.getTextWidth('Balance');
+  const figure = exactMoney(cents);
+  fitFont(doc, figure, w - labelW - 17, 11.25);
+  doc.text(figure, x + w - 4.5, top + 13.5, { align: 'right' });
+}
+
+/** "n of N" on page 1; "<company> – for <farm>" and "n of N" over a rule on every later page. */
+function drawPageHeaders(ctx: Ctx, companyName: string) {
+  const { doc, pageW, data } = ctx;
+  const total = doc.getNumberOfPages();
+  for (let page = 1; page <= total; page++) {
+    doc.setPage(page);
+    const label = `${page} of ${total}`;
+    doc.setTextColor(...INK);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.text(label, pageW - M, page === 1 ? 31 : 32, { align: 'right' });
+    if (page === 1) continue;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.9);
+    doc.text(oneLine(doc, `${companyName} \u2013 for ${data.customer.farm_name}`, pageW - M * 2 - 50), M, 32);
+    doc.setDrawColor(...RULE_PAGE);
+    doc.line(M, 36, pageW - M, 36);
+  }
+}
+
+// ── The invoice grid ────────────────────────────────────────────────────
+
+function drawGridHead(ctx: Ctx, top: number) {
+  const { doc, pageW } = ctx;
+  ctx.headed.add(pageNo(doc));
+  doc.setFillColor(...HEAD_BG);
+  doc.rect(M, top, pageW - M * 2, HEAD_H, 'F');
+  doc.setDrawColor(...RULE_MID);
+  doc.setLineWidth(1.1);
+  doc.line(M, top + HEAD_H, pageW - M, top + HEAD_H);
+  doc.setLineWidth(0.2);
+  doc.setTextColor(...INK);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.9);
+  const amountRight = pageW - M - PAD.right;
+  const daysCenter = pageW - M - COL_W[4] - COL_W[3] / 2;
+  doc.text('Transaction', M + PAD.left, top + 15);
+  doc.text('Date', M + COL_W[0] + PAD.left, top + 15);
+  doc.text('Description', M + COL_W[0] + COL_W[1] + PAD.left, top + 15);
+  doc.text(['Days', 'aged'], daysCenter, top + 10, { align: 'center' });
+  doc.text('Amount', amountRight, top + 15, { align: 'right' });
+}
+
+/** Every table: Letter margins, rows never cut by a page edge, and the column header on each new page. */
+function drawTable(ctx: Ctx, y: number, opts: UserOptions): number {
+  const { doc } = ctx;
+  ctx.autoTable(doc, {
+    startY: y,
+    theme: 'plain',
+    margin: { left: M, right: M, top: CONT_TOP, bottom: BOTTOM },
+    rowPageBreak: 'avoid',
+    willDrawPage: (d) => {
+      const page = pageNo(doc);
+      if (!ctx.headed.has(page)) drawGridHead(ctx, GRID_TOP_CONT);
+      const from = ctx.continuing?.page;
+      if (from != null && page > from && d.cursor) d.cursor.y = drawContinued(ctx, page, d.cursor.y);
+    },
+    // A column header lines up with its figures.
+    didParseCell: (d) => {
+      if (d.section === 'head') d.cell.styles.halign = opts.columnStyles?.[d.column.index]?.halign ?? 'left';
+    },
+    ...opts,
+    styles: { font: 'helvetica', fontSize: 8.25, textColor: INK, cellPadding: PAD, ...opts.styles },
+  });
+  return doc.lastAutoTable.finalY;
+}
+
+const GRID_COLUMNS: UserOptions['columnStyles'] = {
+  0: { cellWidth: COL_W[0] },
+  1: { cellWidth: COL_W[1] },
+  2: { cellWidth: 'auto' },
+  3: { cellWidth: COL_W[3], halign: 'center' },
+  4: { cellWidth: COL_W[4], halign: 'right' },
+};
+
+/** No grower names: a statement shows only this customer's own share (Taha, 2026-12-23), and other growers' names
+ *  are not this customer's data. */
+function invoiceRow(tx: DetailedStatementTransaction): RowInput {
+  const fill = { fillColor: INVOICE_BG };
+  const description: CellDef = { content: buildShortDescription(tx), styles: { ...fill, fontSize: 7.9 } };
+  return [
+    { content: tx.invoice_number, styles: { ...fill, fontStyle: 'bold' } },
+    { content: fmtDate(tx.invoice_date), styles: fill },
+    description,
+    { content: String(tx.days_aged), styles: fill },
+    { content: exactMoney(tx.total_amount_cents), styles: { ...fill, fontStyle: 'bold' } },
+  ];
+}
+
+/** "Payment received: ACH · ACH-397": the row's reference, unless the description already shows it: ending in
+ *  "#<ref>" (a check or returned check, spaces in the number included), being the reference, or, on a credit row,
+ *  naming the memo number as a whole word. Never a substring match: an ACH reference "ACH" is not the method label. */
+function withReference(a: DetailedStatementActivity): string {
+  const norm = (t: string) => t.trim().replace(/\s+/g, ' ');
+  const desc = norm(a.description);
+  // Only a check's number carries a "#" to drop (the database strips it the same way); "#ACH-397" prints as given.
+  const isCheck = a.kind === 'returned_check' || /\bCheck #/.test(desc);
+  const ref = isCheck ? norm(a.reference ?? '').replace(/^[#\s]+/, '') : norm(a.reference ?? '');
+  if (!ref) return a.description;
+  // A reference is free text (a pasted bank remittance can run to pages): print at most REF_MAX characters of it, so
+  // one row always fits on a page with its amount (Sol round 4 MED 3).
+  const shown = ref.length > REF_MAX ? `${ref.slice(0, REF_MAX - 1)}\u2026` : ref;
+  if (isCheck && desc.endsWith(`#${ref}`)) return `${desc.slice(0, desc.length - ref.length)}${shown}`;
+  if (desc === ref) return shown;
+  if (a.kind === 'credit' && desc.split(' ').includes(ref)) return a.description;
+  return `${a.description} \u00b7 ${shown}`;
+}
+const REF_MAX = 60;
+const TERMS_MAX = 3;
+
+/** The invoice's activity rows (summary rows have no date) and its Net Due. */
+function closingRows(tx: DetailedStatementTransaction): RowInput[] {
+  const rowStyle = { fillColor: ACTIVITY_BG, lineWidth: { top: 0.75 }, lineColor: RULE_LIGHT };
+  const activity: RowInput[] = tx.activity.map((a) => [
+    { content: KIND_LABEL[a.kind] ?? a.kind, styles: rowStyle },
+    { content: a.is_summary || !a.date ? '' : fmtDate(a.date), styles: rowStyle },
+    { content: withReference(a), colSpan: 2, styles: rowStyle },
+    { content: exactMoney(a.amount_cents), styles: rowStyle },
+  ]);
+  // A finance charge linked to this invoice is shown for information only; it is not part of its Net Due. The
+  // database leaves out a finance-charge invoice's own (self-linked) charge, so any misc charge shows a linked one.
+  const muted = { ...rowStyle, textColor: MUTED };
+  const finance: RowInput[] = tx.finance_charge_cents > 0 ? [[
+    { content: 'FIN', styles: muted },
+    { content: '', styles: muted },
+    { content: 'Finance charges (not included in Net Due)', colSpan: 2, styles: muted },
+    { content: exactMoney(tx.finance_charge_cents), styles: muted },
+  ]] : [];
+  const netStyle = { fontStyle: 'bold' as const, halign: 'right' as const, lineWidth: { top: 1.1, bottom: 2.25 }, lineColor: RULE_DARK };
+  return [...activity, ...finance, [
+    { content: `Net Due (${tx.invoice_number}):`, colSpan: 4, styles: netStyle },
+    { content: exactMoney(tx.balance_cents), styles: netStyle },
+  ]];
+}
+
+/** Rows that stay together on one page (moved whole to the next page when they do not fit). */
+function drawInvoiceBlock(ctx: Ctx, body: RowInput[], y: number, pageBreak: UserOptions['pageBreak'] = 'avoid'): number {
+  return drawTable(ctx, y, {
+    body,
+    pageBreak,
+    columnStyles: GRID_COLUMNS,
+    didDrawCell: (d) => {
+      // The invoice's first drawn row arms "continues on page n" for the rest of it.
+      if (ctx.continuing && ctx.continuing.page == null && d.section === 'body') ctx.continuing.page = pageNo(ctx.doc);
+    },
+  });
+}
+
+/** The grid height of these rows, from each cell's wrapped line count at its column width (colSpan included). */
+function blockHeight(ctx: Ctx, rows: RowInput[]): number {
+  const widths = COL_W.map((w) => w || ctx.pageW - 2 * M - COL_W.reduce((a, b) => a + b, 0));
+  const lineH = ctx.doc.getLineHeightFactor();
+  let total = 0;
+  for (const row of rows as CellDef[][]) {
+    let col = 0;
+    let rowH = 0;
+    for (const cell of row) {
+      const span = cell.colSpan ?? 1;
+      const w = widths.slice(col, col + span).reduce((a, b) => a + b, 0) - PAD.left - PAD.right;
+      const size = cell.styles?.fontSize ?? 8.25;
+      const lines = String(cell.content ?? '').split('\n')
+        .reduce((n, part) => n + (ctx.doc.splitTextToSize(part, w, { fontSize: size }) as string[]).length, 0);
+      rowH = Math.max(rowH, lines * size * lineH + PAD.top + PAD.bottom);
+      col += span;
+    }
+    total += rowH + 1; // ruled rows: a point of line width each
+  }
+  return total;
+}
+
+/** Condensed: the invoice row, its activity and its Net Due; one longer than a page continues like a Full invoice. */
+function drawCondensedInvoice(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
+  const rows = [invoiceRow(tx), ...closingRows(tx)];
+  // A block that cannot fit on one page starts where it is instead of leaving this page empty.
+  const tooTall = blockHeight(ctx, rows) > ctx.pageH - CONT_TOP - BOTTOM;
+  ctx.continuing = { tx, page: null };
+  const end = drawInvoiceBlock(ctx, rows, y, tooTall ? 'auto' : 'avoid');
+  ctx.continuing = null;
+  return end;
+}
+
+// ── Full layout: products, price per acre and shares under each invoice ─
+
+function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: number): number {
+  // Keep the invoice row with the first lines of its product table.
+  let y = startY + 90 > ctx.pageH - BOTTOM ? newPage(ctx) : startY;
+  y = drawInvoiceBlock(ctx, [invoiceRow(tx)], y);
+  // From here a page break notes "continues on page n" and repeats the invoice row (drawTable's willDrawPage).
+  ctx.continuing = { tx, page: pageNo(ctx.doc) };
+  if (tx.items?.length) y = drawItems(ctx, tx, y + 4);
+  y = drawPriceLine(ctx, tx, y);
+  y = drawInvoiceBlock(ctx, closingRows(tx), y + 2);
+  ctx.continuing = null;
+  return y;
+}
+
+/** At a page break inside a Full invoice: "<invoice> continues on page n" at the foot of the page left, then the
+ *  invoice row again, marked "(continued)", at the top of the new page. Returns where the table carries on. */
+function drawContinued(ctx: Ctx, page: number, top: number): number {
+  const { doc, pageW, pageH } = ctx;
+  const tx = ctx.continuing!.tx;
+  ctx.continuing!.page = page;
+  doc.setPage(page - 1);
+  doc.setTextColor(...MUTED);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.text(`${tx.invoice_number} continues on page ${page}`, M, pageH - BOTTOM + 11);
+  doc.setPage(page);
+
+  const h = 24;
+  doc.setFillColor(...INVOICE_BG);
+  doc.rect(M, top, pageW - M * 2, h, 'F');
+  doc.setTextColor(...INK);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.25);
+  doc.text(tx.invoice_number, M + PAD.left, top + 10);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.text('(continued)', M + PAD.left, top + 19);
+  doc.setFontSize(8.25);
+  doc.text(fmtDate(tx.invoice_date), M + COL_W[0] + PAD.left, top + 10);
+  const descX = M + COL_W[0] + COL_W[1] + PAD.left;
+  const descW = pageW - M * 2 - COL_W[0] - COL_W[1] - COL_W[3] - COL_W[4] - PAD.left - PAD.right;
+  doc.setFontSize(7.9);
+  doc.text(oneLine(doc, buildShortDescription(tx), descW), descX, top + 10);
+  doc.setFontSize(8.25);
+  doc.text(String(tx.days_aged), pageW - M - COL_W[4] - COL_W[3] / 2, top + 10, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text(exactMoney(tx.total_amount_cents), pageW - M - PAD.right, top + 10, { align: 'right' });
+  return top + h + 2;
+}
+
+function newPage(ctx: Ctx): number {
+  ctx.doc.addPage();
+  drawGridHead(ctx, GRID_TOP_CONT);
+  return CONT_TOP;
+}
+
+const ITEM_TABLE = {
+  margin: { left: M + 12, right: M, top: CONT_TOP, bottom: BOTTOM },
+  styles: { fontSize: 7.5, cellPadding: 2.5 },
+  headStyles: { fillColor: HEAD_BG, fontStyle: 'bold' as const, fontSize: 7 },
+};
+
+function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
+  if (tx.invoice_type === 'field_application') {
+    return drawTable(ctx, y, {
+      ...ITEM_TABLE,
+      head: [['Product', 'EPA Reg', 'Rate / Acre', 'Total Applied', 'Total Applied GL/LB', 'Unit Price', 'Total Cost']],
+      body: tx.items.map((item) => [
+        item.product_name,
+        item.epa_registration || '',
+        item.rate_per_acre != null ? `${fmtQty(item.rate_per_acre)} ${item.rate_unit || ''}` : '',
+        item.total_applied != null
+          ? `${fmtQty(item.total_applied)} ${item.total_applied_unit || ''}`
+          : item.is_application_fee ? `${fmtNum(item.quantity)} AC` : '',
+        item.total_applied_gl_lb != null ? `${fmtQty(item.total_applied_gl_lb)} ${item.gl_lb_unit || ''}` : '',
+        // Per the line's own (sold) unit.
+        // Exact from integer cents (bigint in the database), like every other figure: no float dollars.
+        `${exactMoney(item.unit_price_cents).replace('$', '')}/${item.is_application_fee ? 'AC' : item.unit_size || item.gl_lb_unit || ''}`,
+        exactMoney(item.total_cost_cents),
+      ]),
+      columnStyles: {
+        0: { cellWidth: 'auto' },
+        1: { cellWidth: 48, fontSize: 7 },
+        2: { halign: 'right', cellWidth: 52 },
+        3: { halign: 'right', cellWidth: 62 },
+        4: { halign: 'right', cellWidth: 60 },
+        5: { halign: 'right', cellWidth: 50 },
+        6: { halign: 'right', fontStyle: 'bold', cellWidth: 58 },
+      },
+    });
+  }
+  if (tx.invoice_type === 'chemical_sale') {
+    return drawTable(ctx, y, {
+      ...ITEM_TABLE,
+      head: [['Chemical', 'EPA Reg', 'Quantity', 'Cost', 'Total']],
+      body: tx.items.map((item) => [
+        item.product_name,
+        item.epa_registration || '',
+        `${fmtQty(item.quantity)} ${item.unit_size || item.rate_unit || ''}`,
+        exactMoney(item.unit_price_cents),
+        exactMoney(item.total_cost_cents),
+      ]),
+      columnStyles: {
+        0: { cellWidth: 'auto' },
+        1: { cellWidth: 55, fontSize: 7 },
+        2: { halign: 'right', cellWidth: 70 },
+        3: { halign: 'right', cellWidth: 70 },
+        4: { halign: 'right', fontStyle: 'bold', cellWidth: 65 },
+      },
+    });
+  }
+  return drawTable(ctx, y, {
+    ...ITEM_TABLE,
+    head: [['Description', 'Amount']],
+    body: tx.items.map((item) => [item.product_name, exactMoney(item.total_cost_cents)]),
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', fontStyle: 'bold', cellWidth: 80 } },
+  });
+}
+
+/** Dollars per acre to the cent from exact cents, rounded half up like the database's numeric rounding
+ *  ($100.05 over 10 acres is 10.01); '' when there are no acres. Acres are numeric(12,2). */
+export function perAcreExact(cents: number | null, acres: number | null): string {
+  const hundredths = acres != null ? Math.round(acres * 100) : 0;
+  if (cents == null || cents <= 0 || hundredths <= 0) return '';
+  const h = BigInt(hundredths);
+  return formatExactCents((2n * BigInt(cents) * 100n + h) / (2n * h)).replace('$', '');
+}
+
+/** Under a Full invoice: "Your share: 16.00 acres · Price per acre 25.00" from this customer's own share (the only
+ *  share the database sends; matched by id, so another customer's is never printed), else the invoice's own
+ *  "Price per acre", and its Total. */
+function drawPriceLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
+  const own = tx.shares?.find((s) => s.customer_id != null && s.customer_id === ctx.data.customer.id);
+  let left = '';
+  if (own) {
+    const price = own.price_per_acre_cents != null && own.price_per_acre_cents > 0
+      ? exactMoney(own.price_per_acre_cents).replace('$', '')
+      : perAcreExact(own.amount_cents, own.acres);
+    const parts = [own.acres != null ? `${fmtNum(own.acres)} acres` : '', price ? `Price per acre ${price}` : ''].filter(Boolean);
+    left = parts.length ? `Your share: ${parts.join(' \u00b7 ')}` : '';
+  } else if (tx.invoice_type === 'field_application' && tx.price_per_acre && tx.price_per_acre > 0) {
+    left = `Price per acre: ${fmtNum(tx.price_per_acre)}`;
+  }
+  return drawTable(ctx, y, {
+    margin: ITEM_TABLE.margin,
+    body: [['', left, `Total ${exactMoney(tx.total_amount_cents)}`]],
+    styles: { fontSize: 7.5, cellPadding: 2.5 },
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 200 }, 2: { halign: 'right', cellWidth: 150 } },
+  });
+}
+
+// ── Totals box and remittance stub (last page) ──────────────────────────
+
+function drawTotalsBox(ctx: Ctx, y: number): number {
+  const { pos } = ctx;
+  const balanceStyle = { fontStyle: 'bold' as const, fillColor: BALANCE_BG, lineWidth: { top: 1.1, bottom: 1.1 }, lineColor: INK };
+  return drawTable(ctx, y, {
+    margin: { left: ctx.pageW - M - 225, right: M, top: GRID_TOP_CONT, bottom: BOTTOM },
+    pageBreak: 'avoid',
+    willDrawPage: undefined, // no column header above the totals alone
+    body: [
+      [`Open invoices (${ctx.data.transactions.length})`, exactMoney(pos.grossOpenInvoiceCents)],
+      ['Unapplied credit memos', less(pos.openCreditCents)],
+      ...(pos.availablePrepayCents > 0 ? [['Available prepayment', less(pos.availablePrepayCents)]] : []),
+      [{ content: 'Balance', styles: { ...balanceStyle, fontSize: 9.4 } }, { content: exactMoney(pos.netAccountPositionCents), styles: { ...balanceStyle, fontSize: 10.5 } }],
+    ],
+    styles: { fontSize: 7.5, cellPadding: { top: 1.5, bottom: 1.5, left: 4.5, right: 4.5 } },
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 110 } },
+  });
+}
+
+/** The stub prints the whole farm name, wrapped. */
+function stubNameLines(ctx: Ctx): string[] {
+  ctx.doc.setFont('helvetica', 'normal');
+  ctx.doc.setFontSize(7.9);
+  return ctx.doc.splitTextToSize(ctx.data.customer.farm_name, 150) as string[];
+}
+
+const stubHeight = (ctx: Ctx) => 120 + (stubNameLines(ctx).length - 1) * 9;
+
+function drawRemittanceStub(ctx: Ctx, currentY: number) {
+  // No try/catch: a failure printing the stub's figures must abort the PDF, never print a partial stub.
+  const { doc, data, pos, pageW, pageH } = ctx;
+  const c = data.customer;
+  const owes = pos.netAccountPositionCents > 0;
+  const nameLines = stubNameLines(ctx);
+  const nameExtra = (nameLines.length - 1) * 9;
+  const stubH = stubHeight(ctx);
+  // The stub sits at the page bottom; content reaching that zone moves it to a fresh page.
+  if (currentY > pageH - BOTTOM - stubH - 10) doc.addPage();
+  const top = pageH - BOTTOM - stubH;
+  const right = pageW - M;
+
+  // Tear-off line; the payment instruction only when something is owed (otherwise the stub says call first).
+  doc.setTextColor(...INK);
+  doc.setFontSize(7);
+  doc.setDrawColor(...INK);
+  doc.setLineDashPattern([3, 2], 0);
+  if (owes) {
+    const cutText = 'Detach and return this part with your payment';
+    const cutX = right - 90 - doc.getTextWidth(cutText) - 6;
+    doc.text(cutText, cutX, top + 2.5);
+    doc.line(M, top, cutX - 6, top);
+    doc.line(right - 90, top, right, top);
+  } else {
+    doc.line(M, top, right, top);
+  }
   doc.setLineDashPattern([], 0);
 
-  // ASCII cut marker renders reliably in the built-in PDF font.
-  doc.setFontSize(6);
-  doc.setTextColor(150, 150, 150);
-  doc.text('CUT HERE', margin, stubY - 3);
-
-  const sy = stubY + 16;
-
-  // Left: Remit-to address
-  doc.setFontSize(8);
+  const sy = top + 18;
+  // Left: remit-to (or call first when credits/prepayment cover the invoices).
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...GRAY);
-  doc.text(
-    netAccountPositionCents > 0
-      ? 'PLEASE MAIL WITH PAYMENT TO:'
-      : 'CONTACT CROP RX BEFORE PAYMENT:',
-    margin,
-    sy,
-  );
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...CHARCOAL);
-  const contactLines =
-    netAccountPositionCents > 0
-      ? COMPANY_REMIT_ADDRESS.split('\n')
-      : [`Phone: ${COMPANY_PHONE}`, `Website: ${COMPANY_WEBSITE}`];
-  contactLines.forEach((line, i) => {
-    doc.text(line, margin, sy + 14 + i * 12);
+  doc.setFontSize(7.5);
+  doc.text(owes ? 'PLEASE MAIL WITH PAYMENT TO' : 'CONTACT CROP RX BEFORE PAYMENT', M, sy);
+  doc.setFontSize(7.9);
+  const contact = owes ? COMPANY_REMIT_ADDRESS.split('\n') : [`Phone: ${COMPANY_PHONE}`, `Website: ${COMPANY_WEBSITE}`];
+  contact.forEach((line, i) => {
+    doc.setFont('helvetica', owes && i === 0 ? 'bold' : 'normal');
+    doc.text(line, M, sy + 11 + i * 10);
   });
-
-  // Center: Aging boxes
-  const agingStartX = margin + 200;
-  const boxW = 68;
-  const boxH2 = 40;
-
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...GRAY);
-  doc.text('AGING SUMMARY', agingStartX, sy);
+  if (owes && c.account_number) {
+    doc.text(oneLine(doc, `Write account ${c.account_number} on your check.`, 230), M, sy + 48);
+  } else if (!owes) {
+    doc.setFont('helvetica', 'bold');
+    doc.text(pos.availablePrepayCents > 0 ? 'Credits and prepayment cover open invoices.' : 'Credits cover open invoices.', M, sy + 38);
+    doc.setFont('helvetica', 'normal');
+    doc.text('Call before sending payment.', M, sy + 48);
+  }
 
-  const agingItems = [
-    { label: AR_AGING_LABELS.days30, cents: aging.days_30_cents },
-    { label: AR_AGING_LABELS.days60, cents: aging.days_60_cents },
-    { label: AR_AGING_LABELS.days90, cents: aging.days_90_cents },
-    { label: AR_AGING_LABELS.over120, cents: aging.over_120_cents },
+  // Right: 4-bucket aging and the Amount Paid line.
+  drawStubAging(ctx, M + 256, sy);
+  if (owes) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.25);
+    doc.text('Amount Paid', right - 118, sy + 48, { align: 'right' });
+    doc.text('$', right - 110, sy + 48);
+    doc.setDrawColor(...INK);
+    doc.line(right - 112, sy + 50, right, sy + 50);
+  }
+
+  // Account line.
+  const lineY = sy + 60;
+  doc.setDrawColor(...RULE_MID);
+  doc.line(M, lineY, right, lineY);
+  const ay = lineY + 11;
+  const pair = (label: string, value: string | string[], x: number, valueX: number) => {
+    doc.setFont('helvetica', 'bold');
+    doc.text(label, x, ay);
+    doc.setFont('helvetica', 'normal');
+    doc.text(value, valueX, ay);
+  };
+  doc.setFontSize(7.9);
+  doc.setTextColor(...INK);
+  pair('Acct Name', nameLines, M, M + 44);
+  pair('Acct Nbr', oneLine(doc, c.account_number ?? '', 85), M + 210, M + 246);
+  pair('Statement Date', fmtDate(ctx.asOfDate), right - 120, right - 58);
+
+  // What the Balance is made of, and the Balance.
+  const by = ay + nameExtra + 10;
+  drawBalanceBox(doc, right - 150, by, 150, pos.netAccountPositionCents);
+  const parts = [
+    `Total open ${exactMoney(pos.grossOpenInvoiceCents)}`,
+    ...(pos.openCreditCents > 0 ? [`Less credit memos ${less(pos.openCreditCents)}`] : []),
+    ...(pos.availablePrepayCents > 0 ? [`Less available prepayment ${less(pos.availablePrepayCents)}`] : []),
   ];
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...INK);
+  const breakdown = parts.join(' \u00b7 ');
+  fitFont(doc, breakdown, pageW - M * 2 - 150 - 16, 7.9);
+  doc.text(breakdown, right - 150 - 16, by + 13, { align: 'right' });
+}
 
-  agingItems.forEach((item, i) => {
-    const bx = agingStartX + i * (boxW + 4);
-    doc.setDrawColor(200, 200, 200);
-    doc.rect(bx, sy + 8, boxW, boxH2);
-
-    doc.setFontSize(7);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...GRAY);
-    doc.text(item.label, bx + boxW / 2, sy + 20, { align: 'center' });
-
-    doc.setFontSize(9);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...CHARCOAL);
-    doc.text(fmt(item.cents), bx + boxW / 2, sy + 35, { align: 'center' });
+/** "AGING (OPEN INVOICES)": 0–29 / 30–59 / 60–89 / 90+ days and Total open, each figure fitted to its cell. */
+function drawStubAging(ctx: Ctx, x: number, sy: number) {
+  const { doc, pageW } = ctx;
+  const a = statementAging4(ctx.data.aging);
+  const cells: Array<[string, number]> = [
+    ['0\u201329 days', a.d0_29], ['30\u201359 days', a.d30_59], ['60\u201389 days', a.d60_89], ['90+ days', a.d90_plus], ['Total open', a.total],
+  ];
+  const w = (pageW - M - x) / cells.length;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.75);
+  doc.setTextColor(...INK);
+  doc.text('AGING (OPEN INVOICES)', x, sy);
+  doc.setDrawColor(...RULE_MID);
+  cells.forEach((_, i) => {
+    // Text drawing resets the PDF fill colour, so every box is drawn before any label.
+    doc.setFillColor(...HEAD_BG);
+    doc.rect(x + i * w, sy + 3, w, 12, 'FD');
+    doc.rect(x + i * w, sy + 15, w, 12, 'S');
   });
-
-  // Lower rows: account and balance details. Keep these below the aging boxes
-  // (which end at sy + 48) so none of the customer/remittance text overlaps
-  // their borders or amounts.
-  const accountY = sy + 66;
-
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Acct Name:', margin, accountY);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  const accountNameText = accountNameLines.length > 1 ? accountNameLines : accountNameLines[0] || '';
-  doc.text(accountNameText, margin + 60, accountY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Acct Nbr:', margin + 275, accountY);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  const accountNumber = doc.splitTextToSize(c.account_number || '', 70)[0] || '';
-  doc.text(accountNumber, margin + 325, accountY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  doc.text('Stmt Date:', margin + 405, accountY);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  doc.text(fmtDate(asOfDate), margin + 455, accountY);
-
-  const balanceY = accountY + 18 + accountNameExtraHeight;
-  const hasPrepay = availablePrepayCents > 0;
-  const money = [fmt(grossOpenInvoiceCents), fmt(openCreditCents), exactMoney(availablePrepayCents), exactMoney(netAccountPositionCents)];
-  // Four figures share one row only while every value is short; a long value moves the prepayment
-  // and net position to a second row so nothing overprints.
-  const twoRows = hasPrepay && money.some((m) => m.length > 9);
-  const label = (text: string, x: number, yy: number) => {
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...GRAY);
-    doc.text(text, x, yy);
-  };
-  const figure = (text: string, x: number, yy: number, color: readonly [number, number, number] = CHARCOAL) => {
+  cells.forEach(([label], i) => {
+    const cx = x + i * w;
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...color);
-    doc.text(text, x, yy);
-  };
-  const grossColor = grossOpenInvoiceCents > 0 ? RED : CRX_GREEN;
-  let lastRowY = balanceY;
-  label('Gross open:', margin, balanceY);
-  figure(money[0], margin + 65, balanceY, grossColor);
-  label('Credits:', margin + (hasPrepay && !twoRows ? 108 : 180), balanceY);
-  figure(money[1], margin + (hasPrepay && !twoRows ? 146 : 225), balanceY);
-  if (!hasPrepay) {
-    label('Net account position:', margin + 320, balanceY);
-    figure(money[3], margin + 415, balanceY);
-  } else if (!twoRows) {
-    label('Available prepayment:', margin + 198, balanceY);
-    figure(money[2], margin + 290, balanceY);
-    label('Net account position:', margin + 342, balanceY);
-    figure(money[3], margin + 434, balanceY);
-  } else {
-    lastRowY = balanceY + 12;
-    label('Available prepayment:', margin, lastRowY);
-    figure(money[2], margin + 92, lastRowY);
-    label('Net account position:', margin + 250, lastRowY);
-    figure(money[3], margin + 342, lastRowY);
-  }
-
-  // Payment line, or a credit-covered-account instruction that cannot be
-  // mistaken for a remittance request. Placed below the last balance row.
-  const payY = Math.max(sy + 108 + accountNameExtraHeight, lastRowY + 16);
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...CHARCOAL);
-  if (netAccountPositionCents > 0) {
-    doc.text('Amount Paid  $', margin, payY);
-    doc.setDrawColor(...CHARCOAL);
-    doc.line(margin + 80, payY, pageW - margin, payY);
-  } else {
-    doc.setFontSize(8);
-    doc.text(hasPrepay ? 'Credits and prepayment cover open invoices.' : 'Credits cover open invoices.', margin, payY);
-    doc.setFont('helvetica', 'normal');
-    doc.text('Call before sending payment.', margin, payY + 12);
-  }
+    fitFont(doc, label, w - 6, 7.5);
+    doc.text(label, cx + w - 3, sy + 12, { align: 'right' });
+  });
+  cells.forEach(([, cents], i) => {
+    doc.setFont('helvetica', i === cells.length - 1 ? 'bold' : 'normal');
+    const figure = exactMoney(cents);
+    fitFont(doc, figure, w - 6, 7.9);
+    doc.text(figure, x + i * w + w - 3, sy + 24, { align: 'right' });
+  });
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
+/** "<Crop> – <acres> – <fields>" for a field application; the database description for everything else. */
 function buildShortDescription(tx: DetailedStatementTransaction): string {
   if (tx.invoice_type === 'field_application') {
     const parts = [
       tx.crop_type,
-      tx.total_acres ? `${fmtNum(tx.total_acres, 2)} ac` : null,
+      tx.total_acres ? fmtNum(tx.total_acres) : null,
       tx.field_names?.join(', '),
     ].filter(Boolean);
-    return parts.length > 0 ? parts.join(' - ') : tx.description || '';
+    return parts.length > 0 ? parts.join(' \u2013 ') : tx.description || '';
   }
   if (tx.invoice_type === 'chemical_sale') {
     return tx.description || 'Chemical Sale';

@@ -440,11 +440,20 @@ describe('BulkPOImport', () => {
     fireEvent.change(quantity, { target: { value: '' } });
     expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
     expect(screen.getByText('Enter a quantity greater than zero or remove this line.')).toBeInTheDocument();
+    // Chromium may retain the unfinished text even though .value already reads blank.
+    const reset = vi.spyOn(quantity, 'value', 'set');
     fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
     expect(quantity.value).toBe('');
 
     Object.defineProperty(quantity, 'validity', { configurable: true, value: { badInput: false } });
     fireEvent.change(quantity, { target: { value: '0.09' } });
+    const valid = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(valid).not.toHaveBeenCalled();
+    valid.mockRestore();
+    expect(quantity.value).toBe('0.09');
     expect(screen.queryByText('Enter a quantity greater than zero or remove this line.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
 
@@ -818,7 +827,11 @@ describe('BulkPOImport', () => {
 
     // The session badge is driven by render state published after the import, not by
     // re-reading the mutable marker ref (React 19 follow-up, 2026-10-14).
-    await waitFor(() => expect(screen.getAllByText('Save confirmed')).toHaveLength(1));
+    // Wait for the whole batch: the badge shows while the second save is still out, and that
+    // leftover save then used up the next test's first reply (#4271).
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/1 purchase order failed/i)));
+    expect(saveCalls).toBe(2);
+    expect(screen.getAllByText('Save confirmed')).toHaveLength(1);
   });
 
   it('retains duplicate skips and distinguishes a prior PO from a new PO after retry', async () => {
@@ -870,7 +883,7 @@ describe('BulkPOImport', () => {
     expect(calls).toHaveLength(3);
     expect((calls[2][1] as { p_po_payload: { bulk_import_vendor_reference: string } })
       .p_po_payload.bulk_import_vendor_reference).toBe('INV-302.pdf');
-  });
+  }, 15_000);
 
   it('ignores a late recognition result after selecting different files', async () => {
     let finish!: (result: unknown) => void;

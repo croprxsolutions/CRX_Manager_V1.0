@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { PackageCheck } from 'lucide-react';
 import Button from '../ui/Button';
+import { drawQuantity } from '../../lib/quoteBuilderView';
 import { formatUSD } from '../../lib/money';
 
 export interface DrawRow {
@@ -30,7 +31,7 @@ interface BookingDrawLinesProps {
 const withUnit = (n: number, unit: string | null) => `${n}${unit ? ` ${unit}` : ''}`;
 
 /** What is typed over the booking's remaining balance, in whole hundredths. */
-const overBy = (row: DrawRow) => Math.round(((parseFloat(row.qty) || 0) - row.remaining) * 100) / 100;
+const overBy = (row: DrawRow) => Math.round(((drawQuantity(row.qty) ?? 0) - row.remaining) * 100) / 100;
 
 /**
  * The lines of the "Draw from booking" window: how much of each booked product to send now.
@@ -73,21 +74,29 @@ export default function BookingDrawLines({ rows, onChange, drawing, stacked }: B
     );
   };
 
-  const qtyInput = (row: DrawRow, idx: number) => (
-    <input
-      type="number"
-      inputMode="decimal"
-      min={0}
-      step="0.01"
-      value={row.qty}
-      disabled={drawing || row.remaining <= 0}
-      onChange={(e) => setRow(idx, { qty: e.target.value })}
-      aria-label={`Quantity to draw for ${row.product_name}`}
-      className={stacked
-        ? 'min-h-12 w-full min-w-0 flex-1 rounded-lg border border-gray-300 px-3 text-right text-base disabled:bg-gray-50'
-        : 'w-24 px-2 py-1 text-sm text-right border border-gray-200 rounded-lg disabled:bg-gray-50'}
-    />
-  );
+  const qtyInput = (row: DrawRow, idx: number) => {
+    const invalid = drawQuantity(row.qty) === null;
+    return (
+      <>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={row.qty}
+          disabled={drawing || row.remaining <= 0}
+          onChange={(e) => setRow(idx, { qty: e.target.value })}
+          aria-label={`Quantity to draw for ${row.product_name}`}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? `draw-error-${idx}` : undefined}
+          className={stacked
+            ? 'min-h-12 w-full min-w-0 flex-1 rounded-lg border border-gray-300 px-3 text-right text-base disabled:bg-gray-50'
+            : 'w-24 px-2 py-1 text-sm text-right border border-gray-200 rounded-lg disabled:bg-gray-50'}
+        />
+        {invalid && <span id={`draw-error-${idx}`} className="block text-sm text-red-700">
+          Enter zero or a positive quantity with at most 2 decimal places, or leave blank to skip.
+        </span>}
+      </>
+    );
+  };
 
   const fillButton = anyRemaining && (
     <div className="flex justify-end">

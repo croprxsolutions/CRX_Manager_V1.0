@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 // The customer page puts selling first: Quotes and Orders open above the edit form, and the
 // header carries full-label sales actions with "Repeat last quote" beside "New quote".
 
-const { mockFrom, mockRpc, mockUntypedRpc } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUntypedRpc, approvalOptions } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUntypedRpc: vi.fn(),
+  approvalOptions: [] as Array<{ isCurrent?: () => boolean } | undefined>,
 }));
 
 function query(data: unknown): Record<string, unknown> {
@@ -33,8 +34,18 @@ vi.mock('../lib/db', async () => {
     sanitizeError: actual.sanitizeError,
   };
 });
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep-1', role: 'sales_rep', full_name: 'Rep' } }) }));
+const authProfile = vi.hoisted(() => ({ id: 'rep-1', role: 'sales_rep', full_name: 'Rep', denied_pages: [] as string[] }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: authProfile }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+// Same as the real runner when no price is below cost; records the options so a test can ask "still here?".
+vi.mock('../contexts/BelowCostApprovalContext', () => ({
+  useBelowCostApproval: () => ({
+    runWithBelowCostApproval: (attempt: (reason: string | null, detail: null) => unknown, options?: { isCurrent?: () => boolean }) => {
+      approvalOptions.push(options);
+      return attempt(null, null);
+    },
+  }),
+}));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(async () => true) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -80,6 +91,7 @@ function renderAt(path: string) {
 describe('CustomerDetail puts sales first', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.sessionStorage.clear();
     mockFrom.mockImplementation((table: string) => {
       if (table === 'customers') return query(customer);
       if (table === 'quotes') return query(quotes);
@@ -127,6 +139,21 @@ describe('CustomerDetail puts sales first', () => {
     }
   });
 
+  it('never repeats a hidden quote and names a cancelled source when revealed', async () => {
+    const cancelled = { ...quotes[0], id: 'cancelled', quote_number: 'Q-300', status: 'cancelled' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      return query(table === 'quotes' ? [cancelled, ...quotes] : []);
+    });
+    renderAt('/customers/customer-1');
+    const reveal = await screen.findByRole('button', { name: 'Show cancelled (1)' });
+    expect(screen.queryByRole('button', { name: /Repeat/ })).not.toBeInTheDocument();
+    fireEvent.click(reveal);
+    expect(screen.getByText('Q-300')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Repeat cancelled quote Q-300' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'cancelled' })));
+  });
+
   it('Repeat last quote sits next to New quote and copies the newest quote', async () => {
     renderAt('/customers/customer-1');
     await screen.findByDisplayValue('Sales Farm');
@@ -138,6 +165,180 @@ describe('CustomerDetail puts sales first', () => {
     fireEvent.click(repeat);
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'quote-new' })));
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+  });
+
+  const reopenWith = (newest: Record<string, unknown> | null) => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      if (table === 'quotes') return query(newest ? [newest, ...quotes] : quotes);
+      return query([]);
+    });
+    renderAt('/customers/customer-1');
+  };
+  const copyQuote = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
+
+  it('after a lost reply with no newer quote, Repeat replays the same source and key (#4212)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    const firstCall = mockUntypedRpc.mock.calls[0]?.[1] as { p_source_quote_id: string; p_idempotency_key: string };
+    first.unmount();
+    reopenWith(null);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({
+      p_source_quote_id: firstCall.p_source_quote_id,
+      p_idempotency_key: firstCall.p_idempotency_key,
+    }));
+    expect(firstCall.p_source_quote_id).toBe('quote-new');
+  });
+
+  it('after a lost reply and a newer quote, asks the rep; Open goes to the newest quote without copying (#4212, #4244 review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith(copyQuote); // the lost copy, or a quote the rep made since: the page cannot tell
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Q-201' }));
+    await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps asking after Open, since leaving can still be cancelled (#4244 Sol review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith(copyQuote);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Q-201' }));
+    cleanup();
+    reopenWith(copyQuote); // e.g. the rep chose Keep editing and stayed, then pressed Repeat again
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    expect(await screen.findByRole('button', { name: 'Copy Q-201' })).toBeInTheDocument();
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a lost reply and a newer quote, Copy copies the newest quote with a fresh key (#4244 review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    const firstCall = mockUntypedRpc.mock.calls[0]?.[1] as { p_idempotency_key: string };
+    first.unmount();
+    reopenWith(copyQuote);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy Q-201' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    const second = mockUntypedRpc.mock.calls[1]?.[1] as { p_source_quote_id: string; p_idempotency_key: string };
+    expect(second.p_source_quote_id).toBe('quote-copy');
+    expect(second.p_idempotency_key).not.toBe(firstCall.p_idempotency_key);
+  });
+
+  it('ignores the remembered source once that copy was confirmed elsewhere (#4212)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    // Quotes' Duplicate confirmed the copy of quote-new, retiring its shared receipt code.
+    for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = window.sessionStorage.key(i);
+      if (k?.startsWith('crx:idem:v1:')) window.sessionStorage.removeItem(k);
+    }
+    reopenWith(copyQuote);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-copy' }));
+    expect(screen.queryByRole('button', { name: 'Open Q-201' })).not.toBeInTheDocument();
+  });
+
+  it('after a plain server refusal saved nothing, a newer quote is copied without asking (#4244 review)', async () => {
+    mockUntypedRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'refused' } });
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith({ ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-b' }));
+  });
+
+  it('after a cut-off reply (no error code) and a newer quote, asks the rep instead of copying (#4244 review)', async () => {
+    mockUntypedRpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'FetchError: Failed to fetch' } });
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith({ ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    expect(await screen.findByRole('button', { name: 'Copy Q-202' })).toBeInTheDocument();
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not pull the rep back when the copy finishes after they left the customer (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+    finish({ data: { quote_id: 'quote-copy' }, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+  });
+
+  it('does not jump when the address already changed but the next page is still loading (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    const before = window.location.href;
+    window.history.pushState({}, '', '/deliveries/new'); // the browser address moves before the lazy page shows
+    try {
+      finish({ data: { quote_id: 'quote-copy' }, error: null });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/customers/customer-1');
+    } finally {
+      window.history.replaceState({}, '', before);
+    }
+  });
+
+  it('tells the below-cost prompt the rep has left, so a late refusal never prompts on the next screen (#4211)', async () => {
+    approvalOptions.length = 0;
+    mockUntypedRpc.mockImplementation(() => new Promise(() => {}));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(approvalOptions).toHaveLength(1));
+    const isCurrent = approvalOptions[0]?.isCurrent;
+    expect(isCurrent?.()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(isCurrent?.()).toBe(false);
+  });
+
+  it('hides Repeat last quote and New quote from a rep with Quotes turned off (#4242)', async () => {
+    authProfile.denied_pages = ['quotes'];
+    try {
+      renderAt('/customers/customer-1');
+      await screen.findByDisplayValue('Sales Farm');
+      expect(screen.queryByRole('button', { name: 'Repeat last quote' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'New quote' })).not.toBeInTheDocument();
+      expect(mockUntypedRpc).not.toHaveBeenCalledWith('duplicate_quote', expect.anything());
+    } finally {
+      authProfile.denied_pages = [];
+    }
   });
 
   it('hides Repeat last quote when the customer has no quotes', async () => {

@@ -18,6 +18,8 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   /** Re-reads the profile; resolves false when the read failed and the screen is unchanged. */
   reloadProfile: () => Promise<boolean>;
+  /** Current even when called from a screen that has closed: false from the moment that user signs out here. */
+  isSignedInAs: (userId: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -29,6 +31,7 @@ const AuthContext = createContext<AuthContextValue>({
   signIn: async () => ({ error: null }),
   signOut: async () => {},
   reloadProfile: async () => false,
+  isSignedInAs: () => false,
 });
 
 async function signOutFromSupabase() {
@@ -65,8 +68,10 @@ function profilesMatch(left: Profile | null, right: Profile | null): boolean {
   );
 }
 
-/** Reads one profile with retries; returns undefined when every attempt failed. */
-async function readProfile(userId: string, retries: number): Promise<Profile | null | undefined> {
+/** Reads one profile with retries; returns undefined when every attempt failed.
+ *  Reports once, after the last attempt, and only when asked: a failed focus-time
+ *  re-check keeps the profile, so a phone waking on weak signal is not an error (Sentry 23). */
+async function readProfile(userId: string, retries: number, report: boolean): Promise<Profile | null | undefined> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     const { data, error } = await supabase
       .from('profiles')
@@ -76,12 +81,21 @@ async function readProfile(userId: string, retries: number): Promise<Profile | n
       .maybeSingle()
       .then((result) => result, (thrown: unknown) => ({ data: null, error: { message: String(thrown) } }));
     if (!error) return (data as Profile | null) ?? null;
-    Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch attempt ${attempt + 1} failed` } });
-    // Wait 1s before retry (doubles each attempt)
-    if (attempt < retries) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    if (attempt === retries) {
+      if (report) Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch failed after ${attempt + 1} attempts` } });
+    } else {
+      // Wait 1s before retry (doubles each attempt)
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    }
   }
   return undefined;
 }
+
+/** How often an open, visible, online tab quietly re-reads its own profile so a changed
+ *  Page Access list or a deactivation takes effect without a click. Three minutes keeps the
+ *  stale window short while costing one single-row read per open visible tab (about 20 an
+ *  hour); hidden tabs and offline phones skip the tick and catch up on focus. */
+const PROFILE_RECHECK_MS = 3 * 60 * 1000;
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
@@ -99,13 +113,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lastAppliedSequenceRef = useRef(0);
   const loaderSequenceRef = useRef<number | null>(null);
   const fullReadsRef = useRef(0);
+  const silentReadsRef = useRef(0);
 
-  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false): Promise<boolean> => {
+  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false, report = true): Promise<boolean> => {
     const sequence = ++profileSequenceRef.current;
     if (!preserveExisting) fullReadsRef.current++;
+    else silentReadsRef.current++;
     if (ownsLoader) loaderSequenceRef.current = sequence;
     try {
-      const nextProfile = await readProfile(userId, retries);
+      const nextProfile = await readProfile(userId, retries, report);
       const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
       if (nextProfile !== undefined) {
         // Ignore a response that finished after sign-out, a different user took
@@ -127,6 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return false;
     } finally {
       if (!preserveExisting) fullReadsRef.current--;
+      else silentReadsRef.current--;
       if (sequence === loaderSequenceRef.current) {
         loaderSequenceRef.current = null;
         setLoading(false);
@@ -175,7 +192,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (isSameUser) {
         // Keep deactivation and page-permission changes timely without showing
         // the global loader. On failure, retain the last known profile.
-        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true);
+        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true, false, false);
         return;
       }
 
@@ -199,6 +216,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscription.unsubscribe();
     };
   }, []);
+
+  // Timed quiet re-check while signed in. Reuses the silent same-user read: no loader, no
+  // retries (the next tick is the retry), no Sentry report, and a failure keeps the profile.
+  const sessionUserId = session?.user.id ?? null;
+  useEffect(() => {
+    if (!sessionUserId) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      if (signedOutLocallyRef.current || activeUserIdRef.current !== sessionUserId) return;
+      // Never overlap a read that is already running (sign-in, focus re-check, Try again).
+      if (fullReadsRef.current > 0 || silentReadsRef.current > 0) return;
+      void fetchProfile(sessionUserId, 0, true, false, false);
+    }, PROFILE_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [sessionUserId]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (signOutInFlightRef.current) {
@@ -246,6 +278,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return fetchProfile(userId, 2, true);
   }, []);
 
+  const isSignedInAs = useCallback((userId: string) =>
+    !signedOutLocallyRef.current && activeUserIdRef.current === userId, []);
+
   // Memoize the context value so child components only re-render when
   // actual auth data changes — not on every AuthProvider render.
   const value = useMemo<AuthContextValue>(
@@ -258,8 +293,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       reloadProfile,
+      isSignedInAs,
     }),
-    [session, profile, loading, signIn, signOut, reloadProfile],
+    [session, profile, loading, signIn, signOut, reloadProfile, isSignedInAs],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1023,7 +1023,7 @@ export default function Deliveries() {
       toast('error', 'No cancellable deliveries selected');
       return;
     }
-    await runCriticalAction({
+    const cancelledCount = await runCriticalAction({
       action: async () => {
         // One key per set of deliveries, in any order: the server binds this key to its request, so edited details after a lost reply are refused with the committed result.
         const cancelScope = fingerprintIntentPayload([...ids].sort());
@@ -1041,6 +1041,7 @@ export default function Deliveries() {
           // A changed reason after a lost reply: the earlier cancel already committed, so show the current list.
           if (bindingRejection === 'intent') {
             setSelected(new Set());
+            setShowCancelModal(false);
             await fetchDeliveries();
             throw new Error('An earlier cancel of these deliveries already went through. The list has been refreshed.');
           }
@@ -1066,7 +1067,8 @@ export default function Deliveries() {
         fetchDeliveries();
       },
     });
-    setShowCancelModal(false);
+    // A refused cancel keeps the dialog and the typed reason; closing it starts the next one empty.
+    if (cancelledCount !== undefined) setShowCancelModal(false);
   };
 
   // What the screen shows: the calendar hides the filters and search, so there its own query applies.
@@ -2165,13 +2167,15 @@ export default function Deliveries() {
       </>}
 
       {/* Batch Cancel Modal */}
-      <BatchCancelModal
-        open={showCancelModal}
-        onClose={() => setShowCancelModal(false)}
-        count={selectedCancellable.length}
-        onConfirm={handleBatchCancel}
-        loading={cancelling}
-      />
+      {showCancelModal && (
+        <BatchCancelModal
+          open
+          onClose={() => setShowCancelModal(false)}
+          count={selectedCancellable.length}
+          onConfirm={handleBatchCancel}
+          loading={cancelling}
+        />
+      )}
 
       {/* Reschedule Modal (inline) */}
       {showReschedule && (

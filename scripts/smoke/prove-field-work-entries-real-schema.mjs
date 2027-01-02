@@ -20,6 +20,9 @@ const CANDIDATE = '20270417120000_field_work_entries.sql';
 // Tank-flag follow-up (Mason 2026-12-06): applied after 2.2. PROVE_WITHOUT_TANK_FLAG=1 skips it, to show the new cases fail on 2.2 alone.
 const TANK_FLAG = '20270419170000_field_tank_flag_not_refuse.sql';
 const WITH_TANK_FLAG = process.env.PROVE_WITHOUT_TANK_FLAG !== '1';
+// Field 2.5 lite changes 2.2's correction and close rules on purpose; it has its own proof
+// (scripts/smoke/prove-field-25-lite-real-schema.mjs), so this 2.2 proof stops before it.
+const FIELD_25 = '20270502010000_field_25_lite_usage_and_corrections.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');
@@ -412,8 +415,8 @@ async function prove() {
   const rank = (m) => (m.local && !onStaging.has(m.name) ? 1 : 0);
   const after = [
     // The tank-flag migration is applied last, on its own switch (PROVE_WITHOUT_TANK_FLAG=1 skips it).
-    ...chain.filter((x) => x > CANDIDATE && x !== TANK_FLAG).map((name) => ({ name, local: true })),
-    ...tail.filter((x) => path.basename(x) > CANDIDATE).map((file) => ({ name: path.basename(file), file })),
+    ...chain.filter((x) => x > CANDIDATE && x !== TANK_FLAG && x < FIELD_25).map((name) => ({ name, local: true })),
+    ...tail.filter((x) => path.basename(x) > CANDIDATE && path.basename(x) < FIELD_25).map((file) => ({ name: path.basename(file), file })),
   ].sort((x, y) => rank(x) - rank(y) || (x.name < y.name ? -1 : 1));
   // A branch-only follow-up stamped below a staging migration replays in a different order on staging (it lands
   // last) than on a fresh install (stamp order). CI's "Migration stamps" check refuses such a PR until the merge

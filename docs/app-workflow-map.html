@@ -84,12 +84,12 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 <div id="header">
   <h1>⬡ CRX Manager — Architecture Map</h1>
   <!-- __STATS_START__ -->
-  <span id="stat-line" style="color:var(--muted);font-size:.8rem">103 routes · 440 RPC calls · 10 issues · Updated Dec 17, 2026</span>
+  <span id="stat-line" style="color:var(--muted);font-size:.8rem">103 routes · 445 RPC calls · 11 issues · Updated Dec 24, 2026</span>
   <!-- __STATS_END__ -->
   <div id="tabs">
     <button class="tab active" onclick="showTab('graph')">Graph</button>
     <button class="tab" onclick="showTab('lifecycle')">Lifecycles</button>
-    <button class="tab" onclick="showTab('problems')">Problems <span id="prob-count" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;margin-left:4px">10</span></button>
+    <button class="tab" onclick="showTab('problems')">Problems <span id="prob-count" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;margin-left:4px">11</span></button>
   </div>
 </div>
 
@@ -461,7 +461,12 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
         </div>
       </div>
       <div class="prob-section">
-        <h3>Auto-detected Dead RPCs (in docs, never called from src) (3 found)</h3>
+        <h3>Auto-detected Dead RPCs (in docs, never called from src) (4 found)</h3>
+        <div class="prob-item warn">
+          <strong>Dead RPC: reverse_credit_memo_application()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
         <div class="prob-item warn">
           <strong>Dead RPC: get_field_season_acres_report()</strong>
           <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
@@ -859,8 +864,8 @@ const NODES = [
       "problem": false
     },
     {
-      "id": "purchase-orders",
-      "label": "PurchaseOrders",
+      "id": "office-purchase-order-gate",
+      "label": "OfficePurchaseOrderGate",
       "type": "page-sales",
       "group": "Supply",
       "path": "/purchase-orders",
@@ -872,14 +877,6 @@ const NODES = [
       "type": "page-sales",
       "group": "Supply",
       "path": "/purchase-orders/new",
-      "problem": false
-    },
-    {
-      "id": "purchase-order-detail",
-      "label": "PurchaseOrderDetail",
-      "type": "page-sales",
-      "group": "Supply",
-      "path": "/purchase-orders/:id",
       "problem": false
     },
     {
@@ -1657,7 +1654,7 @@ const EDGES = [
     },
     {
       "s": "financial-dashboard",
-      "t": "purchase-orders",
+      "t": "office-purchase-order-gate",
       "type": "nav"
     },
     {
@@ -1767,12 +1764,7 @@ const EDGES = [
     },
     {
       "s": "new-purchase-order",
-      "t": "purchase-order-detail",
-      "type": "nav"
-    },
-    {
-      "s": "new-purchase-order",
-      "t": "purchase-orders",
+      "t": "office-purchase-order-gate",
       "type": "nav"
     },
     {
@@ -1926,21 +1918,6 @@ const EDGES = [
       "type": "nav"
     },
     {
-      "s": "purchase-order-detail",
-      "t": "purchase-orders",
-      "type": "nav"
-    },
-    {
-      "s": "purchase-orders",
-      "t": "new-purchase-order",
-      "type": "nav"
-    },
-    {
-      "s": "purchase-orders",
-      "t": "purchase-order-detail",
-      "type": "nav"
-    },
-    {
       "s": "quote-builder",
       "t": "quotes",
       "type": "nav"
@@ -1997,7 +1974,7 @@ const EDGES = [
     },
     {
       "s": "vendor-bill-detail",
-      "t": "purchase-order-detail",
+      "t": "office-purchase-order-gate",
       "type": "nav"
     },
     {
@@ -2198,21 +2175,6 @@ const EDGES = [
     {
       "s": "payment-history",
       "t": "r-payment",
-      "type": "rpc"
-    },
-    {
-      "s": "purchase-order-detail",
-      "t": "r-inventory",
-      "type": "rpc"
-    },
-    {
-      "s": "purchase-order-detail",
-      "t": "r-po",
-      "type": "rpc"
-    },
-    {
-      "s": "purchase-orders",
-      "t": "r-po",
       "type": "rpc"
     },
     {

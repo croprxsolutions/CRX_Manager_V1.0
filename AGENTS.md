@@ -40,7 +40,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
 | Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
-| Research or app history | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
+| Research, app history or asking Mason to decide | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
 | Mason asks how the system or agent process works | `docs/manual/OWNER_PLAYBOOK.md` |
 
 ## Engineering Principles
@@ -61,7 +61,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 - Never expose secrets or `.env` contents; never use `--no-verify`; never bypass, disable, or weaken hooks, CI, review, branch protection, migration proofs, or rollback gates; and never push directly to `main` or `staging`.
 - **Guard-cleanup exception:** a reviewed PR may narrow/remove a local agent hook that blocks harmless work or duplicates CI/GitHub, naming what still enforces it; Mason's 2026-10-30 reductions are the approved baseline, not a weakening. **Always kept:** secret protection, no force-push, no direct push to `main`, no `--admin` merges, CI and status checks, the destructive-migration approval, the migration-apply proof gate (Mason's logged Sol accepts count), and the money and inventory database rules.
 - **Public security write-ups:** in any public artifact, describe what changes, never how to exploit the hole, until the whole fix is live (migration applied, code deployed).
-- Follow `.claude/commands/ship.md` for delivery. Sol-list changes: **Luna** at most two rounds, then **Sol on the computer, before the PR opens**, rerun after each fix until no BLOCKER or HIGH remains (round 6 needs Mason), with every MED/LOW fixed, refuted with evidence, or named as a deferral; other code: Terra; Codex adds the ship policy reviews; every hotfix or release migration applied live BEFORE merge; merge pinned to the PR's head. Use pinned models/effort, never a newer model the gates do not yet accept.
+- Follow `.claude/commands/ship.md` for delivery. Sol-list changes: **Luna** at most two rounds, then **Sol on the computer, before the PR opens**, rerun after each fix until no BLOCKER or HIGH remains (round 6 needs Mason), with every MED/LOW fixed, refuted with evidence, or named as a deferral (never one Sol repeats that could lose or change a lot, spray record, stock or bill: `ship.md` Step 6); other code: Terra; Codex adds the ship policy reviews; every hotfix or release migration applied live BEFORE merge; merge pinned to the PR's head. Use pinned models/effort, never a newer model the gates do not yet accept.
 - **Sol:** a merge needs one clean independent **Sol** high-effort review, inside 24 hours, of the PR's head or of an earlier commit on its branch, when the PR touches money, inventory, the database, or logins (the list: `docs/reference/sol-required-paths.md`). A later commit off the list needs no new Sol; a later listed commit does. On a listed change, green checks or Luna never replace Sol. Live applies, bases and carry-forwards: `ship.md`.
 - **Taha (Mason, 2026-11-06):** only comment on his PRs; his own Sol lands his; our applies + hold-list PRs wait for him: `ship.md` › Taha's PRs.
 - **Staging-first:** feature PRs, migrations too, target `staging` with all `main` gates; only `release/next` and `hotfix/<name>` go into `main`; Taha or Mason merges them and the back-merge, never an agent. Agents never approve PRs or merge a `.github/` change. Taha's PRs: comment only. Details: `ship.md` › Staging and › Taha's PRs.
@@ -72,12 +72,12 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
-- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate. Codex-written code kept in Mason's staging PRs needs the final Opus review, recorded there, before an agent merges it (`ship.md` › Final Opus review).
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults
 
-Business context lives in Mason's Obsidian vaults; procedure: `docs/reference/knowledge-vaults.md`. Code, migrations and live data win over notes. His private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
+For business context and CRX decisions use `docs/reference/knowledge-vaults.md`. Code, migrations and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
 
 ## Guidance Ownership
 

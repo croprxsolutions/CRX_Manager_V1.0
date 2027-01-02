@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
+import { exportToCSV } from '../lib/csvExport';
+import { downloadReportPdf } from '../lib/reportPdf';
+
+vi.mock('../lib/csvExport', () => ({ exportToCSV: vi.fn(), fmtDateCSV: vi.fn() }));
+vi.mock('../lib/reportPdf', () => ({ downloadReportPdf: vi.fn() }));
 
 const {
   mockFrom,
@@ -66,7 +71,10 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => mockAuth }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../components/customers/BulkCustomerImport', () => ({ default: () => null }));
+vi.mock('../components/customers/BulkCustomerImport', () => ({
+  default: ({ open, onSuccess }: { open: boolean; onSuccess: () => void }) =>
+    open ? <button onClick={onSuccess}>Finish test import</button> : null,
+}));
 
 import Customers from './Customers';
 
@@ -98,10 +106,12 @@ function mockTables(
   count: number | null = null,
   customerResults: QueryResult[] = [{ data: customers, error: null, count }],
   profileResults: QueryResult[] = [{ data: profileRows, error: null }],
+  invoiceResults: QueryResult[] = [{ data: [], error: null }],
 ) {
   const queues: Record<string, QueryResult[]> = {
     customers: [...customerResults],
     profile_public_view: [...profileResults],
+    invoices: [...invoiceResults],
   };
   mockFrom.mockImplementation((table: string) => {
     const queue = queues[table] ?? [{ data: [], error: null }];
@@ -146,6 +156,186 @@ describe('Customers list filters', () => {
       error: null,
     }));
     mockTables(book);
+  });
+
+  it('exports only the eligible search results to both CSV and PDF', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.change(screen.getByPlaceholderText('Search customers...'), { target: { value: 'Unassigned' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    const onlyMatch = [expect.objectContaining({ id: 'c-2' })];
+    expect(exportToCSV).toHaveBeenCalledWith(onlyMatch, expect.any(Array), 'customers');
+    expect(downloadReportPdf).toHaveBeenCalledWith(expect.objectContaining({ data: onlyMatch }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Downloaded PDF with 1 customer(s)'));
+  });
+
+  it('assigns only the search match within the selected rep and profile filters', async () => {
+    const rows = [
+      customer({ id: 'a', farm_name: 'Test Plains', assigned_sales_rep: REP_A, phone: null }),
+      customer({ id: 'b', farm_name: 'Test Prairie', assigned_sales_rep: REP_A, phone: null }),
+      customer({ id: 'c', farm_name: 'Test Plains West', assigned_sales_rep: REP_A }),
+      customer({ id: 'd', farm_name: 'Test Plains East', phone: null }),
+    ];
+    mockTables(rows);
+    render(<MemoryRouter initialEntries={[`/customers?rep=${REP_A}&needs=missing-phone&q=test+plains`]}><Customers /></MemoryRouter>);
+    await screen.findByText('Test Plains');
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Assign sales rep' }));
+    fireEvent.change(screen.getByLabelText('Sales representative'), { target: { value: REP_A } });
+    expect(screen.getByText('Assign 1 selected customer to Dana Rep?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Assign customers' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_customers_sales_rep', expect.objectContaining({
+      p_customer_ids: ['a'],
+    })));
+  });
+
+  it('drops hidden checks when narrowing and clearing search, and deactivates only the remaining selection', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    const search = screen.getByPlaceholderText('Search customers...');
+    fireEvent.change(search, { target: { value: 'Unassigned' } });
+    expect(screen.getByText(/1 selected/i)).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sort by Farm Name/ }));
+    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate 1 customer' }));
+    await waitFor(() => expect(mockCheckMutationResult).toHaveBeenCalled());
+    const calls = capturedChains.filter(({ table }) => table === 'customers');
+    expect(calls[1].chain.in).toHaveBeenCalledWith('id', ['c-2']);
+  });
+
+  // #4090: an unanswered open-invoice check is not the same as "no open invoices".
+  describe('the open-invoice check before deactivating', () => {
+    const okBook: QueryResult[] = [{ data: book, error: null }];
+    const customerUpdates = () => capturedChains
+      .filter(({ table, chain }) => table === 'customers' && vi.mocked(chain.update as () => void).mock.calls.length > 0);
+    const confirmDeactivate = async () => {
+      renderCustomers();
+      await selectCustomer('Active Assigned Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate 1 customer' }));
+    };
+
+    it.each([
+      ['an error', { data: null, error: { message: 'invoice read failed' } }],
+      ['no list', { data: null, error: null }],
+    ])('stops when the check comes back with %s, and the same question retries it', async (_label, failure) => {
+      mockTables(book, null, okBook, undefined, [failure, { data: [], error: null }]);
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/could not check for open invoices.*nothing was deactivated/i)));
+      expect(customerUpdates()).toHaveLength(0);
+      expect(screen.getByText('1 selected')).toBeInTheDocument();
+
+      const retry = screen.getByRole('button', { name: 'Deactivate 1 customer' });
+      await waitFor(() => expect(retry).toBeEnabled());
+      fireEvent.click(retry);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Deactivated 1 customer(s)'));
+      expect(customerUpdates()).toHaveLength(1);
+      expect(customerUpdates()[0].chain.in).toHaveBeenCalledWith('id', ['c-1']);
+    });
+
+    it('keeps the question open while the check runs, so "Keep active" never looks like a cancel', async () => {
+      let answer!: (result: QueryResult) => void;
+      const pending = new Promise<QueryResult>((resolve) => { answer = resolve; });
+      const tables = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = tables(table);
+        if (table === 'invoices') chain.then = pending.then.bind(pending);
+        return chain;
+      });
+      await confirmDeactivate();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep customer active' }));
+      expect(screen.getByRole('button', { name: 'Keep customer active' })).toBeInTheDocument();
+      answer({ data: null, error: { message: 'invoice read failed' } });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/nothing was deactivated/i)));
+      fireEvent.click(screen.getByRole('button', { name: 'Keep customer active' }));
+      expect(screen.queryByRole('button', { name: 'Keep customer active' })).not.toBeInTheDocument();
+      expect(customerUpdates()).toHaveLength(0);
+    });
+
+    it('refuses when a selected customer has an open invoice', async () => {
+      mockTables(book, null, okBook, undefined, [{ data: [{ id: 'inv-1', customer_id: 'c-1' }], error: null }]);
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/have open invoices/i)));
+      expect(customerUpdates()).toHaveLength(0);
+    });
+
+    it('deactivates when the check answers that there are none', async () => {
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Deactivated 1 customer(s)'));
+      expect(customerUpdates()).toHaveLength(1);
+    });
+  });
+
+  // #4089: rows the app has just called out of date must not be selectable until a fresh read succeeds.
+  it.each([
+    ['a refused assignment', { data: null, error: { message: 'ASSIGNMENT_CUSTOMER_SET_CHANGED: 0 of 1 active customers matched' } }],
+    ['a saved assignment', undefined],
+  ])('keeps bulk actions off after %s whose refresh failed, until a reload succeeds', async (_label, rpcResult) => {
+    const failed: QueryResult = { data: null, error: { message: 'refresh failed' } };
+    mockTables(book, null, [{ data: book, error: null }, failed, failed, { data: book, error: null }]);
+    if (rpcResult) mockRpc.mockResolvedValue(rpcResult);
+    renderCustomers();
+    await selectCustomer('Active Unassigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Assign sales rep' }));
+    fireEvent.change(screen.getByLabelText('Sales representative'), { target: { value: REP_A } });
+    fireEvent.click(screen.getByRole('button', { name: 'Assign customers' }));
+
+    const noBulk = () => {
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      for (const name of ['Select All', 'Deactivate', 'Assign sales rep', 'Export CSV', 'Download PDF']) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+      }
+    };
+    const reload = await screen.findByRole('button', { name: 'Reload customers' });
+    expect(screen.getByText('Active Unassigned Farm')).toBeInTheDocument();
+    noBulk();
+
+    // A reload that fails too still leaves them off.
+    fireEvent.click(reload);
+    const tryAgain = await screen.findByRole('button', { name: 'Try again' });
+    noBulk();
+
+    fireEvent.click(tryAgain);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    expect(screen.getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reload customers' })).not.toBeInTheDocument();
+    // Reloading the list never sends the assignment again.
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no bulk selection on empty or inactive results and does not restore hidden checks', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+    expect(screen.getByText(/1 selected/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search customers...'), { target: { value: 'nothing matches' } });
+    expect(screen.queryByRole('button', { name: /select all/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Export CSV' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getAllByRole('checkbox', { checked: false })).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'inactive' } });
+    expect(screen.getByText('Retired Farm')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /select all/i })).not.toBeInTheDocument();
+  });
+
+  it('drops a checked customer that becomes inactive after an import refresh', async () => {
+    const updated = book.map((c) => ({ ...c, is_active: false }));
+    mockTables(book, null, [{ data: book, error: null }, { data: updated, error: null }]);
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'all' } });
+    await selectCustomer('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Bulk Import' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish test import' }));
+    await waitFor(() => expect(screen.queryByRole('checkbox')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
   });
 
   it('defaults to the active book and can switch to inactive and all', async () => {

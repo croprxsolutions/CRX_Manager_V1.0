@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import IntegrityCleanupPanel from '../components/integrity/IntegrityCleanupPanel';
 
 const { rpc, toast, stock } = vi.hoisted(() => ({
   rpc: vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: { success: true }, error: null })),
   toast: vi.fn(),
-  stock: { moved: 0 },
+  stock: { moved: 0, hold: null as Promise<void> | null, billingHold: null as Promise<void> | null, delivery: false },
 }));
 
 vi.mock('../lib/db', () => {
@@ -18,7 +18,12 @@ vi.mock('../lib/db', () => {
     let data: unknown[] = [];
     const builder = {
       select: () => builder,
-      eq: () => builder,
+      eq: (_column: string, value: unknown) => {
+        if (value === 'completed' && stock.delivery) {
+          data = [{ id: 'delivery-1', delivery_number: 'DL-1', order_id: 'order-1', completed_at: null, customer: { farm_name: 'Invented Farm' }, items: [] }];
+        }
+        return builder;
+      },
       gt: () => builder,
       not: () => builder,
       order: () => builder,
@@ -32,7 +37,7 @@ vi.mock('../lib/db', () => {
         }
         return builder;
       },
-      range: () => Promise.resolve({ data, count: data.length, error: null }),
+      range: async () => { await stock.hold; return { data, count: data.length, error: null }; },
       then: (resolve: (result: unknown) => void) => Promise.resolve({ data, error: null }).then(resolve),
     };
     return builder;
@@ -43,6 +48,19 @@ vi.mock('../lib/db', () => {
   };
 });
 
+vi.mock('../lib/deliveryExternalBilling', () => ({
+  fetchBilledOutsideCrxDeliveryIds: async () => { await stock.billingHold; return { data: new Set(), error: null }; },
+}));
+vi.mock('../lib/deliveryInvoiceCoverage', async (load) => ({
+  ...await load<typeof import('../lib/deliveryInvoiceCoverage')>(),
+  fetchActiveInvoiceCoveragePages: async () => ({ data: [], error: null }),
+  fetchDeliveryBillingRemainders: async () => ({ data: new Map(), error: null }),
+  fetchAllReturnedDeliveryIds: async () => ({ data: new Set(), error: null }),
+}));
+vi.mock('../lib/deliverySplitBilling', async (load) => ({
+  ...await load<typeof import('../lib/deliverySplitBilling')>(),
+  fetchSplitBillingOrderIds: async () => ({ data: new Set(), error: null }),
+}));
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'admin-1', role: 'admin' } }),
 }));
@@ -90,5 +108,83 @@ describe('Inventory Cleanup reconciliation (#2957)', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', message));
     const reloaded = within(await screen.findByRole('row', { name: /Each product/ }));
     await waitFor(() => expect(reloaded.getByRole('cell', { name: '-6' })).toBeTruthy());
+  });
+
+  it('sends nothing while the list is being rechecked, then works again (#2717)', async () => {
+    rpc.mockClear();
+    toast.mockClear();
+    stock.moved = 0;
+    render(<IntegrityCleanupPanel />);
+    const each = within(await screen.findByRole('row', { name: /Each product/ }));
+    fireEvent.change(each.getByRole('textbox'), { target: { value: 'Physical count' } });
+    fireEvent.change(each.getByRole('spinbutton'), { target: { value: '0' } });
+
+    let release!: () => void;
+    stock.hold = new Promise((resolve) => { release = resolve; });
+    stock.moved = 4;
+    const button = each.getByRole('button', { name: 'Reconcile' });
+    button.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('info', 'The stock is being rechecked. When it finishes, check the new balance before you reconcile.');
+
+    release();
+    stock.hold = null;
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(button);
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('reconcile_negative_inventory',
+      expect.objectContaining({ p_expected_quantity: -6, p_reason: 'Physical count' })));
+  });
+
+  it('does not hold Reconcile for slow billing reads once the stock rows are current (#2717)', async () => {
+    rpc.mockClear();
+    stock.moved = 0;
+    render(<IntegrityCleanupPanel />);
+    const each = within(await screen.findByRole('row', { name: /Each product/ }));
+    fireEvent.change(each.getByRole('textbox'), { target: { value: 'Physical count' } });
+    fireEvent.change(each.getByRole('spinbutton'), { target: { value: '0' } });
+    let release!: () => void;
+    stock.billingHold = new Promise((resolve) => { release = resolve; });
+    stock.delivery = true;
+    stock.moved = 4;
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(await each.findByRole('cell', { name: '-6' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Refresh again' })).toBeEnabled(); // the billing reads are still out
+      fireEvent.click(each.getByRole('button', { name: 'Reconcile' }));
+      expect(rpc).toHaveBeenCalledWith('reconcile_negative_inventory', expect.objectContaining({ p_expected_quantity: -6 }));
+    } finally {
+      release();
+      stock.billingHold = null;
+      stock.delivery = false;
+      stock.moved = 0;
+    }
+  });
+
+  it('lets staff reconcile and refresh again when a recheck never finishes (#2717)', async () => {
+    rpc.mockClear();
+    toast.mockClear();
+    stock.moved = 0;
+    render(<IntegrityCleanupPanel />);
+    const each = within(await screen.findByRole('row', { name: /Each product/ }));
+    fireEvent.change(each.getByRole('textbox'), { target: { value: 'Physical count' } });
+    fireEvent.change(each.getByRole('spinbutton'), { target: { value: '0' } });
+    vi.useFakeTimers();
+    try {
+      stock.hold = new Promise(() => {});
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(each.getByRole('button', { name: 'Reconcile' })).toHaveAttribute('aria-disabled', 'true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(toast).toHaveBeenCalledWith('info', expect.stringContaining('The recheck is taking a long time'));
+      expect(screen.getByRole('button', { name: 'Refresh again' })).toBeEnabled();
+      fireEvent.click(each.getByRole('button', { name: 'Reconcile' }));
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally {
+      stock.hold = null;
+      vi.useRealTimers();
+    }
   });
 });

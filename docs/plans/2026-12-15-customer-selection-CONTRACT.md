@@ -1,0 +1,13 @@
+# Select only matching customers · #4078
+
+December 15, staging 69dbcc017d. In a local admin walkthrough at 390 and 1440 px, Select All exported three invented farms when only one matched the search. It even exported three when none matched. Filter by Invented Rep and Missing phone. Two farms remain. Search for Test Plains. One farm remains but Select All opens an assignment prompt for two. The combined address is /customers?rep=a6b0f201-00ae-468a-a403-b838580fadb5&needs=missing-phone&q=Test+Plains. No customer changes submitted. This page and its selection logic have not changed since that walkthrough.
+
+## Expected behavior
+
+Keep the existing table search and all four filters. In src/pages/Customers.tsx share the table's search keys with applyTableSearchSort. Give useRowSelection only active matching rows. Use its existing pruneTo option to drop selections that leave that set, including on search and filter changes. Narrowing retains checked matches. Clearing or widening a search never reselects dropped rows. This follows the Quotes screen. To work on several farms together, keep them in one filtered view. Staff cannot build up hidden selections across successive searches. Sorting does not change membership. After a failed refresh, actions stay unavailable and a successful retry checks membership against the refreshed rows. Keep inactive accounts visible when requested, with no selection controls for them. Offer no Select All when nothing is eligible.
+
+CSV, PDF, sales rep assignment and deactivation must use only that selection. Never submit an empty selection. Keep existing authorization, confirmation, assignment retry rules, invoice checks and database operations. No changes to shared components, exports on other pages, permissions, account data or database policies.
+
+## Proof and rollback
+
+Record failing tests on 69dbcc017d in Customers.filters.test.tsx and the passing results on the fix. Include a search from the address, sorting, Show them, and a customer becoming inactive after reload. Verify one result, zero results, mixed status, narrowing, clearing, rep and profile filters, and the exact customer IDs sent to mocked action handlers. Check the real UI with invented data at phone and desktop widths, download CSV and PDF, inspect the assignment and deactivation prompts and cancel both. No live customer edits. Run the full project checks and repeat the selection tests with the held #4040 empty search changes overlaid. The controlled customer search must still offer Clear filters and select the same eligible rows. Revert the page and test patch to roll back.

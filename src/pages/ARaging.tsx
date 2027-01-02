@@ -37,6 +37,7 @@ import { escapeHtml } from '../lib/proofNotification';
 import { buildStatementEmailContent } from '../lib/statementEmail';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { getStatementAccountPosition, reminderCoveredByCredit } from '../lib/statementBalance';
+import { setStatementDownload, useStatementDownloadLock } from '../lib/statementDownloadLock';
 import { logActivity } from '../lib/activityLogger';
 import { unavailableReasonText } from '../lib/historicalBalanceReasons';
 import ConfirmModal from '../components/ui/ConfirmModal';
@@ -146,7 +147,8 @@ export default function ARaging() {
   const [loading, setLoading] = useState(true);
   const [showFinanceChargePreview, setShowFinanceChargePreview] = useState(false);
   const [showStatementDialog, setShowStatementDialog] = useState(false);
-  const [printingStatement, setPrintingStatement] = useState(false);
+  // One statement download at a time across remounts (a tab switch must not free it): see statementDownloadLock.
+  const { single: printingStatement, batch: batchPrinting } = useStatementDownloadLock();
   const [printCustomerId, setPrintCustomerId] = useState<string | null>(null);
   const [printCustomerName, setPrintCustomerName] = useState('');
   // The date of the screen Print Statement was opened from: the aging table's as-of date,
@@ -161,7 +163,8 @@ export default function ARaging() {
   const [lastEmailedAt, setLastEmailedAt] = useState<Map<string, string> | null>(null);
   const [lastEmailedFailed, setLastEmailedFailed] = useState(false);
   const [showBatchStatementDialog, setShowBatchStatementDialog] = useState(false);
-  const [batchPrinting, setBatchPrinting] = useState(false);
+  // One statement download at a time, single or batch: both can save the same farm, date and file name.
+  const statementBusy = printingStatement || batchPrinting;
 
   // AR Reminder emails
   const [sendingReminders, setSendingReminders] = useState(false);
@@ -489,8 +492,10 @@ export default function ARaging() {
       header: '',
       render: (r) => (
         <button
-          className="text-crx-green hover:text-crx-green/70 p-1"
+          className="text-crx-green hover:text-crx-green/70 p-1 disabled:cursor-not-allowed disabled:opacity-50"
           title="Print Statement"
+          // One statement request at a time (single or batch): the dialog closes when a download starts.
+          disabled={statementBusy}
           onClick={(e) => {
             e.stopPropagation();
             openStatementDialog(r.customer_id, r.farm_name, asOfDate);
@@ -610,6 +615,7 @@ export default function ARaging() {
   };
 
   const openStatementDialog = (custId: string, custName: string, defaultDate: string) => {
+    if (statementBusy) return; // another statement (single or batch) is still downloading
     setPrintCustomerId(custId);
     setPrintCustomerName(custName);
     setPrintDefaultDate(defaultDate);
@@ -641,7 +647,7 @@ export default function ARaging() {
       },
       toast,
       successMessage: `Statement downloaded for ${printCustomerName}`,
-      setLoading: setPrintingStatement,
+      setLoading: setStatementDownload('single'),
       sentryTag: 'print_statement',
     });
   };
@@ -703,7 +709,7 @@ export default function ARaging() {
       },
       toast,
       successMessage: 'Downloaded batch statement(s)',
-      setLoading: setBatchPrinting,
+      setLoading: setStatementDownload('batch'),
       sentryTag: 'batch_print_statements',
     });
   };
@@ -1013,6 +1019,7 @@ export default function ARaging() {
                 icon={<FileStack className="w-4 h-4" />}
                 onClick={() => setShowBatchStatementDialog(true)}
                 loading={batchPrinting}
+                disabled={printingStatement}
               >
                 Batch Print ({selectedVisibleIds.length})
               </Button>
@@ -1321,6 +1328,7 @@ export default function ARaging() {
                     openStatementDialog(selectedCustomer, selectedCustomerName || 'Customer', stmtEnd);
                   }}
                   loading={printingStatement}
+                  disabled={batchPrinting}
                 >
                   Print Statement
                 </Button>
@@ -1469,7 +1477,7 @@ export default function ARaging() {
         open={showStatementDialog}
         onClose={() => setShowStatementDialog(false)}
         onGenerate={handlePrintStatement}
-        loading={printingStatement}
+        // No shared loading flag: the dialog closes when its request starts, so an open dialog never owns a pending one.
         defaultDate={printDefaultDate}
       />
 
@@ -1479,7 +1487,7 @@ export default function ARaging() {
         open={showBatchStatementDialog}
         onClose={() => setShowBatchStatementDialog(false)}
         onGenerate={handleBatchStatements}
-        loading={batchPrinting}
+        // As for one statement: the dialog closes when its request starts, so it never owns a pending one.
         defaultDate={asOfDate}
       />
 
@@ -1510,9 +1518,9 @@ export default function ARaging() {
         onConfirm={() => {
           setEmailConfirm(null);
           if (emailConfirm === 'resend') {
-            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
+            handleEmailBatchStatements({ mode: 'summary', as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
           } else {
-            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: asOfDate });
+            handleEmailBatchStatements({ mode: 'summary', as_of_date: asOfDate });
           }
         }}
         title={emailConfirm === 'resend' ? 'Send Statements Again' : 'Email Statements'}

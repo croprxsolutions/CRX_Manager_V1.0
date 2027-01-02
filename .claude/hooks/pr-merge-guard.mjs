@@ -79,7 +79,6 @@ import { ownerHoldProblem } from "./pr-owner-hold-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "./coderabbit-skip-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "./taha-lane-lib.mjs";
-import { finalOpusReviewCheck, finalOpusWarning } from "./final-opus-review-lib.mjs";
 
 const GITHUB_MERGE_TOOL = /merge_pull_request$/i;
 
@@ -545,17 +544,6 @@ function gateRequest(request) {
   }
   // Ordinary feature-branch merges are not production landings; staging is (sol-risk-lib.mjs).
   if (!GATED_MERGE_BASES.includes(base)) return;
-  // Final Opus review warning (final-opus-review-lib.mjs): notice only, printed at this request's allow points
-  // below from data already in memory (no Git or GitHub call); it never denies and is never read as permission.
-  let laneFiles = null;
-  const opusNotice = () => {
-    if (base !== "staging") return;
-    // A crash here would exit the hook and so refuse the merge: the notice must never change the verdict.
-    try {
-      const result = finalOpusReviewCheck({ body: pr.body, headSha: pr.headRefOid, headRefName: pr.headRefName, author: pr.author?.login, files: laneFiles });
-      process.stderr.write(finalOpusWarning("PR MERGE GATE", pr.number, result));
-    } catch { /* notice only */ }
-  };
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, String(pr.headRefName || ""));
   if (notAgents) deny(`PR MERGE GATE: this merge is refused: ${notAgents}.`);
@@ -566,14 +554,14 @@ function gateRequest(request) {
     if (frozen) deny(`PR MERGE GATE: this merge into staging is refused: ${frozen}.`);
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: hardGateGh, number: pr.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pr.headRefOid, baseSha: pr.baseRefOid });
     if (destructive) deny(`PR MERGE GATE: this merge into staging is refused: ${destructive}.`);
-    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his Approve on this head.
+    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his or Max's Approve on this head.
     const lane = tahaLaneGate({
       prefix: "PR MERGE GATE",
       pullRequest: Number(pr.number),
       headSha: pr.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), body }),
-      tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), headSha: pr.headRefOid, exactHead }),
-      files: (laneFiles = prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid })),
+      tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: request.repo, gh: hardGateGh, pullRequest: Number(pr.number), headSha: pr.headRefOid, exactHead, guardOnly }),
+      files: prFilesOnGitHub({ repo: request.repo, gh: hardGateGh, number: Number(pr.number), headSha: pr.headRefOid }),
       dirs: skipStateDirs([payload?.cwd, process.env.CLAUDE_PROJECT_DIR, process.cwd()]),
       notice: (text) => process.stderr.write(text),
     });
@@ -747,7 +735,6 @@ function gateRequest(request) {
         `${!String(carried.mode).startsWith("owner_accepted") && carried.root_review?.owner_accepted === true ? "; the original review's BLOCKER/HIGH findings were owner-accepted by Mason, not fixed" : ""}.\n`,
       );
     }
-    opusNotice();
     advisoryQueue.push(request);
     return;
   }
@@ -761,7 +748,6 @@ function gateRequest(request) {
       `SOL NOT REQUIRED: ${risk.reason} (docs/reference/sol-required-paths.md; Mason, 2026-10-30). ` +
       `Head ${String(headSha).slice(0, 12)} has every check green.\n`,
     );
-    opusNotice();
     advisoryQueue.push(request);
     return;
   }

@@ -2,20 +2,23 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery, pagedRpcReply } from '../test-utils/inMemoryQuery';
-import type { FieldDashboardResponse } from '../types';
+import type { FieldApplicationRecord, FieldDashboardResponse } from '../types';
 import type { Database } from '../types/supabase';
 import { computeSeason } from '../utils/season';
 import FieldDashboard from './FieldDashboard';
 
 type SaveCropArgs = Database['public']['Functions']['save_field_crop_history']['Args'];
 
-const { mockFrom, mockRpc, mockSave, mockToast, mockResetKey } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockSave, mockToast, mockResetKey, mockExport } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockSave: vi.fn<(args: SaveCropArgs) => Promise<{ data: unknown; error: unknown }>>(),
   mockToast: vi.fn(),
   mockResetKey: vi.fn(),
+  mockExport: vi.fn(),
 }));
+
+vi.mock('../lib/csvExport', () => ({ exportToCSV: mockExport, fmtDateCSV: (value: unknown) => value }));
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
@@ -135,6 +138,30 @@ describe('Field Dashboard crop history save', () => {
 
     expect(mockToast).toHaveBeenCalledWith('error', 'Crop is required');
     expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it('reads the field again for an export, so a correction started since it loaded is marked in the file and on screen', async () => {
+    const record: FieldApplicationRecord = {
+      id: 'record-1', record_number: 'AR-1', application_date: '2026-11-02', application_time: null, total_acres: 40, total_volume: null,
+      total_volume_unit: null, product_data: [], weather_conditions: null, notes: null, source_type: 'job', season: currentSeason,
+      applicator_name: 'Sam', vehicle_name: null,
+    } as unknown as FieldApplicationRecord;
+    let correcting = false;
+    mockRpc.mockImplementation((name: string) => (name === 'get_field_dashboard'
+      ? Promise.resolve({ data: { ...dashboard, application_records: [{ ...record, being_corrected: correcting }] }, error: null })
+      : pagedRpcReply({ data: [], error: null })));
+    await renderCropHistory();
+    expect(screen.queryByText('Being corrected')).not.toBeInTheDocument();
+
+    correcting = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV', hidden: true }));
+    await waitFor(() => expect(mockExport).toHaveBeenCalledWith(
+      [expect.objectContaining({ 'Record #': 'AR-1', being_corrected: true })],
+      expect.arrayContaining([expect.objectContaining({ header: 'Correction status' })]), 'field-North Field-applications'));
+    // Both layouts are in the page (CSS shows one): the phone list and the table each carry the mark.
+    expect(await screen.findAllByText('Being corrected')).toHaveLength(2);
+    const phoneRow = screen.getAllByText('Being corrected').map((mark) => mark.closest('li')).find((row) => row !== null);
+    expect(phoneRow).toHaveTextContent(/AR-1\s*Being corrected.*Sam/);
   });
 
   it('refuses a duplicate season in Add mode when every available season has an entry', async () => {

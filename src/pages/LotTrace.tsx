@@ -4,6 +4,7 @@ import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
+import RecordNumber from '../components/reports/RecordNumber';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { traceLot } from '../lib/lotRpc';
@@ -34,7 +35,8 @@ export default function LotTrace() {
   // a slow lookup for lot A that resolves AFTER a newer lookup for lot B would write A's rows
   // (or error) under lot B's label, a false trace on a recall/compliance screen.
   const reqIdRef = useRef(0);
-  const applicationCount = new Set(rows.map((row) => row.application_record_id)).size;
+  const recordCount = new Set(rows.map((row) => row.application_record_id)).size;
+  const clearedCount = rows.filter((row) => row.lot_cleared).length;
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -75,6 +77,18 @@ export default function LotTrace() {
       sortable: true,
       render: (r) => <span className="font-mono text-xs font-medium text-nav-dark">{r.lot_number}</span>,
     },
+    // Second, so its mark shows on a phone without scrolling the table sideways.
+    {
+      key: 'record_number',
+      header: 'Record #',
+      sortable: true,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <RecordNumber record={r} className="font-mono text-xs" />
+          {r.lot_cleared && <Badge variant="warning">Cleared by a correction</Badge>}
+        </span>
+      ),
+    },
     {
       key: 'product_name',
       header: 'Product',
@@ -103,12 +117,6 @@ export default function LotTrace() {
       header: 'Applicator',
       sortable: true,
       render: (r) => r.applicator_name || '—',
-    },
-    {
-      key: 'record_number',
-      header: 'Record #',
-      sortable: true,
-      render: (r) => <span className="font-mono text-xs">{r.record_number}</span>,
     },
     {
       key: 'source_receiving_record_id',
@@ -171,8 +179,9 @@ export default function LotTrace() {
           <div className="p-5">
             {rows.length > 0 && (
               <p className="mb-3 text-sm text-secondary">
-                {applicationCount} application{applicationCount !== 1 ? 's' : ''} used lot{' '}
+                {recordCount} spray record{recordCount !== 1 ? 's' : ''} used lot{' '}
                 <span className="font-mono text-nav-dark">{searchedLot}</span>.
+                {clearedCount > 0 && ` A correction cleared the lot from ${clearedCount} row${clearedCount !== 1 ? 's' : ''} below. Check those fields too.`}
               </p>
             )}
             <DataTable

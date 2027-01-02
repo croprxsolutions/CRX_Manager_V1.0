@@ -21,7 +21,7 @@ The immense, Codex-gated successor to the `nightly-debug` mission. Each cycle it
 
 ## Branch, scope, state
 
-- **Branch:** `claude/overnight-bug-hunt` (based on `main`; nothing reaches live until Mason merges). Stay on it — never commit to `main` or any feature branch.
+- **Branch:** `claude/overnight-bug-hunt` (based on `origin/staging`; this loop never pushes, so nothing leaves the branch on its own). Stay on it — never commit to `main`, `staging` or any feature branch.
 - **Scope order (Mason's choice):** Phase 1 = the money/billing engine first (where ~80% of the last 20 days' bugs lived); Phase 2 = broad whole-app sweep once Phase 1 is drained.
 - **State dir:** `docs/audits/overnight-bug-hunt/` — `LEDGER.json` (every finding ever seen + dedupe + tier + status), `REPORT.md` (Mason's morning read), `accepted-findings.json` (the noise filter), `PHASE-PLAN.md` (the subsystem queue + what's drained).
 
@@ -44,7 +44,7 @@ The immense, Codex-gated successor to the `nightly-debug` mission. Each cycle it
 ### Step 0 — Resume state
 ```bash
 git rev-parse --abbrev-ref HEAD     # must be claude/overnight-bug-hunt
-git fetch origin main && git rev-list --left-right --count origin/main...HEAD
+git fetch origin staging && git rev-list --left-right --count origin/staging...HEAD
 ```
 Read `docs/audits/overnight-bug-hunt/{LEDGER.json,PHASE-PLAN.md}`. Pick the next undrained subsystem slice (Phase 1 keys first; move to Phase 2 only when every Phase-1 key is marked drained). Decide this cycle's `only:[...]` (1–3 subsystems per cycle keeps each Codex gate focused).
 

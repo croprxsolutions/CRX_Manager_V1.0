@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-const { mockFrom, mockRpc, mockToast, sourceReadiness } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockReportPdf, sourceReadiness } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
+  mockReportPdf: vi.fn(),
   sourceReadiness: {
     chemicalSources: { available: true, sourcesByChemicalId: { 'jc-1': 'vendor-1' } as Record<string, string | null> },
     stockPath: { available: true, path: 'batch' } as { available: boolean; path: string | null },
@@ -104,6 +105,8 @@ vi.mock('../lib/dateUtils', async (importOriginal) => ({
   todayInBusinessTz: () => '2026-08-19',
 }));
 
+vi.mock('../lib/chemicalApplicationReportPdf', () => ({ generateChemicalApplicationReportPdf: mockReportPdf }));
+
 import JobDetail from './JobDetail';
 
 const PRODUCT = {
@@ -162,11 +165,12 @@ const JOB = {
   applied_info: null,
 };
 
-async function mountJob(job = JOB) {
+async function mountJob(job: unknown = JOB, fields: unknown[] = []) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
     if (table === 'products') return chain({ data: [PRODUCT], error: null });
+    if (table === 'fields') return chain({ data: fields, error: null });
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
     return chain({ data: [], error: null });
   });
@@ -317,5 +321,32 @@ describe('JobDetail office job sourcing', () => {
     sourceReadiness.vendorNamesAvailable = false;
     await mountJob();
     await expectSaveBlocked();
+  });
+});
+
+describe('JobDetail chemical report crop (#3482)', () => {
+  const printedCrop = async (status: string, crop: string | null) => {
+    vi.clearAllMocks();
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_job_billed_customers'
+        ? [{ customer_id: 'cust-1', farm_name: 'Farm Alpha', account_number: null, is_primary: true }] : null,
+      error: null,
+    }));
+    sourceReadiness.stockPath = { available: true, path: null };
+    // The field is in soybeans today.
+    await mountJob({ ...JOB, status, job_fields: [{ ...JOB.job_fields[0], crop }] },
+      [{ id: 'field-1', field_name: 'Field One', customer_id: 'cust-1', crop_type: 'Soybeans' }]);
+    const button = await screen.findByRole('button', { name: /Chem Report/ });
+    await act(async () => { fireEvent.click(button); });
+    await waitFor(() => expect(mockReportPdf).toHaveBeenCalledTimes(1));
+    cleanup();
+    return mockReportPdf.mock.calls[0][0].fields[0].crop;
+  };
+
+  it('prints only the saved crop on a finished job, and the field\'s crop before it is sprayed', async () => {
+    expect(await printedCrop('completed', null)).toBeNull();
+    expect(await printedCrop('invoiced', null)).toBeNull();
+    expect(await printedCrop('completed', 'Corn')).toBe('Corn');
+    expect(await printedCrop('scheduled', null)).toBe('Soybeans');
   });
 });

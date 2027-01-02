@@ -310,8 +310,11 @@ describe('money and inventory gauntlet fixes', () => {
     expect(submitHandler).not.toContain('p_po_payload');
     expect(submitHandler).not.toContain('p_items');
     expect(submitHandler).not.toContain("supabase.rpc('save_purchase_order'");
-    expect(detail).toContain("{canManagePO && po.status === 'draft' && (");
-    expect(detail).toContain("{canManagePO && (po.status === 'draft' || po.status === 'submitted') && (");
+    // Office may also submit and cancel (#3608); managing and receiving stay admin and sales rep.
+    expect(detail).toContain("const canSubmitOrCancel = canManagePO || isOffice;");
+    expect(detail).toContain("{canSubmitOrCancel && po.status === 'draft' && (");
+    expect(detail).toContain("{canSubmitOrCancel && (po.status === 'draft' || po.status === 'submitted') && (");
+    expect(detail).toContain('const canReceive = canManagePO;');
     const purchaseOrders = source('src/pages/PurchaseOrders.tsx');
     expect(purchaseOrders).toContain("const canManagePO = role === 'admin' || role === 'sales_rep'");
     expect(purchaseOrders).toContain("{canManagePO && activeTab === 'all' && (");

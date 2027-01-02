@@ -1447,7 +1447,10 @@
       "url": "/purchase-orders",
       "pageKey": "purchase-orders",
       "page": {
-        "type": "lazy pages/PurchaseOrders"
+        "type": "OfficePurchaseOrderGate",
+        "children": {
+          "type": "lazy pages/PurchaseOrders"
+        }
       },
       "access": {
         "admin": "/purchase-orders shows /purchase-orders",
@@ -1457,7 +1460,7 @@
         "applicator, purchase-orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
         "driver, purchase-orders denied": "/ shows / (index)",
-        "office": "/ shows / (index)",
+        "office": "/purchase-orders shows /purchase-orders",
         "office, purchase-orders denied": "/ shows / (index)"
       }
     },
@@ -1465,7 +1468,10 @@
       "url": "/purchase-orders/id-123",
       "pageKey": "purchase-orders",
       "page": {
-        "type": "lazy pages/PurchaseOrderDetail"
+        "type": "OfficePurchaseOrderGate",
+        "children": {
+          "type": "lazy pages/PurchaseOrderDetail"
+        }
       },
       "access": {
         "admin": "/purchase-orders/id-123 shows /purchase-orders/:id",
@@ -1475,7 +1481,7 @@
         "applicator, purchase-orders denied": "/ shows / (index)",
         "driver": "/ shows / (index)",
         "driver, purchase-orders denied": "/ shows / (index)",
-        "office": "/ shows / (index)",
+        "office": "/purchase-orders/id-123 shows /purchase-orders/:id",
         "office, purchase-orders denied": "/ shows / (index)"
       }
     },
@@ -4059,6 +4065,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4085,6 +4092,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4110,6 +4118,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4135,6 +4144,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4160,6 +4170,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4184,6 +4195,8 @@
       "Payment History -> /payment-history",
       "[Customers & Fields]",
       "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4191,6 +4204,33 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
+      "Team Board -> /team-board",
+      "button Expand Setup navigation"
+    ],
+    "office, purchase-orders denied": [
+      "[Sell & Deliver]",
+      "Orders -> /orders",
+      "Deliveries -> /deliveries",
+      "[Billing]",
+      "Chemical Invoices -> /invoices",
+      "Record Payments -> /payments",
+      "Prepayments -> /prepay",
+      "Accounts Receivable -> /accounts-receivable",
+      "Aging & Statements -> /ar-aging",
+      "Payment History -> /payment-history",
+      "[Customers & Fields]",
+      "Customers -> /customers",
+      "[Inventory & Buying]",
+      "Products & Pricing -> /products",
+      "Team Board -> /team-board",
+      "[Setup]",
+      "Getting Started -> /getting-started",
+      "-- desktop --",
+      "button Expand Sell & Deliver navigation",
+      "button Expand Billing navigation",
+      "button Expand Customers & Fields navigation",
+      "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"
     ],
@@ -4208,6 +4248,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4233,6 +4274,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4258,6 +4300,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4283,6 +4326,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4308,6 +4352,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "[Setup]",
       "Getting Started -> /getting-started",
@@ -4334,6 +4379,7 @@
       "Customers -> /customers",
       "[Inventory & Buying]",
       "Products & Pricing -> /products",
+      "Purchase Orders -> /purchase-orders",
       "Team Board -> /team-board",
       "-- desktop --",
       "button Expand Sell & Deliver navigation",
@@ -4632,7 +4678,8 @@
         "category": "Inventory & Buying",
         "roles": [
           "admin",
-          "sales_rep"
+          "sales_rep",
+          "office"
         ]
       },
       {
@@ -5114,6 +5161,7 @@
           "invoices",
           "customers",
           "products",
+          "purchase-orders",
           "payments",
           "accounts-receivable",
           "ar-aging",

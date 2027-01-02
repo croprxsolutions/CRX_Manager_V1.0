@@ -13,6 +13,26 @@ const RECORD_SEARCH_TIMEOUT_MS = 15_000;
 // A broad one-letter search still returns only the first 20, with the "keep typing" note.
 const MIN_QUERY_LENGTH = 1;
 const TOO_MANY_MESSAGE = 'Too many matches to list them all. Keep typing to narrow the list.';
+const TABBABLE = 'a[href], button, input, select, textarea, [tabindex]';
+
+/**
+ * The control Tab would reach after `from`, skipping everything inside `skip` (the portalled list).
+ * Inside a dialog it stays in the dialog and wraps, like the dialog's own focus trap.
+ */
+function nextTabbableAfter(from: HTMLElement, skip: HTMLElement | null): HTMLElement | null {
+  const scope = from.closest<HTMLElement>('[role="dialog"], [aria-modal="true"]') ?? document.body;
+  const all = Array.from(scope.querySelectorAll<HTMLElement>(TABBABLE)).filter((el) => (
+    el.tabIndex >= 0
+    && !(el as HTMLButtonElement).disabled
+    && !(el instanceof HTMLInputElement && el.type === 'hidden')
+    && !skip?.contains(el)
+    && (typeof el.checkVisibility !== 'function' || el.checkVisibility({ visibilityProperty: true }))
+  ));
+  const at = all.indexOf(from);
+  if (at < 0) return null;
+  const next = all[at + 1] ?? (scope === document.body ? null : all[0]);
+  return next && next !== from ? next : null;
+}
 
 export interface RecordSearchPickerProps<T extends { id: string }> {
   /** Selected record id, or '' for none. */
@@ -109,6 +129,13 @@ export default function RecordSearchPicker<T extends { id: string }>({
   // True once the user has typed since the box last took the selected record's name. Only typed
   // text may clear a choice; an untouched box follows a late label instead (Codex review, #1017).
   const editedRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  // Set while Retry holds focus, so the box takes focus back if Retry goes away (a retry started from the keyboard).
+  const retryFocusedRef = useRef(false);
+  // Giving focus back to the box must not select its text, or the next keystroke would replace it.
+  const keepSelectionRef = useRef(false);
 
   // Follow the parent's label while the box is closed or untouched, so a late label never
   // overwrites typing but still fills a box the user has not typed in.
@@ -162,7 +189,10 @@ export default function RecordSearchPicker<T extends { id: string }>({
   useLayoutEffect(() => {
     // A browsing box searches on open (term is '' both open and closed); a closed one needs no list.
     // Closing forgets the last list, so a reopen never offers rows read before the close.
-    if (browseOnFocus && !isOpen) { setSearchedFor(''); return; }
+    if (browseOnFocus && !isOpen) { setSearchedFor(''); setSearching(false); return; }
+    // Starting over: results or an error read for these same inputs earlier (typed away and back
+    // inside the debounce) stay hidden until this search answers.
+    setSearchedFor('');
     const t = setTimeout(() => runSearch(term, searchKey), 200);
     return () => {
       clearTimeout(t);
@@ -201,12 +231,23 @@ export default function RecordSearchPicker<T extends { id: string }>({
     setQuery('');
   };
 
+  const focusBox = () => {
+    keepSelectionRef.current = true;
+    inputRef.current?.focus();
+    keepSelectionRef.current = false;
+  };
+
   const retry = () => {
+    // A keyboard retry replaces the focused button; hand focus back to the box first.
+    if (document.activeElement === retryRef.current) focusBox();
     setSearchedFor('');
     setRetryCount((n) => n + 1);
   };
 
-  const handleBlur = () => {
+  const handleBlur = (event?: React.FocusEvent) => {
+    // Focus moving into the list (Retry) keeps the list open; leaving Retry closes it.
+    const to = event?.relatedTarget;
+    if (to instanceof Node && listRef.current?.contains(to)) return;
     // Only text the user emptied clears the choice; a label still loading (or that failed
     // to load, or that arrived while the box had focus) must not drop the saved record.
     if (editedRef.current && !query.trim() && !keepLabelOnEmptyBlur) {
@@ -224,6 +265,14 @@ export default function RecordSearchPicker<T extends { id: string }>({
   // Results count only for the conditions and text now in effect; earlier results are never shown or pickable.
   const resultsCurrent = !searching && `${searchKey}\u0000${term}` === searchedFor;
   const options = resultsCurrent && !searchFailed ? results : [];
+  const failureShown = showList && resultsCurrent && searchFailed;
+
+  // Retry vanished while it had focus (a keyboard retry replaced it with "Searching..."): the box takes focus back.
+  useEffect(() => {
+    if (failureShown || !retryFocusedRef.current) return;
+    retryFocusedRef.current = false;
+    focusBox();
+  }, [failureShown]);
 
   // The list floats on the page (a portal), so a dialog's or table's scroll box never cuts it off.
   const boxRef = useRef<HTMLDivElement>(null);
@@ -265,7 +314,12 @@ export default function RecordSearchPicker<T extends { id: string }>({
   }, [options.length]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && failureShown && retryRef.current) {
+      // The list floats in document.body, so Tab would skip Retry; send focus there.
+      event.preventDefault();
+      event.stopPropagation(); // a dialog's focus trap must not act on the box we just left
+      retryRef.current.focus();
+    } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       setIsOpen(true);
       setHighlightedIndex((i) => Math.max(0, Math.min(i + 1, options.length - 1)));
@@ -277,7 +331,30 @@ export default function RecordSearchPicker<T extends { id: string }>({
       event.preventDefault();
       select(options[highlightedIndex]);
     } else if (event.key === 'Escape') {
+      // An open list takes this Escape; a dialog around the box (it listens on document) closes on the next one.
+      // Only the native event stops, so a page's own onKeyDown around the box still hears it.
+      if (listShown) event.nativeEvent.stopPropagation();
       editedRef.current = false;
+      setQuery(selectedLabel);
+      setIsOpen(false);
+    }
+  };
+
+  const handleRetryKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      event.stopPropagation(); // we place focus ourselves; a dialog's focus trap would move it again
+      const input = inputRef.current;
+      if (!input) return;
+      if (event.shiftKey) { focusBox(); return; }
+      // Carry on to the control that follows the box, as if Tab had left the box itself.
+      const next = nextTabbableAfter(input, listRef.current);
+      if (next) next.focus();
+      else focusBox();
+    } else if (event.key === 'Escape') {
+      event.nativeEvent.stopPropagation(); // as in the box: this Escape closes the list, not a dialog around it
+      editedRef.current = false;
+      focusBox();
       setQuery(selectedLabel);
       setIsOpen(false);
     }
@@ -289,6 +366,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
         <input
           id={id}
+          ref={inputRef}
           type="text"
           role="combobox"
           aria-label={ariaLabel}
@@ -299,7 +377,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
           value={query}
           disabled={disabled}
           onChange={(e) => { editedRef.current = true; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(e.target.value.trim() && e.target.value !== selectedLabel ? 0 : -1); }}
-          onFocus={(e) => { setIsOpen(true); e.currentTarget.select(); }}
+          onFocus={(e) => { setIsOpen(true); if (!keepSelectionRef.current) e.currentTarget.select(); }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
           placeholder={placeholder ?? `Search ${noun}...`}
@@ -326,7 +404,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
       )}
       {showList && createPortal(
         // Pressing the list (its scroll bar too) keeps focus in the box, so the list stays open.
-        <div style={listStyle} onMouseDown={(e) => e.preventDefault()} className="z-[60] bg-white border border-gray-200 rounded-lg shadow-lg overflow-y-auto">
+        <div ref={listRef} style={listStyle} onMouseDown={(e) => e.preventDefault()} className="z-[60] bg-white border border-gray-200 rounded-lg shadow-lg overflow-y-auto">
           {/* Status messages sit outside the listbox, which holds only options. */}
           {!resultsCurrent ? (
             <div role="status" aria-live="polite" className="px-3 py-2 text-sm text-secondary">Searching...</div>
@@ -334,8 +412,12 @@ export default function RecordSearchPicker<T extends { id: string }>({
             <div role="alert" className="px-3 py-2 text-sm text-red-600 flex items-center justify-between gap-2">
               <span>{capitalize(singular(noun))} search failed.</span>
               <button
+                ref={retryRef}
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
+                onFocus={() => { retryFocusedRef.current = true; }}
+                onBlur={(e) => { retryFocusedRef.current = false; if (e.relatedTarget !== inputRef.current) handleBlur(e); }}
+                onKeyDown={handleRetryKeyDown}
                 onClick={retry}
                 className="text-sm font-medium text-red-700 underline hover:text-red-800"
               >

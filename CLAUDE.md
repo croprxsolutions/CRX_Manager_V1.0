@@ -7,7 +7,7 @@
 - Follow the `AGENTS.md` routing table; load nothing extra at session start.
 - Refresh `.claude/schema-registry.json` after schema changes with `regen-schema-registry`.
 - Read `docs/reference/claude-model-tuning.md` only when choosing models or effort, delegating, or writing reviewer prompts.
-- Cloud sessions may lack `node_modules`, `gh`, Codex, Graphify, or the Supabase MCP: say early which gates cannot run, finish what can, and deliver a draft PR. Never report an unrun gate as passed.
+- Cloud sessions may lack `node_modules`, `gh`, Codex, Graphify, or the Supabase MCP: say early which gates cannot run, finish what can, and open a ready PR that names each unrun gate in `## Proof`. Never report an unrun gate as passed.
 - **Taha's billing work (Mason, 2026-11-06):** when Mason starts money, billing or invoice work, check Taha's open PRs (`gh pr list --author TahaKhanAbdalli`) and warn Mason in one line if it may overlap Taha's billing plan or his other items, then carry on: a warning, never a block. Field application invoices are Mason's own work. Never push to Taha's PRs (`.claude/commands/ship.md` › Taha's PRs).
 
 ## Workflows
@@ -36,8 +36,7 @@ Route Mason's plain-English requests; he should not need workflow names.
 
 ## User-Level Plugins
 
-Mason's own Claude install adds three plugins. They are not in this repo, so Taha, Codex, and cloud sessions may lack them; never rely on one for a gate.
+Mason's own Claude install adds two plugins. They are not in this repo, so Taha, Codex, and cloud sessions may lack them; never rely on one for a gate.
 
 - **Context7** fetches current library docs; prefer it to memory for library or API questions.
-- **Ponytail** pushes smallest-complete changes. `AGENTS.md`, hooks, and every gate win; never drop validation, tests, or review for brevity.
 - **Impeccable** reviews UI work. CRX is an operational tool: follow `docs/workflows/UI_PATTERNS.md`, no restyles unless asked. Shared settings: `.impeccable/config.json`; `config.local.json` stays gitignored.

@@ -4,6 +4,7 @@
 import { supabaseUntyped } from '../../lib/db';
 import { fetchAllRowsForIds } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
+import { toSentryError } from '../../lib/sentryError';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 
 export interface TankInfo {
@@ -28,6 +29,8 @@ export interface FieldWorkDetails {
 const unique = (values: string[]) => [...new Set(values)];
 /** The API returns at most this many rows per read (Supabase default max-rows). */
 const TANK_INPUT_READ_CAP = 1000;
+/** Tanks per input read: about 100 ids in one address made the gateway answer 502, losing every tank (#3858). */
+const INPUT_READ_BATCH = 50;
 const amount = (value: number) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface FieldTagRow {
@@ -213,18 +216,25 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   }
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
   // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.
-  const inputs = await fetchAllRowsForIds<InputRow, string>(revisions, (chunk, from, to) =>
-    supabaseUntyped.from('field_load_inputs')
-      .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
-      .in('revision_id', chunk).order('id').range(from, to));
-  if (inputs.error) throw inputs.error;
-  const inputRows = (inputs.data ?? []) as InputRow[];
+  const inputRows: InputRow[] = [];
+  for (let at = 0; at < revisions.length; at += INPUT_READ_BATCH) {
+    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + INPUT_READ_BATCH), (chunk, from, to) =>
+      supabaseUntyped.from('field_load_inputs')
+        .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
+        .in('revision_id', chunk).order('id').range(from, to));
+    if (inputs.error) throw inputs.error;
+    for (const row of inputs.data ?? []) inputRows.push(row);
+  }
   for (const id of ids) {
     const load = loads.get(id);
     if (load) tanks.set(load.id, tankInfo(load, loads, inputRows));
   }
   return tanks;
 }
+
+/** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
+const reportFailedRead = (action: string, error: unknown) =>
+  Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
 
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
@@ -236,13 +246,19 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
   const recordIds = work.passes.map((p) => p.record_id);
-  const rates = await readPassRates(recordIds).catch(() => new Map<string, number | null>());
+  const rates = await readPassRates(recordIds).catch((error) => {
+    reportFailedRead('readPassRates', error);
+    return new Map<string, number | null>();
+  });
   // These two only add words to the cards: a failed read must not throw away the tanks and rates read above (Sol r1).
-  const crew = await readPassCrew(recordIds).catch(() => null);
+  const crew = await readPassCrew(recordIds).catch((error) => {
+    reportFailedRead('readPassCrew', error);
+    return null;
+  });
   const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
   // End unsprayed needs the confirmed job link, independent of the tank contents.
   const tanks = await readTanks(ids).catch((error) => {
-    Sentry.captureException(error, { tags: { source: 'fieldWorkDetails', action: 'readTanks' } });
+    reportFailedRead('readTanks', error);
     return new Map<string, TankInfo>();
   });
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };

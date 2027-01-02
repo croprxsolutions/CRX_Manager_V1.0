@@ -97,6 +97,18 @@ describe('RefundOrReturnDialog: refund paid outside CRX', () => {
     expect(H.rpc).not.toHaveBeenCalled();
   });
 
+  it('refuses a negative amount with its own message and never reaches the confirm (#4048)', async () => {
+    open();
+    fireEvent.click(await screen.findByRole('radio', { name: /Refund paid outside CRX/ }));
+    fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '-100' } });
+    fireEvent.change(screen.getByLabelText(/^Reference/), { target: { value: 'QuickBooks check 1057' } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'Grower overpaid' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record refund…' }));
+    expect(screen.getByText('Enter a positive amount, such as $125.00.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
+
   it('shows the oldest-first draw and the balance change, confirms, then records the refund', async () => {
     H.rpc.mockResolvedValue({ data: { reversal_id: 'r1', amount_cents: 30000, prepay_balance_cents: 20000 }, error: null });
     const { onRecorded } = open();

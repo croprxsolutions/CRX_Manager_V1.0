@@ -46,6 +46,7 @@ interface ApplicationRecordFieldJoin {
 
 interface ApplicationRecordHistoryRow extends ApplicationRecordJoin {
   application_record_fields: ApplicationRecordFieldJoin[] | null;
+  being_corrected?: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -91,7 +92,7 @@ export async function fetchPreviousApplications(
     try {
       const { data, error } = await supabase
         .from('application_records')
-        .select('application_date, product_data, applicator_name, source_type, source_id, application_record_fields!inner(field_id)')
+        .select('application_date, product_data, applicator_name, source_type, source_id, being_corrected, application_record_fields!inner(field_id)')
         .eq('application_record_fields.field_id', fieldId)
         .order('application_date', { ascending: false })
         // Bound full product-data snapshots while preserving headroom for
@@ -117,7 +118,8 @@ export async function fetchPreviousApplications(
     const records = (recordsByField.get(field.field_id) ?? [])
       .map((record) => ({
         date: record.application_date,
-        summary: previousApplicationSummary(record.product_data),
+        // A job being corrected still holds its old dose, so its entry shows the date without the rates.
+        summary: record.being_corrected ? 'Spray record being corrected' : previousApplicationSummary(record.product_data),
         applicator: record.applicator_name ?? null,
       }));
     return records.length > 0 ? [{ fieldId: field.field_id, fieldName: field.field_name, records }] : [];

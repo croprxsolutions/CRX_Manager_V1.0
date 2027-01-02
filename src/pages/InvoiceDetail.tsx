@@ -23,14 +23,19 @@ import {
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { isUnderOwnName } from '../lib/myRecords';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
 import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '../lib/invoiceBulkEmail';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
+import { requireConfirmedReceipt, type PaymentReceipt } from '../lib/paymentReceipt';
+import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
+import { hasPageAccess } from '../lib/pagePermissions';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection, isMissingIntentBindingColumn, legacyIntentChanged } from '../lib/idempotency';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { parseDollarsToCents, readDollarEntry } from '../lib/parseCents';
 import PriceInput from '../components/invoices/PriceInput';
 import { linePriceProblem } from '../lib/priceProblem';
 import VendorSelect from '../components/orders/VendorSelect';
@@ -76,6 +81,8 @@ import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import { INVOICE_COLUMNS, INVOICE_ITEM_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
 import { toSentryError } from '../lib/sentryError';
+import QuotePriceNote from '../components/pricing/QuotePriceNote';
+import { useInvoiceQuotePrices } from '../hooks/useQuotePrices';
 
 interface LineItem {
   id?: string;
@@ -125,6 +132,8 @@ interface LineItem {
   saved_price_cents?: number | null;
   price_change_reason?: string;
   price_reason_error?: boolean;
+  /** T1.4: the order line's quote line, if any, the quote lookup is asked about. */
+  order_quote_item_id?: string | null;
   needs_admin?: boolean;
 }
 
@@ -138,11 +147,12 @@ function dollarsToCents(value: unknown): number | null {
 }
 
 /** The booked (or ordered) price an order-linked line is compared with, and the price it was saved at (decision 8). */
-function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents'> {
+function bookedPriceOf(row: Record<string, unknown>): Pick<LineItem, 'booked_price_cents' | 'from_booking' | 'saved_price_cents' | 'order_quote_item_id'> {
   const orderLine = row.order_item as { price_per_unit?: unknown; quote_item_id?: unknown } | null | undefined;
   return {
     booked_price_cents: orderLine && row.order_item_id ? dollarsToCents(orderLine.price_per_unit) : null,
     from_booking: Boolean(orderLine?.quote_item_id),
+    order_quote_item_id: typeof orderLine?.quote_item_id === 'string' ? orderLine.quote_item_id : null,
     saved_price_cents: Number.isFinite(Number(row.unit_price_cents)) ? Number(row.unit_price_cents) : null,
   };
 }
@@ -194,6 +204,9 @@ interface PaymentEntry {
   method: string;
   reference: string;
   notes: string;
+  invoiceNumber: string;
+  /** The early-pay offer this payment was filled to take; 0 = none. */
+  filledOffer: number;
 }
 
 const statusBadge = (status: InvoiceStatus) => {
@@ -201,11 +214,19 @@ const statusBadge = (status: InvoiceStatus) => {
   return <Badge variant={s.variant} normalCase>{s.label}</Badge>;
 };
 
-export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'chemical' } = {}) {
+type InvoiceDetailProps = { routeArea?: 'field' | 'chemical' };
+
+/** One login per mount: a payment in progress, and the warning about it, belong to the clerk who sent it. */
+export default function InvoiceDetailPage(props: InvoiceDetailProps) {
+  const { profile } = useAuth();
+  return <InvoiceDetail key={profile?.id ?? ''} {...props} />;
+}
+
+function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { profile, deniedPages, isSignedInAs } = useAuth();
   const { toast } = useToast();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const isAdmin = profile?.role === 'admin';
@@ -223,7 +244,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // so payments recorded here flow into the same `allocation_sets` ledger that
   // Payment History reads. The operation key follows the new RPC name so
   // idempotency cache hits resolve correctly.
-  const payIdem = useIdempotencyKey('allocate_payment', profile?.id || '', id);
+  // Keyed per visit of an invoice (recordPayment), so an old key never answers for a new payment.
+  const payIdem = useIdempotencyKey('allocate_payment', profile?.id || '');
+  // A payment whose reply was lost, here or on Payments, is checked before another is entered (#4264).
+  const recovery = usePaymentRecovery(profile?.id ?? '', () => {});
+  const { leave: leavePayment } = recovery;
   const reverseWoIdem = useIdempotencyKey('reverse_write_off', profile?.id || '');
   // #27: reverse "Transfer to Scheduling" — push a job-built field invoice back to
   // its source job. This is the editor a TRANSFERRED field invoice actually opens in
@@ -282,6 +307,31 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const takesCharges = isFromScratch || (routeArea !== 'field' && invoice.invoice_type === 'chemical_sale'
     && !!(invoice.order_id || invoice.delivery_id) && !invoice.blend_ticket_id);
   const [items, setItems] = useState<LineItem[]>([]);
+  // Split-billing invoices are managed only from the Split Billing editor; keep this
+  // generic page strictly read-only for them so a save can't cascade away their line
+  // shares (Codex P1 #6). Paired with the hard guard in handleSave.
+  const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
+  const canEdit = isAdminOrRep || isOffice;
+  const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
+  // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
+  const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
+  // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and stays while it holds text.
+  const showsWhy = (item: LineItem) => rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
+    && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
+  // T1.4: an order-linked chemical-sale line re-priced off its order price gets the quote-price note under its Why box
+  // (admin and sales rep; Office keeps today's wording). Only a line whose Why box shows is checked, so a posted
+  // invoice reads nothing. Lines of a booking draw, or of another customer's order (a split-bill payer's invoice),
+  // are never looked up. Each load or reload of the invoice starts a new session: every answer is asked again (R74).
+  const [quoteSession, setQuoteSession] = useState(0);
+  const { quoteFor, recheck: recheckQuote } = useInvoiceQuotePrices(invoice.customer_id ?? '', items.flatMap((it) => {
+    const ref = referencePrice(it);
+    return ref && it.product_id && it.order_item_id && it.unit_price_cents !== ref.booked && showsWhy(it)
+      ? [{ orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null }] : [];
+  }), isAdminOrRep && routeArea !== 'field' && invoice.invoice_type === 'chemical_sale', quoteSession);
+  const quoteLine = (it: LineItem) => (it.product_id && it.order_item_id
+    ? { orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null } : null);
+  const lineQuote = (it: LineItem) => { const line = quoteLine(it); return line ? quoteFor(line) : undefined; };
+  const lineRecheck = (it: LineItem) => async () => { const line = quoteLine(it); return line ? recheckQuote(line) : null; };
   const [loading, setLoading] = useState(!isNew);
   // The invoice id whose load failed: the editor is replaced by "could not be loaded" (To-Do 10.5),
   // so Save cannot write an empty or another invoice's line list over the real one.
@@ -377,6 +427,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // first attempt's day, sent explicitly by Record Anyway.
   const [duplicatePayment, setDuplicatePayment] = useState<{ outcome: DuplicateOutcome; payment: PaymentEntry; paymentDate: string } | null>(null);
   const recordAnyway = useTwoTapRecordAnyway(duplicatePayment?.outcome);
+  // Sent, but its outcome is unknown: the form is locked to it, and Record Payment sends exactly this again.
+  const [unconfirmedPayment, setUnconfirmedPayment] = useState<PaymentEntry | null>(null);
+  // One send at a time: the button only turns off on the next render, after a double click has got through.
+  const paySendingRef = useRef(false);
+  const payMountedRef = useRef(true);
+  useEffect(() => { payMountedRef.current = true; return () => { payMountedRef.current = false; }; }, []);
   // A refused edited retry: stays in the form until the next attempt, a toast is too short for it.
   const [payRetryRefused, setPayRetryRefused] = useState(false);
   // Moved on by leaving this invoice (or answering the duplicate warning), so a late reply drops its warning.
@@ -404,7 +460,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     targetInvoiceId: string;
     amountCents: number;
   } | null>(null);
-  const applyCreditAmountCents = parseDollarsToCents(applyCreditAmount);
+  const payLocked = payingInvoice || unconfirmedPayment !== null;
+  const applyCreditAmountCents = readDollarEntry(applyCreditAmount).cents;
   const applyCreditIntentScope = JSON.stringify([
     selectedCreditId,
     id || '',
@@ -1072,6 +1129,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     // to B) must not take a request number: that would cancel B's load and leave its spinner up.
     if (activeInvoiceIdRef.current !== invoiceId) return;
     const request = ++invoiceLoadSeqRef.current;
+    setQuoteSession(request);
     setLoading(true);
     setLoadFailedId(null);
     try {
@@ -1093,6 +1151,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // /invoices/:id reuses this component, and a payment in progress belongs to the invoice it began on.
   useEffect(() => () => {
+    leavePayment();
+    setUnconfirmedPayment(null);
     payAttemptRef.current += 1;
     setShowPayModal(false);
     setDuplicatePayment(null);
@@ -1100,7 +1160,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     setPayMethod('check');
     setPayRef('');
     setPayNotes('');
-  }, [id]);
+  }, [id, leavePayment]);
 
   // Product search
   const searchProducts = useCallback(async (q: string) => {
@@ -1816,9 +1876,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // amount validation prevents it from firing in this flow): excess
   // payment becomes a prepay credit instead of erroring.
   const handlePayment = async () => {
-    const amountCents = parseDollarsToCents(payAmount);
+    if (paySendingRef.current) return;
+    if (unconfirmedPayment) {
+      setPayRetryRefused(false);
+      await recordPayment(unconfirmedPayment, ++payAttemptRef.current);
+      return;
+    }
+    const { cents: amountCents, problem } = readDollarEntry(payAmount);
     if (amountCents === null) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+      toast('error', problem);
       return;
     }
     if (amountCents <= 0) {
@@ -1829,34 +1895,59 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       toast('error', 'Cannot record payment — invoice has no customer linked');
       return;
     }
+    // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
+    // invoice's allocation at its own balance and let allocate_payment bank any excess as
+    // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
+    // A credit memo's balance is below zero: it takes none of the payment.
+    const allocationCents = Math.max(0, Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
+      invoice.balance_cents || 0));
     const payment: PaymentEntry = {
       invoiceId: id,
       customerId: invoice.customer_id,
       amountCents,
-      // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
-      // invoice's allocation at its own balance and let allocate_payment bank any excess as
-      // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
-      allocationCents: Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
-        invoice.balance_cents || 0),
+      allocationCents,
       method: payMethod,
       reference: payRef,
       notes: payNotes,
+      invoiceNumber: invoice.invoice_number?.trim() ?? '',
+      filledOffer: earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
+        && allocationCents === (invoice.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0,
     };
     const attempt = ++payAttemptRef.current;
     setPayRetryRefused(false);
-    setPayingInvoice(true);
     await recordPayment(payment, attempt);
+  };
+
+  // A late message only reaches the clerk who recorded the payment, not whoever signed in since.
+  const stillThisClerk = async () => {
+    if (!profile?.id) return false;
+    try {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      return !error && session?.user.id === profile.id && isSignedInAs(profile.id);
+    } catch { return false; }
+  };
+
+  const paymentName = ({ amountCents, invoiceNumber }: PaymentEntry) => `${fmt(amountCents)} payment${invoiceNumber ? ` on invoice ${invoiceNumber}` : ''}`;
+
+  // Sticky notes are the ones the app removes on sign-out.
+  const tellAfterLeaving = async (text: string) => {
+    if (await stillThisClerk()) toast('error', text, { sticky: true });
   };
 
   // S4 (Taha 2026-12-08, warn): a payment filled to take the discount saves even if the offer was withdrawn or can no
   // longer be earned before the save; say what is still owed. A failed read only skips the warning.
-  const warnIfDiscountMissed = async (invoiceId: string, owedCents: number) => {
+  const warnIfDiscountMissed = async ({ invoiceId, filledOffer: owedCents, invoiceNumber: number }: PaymentEntry) => {
     const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
     if (error) return;
     let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
-    if (text) toast('warning', text);
+    // The shared toast survives navigation.
+    if (!text || !await stillThisClerk()) return;
+    // Sticky notes are the ones the app removes on sign-out, so this never reaches the sign-in screen.
+    toast('warning', number
+      ? `Invoice ${number}: ${text}`
+      : 'The early-pay discount was not taken. Check the original payment invoice for its balance.', { sticky: true });
   };
 
   // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.
@@ -1866,7 +1957,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   };
 
   // A refused or failed Record Payment: the duplicate warning, the retry-refused note, or the message.
-  const handlePaymentFailure = (err: unknown, attempt: number, entry: PaymentEntry, firstDay: string) => {
+  // Returns whether the payment may still have saved.
+  const handlePaymentFailure = (
+    err: unknown, attempt: number, entry: PaymentEntry,
+    { idemKey, firstDay, earlierUnconfirmed }: { idemKey: string; firstDay: string; earlierUnconfirmed: boolean },
+  ): boolean => {
     const duplicate = readDuplicateOutcome(err, entry.method);
     // An expected refusal, not a failure: kept out of Sentry.
     if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
@@ -1874,41 +1969,109 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     setDuplicatePayment(null);
     // A definite refusal means nothing saved under this key (a saved one would have replayed): the day Record Anyway
     // sent no longer binds the next try. The mismatch refusal says an earlier attempt may have saved, so it keeps it.
-    if (isDefinitiveRpcRejection(err) && !hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH)) {
-      overrideDayByKeyRef.current.delete(payIdem.getKey());
+    // A refusal of a retry says nothing about an earlier attempt that was never answered.
+    const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
+    const refused = !retryRefused && isDefinitiveRpcRejection(err);
+    const uncertain = earlierUnconfirmed || !refused;
+    const notConfirmed = `The ${paymentName(entry)} was not confirmed. It may already be saved.`;
+    if (!uncertain) overrideDayByKeyRef.current.delete(idemKey);
+    if (!payMountedRef.current) {
+      if (!uncertain) void tellAfterLeaving(`The ${paymentName(entry)} you recorded before leaving the page was refused. It was not saved.`);
+      return uncertain;
     }
-    if (duplicate) {
+    const reason = rpcAuthErrorMessage(err) ?? sanitizeError(err);
+    if (payAttemptRef.current !== attempt) {
+      // The clerk has moved on, so the message says which payment it means and stays until dismissed.
+      toast('error', uncertain ? notConfirmed
+        : `The ${paymentName(entry)} was refused${duplicate ? ' as a possible duplicate. It was not saved.' : `. It was not saved. ${reason}`}`, { sticky: true });
+      return uncertain;
+    }
+    setUnconfirmedPayment(uncertain ? entry : null);
+    const formOpen = payClosedRef.current !== attempt;
+    if (duplicate && uncertain && !formOpen) {
+      toast('error', notConfirmed);
+    } else if (duplicate) {
       showDuplicateRefusal(
         duplicate,
-        payAttemptRef.current === attempt && payClosedRef.current !== attempt,
+        formOpen,
         (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: outcome.refusal?.effectivePaymentDate ?? firstDay }),
         toast,
       );
-    } else if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH) && payAttemptRef.current === attempt) {
+    } else if (retryRefused) {
       // The form can be closed during the save, and this refusal has to be seen.
       setPayRetryRefused(true);
       setShowPayModal(true);
     } else {
-      toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
+      // With the form closed, a bare refusal would read as if the earlier unanswered attempt had not saved either.
+      toast('error', refused && (formOpen || !uncertain) ? reason : notConfirmed);
     }
+    return uncertain;
+  };
+
+  // Runs after the save is settled, outside its try: trouble showing it must never look like a failed payment.
+  const afterPaymentConfirmed = (payment: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
+    if (payment.filledOffer > 0) void warnIfDiscountMissed(payment);
+    if (!payMountedRef.current) return;
+    try {
+      showPaymentRecorded(payment, receipt, moved);
+    } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'show_recorded_payment' } });
+    }
+  };
+
+  // Leaves a warning on this browser before anything is sent, and holds it until the outcome is known. Not started: nothing
+  // was sent, and the form says why, even if it was closed meanwhile.
+  const startPayment = async (payment: PaymentEntry, paymentDate: string, override: boolean, onScreen: () => boolean) => {
+    paySendingRef.current = true;
+    setPayingInvoice(true);
+    const { customerId, amountCents: cents, invoiceId } = payment;
+    if (await recovery.begin({ customerId, cents, paymentDate, override, invoiceId }, onScreen) === true) return true;
+    paySendingRef.current = false;
+    setDuplicatePayment(null);
+    setPayingInvoice(false);
+    if (onScreen()) setShowPayModal(true);
+    else void tellAfterLeaving(`The ${paymentName(payment)} was not sent.`);
+    return false;
+  };
+
+  // `moved`: the clerk is on another invoice now, so say which was paid.
+  const showPaymentRecorded = ({ amountCents, invoiceNumber }: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
+    setDuplicatePayment(null);
+    setShowPayModal(false);
+    setPayAmount('');
+    setPayRef('');
+    setPayNotes('');
+    fetchInvoice(id!);
+    const payMsgParts = [`Payment of ${fmt(amountCents)} recorded${moved && invoiceNumber ? ` on invoice ${invoiceNumber}` : ''}`];
+    if (receipt.prepay_created_cents > 0) {
+      payMsgParts.push(`${fmt(receipt.prepay_created_cents)} added as prepay credit`);
+    }
+    toast('success', payMsgParts.join('. '));
   };
 
   // `override` is Record Anyway: the same attempt (same retry key and details) with the database's token and the
   // first attempt's day.
   const recordPayment = async (
-    { invoiceId, customerId, amountCents, allocationCents, method, reference, notes }: PaymentEntry,
+    payment: PaymentEntry,
     attempt: number,
     override?: { token: string; paymentDate: string },
   ) => {
-    if (payAttemptRef.current !== attempt) { setPayingInvoice(false); return; }
-    const idemKey = payIdem.getKey();
-    if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-    const sentDay = overrideDayByKeyRef.current.get(idemKey);
+    const { invoiceId, customerId, amountCents, allocationCents, method, reference, notes } = payment;
+    const onScreen = () => payMountedRef.current && payAttemptRef.current === attempt;
+    if (paySendingRef.current) return;
+    if (!onScreen()) { setPayingInvoice(false); return; }
+    const keyScope = `${invoiceId}:${screenTokenRef.current}`;
+    const idemKey = payIdem.getKeyFor(keyScope);
+    const sentDay = override?.paymentDate ?? overrideDayByKeyRef.current.get(idemKey);
     const firstDay = sentDay ?? todayInBusinessTz();
-    const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
-      && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
-    setPayingInvoice(true);
+    const earlierUnconfirmed = unconfirmedPayment !== null;
+    if (!await startPayment(payment, firstDay, !!override, onScreen)) return;
+    let uncertain = earlierUnconfirmed;
+    let confirmed: PaymentReceipt | null = null;
     try {
+      if (!onScreen()) { void tellAfterLeaving(`The ${paymentName(payment)} was not sent.`); return; }
+      if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
+      uncertain = true;
       const { data, error } = await supabase.rpc('allocate_payment', {
         p_customer_id: customerId,
         p_total_cents: amountCents,
@@ -1918,34 +2081,29 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         p_allocations: allocationCents > 0 ? [{ invoice_id: invoiceId, amount_cents: allocationCents }] : [],
         p_confirm_duplicate_token: override?.token,
         p_payment_date: sentDay,
+        p_performed_by: profile?.id,
         p_idempotency_key: idemKey,
       });
       if (error) throw error;
-      const allocResult = assertRpcResult<{
-        success: boolean;
-        allocation_set_id: string;
-        total_allocated_cents: number;
-        prepay_created_cents: number;
-        invoices_paid: number;
-      }>(data, 'allocate_payment');
-      payIdem.resetKey();
+      const allocResult = assertRpcResult<PaymentReceipt>(data, 'allocate_payment');
+      requireConfirmedReceipt(allocResult, { cents: amountCents, allocatedCents: allocationCents });
+      // Settled together, so the form can never stay locked to a payment whose key is gone.
+      confirmed = allocResult;
+      uncertain = false;
+      recovery.confirmReceipt();
+      payIdem.resetKeyFor(keyScope);
       overrideDayByKeyRef.current.delete(idemKey);
-      const payMsgParts = [`Payment of ${fmt(amountCents)} recorded`];
-      if (allocResult.prepay_created_cents > 0) {
-        payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
-      }
-      toast('success', payMsgParts.join('. '));
-      if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
-      setDuplicatePayment(null);
-      setShowPayModal(false);
-      setPayAmount('');
-      setPayRef('');
-      setPayNotes('');
-      fetchInvoice(id!);
+      if (onScreen()) setUnconfirmedPayment(null);
+      // Left the page, so nobody saw it confirmed: the next payment form says it is already saved.
+      if (payMountedRef.current) recovery.continueReceipt();
     } catch (err: unknown) {
-      handlePaymentFailure(err, attempt, { invoiceId, customerId, amountCents, allocationCents, method, reference, notes }, firstDay);
+      uncertain = handlePaymentFailure(err, attempt, payment, { idemKey, firstDay, earlierUnconfirmed });
+    } finally {
+      recovery.finish(uncertain);
+      paySendingRef.current = false;
+      setPayingInvoice(false);
     }
-    setPayingInvoice(false);
+    if (confirmed) afterPaymentConfirmed(payment, confirmed, !onScreen());
   };
 
   // Apply a credit memo to THIS open invoice. Loads the customer's available (posted, negative-
@@ -1955,7 +2113,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
     const { data, error } = await supabase
       .from('invoices')
-      .select('id, invoice_number, balance_cents')
+      .select('id, invoice_number, balance_cents, salesman_id, created_by')
       .eq('customer_id', invoice.customer_id)
       .eq('invoice_type', 'credit_memo')
       .eq('status', 'posted')
@@ -1963,7 +2121,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
     if (error) { toast('error', sanitizeError(error)); return; }
-    let credits = (data || []) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
+    // A sales rep may use only credit memos under their own name, as the server checks.
+    let credits = (data || [])
+      .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
     const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
       ? unresolvedApplyCreditIntent
       : null;
@@ -1982,7 +2142,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       setShowApplyCreditModal(true);
       return;
     }
-    if (credits.length === 0) { toast('info', 'This customer has no available credit memos to apply'); return; }
+    if (credits.length === 0) {
+      toast('info', isAdmin ? 'This customer has no available credit memos to apply'
+        : 'This customer has no available credit memos under your name. An admin can check for others');
+      return;
+    }
     const first = credits[0];
     setAvailableCredits(credits);
     setSelectedCreditId(first.id);
@@ -1992,8 +2156,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   };
 
   const handleApplyCredit = async () => {
-    const amountCents = parseDollarsToCents(applyCreditAmount);
-    if (amountCents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+    const { cents: amountCents, problem } = readDollarEntry(applyCreditAmount);
+    if (amountCents === null) { toast('error', problem); return; }
     if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return; }
     if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return; }
     if (!profile) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
@@ -2330,15 +2494,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     });
   };
 
-  // Split-billing invoices are managed only from the Split Billing editor; keep this
-  // generic page strictly read-only for them so a save can't cascade away their line
-  // shares (Codex P1 #6). Paired with the hard guard in handleSave.
-  const isSplitInvoice = !!(invoice as { field_app_billing_set_id?: string | null }).field_app_billing_set_id;
-  const canEdit = isAdminOrRep || isOffice;
   const showVendors = invoice.invoice_type === 'chemical_sale' && !isFromScratch;
-  const editable = canEdit && !isSplitInvoice && (isNew || ['draft', 'unposted'].includes(invoice.status || ''));
-  // The standing discount (M4b) and sales tax (M4a) lines are the database's own: shown, never edited or removed here.
-  const rowEditable = (item: LineItem) => editable && !isComputedChargeLine(item.charge_type);
   // Option A: a saved line with no order line, for a product that has an order line on this invoice, keeps its price and
   // quantity (the server refuses a change; desk MED: only this invoice's order lines count); it can still be removed.
   const frozenLine = (item: LineItem) => Boolean(item.id) && !item.order_item_id && !item.charge_type && Boolean(item.product_id)
@@ -2497,8 +2653,13 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           recordPayment={!isNew && (invoice.status === 'posted' || invoice.status === 'overdue') && (isAdmin || isOffice) ? {
             disabled: payingInvoice,
             onClick: () => {
+              if (recovery.refresh() === 'changed' && id) {
+                toast('info', 'A payment was handled in another tab, so this invoice was reloaded. Click Record payment again.');
+                void fetchInvoice(id);
+                return;
+              }
               // The retry key stays across opens: an earlier attempt's outcome may be unknown.
-              setPayAmount(((invoice.balance_cents || 0) / 100).toFixed(2));
+              if (!unconfirmedPayment) setPayAmount(((invoice.balance_cents || 0) / 100).toFixed(2));
               setShowPayModal(true);
             },
           } : undefined}
@@ -2510,6 +2671,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           applyCredit={!isNew && invoice.invoice_type !== 'credit_memo'
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
+            // A sales rep applies credits only on invoices under their own name, as the server checks.
+            && (isAdmin || isUnderOwnName(invoice, profile?.id))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the
@@ -2894,12 +3057,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                 <tbody className="block xl:table-row-group">
                   {productRows.map(({ item, idx }) => {
                     const name = item.product_name || item.description;
-                    // Decisions 8 + 15: the reason box shows once the price box is left (not on each keystroke) and
-                    // stays while it holds text.
                     const ref = referencePrice(item);
-                    const showWhy = rowEditable(item) && !item.billing_line_id && needsPriceReason(item)
-                      && (item.price_draft == null || (item.price_change_reason ?? '') !== '');
+                    const showWhy = showsWhy(item);
                     const lineColumns = 4 + (showVendors ? 1 : 0) + (hasTotes ? 1 : 0);
+                    const quote = showWhy ? lineQuote(item) : undefined;
                     return (
                       <Fragment key={idx}>
                       <tr className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-gray-100 px-5 py-4 sm:grid-cols-3 xl:table-row xl:p-0">
@@ -3015,6 +3176,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
                                 {item.price_reason_error && <AlertCircle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />}
                                 {item.price_reason_error ? 'Add a reason to save this price.' : 'Logged with your name and both prices.'}
                               </p>
+                              <QuotePriceNote quote={quote} chargedCents={item.unit_price_cents} productName={name} recheck={lineRecheck(item)}
+                                lineKey={JSON.stringify([invoice.customer_id, item.id ?? item.order_item_id, item.product_id, item.unit_size, item.order_quote_item_id, item.price_draft ?? null])}
+                                onUse={(cents) => { updateItem(idx, 'price_draft', null); updateItem(idx, 'unit_price_cents', cents); }} disabled={saving} />
                             </div>
                           </td>
                         </tr>
@@ -3307,21 +3471,34 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       <Modal
         open={showPayModal && !duplicatePayment}
         onClose={closePayModal}
-        title="Record Payment"
+        title={!recovery.pending ? 'Record Payment' : recovery.pending.saved ? 'Payment already saved' : 'Check the previous payment'}
       >
+        {recovery.pending ? (
+          <PaymentRecoveryNotice
+            key={recovery.pending.id}
+            inDialog
+            payment={recovery.pending}
+            message={recovery.message}
+            canSeeHistory={!!profile && hasPageAccess(profile.role, deniedPages ?? [], 'payment-history')}
+            onChecked={async () => {
+              if (!await recovery.acknowledge() || !id) return;
+              setShowPayModal(false);
+              void fetchInvoice(id);
+            }}
+          />
+        ) : (
         <div className="space-y-4">
           <Input
             label="Amount ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={payAmount}
-            disabled={payingInvoice}
+            disabled={payLocked}
             onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }}
-            min={0}
-            step={0.01}
           />
           {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
-          {earlyPay && invoice.invoice_type && (() => {
-            const typed = parseDollarsToCents(payAmount);
+          {earlyPay && !unconfirmedPayment && invoice.invoice_type && (() => {
+            const typed = readDollarEntry(payAmount).cents;
             const allocated = payAllocationCents ?? Math.min(typed ?? 0, invoice.balance_cents || 0);
             const line = earlyPayLine({
               invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
@@ -3347,7 +3524,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             <label className="text-sm font-medium text-nav-dark">Payment Method</label>
             <select
               value={payMethod}
-              disabled={payingInvoice}
+              disabled={payLocked}
               onChange={(e) => setPayMethod(e.target.value)}
               className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
@@ -3358,16 +3535,25 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
               <option value="credit_card">Credit Card</option>
             </select>
           </div>
-          <Input label="Reference # (optional)" value={payRef} disabled={payingInvoice} onChange={(e) => setPayRef(e.target.value)} />
-          <Input label="Notes (optional)" value={payNotes} disabled={payingInvoice} onChange={(e) => setPayNotes(e.target.value)} />
+          <Input label="Reference # (optional)" value={payRef} disabled={payLocked} onChange={(e) => setPayRef(e.target.value)} />
+          <Input label="Notes (optional)" value={payNotes} disabled={payLocked} onChange={(e) => setPayNotes(e.target.value)} />
           {payRetryRefused && (
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}
+          {unconfirmedPayment && !payRetryRefused && !payingInvoice && !recovery.message && (
+            <p role="alert" className="text-sm text-red-600">
+              This {fmt(unconfirmedPayment.amountCents)} payment{unconfirmedPayment.amountCents > unconfirmedPayment.allocationCents
+                && ` (${fmt(unconfirmedPayment.allocationCents)} to this invoice, ${fmt(unconfirmedPayment.amountCents - unconfirmedPayment.allocationCents)} to prepay)`} was not confirmed and may already be saved. Click Record Payment to
+              send this same payment again: it is not saved twice. To check it yourself or change it, reload this page first.
+            </p>
+          )}
+          {recovery.message && <p role="alert" className="text-sm text-red-600">{recovery.message}</p>}
           <div className="flex justify-end gap-3">
             <Button variant="ghost" onClick={closePayModal}>Cancel</Button>
-            <Button onClick={handlePayment} loading={payingInvoice}>Record Payment</Button>
+            <Button onClick={handlePayment} loading={payingInvoice} disabled={recovery.reloadRequired}>Record Payment</Button>
           </div>
         </div>
+        )}
       </Modal>
 
       {/* Apply Credit Memo Modal (credit-memo apply, 2026-07-10) */}
@@ -3398,11 +3584,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           </div>
           <Input
             label="Amount to apply ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={applyCreditAmount}
             onChange={(e) => setApplyCreditAmount(e.target.value)}
-            min={0}
-            step={0.01}
             disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
           />
           {unresolvedApplyCreditIntent && (

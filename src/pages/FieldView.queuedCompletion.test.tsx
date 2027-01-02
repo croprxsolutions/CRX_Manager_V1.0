@@ -284,6 +284,24 @@ describe('FieldView: a completion saved offline', () => {
     expect(screen.queryByRole('button', { name: 'Complete Job' })).toBeNull();
   });
 
+  it('#4021 keeps an overlong note and queues exactly the corrected 4,000 characters', async () => {
+    await renderFieldView();
+    fireEvent.click(screen.getByRole('button', { name: 'Complete Job' }));
+    const notes = await screen.findByLabelText('Notes');
+    const valid = 'a'.repeat(3999) + '\u{1F33D}';
+    fireEvent.change(notes, { target: { value: valid + 'x' } });
+    const submit = screen.getAllByRole('button', { name: 'Complete Job' }).at(-1)!;
+    expect(submit).toBeDisabled();
+    expect(notes).toHaveValue(valid + 'x');
+    expect(notes).toHaveAttribute('aria-invalid', 'true');
+    expect(H.queueAction).not.toHaveBeenCalled();
+    fireEvent.change(notes, { target: { value: valid } });
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete' }));
+    await waitFor(() => expect(H.queueAction).toHaveBeenCalledTimes(1));
+    expect(H.queueAction.mock.calls[0][0].params.p_applied_info.notes).toBe(valid);
+  });
+
   it('after saving one offline, Complete Job is gone and no second completion can be queued', async () => {
     await renderFieldView();
     const confirm = await openCompleteConfirm();

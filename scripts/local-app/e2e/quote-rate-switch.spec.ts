@@ -198,7 +198,7 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   await picker.getByPlaceholder(/search by name/i).fill(product.name);
   await picker.getByRole('button', { name: new RegExp(product.name) }).click();
   await expect(picker).toBeVisible();
-  await expect(picker.getByPlaceholder(/search by name/i)).toHaveValue('');
+  await expect(picker.getByPlaceholder(/search by name/i)).toHaveValue(product.name);
   await picker.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByLabel('Quantity', { exact: true })).toHaveCount(1);
   await expect(rate).toHaveValue('32');

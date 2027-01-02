@@ -19,6 +19,7 @@ import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { localToday } from '../lib/dateUtils';
 import { sumNeedByProduct } from '../lib/inventoryShortage';
+import { fetchOpenLoadsByOrderLine, unitsLeft } from '../lib/deliveryLineRemaining';
 import { ORDER_COLUMNS, ORDER_ITEM_COLUMNS } from '../lib/costFields';
 import OrderSearchPicker, { type OrderSearchResult } from '../components/orders/OrderSearchPicker';
 import { orderSearchLabel } from '../lib/recordLabels';
@@ -30,6 +31,8 @@ interface DeliveryItemDraft {
   product_name: string;
   quantity: number;
   max_quantity: number;
+  /** Units of this order line already on other scheduled or in-progress deliveries. */
+  on_open_loads: number;
   unit_size: string;
   tote_number: string;
   notes: string | null;
@@ -187,9 +190,10 @@ export default function NewDelivery() {
       return;
     }
 
-    const [custRes, itemsRes] = await Promise.all([
+    const [custRes, itemsRes, openLoads] = await Promise.all([
       supabase.from('customers').select('*').eq('id', orderData.customer_id).maybeSingle(),
       supabase.from('order_items').select(ORDER_ITEM_COLUMNS).eq('order_id', orderId).order('section_name'),
+      fetchOpenLoadsByOrderLine(orderId),
     ]);
     if (seq !== orderLoadSeqRef.current) return;
 
@@ -207,6 +211,14 @@ export default function NewDelivery() {
       setOrderProblem(custRes.error || itemsRes.error || !itemsRes.data
         ? 'The order details could not be loaded.'
         : 'The order\'s customer could not be loaded.');
+      setOrderLoadFailed(true);
+      setLoadingDetails(false);
+      return;
+    }
+
+    // Without the other loads the form would offer units already on a truck (#4020).
+    if (!openLoads) {
+      setOrderProblem('The order\'s other deliveries could not be loaded.');
       setOrderLoadFailed(true);
       setLoadingDetails(false);
       return;
@@ -244,16 +256,21 @@ export default function NewDelivery() {
 
     const drafts: DeliveryItemDraft[] = items
       .filter((item) => item.quantity_remaining > 0)
-      .map((item) => ({
-        order_item_id: item.id,
-        product_id: item.product_id,
-        product_name: item.product_name,
-        quantity: item.quantity_remaining,
-        max_quantity: item.quantity_remaining,
-        unit_size: item.unit_size || '',
-        tote_number: '',
-        notes: item.notes || null,
-      }));
+      .map((item) => {
+        const onOpenLoads = openLoads[item.id] ?? 0;
+        const available = unitsLeft(item.quantity_remaining, onOpenLoads);
+        return {
+          order_item_id: item.id,
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: available,
+          max_quantity: available,
+          on_open_loads: onOpenLoads,
+          unit_size: item.unit_size || '',
+          tote_number: '',
+          notes: item.notes || null,
+        };
+      });
     setDeliveryItems(drafts);
     // Items and customer failures were reported above; the order itself is good to deliver.
     setSelectedOrder(orderData);
@@ -682,6 +699,7 @@ export default function NewDelivery() {
                     </p>
                     <p className="text-xs text-secondary">
                       Remaining: {item.max_quantity} {item.unit_size || 'units'}
+                      {item.on_open_loads > 0 && ` (${item.on_open_loads} already on other open deliveries)`}
                     </p>
                   </div>
                   <input

@@ -6,7 +6,8 @@ vi.mock('../../lib/db', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/db')>()),
   supabaseUntyped: { rpc },
 }));
-vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
 import LabelCorrectionModal from './LabelCorrectionModal';
 
 it.each([true, false])('binds trailing zeros to preview and save with matching eligibility %s', async current => {
@@ -112,4 +113,51 @@ it('shows the original printed digits and requests rechecking when label evidenc
   }, error: null });
   render(<LabelCorrectionModal parentId="parent" profileId="user" onClose={vi.fn()} onFinished={vi.fn()} />);
   expect(await screen.findByText(/2\.10 lb\/gal/)).toHaveTextContent('Recheck the current label');
+});
+
+const loaded = (name: string, version: number) => ({ data: {
+  parent_id: 'parent', parent_name: 'Example', product_form: 'liquid', chemistry_version: version, epa_refusal: null,
+  chemistry: { ingredients: [{ row_id: 'row', ingredient_id: 'active', name, strength_value: 2.1, strength_unit: 'lb_per_gal',
+    strength_basis: 'active_ingredient', source: 'label' }], modes_of_action: [], fertilizer: [] },
+}, error: null });
+async function previewDraft(name: string) {
+  fireEvent.click(await screen.findByRole('checkbox', { name: new RegExp(name) }));
+  fireEvent.change(screen.getByLabelText('Strength on the label'), { target: { value: '2.10' } });
+  fireEvent.change(screen.getByLabelText('EPA number on this label'), { target: { value: '99999-42' } });
+  fireEvent.change(screen.getByLabelText(/Label link/), { target: { value: 'https://example.invalid/label' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+}
+const newer = { data: { before: {}, after: {}, refusal: null, preview_fingerprint: 'new', chemistry_version: 2, sizes: [] }, error: null };
+
+it.each(['succeeds', 'fails first'])('hides the old rows while changed chemistry reloads and the reload %s', async outcome => {
+  const reload = Promise.withResolvers<unknown>();
+  toast.mockReset();
+  rpc.mockReset().mockResolvedValueOnce(loaded('Old active', 1)).mockResolvedValueOnce(newer).mockReturnValueOnce(reload.promise);
+  render(<LabelCorrectionModal parentId="parent" profileId="user" onClose={vi.fn()} onFinished={vi.fn()} />);
+  await previewDraft('Old active');
+  await screen.findByText('Loading chemistry…');
+  // Nothing can be typed that a late answer would overwrite.
+  expect(screen.queryByLabelText('Strength on the label')).toBeNull();
+  if (outcome === 'succeeds') reload.resolve(loaded('New active', 2));
+  else {
+    const second = Promise.withResolvers<unknown>();
+    rpc.mockReturnValueOnce(second.promise);
+    reload.resolve({ data: null, error: new Error('Network lost') });
+    fireEvent.click(await screen.findByRole('button', { name: /retry|try again/i }));
+    await screen.findByText('Loading chemistry…');
+    second.resolve(loaded('New active', 2));
+  }
+  expect(await screen.findByRole('checkbox', { name: /New active/ })).not.toBeChecked();
+  expect(screen.getByLabelText(/Label link/)).toHaveValue('https://example.invalid/label');
+});
+
+it('keeps the draft after a failed preview and explains a busy label record', async () => {
+  toast.mockReset();
+  rpc.mockReset().mockResolvedValueOnce(loaded('Old active', 1))
+    .mockResolvedValueOnce({ data: null, error: { code: '55P03', message: 'could not obtain lock on row in relation "epa_registrations"' } });
+  render(<LabelCorrectionModal parentId="parent" profileId="user" onClose={vi.fn()} onFinished={vi.fn()} />);
+  await previewDraft('Old active');
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('Nothing was saved')));
+  expect(screen.getByLabelText('Strength on the label')).toHaveValue('2.10');
+  expect(rpc.mock.calls.map(([op]) => op)).toEqual(['get_parent_chemistry', 'preview_parent_label_correction']);
 });

@@ -64,7 +64,7 @@ test.describe('Prepayment Manager', () => {
     const customerField = modal.locator('select, [role="combobox"], input[placeholder*="customer" i]').first();
     const hasCustomer = await customerField.isVisible({ timeout: 3000 }).catch(() => false);
 
-    const amountField = modal.locator('input[type="number"], input[placeholder*="amount" i], input[name*="amount" i]').first();
+    const amountField = modal.locator('input[inputmode="decimal"], input[placeholder*="amount" i], input[name*="amount" i]').first();
     const hasAmount = await amountField.isVisible({ timeout: 3000 }).catch(() => false);
 
     expect(hasCustomer || hasAmount).toBe(true);
@@ -119,7 +119,7 @@ test.describe('Prepayment Manager', () => {
     }
 
     // Fill total amount
-    const amountInputs = modal.locator('input[type="number"]');
+    const amountInputs = modal.locator('input[inputmode="decimal"]');
     const amountCount = await amountInputs.count();
     if (amountCount > 0) {
       await amountInputs.first().fill('1000');

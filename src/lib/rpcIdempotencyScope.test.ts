@@ -400,6 +400,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // public literal their wrapper binds. 20270103180000 (KI-142) re-emits them only to refuse a closed PO and to bill one;
   // changing the literal would orphan existing receipts.
   _section9_cancel_purchase_order_serialized: ['cancel_purchase_order'],
+  // The serialized submit body was also split from its public wrapper; it must use the wrapper's
+  // operation to replay the same request key across the serialization boundary.
+  _section9_submit_purchase_order_serialized: ['submit_purchase_order'],
   _section9_create_vendor_bill_intent_impl_20260826: ['create_vendor_bill'],
   // Section 9 (20260826221000 onward) moved the public AP bodies into these impls behind their public wrappers, so
   // each kept the public literal its wrapper binds. 20270228160000 (#1912)
@@ -566,6 +569,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   _create_commission_payment_intent_impl_20260809: ['create_commission_payment'],
   _dispatch_job_locations_replay_impl_20261015: ['dispatch_job_locations'],
   _undispatch_job_locations_replay_impl_20261015: ['undispatch_job_locations'],
+  // #3541 (20270430110100) re-emits this renamed body; it keeps the receipt name its wrapper binds.
+  _assign_job_applicator_replay_impl_20261015: ['assign_job_applicator'],
   _create_inventory_hold_intent_impl_20260905: ['create_inventory_hold'],
   _transition_rebate_claim_replay_impl_20261015: ['transition_rebate_claim'],
   _create_rush_order_below_cost_impl_20260810: ['create_rush_order'],

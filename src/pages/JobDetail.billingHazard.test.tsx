@@ -121,6 +121,7 @@ vi.mock('../lib/dateUtils', async (orig) => {
 });
 
 import { Sentry } from '../lib/sentry';
+import { setLastRecipeId } from '../lib/recipeHelpers';
 import JobDetail from './JobDetail';
 
 const DRY_PRODUCT = {
@@ -259,7 +260,7 @@ function mountWith(
     savedApplicatorId?: string | null;
   },
   product: Record<string, unknown> = DRY_PRODUCT,
-  fixture?: { defaultsError?: boolean; serviceName?: string },
+  fixture?: { defaultsError?: boolean; serviceName?: string; tables?: Record<string, () => unknown> },
 ) {
   // One gate per mount, created BEFORE render so the by-id effect can only ever
   // observe the pending promise. `from('products')` is called more than once, so the
@@ -270,6 +271,7 @@ function mountWith(
   labelLookupGated = true;
 
   mockFrom.mockImplementation((table: string) => {
+    if (fixture?.tables?.[table]) return fixture.tables[table]();
     if (table === 'jobs' || table === 'jobs_crew') {
       const job = makeJob(chem, acres, licenseFixture?.savedApplicatorId ?? null);
       const hasFields = table === 'jobs_crew' || fixture?.defaultsError;
@@ -918,6 +920,81 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     }, { timeout: 15000 });
     expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
   }, 30000);
+
+  describe('Assign Anyway on an expired license (#3541)', () => {
+    const PAT = { id: 'app-expired', full_name: 'Expired Applicator', role: 'applicator', is_active: true };
+    const WITHIN_LABEL = {
+      ...HAZARD_CHEM, quantity: 100, unit: 'Lb', rate_per_acre: 1, rate_unit: 'Lb/ac',
+      cost_per_unit_cents: 150, price_per_unit_cents: 150,
+    };
+    const LIMITED = { ...DRY_PRODUCT, rate_unit: 'Lb/ac', max_label_rate: 2, max_label_rate_unit: 'Lb/ac' };
+    const recipeRows = (rate: number) => ({
+      data: [{ id: 'ri-1', recipe_id: 'recipe-1', product_id: DRY_PRODUCT.id, product_name: DRY_PRODUCT.product_name,
+        quantity: rate, unit: 'Lb', rate_per_acre: rate, rate_unit: 'Lb/ac', sort_order: 0, notes: null, price_per_unit_cents: 150 }],
+      error: null,
+    });
+
+    /** Picks the expired applicator, starts a recipe that has not loaded yet, saves, and leaves the warning open. */
+    async function openWarningWithRecipeLoading() {
+      let land!: (result: { data: unknown; error: unknown }) => void;
+      const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { land = resolve; });
+      setLastRecipeId('recipe-1');
+      mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === 'save_job' ? { job_id: 'job-1' } : null, error: null }));
+      mountWith(WITHIN_LABEL, 100, {
+        applicator: PAT, license: { profile_id: PAT.id, expiry_date: '2025-01-01', is_active: true },
+      }, LIMITED, { tables: {
+        app_settings: () => buildChain({ data: { setting_value: 'block' }, error: null }),
+        customers: () => buildChain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null }),
+        blend_recipes: () => buildChain({ data: [{ id: 'recipe-1', name: 'Hot Mix', is_active: true }], error: null }),
+        blend_recipe_items: () => {
+          const chain = buildChain({ data: [], error: null });
+          chain.then = held.then.bind(held);
+          return chain;
+        },
+      } });
+      await screen.findAllByRole('option', { name: 'Expired Applicator (applicator)' }, { timeout: 15000 });
+      fireEvent.change(screen.getByRole('option', { name: 'Select applicator...' }).closest('select')!, { target: { value: PAT.id } });
+      const save = (await screen.findAllByRole('button', { name: /save/i })).find((b) => !/recipe/i.test(b.textContent || ''))!;
+      fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/i }));
+      await clickSave(save);
+      const assign = await screen.findByRole('button', { name: /assign anyway/i }, { timeout: 15000 });
+      return {
+        assign,
+        landRecipe: (rate: number) => act(async () => { land(recipeRows(rate)); await held; }),
+      };
+    }
+
+    it('checks the mix again when a recipe finished loading while the warning was open', async () => {
+      authRole.current = 'sales_rep';
+      try {
+        const { assign, landRecipe } = await openWarningWithRecipeLoading();
+        await landRecipe(8);
+        expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('from recipe'));
+        await act(async () => { fireEvent.click(assign); });
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/exceed the product's max label rate/)));
+        expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
+        expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('assign_job_applicator');
+      } finally { authRole.current = 'admin'; }
+    }, 30000);
+
+    it('still saves and assigns when the recipe that landed is within the label', async () => {
+      authRole.current = 'sales_rep';
+      try {
+        const { assign, landRecipe } = await openWarningWithRecipeLoading();
+        await landRecipe(2);
+        await act(async () => { fireEvent.click(assign); });
+        await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_job_applicator', expect.objectContaining({ p_applicator_id: PAT.id })));
+      } finally { authRole.current = 'admin'; }
+    }, 30000);
+
+    it('asks an admin for the label override when the mix changed under the warning', async () => {
+      const { assign, landRecipe } = await openWarningWithRecipeLoading();
+      await landRecipe(8);
+      await act(async () => { fireEvent.click(assign); });
+      expect(await screen.findByLabelText(/Reason for the override/)).toBeInTheDocument();
+      expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
+    }, 30000);
+  });
 
   it('normalizes an intentionally blank field acreage to 0 in the save_job payload', async () => {
     mountWith({

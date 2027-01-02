@@ -1,0 +1,20 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`blend ticket owner migration > create_application_record_from_blend_ticket: adds the page and owner steps, drops only its own salesperson check; the reverse file restores it exactly 1`] = `
+[
+  "IF v_ticket.salesman_id IS NOT NULL AND v_ticket.salesman_id IS DISTINCT FROM v_actor",
+  "AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.is_active AND p.role = 'admin') THEN",
+  "RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED: this blend ticket belongs to another salesperson';",
+  "END IF;",
+]
+`;
+
+exports[`blend ticket owner migration > set_blend_ticket_product_quote_price: adds the page and owner steps, drops only its own salesperson check; the reverse file restores it exactly 1`] = `
+[
+  "IF NOT public.is_admin()",
+  "AND v_ticket.salesman_id IS NOT NULL",
+  "AND v_ticket.salesman_id IS DISTINCT FROM v_actor THEN",
+  "RAISE EXCEPTION 'SALESMAN_SCOPE_DENIED';",
+  "END IF;",
+]
+`;

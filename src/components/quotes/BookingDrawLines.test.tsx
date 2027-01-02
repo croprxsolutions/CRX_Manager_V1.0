@@ -20,16 +20,16 @@ describe('BookingDrawLines', () => {
     const cards = screen.getAllByRole('listitem');
     expect(cards).toHaveLength(2);
     expect(within(cards[0]).getByText('Glyphosate')).toBeInTheDocument();
-    const box = within(cards[0]).getByRole('spinbutton', { name: 'Quantity to draw for Glyphosate' });
+    const box = within(cards[0]).getByRole('textbox', { name: 'Quantity to draw for Glyphosate' });
     expect(box.className).toContain('min-h-12');
-    expect(within(cards[1]).getByRole('spinbutton', { name: 'Quantity to draw for Atrazine' })).toBeDisabled();
+    expect(within(cards[1]).getByRole('textbox', { name: 'Quantity to draw for Atrazine' })).toBeDisabled();
   });
 
   it('Send all remaining fills only lines with something left, to the hundredth', () => {
     render(<Harness stacked={false} rows={[row({ remaining: 333.34 }), row({ product_id: 'p2', product_name: 'Atrazine', remaining: 0, drawn: 10 })]} />);
     fireEvent.click(screen.getByRole('button', { name: 'Send all remaining' }));
-    expect(screen.getByRole('spinbutton', { name: 'Quantity to draw for Glyphosate' })).toHaveValue(333.34);
-    expect(screen.getByRole('spinbutton', { name: 'Quantity to draw for Atrazine' })).toHaveValue(null);
+    expect(screen.getByRole('textbox', { name: 'Quantity to draw for Glyphosate' })).toHaveValue('333.34');
+    expect(screen.getByRole('textbox', { name: 'Quantity to draw for Atrazine' })).toHaveValue('');
   });
 
   it('offers no Send all remaining when nothing is left on the booking', () => {

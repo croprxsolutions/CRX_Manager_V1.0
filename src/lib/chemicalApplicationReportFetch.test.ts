@@ -280,3 +280,39 @@ describe('fetchChemicalApplicationReportData — a partly sprayed job prints wha
     expect(data.products[0].total_applied).toBe(100);
   });
 });
+
+describe('fetchChemicalApplicationReportData — crop after the field rotates (#3482)', () => {
+  // The field grew corn when it was sprayed and is in soybeans now.
+  const jobWith = (status: string, crop: string | null) => ({
+    ...JOB_ROW, status,
+    job_fields: [{ ...JOB_ROW.job_fields[0], crop, field: { ...JOB_ROW.job_fields[0].field, crop_type: 'Soybeans' } }],
+  });
+  const SPRAYED = {
+    id: 'ar-1', created_at: '2026-06-26T15:00:00Z', sprayed_revision: 1, planned_acres: 40, job_applied_record_id: null,
+    application_record_fields: [{ field_id: 'f1', acres: 40 }],
+  };
+  const cropsOf = async (status: string, crop: string | null, records: unknown[]) => {
+    wireSupabase(jobWith(status, crop), PRODUCT_LABEL_ROWS, [], records);
+    mockResolveBilledCustomers.mockResolvedValue({ complete: true, customers: [{ customer_name: 'Parity Test Farm', account_number: 'PTF-11' }] });
+    return [(await fetchChemicalApplicationReportData('job-1'))!, (await fetchApplicatorSheetData('job-1'))!]
+      .map((data) => data.fields[0].crop);
+  };
+
+  it.each(['completed', 'invoiced'])('leaves a blank saved crop unrecorded on a %s job, with or without sprayed figures', async (status) => {
+    expect(await cropsOf(status, null, [SPRAYED])).toEqual([null, null]);
+    expect(await cropsOf(status, null, [{ ...SPRAYED, sprayed_revision: null }])).toEqual([null, null]);
+    expect(await cropsOf(status, null, [])).toEqual([null, null]);
+  });
+
+  it('leaves it unrecorded when a sprayed job is open again', async () => {
+    expect(await cropsOf('in_progress', null, [SPRAYED])).toEqual([null, null]);
+  });
+
+  it('prints the crop saved on the job', async () => {
+    expect(await cropsOf('completed', 'Corn', [SPRAYED])).toEqual(['Corn', 'Corn']);
+  });
+
+  it('still uses the field\'s current crop before the job is sprayed', async () => {
+    expect(await cropsOf('scheduled', null, [])).toEqual(['Soybeans', 'Soybeans']);
+  });
+});

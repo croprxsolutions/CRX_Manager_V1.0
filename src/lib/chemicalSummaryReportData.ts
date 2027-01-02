@@ -222,15 +222,23 @@ export interface ChemicalSummaryCsvRow extends Record<string, unknown> {
 
 /**
  * Flatten the aggregated rows into CSV-ready records (criterion 3: "ideally a CSV
- * export too"). One row per product+unit line; the included/excluded job accounting
- * is conveyed by the report header/toast, not the per-product CSV.
+ * export too"). One row per product+unit line, then a marker block naming each excluded
+ * job and why, as the Projected Use CSV does, so a CSV passed on alone is not mistaken for
+ * the whole selection. Marker rows reuse the columns: unit = job #, gl_lb_equiv = reason.
  */
 export function chemicalSummaryCsvRows(data: ChemicalSummaryReportData): ChemicalSummaryCsvRow[] {
-  return data.rows.map((r) => ({
+  const rows: ChemicalSummaryCsvRow[] = data.rows.map((r) => ({
     product_name: r.product_name,
     unit: r.unit,
     total_quantity: fmtAppliedAmount(r.total_quantity),
     gl_lb_equiv: r.gl_lb_display,
     job_count: r.job_count,
   }));
+  if (data.excluded_jobs.length === 0) return rows;
+  const marker = { unit: '', total_quantity: '', gl_lb_equiv: '', job_count: 0 };
+  rows.push({ ...marker, product_name: `EXCLUDED — NOT in the totals (${data.excluded_jobs.length} job(s))` });
+  for (const j of data.excluded_jobs) {
+    rows.push({ ...marker, product_name: 'EXCLUDED job', unit: j.job_number || j.job_id, gl_lb_equiv: j.reason });
+  }
+  return rows;
 }

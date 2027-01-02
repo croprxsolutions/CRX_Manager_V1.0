@@ -7,7 +7,7 @@ import { supabase, assertRpcResult } from '../../lib/db';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
 import { CriticalActionHandledError, runCriticalAction } from '../../lib/criticalAction';
-import { parseDollarsToCents } from '../../lib/parseCents';
+import { readDollarEntry } from '../../lib/parseCents';
 import { formatCents as fmt } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
@@ -33,12 +33,13 @@ export function useRefundForm(o: { customerId: string; basics: DialogBasics | nu
   const availableCents = credits.reduce((s, c) => s + c.balance_cents, 0);
   const pickedOnly = source === 'pick' && pickedId ? pickedId : null;
   const refundCap = credits.filter((c) => !pickedOnly || c.id === pickedOnly).reduce((s, c) => s + c.balance_cents, 0);
-  const amountCents = parseDollarsToCents(amount);
+  const { cents: amountCents, problem: amountProblem } = readDollarEntry(amount);
   const errors = {
     ...refundErrors({
-      amountCents: amount.trim() ? amountCents : 0, availableCents: refundCap, paidOn, reference, reason: o.reason, today: o.today,
+      amountCents, availableCents: refundCap, paidOn, reference, reason: o.reason, today: o.today,
       closed: o.basics?.closed ?? [],
     }),
+    ...(amountProblem ? { amount: amountProblem } : {}),
     // "A credit I pick" with no credit picked never falls back to oldest first (Sol r1 H1).
     ...(source === 'pick' && !pickedId ? { credit: 'Pick the credit to take it from.' } : {}),
   };

@@ -35,7 +35,7 @@ async function loadParentNames(rows: ProductChangeHistoryEntry[], isCurrent: () 
   if (ids.length === 0) return new Map();
   try {
     const { data, error } = await supabaseUntyped.from('product_parent_events')
-      .select('id, product_parents(name)')
+      .select('id, product_parents!product_parent_events_parent_id_fkey(name)')
       .in('id', ids);
     if (error) throw error;
     // Many-to-one, so PostgREST sends one parent object; the untyped client types it as a list.

@@ -4,7 +4,7 @@ import { act, render, screen, fireEvent } from '@testing-library/react';
 import GroundCrewsManager from './GroundCrewsManager';
 import type { GroundCrew } from '../../types';
 
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'admin-1', role: 'admin' } }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'admin-1', role: 'admin' }, isSignedInAs: () => true }) }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 

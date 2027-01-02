@@ -16,7 +16,7 @@ vi.mock('./db', () => ({
 vi.mock('./jobMapImages', () => ({ fetchJobMapImages: vi.fn(), fetchJobFieldLocations: vi.fn(async () => new Map()) }));
 vi.mock('./fieldMarkerData', () => ({ MARKER_REQUEST_TIMEOUT_MS: 15_000, readFieldMarkers: vi.fn() }));
 
-import { describeApplicatorPrintFailure, fetchApplicatorSheetBillingSplits, INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
+import { describeApplicatorPrintFailure, fetchApplicatorSheetBillingSplits, fetchPreviousApplications, INCOMPLETE_PRINT_FIELDS, prepareApplicatorSheetPrintData } from './applicatorSheetPrintData';
 import { DEFAULT_APPLICATOR_PRINT_OPTIONS } from './applicatorPrintOptions';
 import { readFieldMarkers } from './fieldMarkerData';
 import { fetchJobMapImages } from './jobMapImages';
@@ -256,4 +256,17 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
     reply({ data: [{ id: 'p-1', epa_registration: null, signal_word: 'Caution', rei_hours: 24, phi_days: 7 }], error: null });
     expect((await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true })).safety).toBeNull();
   });
+});
+
+it('shows a spray record being corrected as a placeholder in the field history, never its old rates', async () => {
+  const product_data = [{ product_name: 'TEST Herbicide', rate_per_acre: 1, rate_unit: 'pt' }];
+  const rows = [
+    { application_date: '2026-06-02', product_data, applicator_name: 'Sam', source_type: 'job', source_id: 'job-2', being_corrected: true },
+    { application_date: '2026-06-01', product_data, applicator_name: 'Sam', source_type: 'job', source_id: 'job-3', being_corrected: false },
+  ];
+  const select = vi.fn(() => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: rows, error: null }) }) }) }));
+  mockFrom.mockReturnValue({ select });
+  const [history] = await fetchPreviousApplications([{ field_id: 'f1', stop: 1, field_name: 'North', county: null, state: null, acres: 1, crop: null, pest: null }], 'job-1', 3);
+  expect(select).toHaveBeenCalledWith(expect.stringContaining('being_corrected'));
+  expect(history.records.map((record) => record.summary)).toEqual(['Spray record being corrected', expect.stringContaining('TEST Herbicide')]);
 });

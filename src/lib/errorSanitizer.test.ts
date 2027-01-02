@@ -2,6 +2,19 @@ import { describe, it, expect } from 'vitest';
 import { isCommissionPayoutsOff, sanitizeError } from './errorSanitizer';
 
 describe('sanitizeError', () => {
+  it('turns a no-cost item price refusal into plain words without the product id', () => {
+    const text = sanitizeError({ code: 'P0001', message: 'PRICE_FIXED_AT_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
+    expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');
+    expect(text).not.toContain('38fe6c9c');
+  });
+
+  it('passes the server sentence for other no-cost item refusals, dropping control characters', () => {
+    expect(sanitizeError('NO_COST_ITEM_HAS_HISTORY: Water already has quote lines recorded, so it cannot become a no-cost item.\u202E'))
+      .toBe('Nothing was saved. Water already has quote lines recorded, so it cannot become a no-cost item.');
+    expect(sanitizeError('NO_COST_ITEM_NOT_NEW: Water existed before no-cost items. Add a new product for the no-cost version.'))
+      .toBe('Nothing was saved. Water existed before no-cost items. Add a new product for the no-cost version.');
+  });
+
   it('tells the admin to reload after a stale purchase order cost correction', () => {
     expect(sanitizeError({ code: 'P0001', message: 'PO_COST_CHANGED_SINCE_LOADED: stale line' }))
       .toBe('A line’s cost or product changed since you opened this purchase order. Nothing was saved. Review the reloaded lines and save again');
@@ -17,6 +30,13 @@ describe('sanitizeError', () => {
       .toMatch(/^A customer's stored prepayment balance doesn't match their prepayment credits.*Ask an admin/);
     expect(sanitizeError({ message: 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: later payment' }))
       .toMatch(/^This statement date is in the past/);
+  });
+
+  it('explains the sales rep credit ownership refusals in plain words', () => {
+    expect(sanitizeError({ message: 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name' }))
+      .toBe('You can only change or post invoices under your own name');
+    expect(sanitizeError({ message: 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name' }))
+      .toBe('You can only apply credit memos under your own name. Ask an admin to apply this one');
   });
 
   it('explains how to correct mismatched rebate claim links', () => {
@@ -56,6 +76,11 @@ describe('sanitizeError', () => {
       .toBe('You do not have access to this page. Ask an administrator if you need access');
   });
 
+  it('explains why lots wait for an open correction', () => {
+    expect(sanitizeError({ message: 'APPLICATION_RECORD_BEING_CORRECTED: This spray record is being corrected. Finish the correction, then enter its lots.' }))
+      .toBe('Nothing was saved. This spray record is being corrected. Finish the correction, then enter its lots');
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');
@@ -70,11 +95,24 @@ describe('sanitizeError', () => {
       .toBe('No prices were changed. The same product appears on more than one row of the price sheet. Download a fresh price sheet and make your changes in it, without copying or pasting product rows');
   });
 
+  it('says who can change a delivery on another sales rep\'s order, and names the ones a cancel refused', () => {
+    expect(sanitizeError({ message: "DELIVERY_OTHER_REP: this delivery is on another sales rep's order" }))
+      .toMatch(/^Nothing was saved\. This delivery is on another sales rep's order\. That rep or an admin can change it; you can still move its date/);
+    expect(sanitizeError({ message: "DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: DEL-1, DEL-2" }))
+      .toBe("Nothing was cancelled. On another sales rep's order: DEL-1, DEL-2. That rep or an admin can cancel it");
+  });
+
   it('explains a refused delivery Unassigned in plain words', () => {
     expect(sanitizeError({ message: 'DRIVER_CHANGED: the driver was changed since the form opened; reload and try again' }))
       .toMatch(/^Nothing was saved\. The driver was changed since you opened this form/);
+    expect(sanitizeError({ message: 'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again' }))
+      .toMatch(/^Your latest changes were not saved\. This delivery changed after you opened this form/);
     expect(sanitizeError({ message: 'DRIVER_CLEAR_STARTED: a started delivery cannot be unassigned; assign another driver instead' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so it cannot be unassigned/);
+    expect(sanitizeError({ message: 'Cannot edit a completed delivery' }))
+      .toMatch(/^Nothing was saved\. This delivery was completed, cancelled or voided/);
+    expect(sanitizeError({ message: 'Cannot edit a voided delivery' }))
+      .toMatch(/^Nothing was saved\. This delivery was completed, cancelled or voided/);
     expect(sanitizeError({ message: 'Cannot edit delivery items once delivery is in progress' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
   });
@@ -521,6 +559,7 @@ describe('sanitizeError', () => {
     expect(sanitizeError('QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE: a booking\'s tier and planned flag change only by saving the quote'))
       .toBe("A booking's tier and planned flag change only by saving the quote");
     expect(sanitizeError('SALESMAN_SCOPE_DENIED')).toBe("Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work");
+    expect(sanitizeError('SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales rep')).toBe('This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it');
     expect(sanitizeError('INVOICE_SCOPE_DENIED')).toBe('You can only change or post invoices under your own name');
     // Replay-binding refusals (20261016060000): nothing changed, and the operator is told why.
     const intent = sanitizeError({ message: 'IDEMPOTENCY_INTENT_MISMATCH', details: '{"result":{"id":"x"}}' });
@@ -995,5 +1034,9 @@ describe('M9 refund and returned-check refusals', () => {
   it('keeps the first-send check refusal, without control characters (KI-193)', () => {
     expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
       .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
+  });
+  it('keeps the passed-expiry send refusal', () => {
+    expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
+      .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
   });
 });

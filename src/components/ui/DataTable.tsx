@@ -1,6 +1,7 @@
 import { useState, useMemo, type ReactNode } from 'react';
 import { Search, ArrowUpDown, ArrowUp, ArrowDown, ChevronDown } from 'lucide-react';
 import EmptyState, { LoadFailedState } from './EmptyState';
+import Button from './Button';
 import { applyTableSearchSort, type SortDir } from '../../lib/tableSearchSort';
 import { useIsPhone } from '../../hooks/useIsPhone';
 
@@ -164,6 +165,23 @@ export default function DataTable<T extends Record<string, any>>({
     setSort(sortKey === key ? { key, dir: nextDir } : { key, dir: 'asc' });
   };
 
+  function renderEmptyState() {
+    // Pages that control search own their filter reset and empty-state actions.
+    if (controlledSearch || data.length === 0) {
+      return <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />;
+    }
+    return (
+      <EmptyState
+        title="No matches found"
+        description="Try a different search or clear it to see the list again."
+        action={
+          <Button variant="secondary" size="lg" onClick={() => setSearch('')}>
+            Clear search
+          </Button>
+        }
+      />
+    );
+  }
 
   return (
     <div>
@@ -200,11 +218,7 @@ export default function DataTable<T extends Record<string, any>>({
       ) : loadError ? (
         <LoadFailedState onRetry={onRetry} />
       ) : filtered.length === 0 ? (
-        <EmptyState
-          title={emptyTitle}
-          description={emptyDescription}
-          action={emptyAction}
-        />
+        renderEmptyState()
       ) : phoneRow ? (
         <ul className="overflow-hidden rounded-xl border border-gray-200 bg-white divide-y divide-gray-100">
           {filtered.map((row, idx) => (

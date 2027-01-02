@@ -57,7 +57,18 @@ describe('LotTrace', () => {
     expect(screen.getByText('Joe Driver')).toBeInTheDocument();
   });
 
-  it('counts one application when multiple product rows share its record', async () => {
+  it('says when a record is being corrected and when a correction cleared the lot', async () => {
+    mockTraceLot.mockResolvedValue([{ ...ROW, being_corrected: true, lot_cleared: true }]);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    expect(await screen.findByText('Being corrected')).toBeInTheDocument();
+    expect(screen.getByText('Cleared by a correction')).toBeInTheDocument();
+    // Near the front of the table, so a phone shows the mark without a sideways scroll.
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)[1]).toContain('Record #');
+  });
+
+  it('counts one spray record when multiple product rows share its record', async () => {
     const secondProductRow = { ...ROW, product_id: 'p2', product_name: 'Herbicide B' };
     mockTraceLot.mockResolvedValue([ROW, secondProductRow]);
     render(<LotTrace />);
@@ -68,9 +79,18 @@ describe('LotTrace', () => {
     const summary = await screen.findByText(
       (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
     );
-    expect(summary).toHaveTextContent('1 application used lot LOT-9.');
+    expect(summary).toHaveTextContent('1 spray record used lot LOT-9.');
     expect(screen.getByRole('row', { name: /Herbicide A/ })).toBeInTheDocument();
     expect(screen.getByRole('row', { name: /Herbicide B/ })).toBeInTheDocument();
+  });
+
+  it('points at the old field when a correction moved the pass that used the lot', async () => {
+    mockTraceLot.mockResolvedValue([ROW, { ...ROW, field_names: 'South 80', lot_cleared: true }]);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    expect(await screen.findByText('South 80')).toBeInTheDocument();
+    expect(screen.getByText(/1 spray record used lot/)).toHaveTextContent('A correction cleared the lot from 1 row below. Check those fields too.');
   });
 
   it('counts different application records separately', async () => {
@@ -89,7 +109,7 @@ describe('LotTrace', () => {
     const summary = await screen.findByText(
       (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
     );
-    expect(summary).toHaveTextContent('2 applications used lot LOT-9.');
+    expect(summary).toHaveTextContent('2 spray records used lot LOT-9.');
   });
 
   it('shows an empty state when no application used the lot', async () => {

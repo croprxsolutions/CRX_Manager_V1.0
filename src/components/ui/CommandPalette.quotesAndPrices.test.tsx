@@ -39,7 +39,7 @@ function chain(table: string, reply: (table: string, calls: string[][]) => Reply
   return self;
 }
 
-const QUOTE_BY_NUMBER = { id: 'q1', quote_number: 'Q-1042', status: 'sent', created_at: '2026-11-02T00:00:00Z', customer: { farm_name: 'Hill Farms' } };
+const QUOTE_BY_NUMBER = { id: 'q1', quote_number: 'Q-1042', status: 'sent', quote_sections: [{ confidence: null }], created_at: '2026-11-02T00:00:00Z', customer: { farm_name: 'Hill Farms' } };
 const QUOTE_BY_NAME = { id: 'q2', quote_number: 'Q-0999', status: 'closed_short', created_at: '2026-10-01T00:00:00Z', customer: { farm_name: 'Q Ranch' } };
 
 function tables(table: string, calls: string[][]): Reply {
@@ -74,7 +74,7 @@ describe('CommandPalette quotes and prices', () => {
   it('lists matching quotes, newest first, and opens the quote', async () => {
     renderAndSearch('q-1');
     expect(await screen.findByText('Quote Q-1042')).toBeInTheDocument();
-    expect(screen.getByText('Hill Farms · Booked')).toBeInTheDocument();
+    expect(screen.getByText('Hill Farms · Presented')).toBeInTheDocument();
     expect(screen.getByText('Quote Q-0999')).toBeInTheDocument();
     expect(screen.getByText('Q Ranch · Closed short')).toBeInTheDocument();
     const options = screen.getAllByRole('option').map((o) => o.textContent ?? '');

@@ -9,7 +9,7 @@
  * the wrong day here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ vi.mock('../lib/db', async () => {
   return {
     ...actual,
     supabase: {
-      from: () => reply(),
+      from: (table: string) => reply(H.functions[table]),
       rpc: (name: string, args: unknown) => {
         H.rpcCalls.push([name, args]);
         return reply(H.functions[name]);
@@ -78,6 +78,40 @@ afterEach(() => {
 });
 
 describe('Accounts Receivable in the evening, Central time', () => {
+  it.each([
+    [100.09, '$100.09', '-$0.01'],
+    [100.10, '$100.10', '$0.00'],
+    ['100.11', '$100.11', '$0.01'],
+  ] as const)('subtracts credits in cents when the amount owed is %s', async (owed, displayed, expected) => {
+    H.functions.get_ar_aging = [{ customer_id: 'c1', total_outstanding: owed }];
+    H.functions.prepay_credits = [{ id: 'p1', balance_cents: 10000 }];
+    H.functions.invoices = [{ id: 'i1', balance_cents: '-10' }];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    const net = await screen.findByText('Net Position');
+    expect(net.nextElementSibling?.textContent).toBe(expected);
+    expect(screen.getByText('Total Owed').nextElementSibling?.textContent).toBe(displayed);
+    expect(screen.getByText('Unused Prepay').nextElementSibling?.textContent).toBe('$100.00');
+    expect(screen.getByText('Credit Memos').nextElementSibling?.textContent).toBe('$0.10');
+  });
+
+  it('withholds the net if a customer is excluded', async () => {
+    H.functions.get_ar_aging = [{ customer_id: 'c1', total_outstanding: null, unavailable_reason: 'unavailable' }];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    expect((await screen.findByText('Net Position')).nextElementSibling).toHaveTextContent('Not available');
+  });
+
+  it.each([
+    ['get_ar_aging', { total_outstanding: 100.001 }],
+    ['get_ar_aging', { total_outstanding: 'invalid' }],
+    ['prepay_credits', { balance_cents: Number.MAX_SAFE_INTEGER + 1 }],
+    ['invoices', { balance_cents: -1.5 }],
+  ])('shows the failed summary for invalid money from %s', async (source, row) => {
+    H.functions[source] = [row];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    expect(await screen.findByText('The money summary could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Net Position')).not.toBeInTheDocument();
+  });
+
   it("the summary strip asks for Chicago's date, not tomorrow's", async () => {
     // On another tab only the strip asks for the aging.
     render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
@@ -95,6 +129,13 @@ describe('Accounts Receivable in the evening, Central time', () => {
     expect(agingDates()).toEqual(['2026-10-20', '2026-10-20']);
   });
 
+  // The Statement dialog's date picker shows month/day/year segments; read them back as YYYY-MM-DD.
+  const printDialogDate = async () => {
+    const group = await screen.findByRole('group', { name: 'Statement date' });
+    const part = (t: string) => within(group).getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === t)!.textContent!;
+    return `${part('year')}-${part('month').padStart(2, '0')}-${part('day').padStart(2, '0')}`;
+  };
+
   it('Batch Print starts on the same Chicago date that Email Statements uses', async () => {
     H.functions.get_ar_aging = [{
       customer_id: 'c1', farm_name: 'Big Farm', current_amount: 10, days_30: 0, days_60: 0, days_90: 0,
@@ -104,8 +145,7 @@ describe('Accounts Receivable in the evening, Central time', () => {
     // The customer's row has the table's only checkbox.
     fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     fireEvent.click(await screen.findByRole('button', { name: /Batch Print \(1\)/ }));
-    const dateBox = (await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement;
-    expect(dateBox.value).toBe('2026-10-20');
+    expect(await printDialogDate()).toBe('2026-10-20');
     // Loaded once: a reload would swap in the loading placeholder and take the pop-up with it.
     expect(agingDates()).toEqual(['2026-10-20']);
   });
@@ -116,8 +156,6 @@ describe('Accounts Receivable in the evening, Central time', () => {
       over_90: 0, total_outstanding: 10, prepay_balance_cents: 0, open_credit_cents: 0,
     }];
   };
-  const printDialogDate = async () =>
-    ((await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement).value;
 
   it("Print Statement from an aging row starts on the table's date", async () => {
     oneCustomer();
@@ -153,7 +191,6 @@ describe('Accounts Receivable in the evening, Central time', () => {
     await waitFor(() => expect(agingDates()).toEqual(['2026-10-20', '2026-09-30']));
     fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     fireEvent.click(await screen.findByRole('button', { name: /Batch Print \(1\)/ }));
-    const dateBox = (await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement;
-    expect(dateBox.value).toBe('2026-09-30');
+    expect(await printDialogDate()).toBe('2026-09-30');
   });
 });

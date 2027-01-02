@@ -1,0 +1,3 @@
+## 2026-12-22 - Three lint checks for mistakes that kept coming back
+
+New rules in `eslint-local-rules/`, run by the normal `npm run lint`: `stale-reply-guard` (a screen effect that loads data must drop a reply that arrives after the user moved on), `busy-flag-reset-in-finally` (a Loading/Saving flag must be reset in `finally`), `no-blank-to-number-input` (a number box must not turn a blank box into 0 or NaN). Two small fixes the rules found: the Team Board activity log and the Ground Crews "add member" button can no longer stay stuck when a read throws. Existing cases are grandfathered by file (known issue file of the same date). Tests: `src/lib/eslintLocalRules.test.ts`. Review and numbers: `docs/audits/2026-12-22-repeat-bug-checks.md`.

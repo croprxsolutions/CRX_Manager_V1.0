@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deliveryLineFigures } from './deliveryLineRemaining';
+import { deliveryLineFigures, unitsLeft } from './deliveryLineRemaining';
 
 describe('deliveryLineFigures (F05 "Remaining After")', () => {
   it('a completed partial load does not count itself twice (staging DEL-00031: 2 ordered, 1 delivered)', () => {
@@ -23,5 +23,17 @@ describe('deliveryLineFigures (F05 "Remaining After")', () => {
   });
   it('never shows a negative number on an already-over legacy line', () => {
     expect(deliveryLineFigures({ status: 'scheduled', ordered: 2, orderDelivered: 3, otherOpen: 1, scheduled: 1, actual: 0 }).remainingAfter).toBe(0);
+  });
+});
+
+describe('unitsLeft (#4020)', () => {
+  it('leaves no decimal dust: a fully allocated line is exactly 0', () => {
+    expect(unitsLeft(1, 0.7, 0.3)).toBe(0);
+    expect(unitsLeft(1, 0.7)).toBe(0.3); // plain subtraction gives 0.30000000000000004, which the server refuses
+    expect(deliveryLineFigures({ status: 'scheduled', ordered: 1, orderDelivered: 0, otherOpen: 0.7, scheduled: 0.3, actual: 0 }).remainingAfter).toBe(0);
+  });
+  it('keeps every digit of a long decimal, and never goes below zero', () => {
+    expect(unitsLeft(3.3333333333333335)).toBe(3.3333333333333335);
+    expect(unitsLeft(2, 3)).toBe(0);
   });
 });

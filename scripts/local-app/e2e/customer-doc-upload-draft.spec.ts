@@ -21,6 +21,7 @@ test('customer document upload completion leaves the next file and its fields in
   const releaseSecond = Promise.withResolvers<void>();
   const secondStarted = Promise.withResolvers<void>();
   const transfers: string[] = [];
+  let fileChecks = 0;
   const cors = {
     'access-control-allow-origin': '*',
     'access-control-allow-headers': 'authorization, apikey, content-type, x-client-info, x-upsert',
@@ -47,6 +48,11 @@ test('customer document upload completion leaves the next file and its fields in
     await page.route('**/functions/v1/customer-document-files', async (route) => {
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
       const request = route.request().postDataJSON() as { action: string; customer_id: string; filename: string };
+      // Each confirmed save asks once whether its stored file is there.
+      if (request.action === 'download') {
+        fileChecks += 1;
+        return route.fulfill({ headers: { ...cors, 'content-type': 'application/octet-stream' }, body: 'Invented proof' });
+      }
       expect(request.action).toBe('prepare_upload');
       expect(request.customer_id).toBe(customer);
       expect([first.filename, second.filename]).toContain(request.filename);
@@ -134,6 +140,7 @@ test('customer document upload completion leaves the next file and its fields in
     await expect(expires).toHaveValue('2028-03-01');
     await expect(notes).toHaveValue('Notes for a later file');
     expect(transfers).toEqual([first.filename, second.filename]);
+    expect(fileChecks).toBe(2);
     const saved = localSql(`SELECT json_agg(row_to_json(d) ORDER BY d.filename) FROM (
       SELECT filename, document_type, effective_date, expiration_date, notes
       FROM public.customer_documents WHERE customer_id = '${customer}'

@@ -27,6 +27,7 @@ import LabelAdjuvants from '../components/products/LabelAdjuvants';
 import ProductMarginFloorCard from '../components/products/ProductMarginFloorCard';
 import ProductStockCard from '../components/products/ProductStockCard';
 import ProductRateCorrectionModal from '../components/products/ProductRateCorrectionModal';
+import NoCostItemPanel from '../components/products/NoCostItemPanel';
 import ProductParentPanel from '../components/products/ProductParentPanel';
 import ProductWeightCard from '../components/products/ProductWeightCard';
 import ProductChemistrySection from '../components/products/ProductChemistrySection';
@@ -492,6 +493,9 @@ export default function ProductDetail() {
   }, { report: { tags: { read: 'product_detail_cost_basis' } } });
   const reloadCostBasis = costBasisRead.reload;
   const costBasisWorkspace = costBasisRead.status === 'loaded' ? costBasisRead.data : null;
+  // A no-cost item's cost stays $0 for good (NO_COST_ITEM_COST_LOCKED), so no other basis can be chosen for it.
+  const costBasisLocked = Boolean(persistedProduct?.no_cost_item);
+  const costBasisSelectable = Boolean(costBasisWorkspace?.enabled) && !costBasisLocked;
   const currentBasis = costBasisWorkspace?.current_basis;
   const currentBasisPoint = currentBasis && supplierHistoryRead.status === 'loaded'
     ? supplierHistoryRead.data.points.find((point) => point.stream === 'selected_cost_basis' && point.source_id === currentBasis.id)
@@ -771,6 +775,7 @@ export default function ProductDetail() {
     if (!costBasisWorkspace?.enabled) {
       throw new Error('Choosing a cost basis is turned off for now.');
     }
+    if (costBasisLocked) throw new Error('This is a no-cost item. Its cost stays at $0, so no other cost basis can be chosen.');
     if (reloadRequired) throw new Error('Reload this Product before making another change.');
     if (!id || costBasisWorkspace.product.id !== id || persistedProduct?.id !== id) {
       throw new Error('Reload this Product before selecting a cost basis.');
@@ -2203,7 +2208,7 @@ export default function ProductDetail() {
                   inputMode="decimal"
                   value={msrpDraft ?? (product.msrp_cents == null ? '' : centsToDollarInput(product.msrp_cents))}
                   onChange={(e) => setMsrpDraft(e.target.value)}
-                  disabled={saving || productReading || reloadRequired}
+                  disabled={saving || productReading || reloadRequired || Boolean(persistedProduct?.no_cost_item)}
                   className={msrpInvalid ? 'border-red-500 focus:ring-red-200 focus:border-red-500' : undefined}
                   aria-invalid={msrpInvalid}
                   aria-describedby={msrpInvalid ? 'product-msrp-error' : undefined}
@@ -2278,6 +2283,14 @@ export default function ProductDetail() {
             <PhoneSection title="Pricing & Margins" {...sectionProps('pricing', reloadRequired)}>
             <Card>
               <CardHeader title="Pricing" accent="& Margins" />
+              {isAdmin && !isNew && profile && persistedProduct && persistedProduct.id === id && (
+                <NoCostItemPanel
+                  product={persistedProduct}
+                  profileId={profile.id}
+                  busy={hasUnsavedProductChanges || reloadRequired || saving}
+                  onMarked={() => { void fetchProduct(); }}
+                />
+              )}
               {justCreated && persistedProduct?.tier1_price == null && persistedProduct?.tier2_price == null && persistedProduct?.tier3_price == null && (
                 <div className="p-3 mb-4 bg-green-50 border border-green-200 rounded-lg text-sm text-green-900" role="status">
                   Product created. Now set its prices: choose a pricing mode, enter them, and Apply. Until then it has no price, and quotes, jobs and orders refuse it.
@@ -2322,7 +2335,8 @@ export default function ProductDetail() {
                         {product.current_cost == null ? 'N/A' : formatExactUSD(product.current_cost)}
                       </output>
                     </div>
-                    {!isNew && (
+                    {/* A no-cost item's cost is locked at $0 by the database (NO_COST_ITEM_COST_LOCKED). */}
+                    {!isNew && !persistedProduct?.no_cost_item && (
                       <Button variant="secondary" size="sm" icon={<DollarSign className="w-3 h-3" />} showChevron={false} onClick={() => setCostModal(true)} aria-label="Update cost" className="mt-5">
                         Update
                       </Button>
@@ -2331,8 +2345,8 @@ export default function ProductDetail() {
                 </div>
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 1</h4>
-                  <Input id="tier1-price" aria-label="Tier 1 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier1_price')} onChange={(e) => updatePricingMoney('tier1_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier1-net-margin" aria-label="Tier 1 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier1_margin ?? (product.tier1_margin != null ? (product.tier1_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier1_margin', e.target.value)} placeholder="e.g., 20 for 20%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier1-price" aria-label="Tier 1 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier1_price')} onChange={(e) => updatePricingMoney('tier1_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier1-net-margin" aria-label="Tier 1 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier1_margin ?? (product.tier1_margin != null ? (product.tier1_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier1_margin', e.target.value)} placeholder="e.g., 20 for 20%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier1_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>
@@ -2351,8 +2365,8 @@ export default function ProductDetail() {
                 </div>
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 2</h4>
-                  <Input id="tier2-price" aria-label="Tier 2 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier2_price')} onChange={(e) => updatePricingMoney('tier2_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier2-net-margin" aria-label="Tier 2 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier2_margin ?? (product.tier2_margin != null ? (product.tier2_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier2_margin', e.target.value)} placeholder="e.g., 25 for 25%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier2-price" aria-label="Tier 2 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier2_price')} onChange={(e) => updatePricingMoney('tier2_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier2-net-margin" aria-label="Tier 2 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier2_margin ?? (product.tier2_margin != null ? (product.tier2_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier2_margin', e.target.value)} placeholder="e.g., 25 for 25%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier2_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>
@@ -2374,8 +2388,8 @@ export default function ProductDetail() {
                 <div />
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 3</h4>
-                  <Input id="tier3-price" aria-label="Tier 3 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier3_price')} onChange={(e) => updatePricingMoney('tier3_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier3-net-margin" aria-label="Tier 3 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier3_margin ?? (product.tier3_margin != null ? (product.tier3_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier3_margin', e.target.value)} placeholder="e.g., 30 for 30%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier3-price" aria-label="Tier 3 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier3_price')} onChange={(e) => updatePricingMoney('tier3_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier3-net-margin" aria-label="Tier 3 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier3_margin ?? (product.tier3_margin != null ? (product.tier3_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier3_margin', e.target.value)} placeholder="e.g., 30 for 30%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier3_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>
@@ -2490,7 +2504,11 @@ export default function ProductDetail() {
                       </div>
                     </div>
 
-                    {!costBasisWorkspace.enabled && (
+                    {costBasisLocked ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                        This is a no-cost item. Its cost stays at $0 for good, so no other cost basis can be chosen.
+                      </div>
+                    ) : !costBasisWorkspace.enabled && (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                         Choosing a cost basis is turned off for now. You can review evidence below, but selection controls remain disabled.
                       </div>
@@ -2503,7 +2521,7 @@ export default function ProductDetail() {
                           id="cost-basis-pricing-behavior"
                           value={costBasisPricingBehavior}
                           onChange={(event) => setCostBasisPricingBehavior(event.target.value as CostBasisPricingBehavior)}
-                          disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
+                          disabled={!costBasisSelectable || costBasisBusy || costBasisUnsure || reloadRequired}
                           className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                         >
                           <option value="keep_sell_prices">Keep current sell prices; recalculate margins</option>
@@ -2515,7 +2533,7 @@ export default function ProductDetail() {
                         value={costBasisReason}
                         onChange={(event) => setCostBasisReason(event.target.value)}
                         placeholder="Why this evidence is the right basis"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
+                        disabled={!costBasisSelectable || costBasisBusy || costBasisUnsure || reloadRequired}
                       />
                     </div>
                     <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
@@ -2527,11 +2545,11 @@ export default function ProductDetail() {
                         value={manualBasisCost}
                         onChange={(event) => setManualBasisCost(event.target.value)}
                         placeholder="0.00"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
+                        disabled={!costBasisSelectable || costBasisBusy || costBasisUnsure || reloadRequired}
                       />
                       <Button
                         type="button"
-                        disabled={!costBasisWorkspace.enabled || costBasisBusy || costBasisUnsure || reloadRequired}
+                        disabled={!costBasisSelectable || costBasisBusy || costBasisUnsure || reloadRequired}
                         onClick={() => void handleManualBasisSelection()}
                       >
                         Preview manual basis
@@ -2554,7 +2572,7 @@ export default function ProductDetail() {
                 read={supplierHistoryRead}
                 costHistoryPriceSources={costHistoryPriceSources}
                 costBasisWorkspace={costBasisWorkspace}
-                costBasisBusy={costBasisBusy || costBasisUnsure || reloadRequired}
+                costBasisBusy={costBasisLocked || costBasisBusy || costBasisUnsure || reloadRequired}
                 onSelectSupplierBasis={(candidate) => void handleSupplierBasisSelection(candidate)}
                 onSelectPurchaseBasis={(candidate) => void handlePurchaseBasisSelection(candidate)}
               />

@@ -20,19 +20,22 @@ describe('sectionNeedsRemoveConfirm', () => {
 
 describe('removeSectionMessage', () => {
   it('names the section and its lines', () => {
-    expect(removeSectionMessage({ name: 'Pre-emerge corn', lineCount: 6, booked: false, held: false }))
+    expect(removeSectionMessage({ name: 'Pre-emerge corn', lineCount: 6, sent: false, booked: false, held: false }))
       .toBe('Remove section "Pre-emerge corn" and its 6 lines?');
-    expect(removeSectionMessage({ name: ' ', lineCount: 1, booked: false, held: false }))
+    expect(removeSectionMessage({ name: ' ', lineCount: 1, sent: false, booked: false, held: false }))
       .toBe('Remove section "Untitled section" and its 1 line?');
-    expect(removeSectionMessage({ name: 'Burndown', lineCount: 0, booked: false, held: false }))
+    expect(removeSectionMessage({ name: 'Burndown', lineCount: 0, sent: false, booked: false, held: false }))
       .toBe('Remove section "Burndown"?');
   });
   it('says what saving changes on a booked quote, and the held stock only when held now', () => {
-    const maybe = removeSectionMessage({ name: 'Burndown', lineCount: 2, booked: true, held: false });
+    const presented = removeSectionMessage({ name: 'Burndown', lineCount: 2, sent: true, booked: false, held: false });
+    expect(presented).toContain('Saving removes this section from the quote.');
+    expect(presented).not.toContain('booked');
+    const maybe = removeSectionMessage({ name: 'Burndown', lineCount: 2, sent: true, booked: true, held: false });
     expect(maybe).toContain("takes these lines off the grower's booking.");
     expect(maybe).toContain('Save may refuse and say why.');
     expect(maybe).not.toContain('stock');
-    expect(removeSectionMessage({ name: 'Burndown', lineCount: 2, booked: true, held: true }))
+    expect(removeSectionMessage({ name: 'Burndown', lineCount: 2, sent: true, booked: true, held: true }))
       .toContain('lets go of the stock held for it');
   });
 });

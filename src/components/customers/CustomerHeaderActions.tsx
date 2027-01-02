@@ -7,10 +7,10 @@ interface CustomerHeaderActionsProps {
   customerId: string;
   /** Admins and sales reps start quotes, orders, deliveries and jobs. */
   canSell: boolean;
+  canQuote: boolean;
   canReactivate: boolean;
   reactivateDisabled: boolean;
-  /** The customer has at least one quote loaded, so "Repeat last quote" has something to copy. */
-  hasLastQuote: boolean;
+  repeatLabel: string | null;
   onReactivate: () => void;
   onRepeatLastQuote: () => void;
   onLogCall: () => void;
@@ -27,9 +27,10 @@ const tall = 'min-h-11 md:min-h-10';
 export default function CustomerHeaderActions({
   customerId,
   canSell,
+  canQuote,
   canReactivate,
   reactivateDisabled,
-  hasLastQuote,
+  repeatLabel,
   onReactivate,
   onRepeatLastQuote,
   onLogCall,
@@ -62,12 +63,14 @@ export default function CustomerHeaderActions({
       )}
       {canSell && (
         <>
-          <Button variant="primary" className={tall} icon={<FileText className="h-4 w-4" />} onClick={() => go(`/quotes/new?${forCustomer}`)}>
-            New quote
-          </Button>
-          {hasLastQuote && (
+          {canQuote && (
+            <Button variant="primary" className={tall} icon={<FileText className="h-4 w-4" />} onClick={() => go(`/quotes/new?${forCustomer}`)}>
+              New quote
+            </Button>
+          )}
+          {repeatLabel && (
             <Button variant="secondary" className={tall} icon={<Copy className="h-4 w-4" />} onClick={onRepeatLastQuote}>
-              Repeat last quote
+              {repeatLabel}
             </Button>
           )}
           <Button variant="secondary" className={tall} icon={<ClipboardList className="h-4 w-4" />} onClick={() => go(`/orders/new?${forCustomer}`)}>

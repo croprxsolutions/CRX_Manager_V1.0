@@ -5,6 +5,8 @@ import {
   parseDollarsToCents,
   parseDollarsToCentsSigned,
   parseDiscountEarnedCents,
+  POSITIVE_AMOUNT_MESSAGE,
+  readDollarEntry,
 } from '../parseCents';
 
 describe('isWholeCentDollarInput', () => {
@@ -172,5 +174,25 @@ describe('parseDiscountEarnedCents', () => {
   });
   it.each(['1.005', '1e2', '1E2', 'abc', '$25', '1,000', '12-34'])('refuses %s instead of reading it as some other amount', (input) => {
     expect(parseDiscountEarnedCents(input)).toBeNull();
+  });
+});
+
+describe('readDollarEntry (typed money that must be positive)', () => {
+  it.each([
+    ['125', 12500], ['125.', 12500], ['0.01', 1], ['.01', 1], ['$1,234.56', 123456], ['$ 125', 12500], [' 125.50 ', 12550], ['1,234,567.89', 123456789],
+    ['', 0], ['   ', 0], ['0', 0], ['0.00', 0],
+  ])('reads %j as %d cents', (text, cents) => {
+    expect(readDollarEntry(text)).toEqual({ cents, problem: null });
+  });
+
+  it.each([
+    '-100', '−100', '–100', '－100', '+100', '100-', '5-', '-0', '$-100', '-$100', '--1', '(100)', '1e2', '1E2', '12-34', '1.2.3', '-1.999',
+    '1,00', '000,12', ',100', '1,2345', '$$5', '$', '.', 'abc', '12 34', '90071992547409.93',
+  ])('refuses %j instead of guessing', (text) => {
+    expect(readDollarEntry(text)).toEqual({ cents: null, problem: POSITIVE_AMOUNT_MESSAGE });
+  });
+
+  it.each(['1.999', '$1,234.567', '.001', '0.000'])('refuses the fraction of a cent in %j', (text) => {
+    expect(readDollarEntry(text)).toEqual({ cents: null, problem: MONEY_PRECISION_MESSAGE });
   });
 });

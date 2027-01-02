@@ -23,7 +23,7 @@ import type { Json } from '../../types/supabase';
 import { runCriticalAction } from '../../lib/criticalAction';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
+import { readDollarEntry } from '../../lib/parseCents';
 import { localToday, todayInBusinessTz } from '../../lib/dateUtils';
 import { earlyPayMissedText, prepayFullCents } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
@@ -245,10 +245,10 @@ export default function PrepayWorkspacePanel() {
     const bucketRemaining = applyBucket.balance_cents - pendingByBucket(applyBucket.id);
 
     for (const [invoiceId, amountStr] of Object.entries(applyAmounts)) {
-      const cents = parseDollarsToCents(amountStr || '0');
+      const { cents, problem } = readDollarEntry(amountStr);
       if (cents === null) {
         const invNumber = invoices.find((i) => i.id === invoiceId)?.invoice_number;
-        toast('error', invNumber ? `${invNumber}: ${MONEY_PRECISION_MESSAGE}` : MONEY_PRECISION_MESSAGE);
+        toast('error', invNumber ? `${invNumber}: ${problem}` : problem);
         return;
       }
       if (cents <= 0) continue;
@@ -258,6 +258,11 @@ export default function PrepayWorkspacePanel() {
         invoice_id: invoiceId,
         amount_cents: cents,
       });
+    }
+
+    if (newAllocations.length === 0) {
+      toast('error', 'Enter an amount for at least one invoice');
+      return;
     }
 
     if (totalApplied > bucketRemaining) {
@@ -580,9 +585,9 @@ export default function PrepayWorkspacePanel() {
                     </div>
                     <div className="flex items-center gap-2">
                       <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={`Amount for ${inv.invoice_number}`}
                         value={applyAmounts[inv.id] ?? ''}
                         onChange={(e) => setApplyAmounts((prev) => ({ ...prev, [inv.id]: e.target.value }))}
                         placeholder="0.00"

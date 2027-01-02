@@ -1,9 +1,13 @@
 import type { BadgeVariant } from '../components/ui/Badge';
 
-// Plain-English label for a quote status. Values stay unchanged; only display differs.
-// A sent quote is a booking (prices locked, ready to draw from), so it reads "Booked" (Mason, 2026-11-24).
+// Keep the database status for all actions. Only a saved Firm section earns the Booked label.
+export function quoteDisplayStatus(status: string, sections?: { confidence?: string | null }[]): string {
+  if (status !== 'sent') return status;
+  if (sections?.some((s) => s.confidence === 'firm')) return 'booked';
+  return sections?.some((s) => s.confidence === 'maybe') ? 'maybe' : 'presented';
+}
+
 const SPECIAL: Record<string, string> = {
-  sent: 'Booked',
   closed_by_application: 'Fulfilled',
   closed_short: 'Closed short',
 };
@@ -19,6 +23,9 @@ export function quoteStatusLabel(status: string): string {
 const QUOTE_BADGE: Record<string, BadgeVariant> = {
   draft: 'slate',
   sent: 'sky',
+  booked: 'success',
+  maybe: 'warning',
+  presented: 'sky',
   revised: 'violet',
   accepted: 'accepted',
   declined: 'rose',

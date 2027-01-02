@@ -5,7 +5,8 @@
 // PostToolUse (via posttool-router.mjs): after a `gh pr merge <n>` that merged into staging, tell the agent the
 //   proof is due now and remember the PR for this session.
 // Stop (settings.json): while a remembered PR is still neither verified nor held off (the release gate's own
-//   prState), block the end of the turn once; `stop_hook_active` lets the second try end, so it never loops.
+//   prState), block the end of the turn once per PR per session; later turns end freely (8 repeat blocks on
+//   2026-12-21 while another session did the proof). `stop_hook_active` lets the retry end, so it never loops.
 // Best-effort: a GitHub or file error stays silent rather than blocking anything.
 
 import { spawnSync } from "node:child_process";
@@ -82,7 +83,14 @@ if (input) {
       return !pr || !["verified", "held", "not-staging"].includes(stagingProofState(pr));
     });
     writePending(file, open);
-    if (open.length && !input.stop_hook_active) process.stdout.write(JSON.stringify({ decision: "block", reason: dueNote(open) }));
+    // Block once per PR per session, then stay quiet: another session may be doing the proof (Mason, 2026-12-21).
+    const remindedFile = file.replace(/\.json$/, "-reminded.json");
+    const reminded = readPending(remindedFile);
+    const fresh = open.filter((n) => !reminded.includes(n));
+    if (fresh.length && !input.stop_hook_active) {
+      writePending(remindedFile, [...reminded, ...fresh]);
+      process.stdout.write(JSON.stringify({ decision: "block", reason: dueNote(fresh) }));
+    }
   } else if (isPrMerge(command)) {
     const pr = readPr(mergedPrNumber(command), cwd);
     const state = stagingProofState(pr);

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
+import { correctionStatusColumn } from '../lib/beingCorrected';
 import ApplicationRecords from './ApplicationRecords';
 
 const { from, toast, exportToCSV } = vi.hoisted(() => ({ from: vi.fn(), toast: vi.fn(), exportToCSV: vi.fn() }));
@@ -47,6 +48,23 @@ beforeEach(() => {
 
 afterEach(() => { from.mockReset(); });
 
+it.each([
+  ['2026-03-15T05:15:00Z', '2026-02-14', '2026-03-15'],
+  ['2026-11-14T04:45:00Z', '2026-10-15', '2026-11-13'],
+])('#4031 includes exactly 30 Chicago dates across clock changes at %s', async (now, start, end) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(now));
+    const { container } = render(<ApplicationRecords />);
+    await screen.findByText('Record A');
+    fireEvent.click(screen.getByRole('button', { name: 'Last 30 Days' }));
+    expect(Array.from(container.querySelectorAll<HTMLInputElement>('input[type=date]'), input => input.value))
+      .toEqual([start, end]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('clears the previous farm while loading and after failure, then exports only the selected farm after retry', async () => {
   render(<ApplicationRecords />);
   expect(exportButton()).toBeDisabled();
@@ -69,7 +87,7 @@ it('clears the previous farm while loading and after failure, then exports only 
 
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await screen.findByText('Record B');
-  fireEvent.click(exportButton());
+  await act(async () => { fireEvent.click(exportButton()); });
   expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
 });
 
@@ -84,6 +102,38 @@ it('ignores a preceding filter response that arrives after the selected farm loa
   await finish({ data: [records[0]], error: null, count: 1 });
 
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
-  fireEvent.click(exportButton());
+  await act(async () => { fireEvent.click(exportButton()); });
   expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+});
+
+it('reads the records again for an export, so a correction started since the list loaded is marked in the file and on screen', async () => {
+  render(<ApplicationRecords />);
+  await screen.findByText('Record A');
+  expect(screen.queryByText('Being corrected')).not.toBeInTheDocument();
+
+  const now = records.map((record) => ({ ...record, being_corrected: record.id === 'b' }));
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : now));
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).toHaveBeenCalledWith(
+    expect.arrayContaining([expect.objectContaining({ record_number: 'Record B', being_corrected: true })]),
+    expect.arrayContaining([correctionStatusColumn]), 'application_records');
+  expect(screen.getByText('Being corrected').closest('tr')).toHaveTextContent('Record B');
+});
+
+it('exports nothing when the fresh read fails, and one file when Export is pressed twice', async () => {
+  render(<ApplicationRecords />);
+  await screen.findByText('Record A');
+  const finish = delayNextRead();
+  fireEvent.click(exportButton());
+  fireEvent.click(exportButton());
+  await finish({ data: records, error: null, count: records.length });
+  await screen.findByText('Record A');
+  expect(exportToCSV).toHaveBeenCalledOnce();
+
+  exportToCSV.mockClear();
+  const fail = delayNextRead();
+  fireEvent.click(exportButton());
+  await fail({ data: null, error: { message: 'Read failed' }, count: null });
+  expect(exportToCSV).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenLastCalledWith('error', 'Failed to load application records');
 });

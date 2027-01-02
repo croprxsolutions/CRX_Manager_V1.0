@@ -1,5 +1,7 @@
 # Behavior contract: customer statements show available prepayment (#3629)
 
+> **2026-12-23:** Superseded for PDF layout and labels by the T2.1 Chem Man statement design (approved 15 Dec 2026): the total is labelled Balance; amounts and netting rules here still apply.
+
 Date: 2026-12-13. Read at: `origin/staging` `7ac90f6a77`. Status: contract settled except the open decisions at the end; building waits for Taha's go-ahead.
 
 ## 1. Outcome and authority

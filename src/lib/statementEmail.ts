@@ -40,7 +40,7 @@ export function buildStatementEmailContent(
       Please find your account statement attached. Gross open invoices are
       <strong>${formatCents(grossOpenInvoiceCents)}</strong>. Unapplied credits on file are
       <strong>${formatCents(openCreditCents)}</strong>${hasPrepay ? `. Available prepayment on file is
-      <strong>${exactMoney(availablePrepayCents)}</strong>` : ''}, leaving a net account position of
+      <strong>${exactMoney(availablePrepayCents)}</strong>` : ''}, leaving a balance of
       <strong>${exactMoney(netAccountPositionCents)}</strong>.
     </p>
     <table style="width:100%;border-collapse:collapse;margin:16px 0;">
@@ -69,7 +69,7 @@ export function buildStatementEmailContent(
         <td style="padding:8px 12px;border:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#d97706;">${exactMoney(availablePrepayCents)}</td>
       </tr>` : ''}
       <tr>
-        <td style="padding:8px 12px;${hasPrepay ? 'background:#f8fafc;' : ''}border:1px solid #e2e8f0;font-size:13px;color:#64748b;">Net Account Position</td>
+        <td style="padding:8px 12px;${hasPrepay ? 'background:#f8fafc;' : ''}border:1px solid #e2e8f0;font-size:13px;color:#64748b;">Balance</td>
         <td style="padding:8px 12px;border:1px solid #e2e8f0;font-size:13px;font-weight:700;color:${netAccountPositionCents > 0 ? '#dc2626' : '#16a34a'};">${exactMoney(netAccountPositionCents)}</td>
       </tr>
     </table>

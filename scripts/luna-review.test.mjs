@@ -489,13 +489,16 @@ for (const counter of ["{\"feature\": 2", "null", "{\"feature\": \"bad\"}"]) {
   assert.match(sql.printed, /TERRA RESULT: DID NOT RUN[\s\S]*run Luna, then Sol/);
   const diffOf = (...names) => names.map((n) => `diff --git a/${n} b/${n}\n+x\n`).join("");
   const before = Date.UTC(2026, 11, 1), after = Date.UTC(2026, 11, 17);
-  for (const name of ["supabase/migrations/x.sql", "supabase/x.sql", "src/lib/inventory.test.ts"]) assert.match(terraRefusal(diffOf(name), after) ?? "", /Sol/, name);
+  for (const name of ["supabase/migrations/x.sql", "supabase/x.sql", "src/lib/inventory.ts", "src/components/receiving/x.test.tsx"]) assert.match(terraRefusal(diffOf(name), after) ?? "", /Sol/, name);
   for (const name of ["src/pages/OrderDetail.tsx", "src/components/reports/ReportShell.tsx", "src/lib/purchasingHolds.ts"]) {
     assert.match(terraRefusal(diffOf(name), before) ?? "", /Taha's lanes|Sol/, name);
   }
   // No end date for Taha's lanes (Mason, 2026-11-24): still refused after Dec 15.
   assert.match(terraRefusal(diffOf("src/components/reports/ReportShell.tsx"), after) ?? "", /Taha's lanes/);
   assert.equal(terraRefusal(diffOf("docs/a.md", "scripts/luna-review.mjs"), before), null);
+  // A test is not money code by its name alone, as at the merge gate (Mason, 2026-12-22).
+  assert.equal(terraRefusal(diffOf("src/lib/inventory.test.ts", "src/components/purchase-orders/BulkPOImport.test.tsx"), after), null);
+  assert.match(terraRefusal(diffOf("src/lib/inventory.test.ts", "src/lib/inventory.ts"), after) ?? "", /Sol/);
   assert.match(terraRefusal('diff --git "a/sp ace.ts" "b/sp ace.ts"\n', before), /could not be read/);
   assert.equal(lunaRoundsOn("docs/a.md", seeded, [["--terra"]]).spawned, 0);
   assert.equal(lunaRoundsOn("docs/a.md", seeded, [["--terra", "--after-simplify", "cut scope"]]).spawned, 1);

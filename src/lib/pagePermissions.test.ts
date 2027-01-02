@@ -328,16 +328,16 @@ describe('PAGE_PERMISSIONS data integrity', () => {
 // ── M8: the office role (billing staff) ────────────────────────────────
 
 describe('office role (M8)', () => {
-  it('opens exactly the billing pages, plus Products to view and split stock (Mason, 2026-12-01)', () => {
+  it('opens exactly the billing pages, plus Products (Mason, 2026-12-01) and Purchase Orders (Mason, 2026-12-13)', () => {
     const officePages = PAGE_PERMISSIONS.filter((p) => p.roles.includes('office')).map((p) => p.key).sort();
     expect(officePages).toEqual([
       'accounts-receivable', 'ar-aging', 'customer-transactions', 'customers', 'deliveries', 'getting-started', 'invoices', 'orders',
-      'payment-history', 'payments', 'prepay', 'products',
+      'payment-history', 'payments', 'prepay', 'products', 'purchase-orders',
     ]);
   });
 
-  it('keeps quotes, bookings, dispatch, purchasing, Month-End, reports and cost pages closed', () => {
-    for (const key of ['quotes', 'dispatch', 'purchase-orders', 'month-end', 'reports', 'sales-reports', 'financial-dashboard',
+  it('keeps quotes, bookings, dispatch, Month-End, reports and cost pages closed', () => {
+    for (const key of ['quotes', 'dispatch', 'month-end', 'reports', 'sales-reports', 'financial-dashboard',
       'field-profitability', 'commission-payments', 'accounts-payable', 'supplier-pricing', 'office-cockpit', 'dashboard']) {
       expect(hasPageAccess('office', [], key)).toBe(false);
     }
@@ -357,6 +357,14 @@ describe('office role (M8)', () => {
     expect(hasPageAccess('sales_rep', ['customers'], 'customers')).toBe(false);
     expect(getSwitchablePagesForRole('sales_rep').map((p) => p.key)).toContain('customers');
     expect(hasPageAccess('driver', [], 'customers')).toBe(false);
+  });
+
+  it('opens Purchase Orders through its Page Access switch, but never New PO (#3608)', () => {
+    expect(hasPageAccess('office', [], 'purchase-orders')).toBe(true);
+    expect(hasPageAccess('office', ['purchase-orders'], 'purchase-orders')).toBe(false);
+    expect(getSwitchablePagesForRole('office').map((p) => p.key)).toContain('purchase-orders');
+    const newPO = APP_PAGES.find((p) => p.key === 'purchase-orders')?.routes.find((r) => r.path === 'purchase-orders/new');
+    expect(newPO?.roles).toEqual(['admin', 'sales_rep']);
   });
 
   it('keeps Schedule Delivery for admins and reps only', () => {

@@ -44,8 +44,8 @@ flowchart TD
 
 **The three rules everything hangs on:**
 1. **Stock leaves once, when a load is confirmed** [D1]. Nothing after that touches stock; it moves *solution* (mixed product already off the shelf).
-2. **Bill what actually went in the tank** [D1, 2026-11-24 b]: each load's contents (confirmed mix, adds, corrections, carried in) minus what was carried out or sent to a tote, spread over the fields it sprayed by acres logged, split by each field's payer shares. Never planned acres [M5].
-3. **Each payer gets one invoice per job, with field detail inside** [D4, G2]. Loads and tanks are internal.
+2. **Bill the job's rate × the acres actually sprayed** [2026-12-21]. Never planned acres [M5]. When the tanks used more than 5% above or below that, the office picks planned, actual or a typed amount for that product. Tank amounts never change a bill by themselves.
+3. **Each payer gets one invoice per job**, one line per product [D4, G2, 2026-12-21]. Loads and tanks are internal.
 
 ---
 
@@ -53,7 +53,7 @@ flowchart TD
 
 | Person | Login | Does | Does not |
 |---|---|---|---|
-| **Office** (admin, sales rep; the bookkeeper uses an admin login [F1]) | admin / sales_rep | Creates and schedules jobs, prints paperwork, may enter a load for a job with no tablet load, reviews and closes jobs, approves waste [D11], edits and posts invoices. **Any rep may edit any field draft and post any field invoice set** [F2]; commission comes from the rep on each payer's customer record, on that payer invoice's own profit [2026-11-24 e] | — |
+| **Office** (admin, sales rep; the bookkeeper uses an admin login [F1]) | admin / sales_rep | Creates and schedules jobs, prints paperwork, may enter a load for a job with no tablet load, reviews and closes jobs, makes and posts invoices. **Any rep may make any field job's invoices** [F2]; posting follows today's rule (a rep posts only sets that are all under their name, 2026-11-21); commission comes from the rep on each payer's customer record, on that payer invoice's own profit [2026-11-24 e] | — |
 | **Mixer** | The mix-site tablet stays signed in on one applicator-role account named for the mix site (no new role) [GR4, ENGINEERING]; the mixer taps their name on each load. If that account is not ready, mixers sign in with their own **applicator** login [2026-11-24 d] | Picks any open job, confirms each load's real contents, edits the load's mix, adds to or corrects a load, logs leftover | Approve waste, see money screens |
 | **Applicator** | applicator | Sprays, logs acres per field, gauge, weather, times and crew; pauses with a note; taps Job done [GR3] | Close the job, approve waste, bill |
 | **Tender driver** [SPRING] | Any of the four logins [Q5] | Tender and sprayer fills and balances | — |
@@ -74,7 +74,7 @@ Every record keeps who changed it and when, and **never overwrites history**: co
 | **Work entry** | Extends today's `job_applied_records` / `job_applied_record_fields`: job, field, the load segments that sprayed it (load revision + acres) [Sol 2], applicator, rig, Central spray date (from the start time), start/end time, acres sprayed, gauge reading when a load finishes ("ran dry" / X gal left) [Q11], weather, crew, restricted-use values as entered, notes; for an unfinished field, acres left + resume note [ops S12] |
 | **Legal spray record** | Today's `application_records`, written per field when the office closes the job, from the work entries and load revisions (actual rate, products, vendor-sourced lines included) |
 | **Review item** | Why the job needs the office (section 4, stage 8) |
-| **Field invoice** (unposted → posted) | One per payer per job: field sections, line items, per-line share overrides, "Shared with" note [Q9], internal note and customer note |
+| **Field invoice** (unposted → posted) | One per payer per job: that payer's fields and acres, one line per product, one service line, internal note and customer note |
 | **Equipment** [SPRING] | Tenders, sprayers, totes with capacity and balances [ops S04–S09] |
 
 ---
@@ -165,14 +165,14 @@ The job reaches **Ready for review** when Job done is tapped [D8, GR3]. **A clea
 | **Leftover recorded** | Needed to close | Each load ran dry, or its leftover is carried or to a tote (`none` only for a load with no water). Gauges are rough: **a gap up to and including 5% (office-adjustable) passes with no office step** [Sol 25]. Gap = (expected leftover − gauge leftover) ÷ the load's finished gallons plus carried in, either way; expected leftover = finished gallons + carried in − acres sprayed from the load × the job's carrier rate. |
 | **Every entry linked** | Needed to close | An entry with acres has a load segment or a field (the office links "no load linked" and note-only entries). |
 | **Label maximum** [G6] | Note needed to close | Checked per field with the load's actual rate on it [Sol 3]. The office writes what happened; the legal record keeps the actual rate. |
-| **Shared load** | Needed to invoice, not to close | A job sharing a load with a job still spraying closes; its invoices wait until that load is settled: its leftover recorded and every job on it Ready for review or closed. The office can settle the load by hand with a reason [Sol 6]. |
-| **Rate check per load** [G4, Q11] | Flag | Billed vs planned per load and product (planned = each job's own recipe rate × that job's acres from the load, added up); more than **5% (office-adjustable)** of planned either way puts the job on the review list with planned vs billed and the dollar difference. A load shared by jobs gives them one rate. The office can edit a load's used quantity with a reason (measured usage, shown beside the raw amount). Zero-acre jobs skip it. |
+| **Shared load** | Note | A job sharing a load with a job still spraying closes and bills; the review shows "shared tank still in use" [2026-12-21]. |
+| **Rate check per product** [G4, Q11, 2026-12-21] | Decide before billing | Actual use vs the job's rate × sprayed acres; more than **5%** either way, or a product not in the recipe, waits for the office to pick planned, actual or typed. A shared or carried tank's use is split across its jobs by acres. |
 | **Mix differed from recipe** [Q2], stock short [Sol 32], possible duplicate entry, extra field, extra acres, unpriced substitute [M9] | Flag | Shown on the review list; the office acts only if it wants to (pricing a substitute is needed before posting, not closing). |
-| **Waste** [D11, Q6] | Flag | Approved by any office role with a reason. **Billed by default** as part of what went in the tank (Mason, 2026-11-24 o); the office can lower that load's quantity with a reason. |
+| **Waste** [D11, Q6] | Note | Shows in the tank's actual use. It bills only if the office picks "actual" for that product [2026-12-21]. |
 
 The office closes the job → **Applied**; the legal spray record is written then. A save, duplicate decision or close all take the job row lock, and close re-reads the job, so a save in flight lands before or after, never half. An optional "job done" email (off by default) goes to every payer, each seeing only their own fields [Q8, D5].
 
-**Office views** [Sol 77, 80]: per job, planned vs mixed vs billed per load and product, differences highlighted; a "sprayed, not billed" list (jobs whose first spray day is before the switch-on date, and jobs marked billed in Chem Man, count as billed and are left off, counts included).
+**Office views** [Sol 77, 80]: per job, planned vs mixed vs billed per load and product, differences highlighted; a "sprayed, not billed" list (jobs whose first spray day is before the billing start date count as billed in Chem Man and are left off, counts included).
 
 ### Stage 9: Unposted invoices (CRX builds, office reviews)
 
@@ -189,39 +189,38 @@ flowchart LR
   FC --> I3["Invoice: Payer 3<br/>section C"]
 ```
 
-1. **Made only when the job is closed** and every load it shares with another job is settled [G2, Sol 6], and only for a job whose first spray day is on or after the billing switch-on date [M5]. One unposted invoice per payer, listing every field that payer shares on the job [D4].
+1. **Made only when the job is closed and ready:** every field sprayed or not sprayed, every "over 5%" product decided, no $0 price unless confirmed [2026-12-21]; and only for a job whose first spray day is on or after the billing start date [M5]. A shared tank never holds a bill. One unposted invoice per payer [D4].
 2. **How each line is worked out** (exact numbers: `SCENARIOS.md`):
-   - **Quantity: bill what actually went in the tank** [2026-11-24 b]: a load's billed amount of each product = what was put in it (confirmed mix, adds, corrections, plus anything carried in) minus what was carried out or sent to a tote, spread over the fields the load sprayed by the acres logged on each. The recipe is the plan and the 5% check only. Service = the field's sprayed acres, only when the job's application service bills the customer [Sol 68]. Each real pass counts [M8].
-   - **Price:** locked quote or booking prices carry forward. Otherwise **one price per product for the whole job**: the product's price copied onto the job's line on the first spray day. No single-field price and no per-payer price in February [M2]. The service rate (stage 1 step 8) is copied the same first spray day, one rate per job; a logged price refresh moves it like product prices. A substitute with no price holds the whole payer set until the office prices it [M9]. Line by line, never a flat price per acre.
-   - **Money, the chemical-sale way** [2026-11-24 a]: each product is priced **once per job** (total quantity × price, rounded to the cent once), and all lines add up to that once-rounded amount (1 gal at $10.01 over two equal fields bills $5.01 + $5.00). That total is shared across the fields; then each field line is shared across its payers **exactly as chemical-sale split invoices do**: every payer except the main customer gets their share rounded down, and **the main customer (the job's grower) gets the rest**; if the main customer has no share of that line, the largest share gets it.
+   - **Quantity: the job's rate × the acres sprayed** [2026-12-21], or the office's pick (planned, actual, typed) for a product more than 5% off or not in the recipe. Service = the sprayed acres, only when the job's application service bills the customer [Sol 68]. Each real pass counts [M8].
+   - **Price:** one price per product for the whole job: the office's pick for this job, else the job screen's price, else the list price on the first day it was sprayed. If the job's customer has a quote for it at another price, sent or not, the office is told and picks [2026-12-22]. No single-field price and no per-payer price [M2]. The service rate is the one stored for the first spray day. A product with no price holds the bill until the office prices it [M9].
+   - **Money, the chemical-sale way** [2026-11-24 a]: each product is priced **once per job** (total quantity × price, rounded to the cent once). That amount is shared across the payers by acres: every payer except the job's grower is rounded down and **the grower gets the rest**; if the grower has no share of that line, the largest share gets it.
    - **Shares:** products use each field's **product shares**; service uses its **application shares** [A1, Q6]. The split is the one **in force on the day that field was sprayed** [Sol 41].
    - **No flat fees, no fuel charge, no sales tax on field work** [Sol 67, Sol 48, 2026-11-24 c]. Only Customer-sourced lines print at $0 and take no CRX stock. A line from any other vendor bills at its normal CRX sale price and draws CRX stock; both remain visible by line on the load, spray record, invoice and blend report [2026-11-29].
    - **Notes:** each payer's invoice has an **internal note** (office only, never printed or emailed; the existing `invoices.internal_notes`) and a **customer note** that prints (the existing `header_notes` / `footer_notes`, as on chemical invoices). Notes stay with that payer's invoice through saves, unpost and repost, and carry to a replacement invoice [2026-11-24 g].
-3. **Each invoice shows** field sections (name, acres, rate per acre, spray dates), lines labelled **"field total"** and **"your share"**, a **"Shared with"** note, and only that payer's fields; never other payers' prices or CRX's cost [Q9, Sol 71]. **A payer whose total is $0 gets no invoice**; their lines stay recorded [2026-11-24 e].
-4. **Office edits before posting** (any rep or admin [F2]):
-   - Per-line share override (for example one payer 100% of one product); payers can only be those on the field's split or the job's office split [Q1]; every payer's cents still add up to the line.
-   - Quantity edits **with a reason** [D9, B03]. **Price edits with a reason apply to that product on the whole job** (one price per product per job).
-   - **Prices stay fixed** once the draft is made; an explicit, logged **price refresh** moves them to today's price and never touches locked quote or booking lines or an office-edited price [B02, Sol 43].
-   - A field's split changed after the draft was made reaches the draft only through a logged **split refresh** [Q3]. Work changed after the draft (a load correction, a new entry on a shared load) flags the draft; a refresh brings it in.
+3. **Each invoice looks like today's job invoice** [2026-12-21]: that payer's fields and acres, one line per product, one service line; never other payers' prices or CRX's cost [Sol 71]. **A payer whose total is $0 gets no invoice** [2026-11-24 e].
+4. **Office choices are made before the invoices exist** (any rep or admin [F2]), on a preview showing every payer's lines:
+   - Which split pays for a field, when the job's saved split differs from Field Setup's.
+   - A product's quantity (planned, actual, typed) and price, for the whole job, **with a reason** for a typed value [B03].
+   - After the invoices are made, nothing changes them by itself. While unposted, the office can send the whole set back to the job, change it and bill again. If the work or a tank is corrected later, the job and its invoices show "Usage changed" with the difference.
 5. **Invoice date** defaults to the posting day; the office can set it earlier before posting. Due date follows each payer's terms; date, season, terms, due date and rep are fixed at posting [GR7].
 6. Print options: maps on or off, ink saver, colour [SPRING].
-7. **Overlap warning:** a hand-typed invoice naming the same field, application date and product as a job warns; a note is optional [B04]. Billing the same job's work twice is refused.
+7. **Overlap warning:** a hand-typed invoice naming the same field, application date and product as a job warns; a note is optional [B04] (follow-up, not in the first version). Billing the same job's work twice is refused.
 
 ### Stage 10: Post, send, statements, corrections
 
-1. **Post** the payer set: any admin or sales rep [F2]. **The whole set posts or none of it does** [Sol 13], the same way chemical-sale split groups post.
+1. **Post** the payer set: an admin, or a sales rep when every invoice in it is theirs (2026-11-21). **The whole set posts or none of it does** [Sol 13], the same way chemical-sale split groups post.
 2. Print or email each payer's invoice (email only [D5]); it shows on that payer's monthly statement.
 3. **Corrections** [D9, Q10]:
-   - **Unposted:** edit with a reason.
-   - **Posted, no money applied, month open:** unpost the **whole payer set**, fix, repost, with a reason. "No money" = no payment, prepay, credit or write-off on any invoice in the set [Sol 45]. Any invoice whose printed amount changes is marked **"Corrected"**; the office chooses whether to re-send [M3].
-   - **After money or month close:** as chemical sales do today: credit what is left on each invoice whose dollars changed, rebill it; a payment stays with that customer and is applied to the new invoice. A payer who drops to $0 gets only the credit; a payer who newly owes gets a new invoice in the set [M3, 2026-11-24 e].
+   - **Unposted:** send the set back to the job, fix, bill again.
+   - **Posted, month open:** an admin unapplies any payment, unposts the **whole payer set**, sends it back, fixes, bills and posts again; the payment stays with that customer and is applied to the new invoice.
+   - **Month closed:** needs a credit for job invoices, which does not exist yet (`CONTRACT-field-billing.md` › Needs Taha). A payer who drops to $0 gets only the credit; a payer who newly owes gets a new invoice [2026-11-24 e].
    - Correcting a posted job's spray record flags its invoices; it changes nothing by itself [Sol 47]. The legal record gets a corrected version; the original stays readable.
    - Stock is corrected only by a new reversing entry. Field invoices take no product returns.
-4. **First real multi-payer job:** drafted and checked by hand with the checklist in `SCENARIOS.md`; with Mason's yes posting is switched on for that one set only; posted and checked on statements; then, with Mason's second yes, posting is on for everyone [D12].
+4. **First real multi-payer job:** checked by hand while unposted with the checklist in `SCENARIOS.md`; posted with Mason's yes; then checked on statements [D12].
 
 ### Going live [2026-11-24 k]
 
-1. **Order:** Taha's one-time live reset → slice 1 → slice 2 (Taha's areas only after 2026-12-15, with his review) → slice 3 → switch-on date set → first real multi-payer job drafted, checked by hand, posted alone → billing on for everyone. No field-app migration is applied live before the reset has run.
+1. **Order:** Taha's one-time live reset → slice 1 → slice 2 (Taha's areas only after 2026-12-15, with his review) → slice 3 → switch-on date set → first real multi-payer job checked by hand while unposted, then posted. No field-app migration is applied live before the reset has run.
 2. **Chem Man keeps billing field work until the whole field app is live; then Mason sets the billing switch-on date.** No job straddles it; a job whose first spray day is before it is billed in Chem Man and never in CRX; the date is absolute, with no exception [M5, GR11]. CRX never bills planned acres.
 3. **Fields from Chem Man:** imported **once**, from Mason's export file. Fields already in CRX (same customer and field name) are skipped and listed for the office. Trial run on a local test copy of the database, not staging; then imported live once, after Taha's reset, with Mason's yes, and checked by hand [GR10, 2026-11-24 l].
 4. **Open jobs at the switch-on:** Mason picks the date from the open-job list so no job is mid-work. Any job open at the switch is finished and billed in Chem Man; a Chem Man job not yet sprayed is re-created as a CRX job by hand [GR11].
@@ -244,8 +243,8 @@ Job: fields A (51 acres, 1 payer), B (110 acres, 50/50), C (71 acres, thirds). P
 1. **Mix:** CRX proposes 58 gal X + 3,422 gal water = 3,480 finished gallons (232 planned acres × 15). The mixer confirms. **Stock −58 gal X.**
 2. **Spray:** A 49 acres, B 110, C 69 = 228. Ran dry.
 3. **Rate check:** 58 gal over 228 acres = 1.75% over plan, under 5%: no review.
-4. **Bill:** the 58 gal of X that went in the tank, at one price, priced once for the job, spread across A, B, C by acres, then across each field's payers. The review screen shows planned 57, mixed 58, billed 58.
-5. **Invoices:** three, one per payer; payer 1's has three field sections. Exact cents: `SCENARIOS.md` S1.
+4. **Bill:** the rate × sprayed acres = 57 gal of X, at one price, priced once for the job, shared across the payers by acres. The review screen shows planned 57, mixed 58, billed 57.
+5. **Invoices:** three, one per payer. Exact cents: `SCENARIOS.md` S1.
 
 ---
 
@@ -261,7 +260,7 @@ Job: fields A (51 acres, 1 payer), B (110 acres, 50/50), C (71 acres, thirds). P
 
 ## 8. Behind the scenes (Claude owns these)
 
-1. One quantity calculation (`field_job_usage`, built in the review-checks PR) and one billing calculation for every route that bills field work.
+1. One quantity calculation (2.5) and one billing calculation (slice 3) for every tank-stock job.
 2. Every save is retry-safe: a double tap or resend never makes two loads, two stock moves or two invoices; the screen keeps its key across retries.
 3. Rules and access are enforced in the database, not only on screen.
 4. Real billing stays off in production until every scenario in `SCENARIOS.md` passes on staging as the real roles; the first real job is checked by hand.
@@ -273,12 +272,12 @@ Job: fields A (51 acres, 1 payer), B (110 acres, 50/50), C (71 acres, thirds). P
 Field invoices use the chemical-sale split rules already live in CRX (`_bill_split_line_shares`, `20261215110000`, applied 2026-11-09), so a customer sees one way of rounding:
 - A line is quantity × price, rounded to the cent once.
 - Each payer except the main customer gets their share **rounded down**; the main customer gets the rest. If the main customer has no share of a line, the largest share gets the rest.
-- A payer's quantity is rounded down to hundredths (4 decimals for a share under 0.01, and for negative quantities) the same way, the main customer taking the rest.
+- A payer's quantity is rounded down to hundredths (field jobs: to 4 decimals) (4 decimals for a share under 0.01, and for negative quantities) the same way, the main customer taking the rest.
 - Ties for the largest share go to the lowest customer id. Credits (negative amounts) round every other payer's share down, away from zero, and the main customer takes the rest.
 - The payers' invoices are one group: they post, unpost and are deleted together.
 - A line with no price holds the group.
 
-Field-only differences, each Mason's own answer or a consequence of one: field shares are stored exactly (thirds are 33.333334% / 33.333333% / 33.333333%); the job's customer (the grower) is the main customer; a product over several fields is priced once for the job and then shared across the fields the same round-down way; no sales tax and no flat fee on field work; any rep may post a field set; an unpriced substitute drafts the set and holds posting (chemical sales draft nothing until priced); a share too small for 0.0001 of a unit keeps its cents with quantity 0 instead of refusing.
+Field-only differences, each Mason's own answer or a consequence of one: field shares are stored exactly (thirds are 33.333334% / 33.333333% / 33.333333%); the job's customer (the grower) is the main customer; a product over several fields is priced once for the job and then shared straight across the payers by acres; no sales tax and no flat fee on field work; an unpriced product holds the whole bill; a share too small for 0.0001 of a unit keeps its cents with quantity 0 instead of refusing.
 
 ---
 
@@ -288,15 +287,15 @@ Sol numbers without a row here are reviewer finding ids kept for traceability; t
 
 | ID | Decision |
 |---|---|
-| D1 | Stock leaves once, at load confirmation, from the confirmed amounts. Bill what went in the tank (2026-11-24 b) |
+| D1 | Stock leaves once, at load confirmation, from the confirmed amounts. The bill is rate × acres sprayed (2026-12-21) |
 | D1b | Acres never sprayed are closed by the office with a reason and not billed |
-| D4 | One invoice per payer per job, field detail inside |
+| D4 | One invoice per payer per job |
 | D5 | Email only |
 | D6 | Restricted-use extra fields set by staff; keep it small |
 | D7 | One service charge and one rig per job for now; don't rule out two |
 | D8 | Applicators mark the job done; the office reviews, closes and posts |
-| D9 | Draft: edit with a reason. Posted: unpost the whole set while no money and month open. After that: credit and rebill |
-| D11 | Waste approved by admin or rep (the bookkeeper uses an admin login). A real second pass is M8 |
+| D9 | Unposted: send the set back, fix, bill again. Posted, month open: an admin unapplies any payment and unposts the whole set first. Month closed: needs a job-invoice credit |
+| D11 | No waste approval step (2026-12-21); waste shows in the tank's actual use. A real second pass is M8 |
 | D12 | Test jobs were deleted by Taha's reset; real jobs archived. First real multi-payer job checked by hand |
 | F1 | No bookkeeper role yet; admin login |
 | F2 | Any rep edits and posts any field invoice set |
@@ -306,34 +305,35 @@ Sol numbers without a row here are reviewer finding ids kept for traceability; t
 | G4 | 5% rate check per load; per-load numbers shown |
 | G6 | Over label max: office writes what happened; the legal record keeps the truth |
 | A1 | Each field has product shares and application shares, each exactly 100%; a payer may be 0% on one side |
-| B02 | Draft prices stay; only a logged price refresh changes them |
-| B03 | The office may enter measured usage with a reason |
+| B02 | Invoice prices never change by themselves |
+| B03 | The office may type a billed amount with a reason, when a product is more than 5% off plan (2026-12-21) |
 | B04 | A hand-typed invoice overlapping a job warns; a note is optional |
 | Q1 | Payers on a field come only from its saved split (or a job's office split); add someone to the field first. Jobs start directly or from a quote or booking |
-| Q2 | Mixer edits the load's mix; the job is flagged; bill what went in the tank |
-| Q3 | A field's split can change from any date the office picks; drafts keep theirs until a logged refresh. A Customer-supplied input on another customer's job: allowed, flagged |
+| Q2 | Mixer edits the load's mix; the job is flagged; the office picks the billed amount (2026-12-21) |
+| Q3 | A field's split can change by date; invoices already made keep theirs. A Customer-supplied input on another customer's job: allowed, flagged |
 | Q5 | Fields: admins and reps archive, only admins restore, blocked while work is open. Tender driver: any login [SPRING] |
-| Q6 | Wasted solution is billed by default as tank contents; the office can lower it with a reason (replaced 2026-11-24 o); never just dumped |
+| Q6 | Wasted solution is never just dumped. It counts in the tank's actual use, which bills only if the office picks "actual" (2026-12-21) |
 | Q7 | Offline phones sync later; a job can't close while entries wait [SPRING] |
 | Q8 | Optional "job done" email, off by default, to every payer, own fields only |
-| Q9 | Each payer's invoice shows who shares the bill. Cancel only at zero acres sprayed |
-| Q10 | A posted set can be edited (unpost, fix, repost) until money is applied or the month is closed |
+| Q9 | Cancel only at zero acres sprayed. ("Shows who shares the bill" dropped: invoices keep today's layout, 2026-12-21) |
+| Q10 | A posted set can be corrected (unpost, send back, fix, bill again) until the month is closed; an admin unapplies a payment first |
 | Q11 | A shared load's use is split across its jobs by acres |
 | Q12 | Daily board is a list by rig; Map view kept, list first |
 | Q13 | Drag-and-drop spray order 1, 2, 3 per job; no priority |
 | Q14 | No spill button |
 | S01–S16 | Codex's operating answers (each applicator logs their own work; same job across days; tenders carry one mix; mixer picks jobs; loads can serve several compatible jobs) |
-| Sol 4/5 | Each load keeps its own mix; each field bills the loads that sprayed it |
-| Sol 6 | Shared load: invoices wait until it is settled; office can settle it by hand |
+| Sol 4/5 | Each load keeps its own mix; a product is paid by the payers of the fields that got it |
+| Sol 6 | Shared load: a note only; invoices do not wait for it (2026-12-21) |
 | Sol 9 | Unusable leftover goes to a tote, handled outside CRX |
 | Sol 11 | Grower stops partway: close the remaining acres |
 | Sol 25 | Gauge gaps up to 5% pass with no office step |
 | Sol 32 | Stock short: allow and flag |
 | Sol 37 | Extra acres bill as sprayed, no office check |
-| Sol 41 | Split on the day sprayed; editable before posting |
-| Sol 47 | A spray-record correction after posting flags invoices; it changes nothing by itself |
+| Sol 41 | Split on the day sprayed; the office can pick the job's own saved split before billing |
+| Sol 47 | A spray-record correction after billing shows "Usage changed"; it changes nothing by itself |
 | Sol 48 | No sales tax on field work and no tax checkbox, unlike chemical sales |
-| Sol 66 | One price from the first spray day; locked prices win |
+| Sol 66 | One price per product per job: the job screen's (2026-12-22); the first spray day's list price only when the job has none; a different quoted price makes the office pick |
+| Below cost | Admins and sales reps may bill a field job below cost with a logged reason (2026-12-22) |
 | Sol 67 | No flat fees |
 | Sol 86 | Field numbering restarts per job |
 | GR1 | Core by February 1; tenders, balances, offline, totes before April |
@@ -357,7 +357,7 @@ Sol numbers without a row here are reviewer finding ids kept for traceability; t
 | M8 | Each real pass bills its own service acres; look-alike entries warn |
 | M9 | A substitute with no price holds the whole payer set |
 | 2026-11-24 a | Rounding and splitting follow chemical sales (section 9); all lines add up to the once-rounded job amount per product |
-| 2026-11-24 b | Bill only what went in the tank (load contents incl. adds, corrections, carried in, minus carried out or to a tote), spread over fields by acres logged; the recipe is plan + 5% flag only |
+| 2026-12-21 | **Bill = the job's rate × the acres sprayed** (replaces 2026-11-24 b, "bill what went in the tank"). Over 5% off plan: the office picks planned, actual or typed. Admin-only job edits after an invoice; invoices never change by themselves. No change to how invoices are built |
 | 2026-11-24 c | One price per product per job; no single-field price in February; no fuel charge |
 | 2026-11-24 d | If the mixer tablet account is late, mixers use their own applicator logins |
 | 2026-11-24 e | A $0 payer gets no invoice, but work and lines are always recorded. Paid-invoice corrections work as chemical sales: credit the old, the payment stays with the customer and is applied to the new invoice. Commission: each payer invoice pays its own rep on its own profit |
@@ -372,7 +372,7 @@ Sol numbers without a row here are reviewer finding ids kept for traceability; t
 | 2026-11-24 m | Staging-only migrations count as current work: slice 0 checks each read-only; ones that fit ride the normal release; a conflicting one gets a replacement migration; Mason is asked only if one changes today's live billing |
 | 2026-11-24 n | Approvals come to Mason in one batch per slice, every gate listed up front |
 | 2026-11-24 p | The applicator always sees tank contents on the job order; the "hide tank contents" print option is dropped |
-| 2026-11-24 o | Waste bills by default (it went in the tank); the office lowers a load's quantity with a reason if it should not bill (Sol round 2 #47) |
+| 2026-11-24 o | Replaced 2026-12-21: waste shows in the tank's actual use and bills only if the office picks "actual" |
 | KI-206 | No EPA registration prints a dash |
 
 ## 11. Review findings Mason ruled too strict (2026-11-24; do not re-raise)

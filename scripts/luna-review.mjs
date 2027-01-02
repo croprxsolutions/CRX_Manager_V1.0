@@ -45,7 +45,6 @@ import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isMoneyPath } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { solRiskPathProblem } from "../.claude/hooks/sol-risk-lib.mjs";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 import {
@@ -85,8 +84,9 @@ export const ASTRA_MODEL = "gpt-6.3-astra";
 export const ASTRA_EFFORT = "high";
 let RESULT = "LUNA";
 
-// Terra is only for ordinary code: refuse a diff touching the Sol list, money code (tests included),
-// any .sql file, or Taha's lanes while they run (Taha's review of PR #2405). Returns why, or null.
+// Terra is only for ordinary code: refuse a diff touching the Sol list (money code included; a test is not
+// money code by its name alone, Mason 2026-12-22), any .sql file, or Taha's lanes while they run (Taha's
+// review of PR #2405). Returns why, or null.
 function changedNames(diff) {
   const headers = diff.match(/^diff --git .*$/gm) ?? [];
   const names = headers.flatMap((h) => h.match(/^diff --git a\/(\S+) b\/(\S+)$/)?.slice(1) ?? []);
@@ -111,7 +111,6 @@ export function terraRefusal(diff, now = Date.now()) {
   for (const name of names) {
     const sol = solRiskPathProblem(name);
     if (sol) return `${sol}: run Luna, then Sol`;
-    if (isMoneyPath(name)) return `${name} is money or inventory code: run Luna, then Sol`;
     if (/\.sql$/i.test(name)) return `${name} is SQL: run Luna, then Sol`;
     if (isTahaLanePath(name)) return `${name} is in Taha's lanes: run Luna`;
   }

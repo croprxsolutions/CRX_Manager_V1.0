@@ -8,7 +8,7 @@
 --   get_jobs_like_hand_made_invoice(p_field_ids, p_product_ids, p_invoice_date): the jobs that look like a typed invoice, saved or
 --     not, and whether each is already billed.
 --   _jobs_like_field_bill is the one rule both use: a job in progress, completed or invoiced, not ended unsprayed, that shares a
---     field with the bill, when the bill is dated from 14 days before the work to 60 days after it, or 180 when they share a product.
+--     field with the bill (planned, or added by the crew while spraying, which a tank-stock job bills too), when the bill is dated from 14 days before the work to 60 days after it, or 180 when they share a product.
 --   It changes no row, table, policy, trigger or existing function, and refuses no save.
 -- ACCESS: an active admin or sales rep with Job Schedule or Field Invoices; signed in only. For an invoice the rep may not open
 --   (invoices_select) the answer says only that there is one: no id, number, date, state or how many, as Split Billing already does.
@@ -45,7 +45,9 @@ AS $function$
      AND j.deleted_at IS NULL
      AND j.status IN ('in_progress', 'completed', 'invoiced')
      AND j.field_ended_unsprayed_at IS NULL
-     AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id AND jf.field_id = ANY (p_field_ids))
+     AND (EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id AND jf.field_id = ANY (p_field_ids))
+       OR EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+                   WHERE r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0 AND f.field_id = ANY (p_field_ids)))
      -- No date: an invoice the caller may not open. Its season decides, in get_hand_made_bills_for_job.
      AND (p_invoice_date IS NULL OR p_invoice_date BETWEEN LEAST(j.job_date, d.done_on) - 14
          AND GREATEST(j.job_date, d.done_on) + CASE WHEN EXISTS (
@@ -61,24 +63,27 @@ AS $function$
 DECLARE
   v_actor uuid := auth.uid();
   v_all boolean;
+  v_fields uuid[];
 BEGIN
   PERFORM public.require_admin_or_sales_rep();
   PERFORM public.require_my_page(ARRAY['jobs', 'field-invoices']);
   v_all := public.is_admin();
+  -- The planned fields and those the crew recorded, as _jobs_like_field_bill reads them.
+  v_fields := ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = p_job_id
+    UNION SELECT f.field_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+     WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0 AND f.field_id IS NOT NULL);
   RETURN COALESCE((
     WITH touched AS (
       -- Several payers' invoices hang on one group: each counts only for a field that payer has a share of. Split Billing saves no
       -- shares but names each payer's own fields on its invoice; a name that is no longer one of the group's fields cannot say.
       -- Where nothing can say, every invoice of the group counts.
-      SELECT i.id FROM public.job_fields jf
-        JOIN public.field_app_locations l ON l.field_id = jf.field_id
+      SELECT i.id FROM public.field_app_locations l
         JOIN public.invoices i ON i.id = l.invoice_id
-       WHERE jf.job_id = p_job_id
+       WHERE l.field_id = ANY (v_fields)
       UNION
-      SELECT i.id FROM public.job_fields jf
-        JOIN public.field_app_locations l ON l.field_id = jf.field_id
+      SELECT i.id FROM public.field_app_locations l
         JOIN public.invoices i ON i.invoice_group_id = l.invoice_group_id
-       WHERE jf.job_id = p_job_id
+       WHERE l.field_id = ANY (v_fields)
          AND CASE
            WHEN EXISTS (SELECT 1 FROM public.field_app_location_shares s WHERE s.location_id = l.id) THEN
              EXISTS (SELECT 1 FROM public.field_app_location_shares s WHERE s.location_id = l.id AND s.customer_id = i.customer_id
@@ -99,9 +104,11 @@ BEGIN
      WHERE i.invoice_type = 'field_application' AND i.job_id IS NULL AND i.blend_ticket_id IS NULL
        AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
        AND EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.invoice_id = i.id)
-       AND (o.may_open OR i.season = (SELECT COALESCE(j.season, public.current_season()) FROM public.jobs j WHERE j.id = p_job_id))
+       -- An old job with no stored season is in the season of its date.
+       AND (o.may_open OR i.season = (SELECT COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date)))
+                                        FROM public.jobs j WHERE j.id = p_job_id))
        AND EXISTS (SELECT 1 FROM public._jobs_like_field_bill(
-             ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = p_job_id),
+             v_fields,
              ARRAY(SELECT ii.product_id FROM public.invoice_items ii WHERE ii.invoice_id = i.id AND ii.product_id IS NOT NULL),
              CASE WHEN o.may_open THEN i.invoice_date END, p_job_id))
   ), '[]'::jsonb);

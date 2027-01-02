@@ -93,7 +93,7 @@ const numbers = (ids) => ids.length ? JSON.parse(scalar(`SELECT jsonb_agg(invoic
 const named = (J, uid = ADMIN) => answer(uid, billsCall(J)).map((b) => b.invoice_number).sort();
 const jobsNamed = (...a) => answer(ADMIN, jobsCall(...a)).map((j) => j.job_id).sort();
 /** Takes every job and invoice away, so each case stands alone. */
-const clear = () => fixture(`DELETE FROM public.field_app_location_shares; DELETE FROM public.field_app_locations; DELETE FROM public.invoice_shares; DELETE FROM public.invoice_items;
+const clear = () => fixture(`DELETE FROM public.job_applied_record_fields; DELETE FROM public.job_applied_records; DELETE FROM public.field_app_location_shares; DELETE FROM public.field_app_locations; DELETE FROM public.invoice_shares; DELETE FROM public.invoice_items;
   DELETE FROM public.invoices; DELETE FROM public.job_chemicals; DELETE FROM public.job_fields; DELETE FROM public.blend_tickets; DELETE FROM public.jobs;`);
 const bodies = () => scalar(`SELECT md5(string_agg(p.oid::regprocedure::text || md5(p.prosrc) || COALESCE(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text)) FROM pg_proc p
   WHERE p.pronamespace = 'public'::regnamespace AND p.proname NOT IN ('_jobs_like_field_bill', 'get_hand_made_bills_for_job', 'get_jobs_like_hand_made_invoice');`);
@@ -165,10 +165,19 @@ function main() {
       assert.deepEqual(edges.map((on) => jobsNamed([NORTH], products.filter(Boolean), on).length), [0, 1, 1, 0]);
       clear();
     }
+    const added = job([NORTH]); const onAdded = bill([OTHER]); const rec = id('96');
+    assert.deepEqual([named(added), jobsNamed([OTHER], [MIX])], [[], []]);
+    fixture(`INSERT INTO public.job_applied_records (id, job_id, application_date) VALUES ('${rec}', '${added}', ${day(0)});
+      INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres, extra_field) VALUES ('${rec}', '${OTHER}', 12, true);`);
+    assert.deepEqual([named(added), jobsNamed([OTHER], [MIX])], [numbers(onAdded), [added]], 'a field the crew added is matched both ways');
+    for (const [off, on] of [[`public.job_applied_records SET review_decision = 'removed', review_by = '${ADMIN}', review_at = now()`, 'public.job_applied_records SET review_decision = NULL, review_by = NULL, review_at = NULL'], ['public.job_applied_record_fields SET applied_acres = 0', 'public.job_applied_record_fields SET applied_acres = 12']]) {
+      fixture(`UPDATE ${off};`); assert.deepEqual([named(added), jobsNamed([OTHER], [MIX])], [[], []], off); fixture(`UPDATE ${on};`);
+    }
+    clear();
     const own = job([NORTH], { supplied: true });
     assert.deepEqual([jobsNamed([NORTH], [MIX], 60), jobsNamed([NORTH], [MIX], 61)], [[own], []], "the customer's own product is not billed by the job");
     clear();
-    say('4 FIELD AND DATES: another field never; 14 days before to 60 after, 180 with a shared product; first and last day in, the next out');
+    say('4 FIELD AND DATES: another field never; one the crew added counts, unless removed in review or with no acres; 14 days before to 60 after, 180 with a shared product; first and last day in, the next out');
   }
   {
     const late = job([NORTH], { planned: -100, changes: `completed_at = (${day(0)} + time '12:00') AT TIME ZONE 'America/Chicago'` });
@@ -207,6 +216,8 @@ function main() {
       for (const t2 of told) assert.deepEqual(t2, [hidden], 'three hidden invoices are one entry');
       assert.deepEqual(named(K), [], 'the admin, who may open it, still gets the date rule');
       fixture(`UPDATE public.jobs SET season = ${SEASON - 1} WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), [], 'another season never');
+      fixture(`UPDATE public.jobs SET season = NULL, job_date = ${day(0)} WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), [hidden], 'no stored season: the season of its date');
+      fixture(`UPDATE public.jobs SET job_date = (${day(0)} - interval '1 year')::date WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), []);
       say(`6b NOTHING TO WORK OUT: ${told.length} changes of a job's dates, state and product never change what the rep is told of three hidden invoices, which is only that there is one; another season names none`);
     }
     for (const call of [billsCall(J), jobsCall([NORTH], [MIX])]) {

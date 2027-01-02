@@ -27,7 +27,7 @@ Staff can always go on. Nothing has to be ticked or typed.
 
 - The invoice is a field application invoice with no job and no blend ticket. It has at least one line and is not deleted, voided or cancelled. Drafts count, and the warning gives the state.
 - The job is in progress, completed or invoiced, not deleted, and not one where nothing was sprayed.
-- They share at least one field. When several farms pay, an invoice counts only for a field its farm has a share of.
+- They share at least one field: one the job planned, or one the crew added and recorded acres on, which a tank-stock job bills too. When several farms pay, an invoice counts only for a field its farm has a share of.
 - The invoice's date is from 14 days before the work to 60 days after it, or 180 days after when they also share a product the job bills. The work runs from the job's planned day to the day it was finished (today while in progress), Central time.
 
 Another pass on the same field can match too. The warning shows numbers and dates so a person can tell, and says "may".
@@ -70,7 +70,7 @@ Database, on a real migrated database as the real caller:
 1. When a hand-made invoice bills a job's field, then the job names it and the invoice names the job; the job still bills, and `billed` follows the live bill.
 2. When several farms pay for different fields, then a job names only the payers of its own field, and no deleted one. Split Billing with no job too.
 3. When the invoice is voided, cancelled, deleted, empty, or came from a job or blend ticket, then it is not named. Every live state is.
-4. When the field differs, or the date is a day outside the range, then it is not named. The first and last day are, with and without a shared product.
+4. When the field differs, or the date is a day outside the range, then it is not named. The first and last day are, with and without a shared product. A field the crew added counts; one removed in review or with no acres does not.
 5. When the job is planned, cancelled, deleted or never sprayed, then it is not named. A job finished long after its planned day counts from both days.
 6. When another rep made the invoice, then the rep learns only that there is one, not how many, unless they are its salesman. The row rules give the same answer. Changing the job's dates or products never changes what the rep is told.
 7. When a driver, applicator, office login, deactivated user, rep with both pages off or signed-out caller asks, then it is refused.
@@ -103,3 +103,5 @@ Luna, 2027-01-02, round 1: one MED, refuted. Where a grouped bill cannot say whi
 Sol, 2027-01-02, round 1: one HIGH, two MED, two LOW. Fixed: the match for an invoice the rep may not open (HIGH), a job marked done but still in progress (MED), and a live check that could pass without checking anything (both LOW). Split Billing's field names (MED) are listed under Not covered.
 
 Sol, 2027-01-02, round 2: one HIGH, one MED, five LOW, all fixed. Hidden invoices now give one entry together, so a rep cannot count them (HIGH). The list limit is 5,000, not 500, so a large invoice is still checked (MED). The LOWs tightened the proof and the live check. Live has no spray job yet, so there the live check says ACCESS ONLY rather than claiming that it compared anything.
+
+Sol, 2027-01-02, round 3: one HIGH, one MED, three LOW. Fixed: fields the crew added while spraying are matched, as tank-stock billing reads them (HIGH); an old job with no season uses the season of its date (MED); the live check tests for a line and for the paying farm (two LOW). Left: the shared smoke runner prints PASS for an access-only run (LOW); the migration record says so.

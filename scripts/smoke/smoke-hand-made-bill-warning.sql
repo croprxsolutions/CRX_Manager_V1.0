@@ -31,7 +31,10 @@ BEGIN
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin'; END IF;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  FOR v_job IN SELECT j.id, j.job_date, ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = j.id) AS fields FROM public.jobs j
+  FOR v_job IN SELECT j.id, j.job_date, ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = j.id
+                  UNION SELECT f.field_id FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+                   WHERE r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0 AND f.field_id IS NOT NULL) AS fields
+                 FROM public.jobs j
                 WHERE j.deleted_at IS NULL AND j.status IN ('in_progress', 'completed', 'invoiced') AND j.field_ended_unsprayed_at IS NULL
                   AND j.job_date IS NOT NULL AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id)
                 ORDER BY j.job_date DESC, j.id LIMIT 50 LOOP
@@ -54,8 +57,16 @@ BEGIN
       v_seen := v_seen + 1;
       SELECT * INTO v_invoice FROM public.invoices WHERE id = (v_bill ->> 'invoice_id')::uuid;
       IF v_invoice.id IS NULL OR v_invoice.job_id IS NOT NULL OR v_invoice.blend_ticket_id IS NOT NULL OR v_invoice.deleted_at IS NOT NULL
-         OR v_invoice.status IN ('voided', 'cancelled') OR v_invoice.invoice_type <> 'field_application' THEN
-        v_fails := v_fails || ' [A: a named invoice is not a live hand-made one]';
+         OR v_invoice.status IN ('voided', 'cancelled') OR v_invoice.invoice_type <> 'field_application'
+         OR NOT EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.invoice_id = v_invoice.id) THEN
+        v_fails := v_fails || ' [A: a named invoice is not a live hand-made one with a line]';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM public.field_app_locations l
+                      WHERE (l.invoice_id = v_invoice.id OR l.invoice_group_id = v_invoice.invoice_group_id) AND l.field_id = ANY (v_job.fields)
+                        AND (l.invoice_id = v_invoice.id OR NOT EXISTS (SELECT 1 FROM public.field_app_location_shares s WHERE s.location_id = l.id)
+                          OR EXISTS (SELECT 1 FROM public.field_app_location_shares s WHERE s.location_id = l.id AND s.customer_id = v_invoice.customer_id
+                                        AND s.acres IS DISTINCT FROM 0))) THEN
+        v_fails := v_fails || ' [A: a named invoice is for another farm''s field]';
       END IF;
       v_fields := ARRAY(SELECT l.field_id FROM public.field_app_locations l WHERE l.invoice_id = v_invoice.id OR l.invoice_group_id = v_invoice.invoice_group_id);
       v_products := ARRAY(SELECT ii.product_id FROM public.invoice_items ii WHERE ii.invoice_id = v_invoice.id AND ii.product_id IS NOT NULL);

@@ -90,5 +90,12 @@ One of them read the fixed version again (no BLOCKER, HIGH or MED). Taken from i
 
 Luna, second round: our part planned so small that it comes to 0 on the acres really sprayed is refused, not read as the customer's alone. Kept: Create Invoice refuses that job too (`JOB_LINE_QUANTITY_INVALID`), so it stops by name both ways.
 
+## Sol, first round
+Clean, with four MED and three LOW. Fixed: the page refused a typed $0 on the customer's own product although it says the price does not matter; the page's hint when the customer's amounts are in units that do not add up; a proof case that did not check the other farm's invoice. Kept:
+- Our part recorded on two job lines, one of them too small for four decimals: the split charges our part added together. Create Invoice refuses the small line by itself. The difference is less than a cent.
+- Partly ours with no usable price and too much typed: the price is named first, then the amount. Nothing is saved either way.
+- Our part came to 0 on the acres sprayed: the page says $0 and the save refuses by name, as Create Invoice does.
+- A LOW said the proof stops at the save of an older draft. It does not: that case and the ones after it pass.
+
 ## Open business decisions
 None.

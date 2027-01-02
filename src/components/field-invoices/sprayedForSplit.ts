@@ -68,6 +68,9 @@ export const recordedAtZero = (job: SprayedOnJob | null, fieldId: string) => Num
 /** Part of the product was ours, also when its amounts can't be added up. Ours is the part that is billed. */
 export const oursOnJob = (job: SprayedOnJob | null, productId: string) =>
   (job?.products ?? []).some((l) => l.product_id === productId && !l.customer_supplied && Number(l.quantity) !== 0);
+/** The customer supplied some of the product for the job. */
+export const theirsOnJob = (job: SprayedOnJob | null, productId: string) =>
+  (job?.products ?? []).some((l) => productId && l.product_id === productId && !!l.customer_supplied);
 
 /**
  * The amount of a product sprayed on the job, in `unit` when the job's unit converts to it, else in the job's own unit, which is

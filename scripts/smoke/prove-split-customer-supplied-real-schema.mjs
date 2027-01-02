@@ -164,6 +164,7 @@ try {
   same('1b a price typed on it is not used', wholeSplit(J, [chemical(A), chemical(OWN, price(1000))]), LISTED);
   same('1c nor one typed for a farm', wholeSplit(J, [chemical(A), chemical(OWN, forNorth(1000))]), LISTED);
   same('1c nor both', wholeSplit(J, [chemical(A), chemical(OWN, { ...price(1000), ...forNorth(1000) })]), LISTED);
+  same('1c nor a typed $0', wholeSplit(J, [chemical(A), chemical(OWN, { ...price(0), ...forNorth(0) })]), LISTED);
   same('1d a price typed on ours beside it still counts', split(J, [chemical(A, price(2250)), chemical(OWN)]), 'Home 6 x 2250 = 13500, North 4 x 2250 = 9000');
   const H = job([{ product: A }, { product: OWN, cs: true }]); quote(NORTH, H.spots[1], OWN, 22.5); quote(NORTH, H.spots[1], A, 22.5);
   both('1e the farm has a quote for both', H, [chemical(A), chemical(OWN)]);
@@ -214,7 +215,7 @@ try {
   // ── A farm that takes none of it ──
   const of = (home, north) => ({ shares: [[HOME, home], [NORTH, north]].map(([customer_id, pct]) => ({ customer_id, micro_pct: pct * 1000000, split_mode: 'custom', split_override_reason: 'One farm brought it' })) });
   like('2j all of the customer\'s own to one farm: the other gets no line for it', wholeSplit(J, [chemical(A), chemical(OWN, of(100, 0))]), /^Home Mix 6 gal x 3000 = 18000, Home Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale, North Mix 4 gal x 2400 = 9600 \| 18000 3000 15000, 9600 2000 7600$/);
-  like('2j and when it is all there is', wholeSplit(job([{ product: OWN, cs: true }]), [chemical(OWN, of(0, 100))]), /^North Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale \| /);
+  like('2j and when it is all there is', wholeSplit(job([{ product: OWN, cs: true }]), [chemical(OWN, of(0, 100))]), /^North Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale \| 0 0 0, 0 0 0$/);
   like('2j an amount too small to share', wholeSplit(J, [chemical(A), chemical(OWN, { source_quantity: 0.0001 })]), /Home Own \(customer supplied\) 0\.0001 gal x 0 = 0 no cost not a sale, North Mix/);
   // A fee line that names the customer's product is a fee, and no sale of that product.
   const fee = { line_kind: 'flat_fee', product_id: OWN, description: 'Fee', source_flat_cents: 5000 };

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -94,6 +94,32 @@ it('partly ours in units that do not add up: still asks for ours only, never say
   await open();
   expect(screen.getByText('The customer supplied 4 Gal of this product for this job. Enter only what was ours; theirs is not billed.')).toBeInTheDocument();
   expect(screen.getByText(PRICE)).toBeInTheDocument();
+}, 15_000);
+
+it('a typed $0 is no mistake on the customer\'s own, and still is one on ours', async () => {
+  const typeZero = () => {
+    fireEvent.click(screen.getByLabelText('Override price'));
+    type(screen.getByLabelText(/^Unit price/), '0');
+    fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+  };
+  H.save.mockResolvedValue({ data: { billing_set_id: 'set-1', invoice_group_id: 'g1' }, error: null });
+  H.sprayed = [ours, theirs];
+  await open();
+  typeZero();
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'A chemical line has Override price on but no valid positive unit price.'));
+  expect(H.save).not.toHaveBeenCalled();
+  cleanup();
+  H.sprayed = [theirs];
+  await open();
+  typeZero();
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(1));
+}, 20_000);
+
+it('the customer\'s own in units that do not add up: still says it is $0', async () => {
+  H.sprayed = [theirs, { ...theirs, unit: 'lb' }];
+  await open();
+  expect(screen.getByText('The customer supplied this product for this job. It is listed at $0, whatever price is typed.')).toBeInTheDocument();
+  expect(screen.queryByText(PRICE)).not.toBeInTheDocument();
 }, 15_000);
 
 it('ours alone says nothing about the customer', async () => {

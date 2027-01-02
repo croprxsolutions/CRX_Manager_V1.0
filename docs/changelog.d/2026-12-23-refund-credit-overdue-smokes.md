@@ -1,0 +1,3 @@
+## 2026-12-23 - Four database tests for outside refunds, undoing a credit, overdue marking and merging drafts
+
+Four new rolled-back smoke chains: `outside_refund_limits`, `credit_undo_limits`, `mark_overdue_limits` and `merge_draft_invoices_limits`. No test that runs today called these four actions. The chains state who may use each one, what it refuses, and the exact balances left afterward. The last one records that merging an order's draft invoices is always refused, because an invoice line never moves to another invoice. Each of 62 rules was removed on purpose in a throwaway database and a chain stopped every time. The old `record_invoice_payment` action was already covered by `smoke-retire-legacy-record-invoice-payment.sql`. Tests only: no app or database change.

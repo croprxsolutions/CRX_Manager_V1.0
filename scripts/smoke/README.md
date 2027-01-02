@@ -73,6 +73,20 @@ The full-gauntlet chain also proves the versioned `save_blend_ticket` contract:
 normal save, exact idempotent replay, required-version rejection, OCR-processing
 rejection, and stale-edit rejection both before and after an OCR commit.
 
+## Running every chain at once
+
+One command builds a fresh throwaway database (needs Docker) and runs the chains, all of them or only the ones you name.
+Nothing runs this by itself on `Dev` yet: run it when you change the database or this folder.
+
+```bash
+node scripts/smoke/prove-smoke-chains-real-schema.mjs
+node scripts/smoke/prove-smoke-chains-real-schema.mjs smoke-quote-line-math.sql
+```
+
+It runs every chain in `smoke-specs.json` and every `smoke-*.sql` here except those in `smoke-chains-not-run.json`, each
+listed there with the reason. A new chain is picked up without registering it. When you repair a listed chain, delete its
+line in the same change. Never loosen a chain to get it off the list.
+
 ## Disposable concurrency companion
 
 Single-transaction smoke chains cannot create real lock contention. The

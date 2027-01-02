@@ -59,7 +59,7 @@ const CHEM = 'smoke-chem-sale-bill-split-invoices.sql';
 const CHEM_TRIM = `${CHEM} (without S..AL)`;
 const chemTrim = () => {
   const t = lf(path.join(SMOKE_DIR, CHEM));
-  const a = t.indexOf('  -- S: a delivery too small to share.'); const b = t.indexOf('  -- AM: only a draft switches');
+  const a = t.indexOf('  -- S: a delivery too '); const b = t.indexOf('  -- AM: only a draft switches');
   assert.ok(a > 0 && b > a, `${CHEM} no longer has the S and AM markers`);
   return t.slice(0, a) + t.slice(b);
 };

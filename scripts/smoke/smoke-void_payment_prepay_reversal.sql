@@ -23,9 +23,11 @@
 --        prepay_reversed_cents=50000, idempotency_keys row written with
 --        operation='void_payment'
 --     -> double-void guard: second void raises 'Payment already voided'
---     -> void_payment #2: BOTH formats reversed in one void
---        (20000 new-format + 11111 legacy = 31111), decoy still intact,
---        customer balance lands exactly on the decoy's 7777
+--     -> void_payment #2: only the credit LINKED to the payment
+--        (prepay_credits.allocation_set_id, 20260712220000) is reversed
+--        (20000); the hand-inserted credit that merely names set2 in its
+--        source_reference (11111) and the decoy stay, so the customer balance
+--        lands exactly on 7777 + 11111 = 18888
 --   -> RAISE 'SMOKE_PASS_ROLLBACK' (nothing persists).
 --
 -- HOW TO RUN: execute this whole file as a SINGLE statement (Supabase MCP
@@ -135,7 +137,7 @@ BEGIN
   VALUES (v_customer_id, '[SMOKE]-VPP-' || v_suffix, 'chemical_sale', 'draft', 50000, v_admin)
   RETURNING id INTO v_invoice_id;
 
-  UPDATE invoices SET status = 'posted' WHERE id = v_invoice_id;
+  UPDATE invoices SET status = 'posted', posted_at = now() WHERE id = v_invoice_id;
 
   -- --------------------------------------------------------------------
   -- 2. allocate_payment #1: 80000 total, 30000 allocated (PARTIAL — see
@@ -317,21 +319,26 @@ BEGIN
   END IF;
 
   -- --------------------------------------------------------------------
-  -- 6. void_payment #2: BOTH source_reference formats reversed in one void
+  -- 6. void_payment #2: matched by the payment link, never by reference text
   -- --------------------------------------------------------------------
   v_res := void_payment(v_set2_id, '[SMOKE] reversal test 2', v_admin, 'smk-vpp-' || v_suffix || '-v2');
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE
      OR COALESCE((v_res->>'reversed_cents')::bigint, -1) <> 0
      OR COALESCE((v_res->>'invoices_affected')::int, -1) <> 0
-     OR COALESCE((v_res->>'prepay_reversed_cents')::bigint, -1) <> 31111 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: void_payment #2 returned % (expected 0 reversed / 0 invoices / 31111 prepay reversed = 20000 fallback + 11111 legacy)', v_res;
+     OR COALESCE((v_res->>'prepay_reversed_cents')::bigint, -1) <> 20000 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: void_payment #2 returned % (expected 0 reversed / 0 invoices / 20000 prepay reversed: the linked credit only, not the 11111 look-alike)', v_res;
   END IF;
 
   SELECT count(*) INTO v_n FROM prepay_credits
   WHERE customer_id = v_customer_id AND balance_cents > 0
-    AND source_reference IN ('From payment ' || v_set2_id::text, v_set2_id::text);
+    AND source_reference = 'From payment ' || v_set2_id::text;
   IF v_n <> 0 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: % set2 credit(s) still live after void #2, expected 0', v_n;
+    RAISE EXCEPTION 'SMOKE_FAIL: % linked set2 credit(s) still live after void #2, expected 0', v_n;
+  END IF;
+  SELECT balance_cents INTO v_cents FROM prepay_credits
+  WHERE customer_id = v_customer_id AND source_reference = v_set2_id::text;
+  IF v_cents IS DISTINCT FROM 11111 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: unlinked look-alike credit was touched by void #2 (balance=%, expected 11111)', v_cents;
   END IF;
 
   SELECT balance_cents INTO v_cents FROM prepay_credits
@@ -342,8 +349,8 @@ BEGIN
   END IF;
 
   SELECT prepay_balance_cents INTO v_cents FROM customers WHERE id = v_customer_id;
-  IF v_cents <> 7777 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: customer prepay balance after void #2 = %, expected 7777 (only the decoy remains)', v_cents;
+  IF v_cents <> 18888 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: customer prepay balance after void #2 = %, expected 18888 (decoy 7777 + unlinked 11111)', v_cents;
   END IF;
 
   SELECT is_active INTO v_active FROM allocation_sets WHERE id = v_set2_id;

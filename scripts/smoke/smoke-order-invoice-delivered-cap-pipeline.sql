@@ -1,5 +1,72 @@
--- Invoked only by prove-order-invoice-delivered-cap-real-schema.mjs, in its
--- disposable fixture database and rolled-back transaction. No production use.
+-- Run by prove-order-invoice-delivered-cap-real-schema.mjs on its seeded fixture, and by the smoke job on
+-- fixture rows made below. Disposable database and rolled-back transaction only. No production use.
+-- Fixture rows. prove-order-invoice-delivered-cap-real-schema.mjs seeds these ids itself; elsewhere the
+-- chain makes its own, priced through the app's preview and apply calls.
+-- One transaction, so a plain psql run leaves nothing behind either.
+BEGIN;
+DO $setup$
+DECLARE
+  v_admin uuid := '7e320000-0000-4000-8000-000000000001';
+  v_customer uuid := '7e320000-0000-4000-8000-000000000003';
+  v_product uuid := '7e320000-0000-4000-8000-000000000004';
+  v_change jsonb;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.products WHERE id=v_product) THEN RETURN; END IF;
+  INSERT INTO auth.users (id,email,raw_user_meta_data)
+    VALUES (v_admin,'order-cap-admin@example.invalid','{"full_name":"[PROVER] Admin","role":"admin"}');
+  UPDATE public.profiles SET role='admin',is_active=true WHERE id=v_admin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_admin,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+  INSERT INTO public.customers (id,farm_name,is_active) VALUES (v_customer,'[PROVER] Order Cap',true);
+  INSERT INTO public.products (id,product_name,unit_size,product_form,inventory_unit)
+    VALUES (v_product,'[PROVER] Cap Product','Gal','liquid','Gal');
+  v_change := public.preview_product_pricing_changes('product_page',NULL,jsonb_build_array(jsonb_build_object(
+    'product_id',v_product,'row_version',(SELECT pricing_version FROM public.products WHERE id=v_product),
+    'pricing_mode','margin_driven','new_cost','6.00','tier1_margin_percent','40','tier2_margin_percent','40',
+    'tier3_margin_percent','40','change_reason','smoke fixture')),v_admin,gen_random_uuid()::text);
+  PERFORM public.apply_product_pricing_change_set((v_change->>'change_set_id')::uuid,
+    v_change->>'request_fingerprint',v_admin,gen_random_uuid()::text);
+  INSERT INTO public.inventory (product_id,location,unit_size,quantity_available,quantity_prebooked,quantity_on_order)
+    VALUES (v_product,'Main Warehouse','Gal',1000,0,0);
+END;
+$setup$;
+-- The order already part-billed at 4 of 6 delivered units that the credit re-bill step uses (same ids as the prover's seed).
+DO $setup_order$
+DECLARE
+  v_admin uuid := '7e320000-0000-4000-8000-000000000001';
+  v_customer uuid := '7e320000-0000-4000-8000-000000000003';
+  v_product uuid := '7e320000-0000-4000-8000-000000000004';
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.orders WHERE id='7e320000-0000-4000-8000-000000000010') THEN RETURN; END IF;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_admin,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+  PERFORM set_config('app.crx_below_cost_operation','create_direct_order',true);
+  INSERT INTO public.orders (id,order_number,customer_id,salesman_id,status,order_date)
+    VALUES ('7e320000-0000-4000-8000-000000000010','PROVER-ORDER-CAP',v_customer,v_admin,'confirmed',CURRENT_DATE);
+  INSERT INTO public.order_items (id,order_id,product_id,product_name,unit_size,price_per_unit,total_units_needed,
+    quantity_delivered,total_price,cost_per_unit)
+    VALUES ('7e320000-0000-4000-8000-000000000011','7e320000-0000-4000-8000-000000000010',v_product,
+      '[PROVER] Product','gal',10,10,6,100,6);
+  ALTER TABLE public.deliveries DISABLE TRIGGER require_delivery_completion_evidence;
+  INSERT INTO public.deliveries (id,delivery_number,order_id,customer_id,status,scheduled_date,signed_by,completed_at,created_by)
+    VALUES ('7e320000-0000-4000-8000-000000000012','PROVER-CAP-DELIVERED','7e320000-0000-4000-8000-000000000010',
+      v_customer,'completed',CURRENT_DATE,'[PROVER]',now(),v_admin);
+  ALTER TABLE public.deliveries ENABLE TRIGGER require_delivery_completion_evidence;
+  ALTER TABLE public.delivery_items DISABLE TRIGGER enforce_delivery_items_parent_lock;
+  INSERT INTO public.delivery_items (delivery_id,order_item_id,product_id,quantity,quantity_delivered,unit_size)
+    VALUES ('7e320000-0000-4000-8000-000000000012','7e320000-0000-4000-8000-000000000011',v_product,10,6,'gal');
+  ALTER TABLE public.delivery_items ENABLE TRIGGER enforce_delivery_items_parent_lock;
+  INSERT INTO public.invoices (id,invoice_number,order_id,customer_id,invoice_type,status,invoice_date,created_by,salesman_id)
+    VALUES ('7e320000-0000-4000-8000-000000000013','PROVER-ORDER-I1','7e320000-0000-4000-8000-000000000010',v_customer,
+        'chemical_sale','draft',CURRENT_DATE,v_admin,v_admin),
+      ('7e320000-0000-4000-8000-000000000014','PROVER-ORDER-I2','7e320000-0000-4000-8000-000000000010',v_customer,
+        'chemical_sale','draft',CURRENT_DATE,v_admin,v_admin);
+  INSERT INTO public.invoice_items (invoice_id,product_id,order_item_id,description,quantity,unit_price_cents,extended_cents,cost_cents,unit_size)
+    VALUES ('7e320000-0000-4000-8000-000000000013',v_product,'7e320000-0000-4000-8000-000000000011',
+      '[PROVER] chemical',4,1000,4000,600,'gal');
+  UPDATE public.invoices SET total_amount_cents=4000 WHERE id='7e320000-0000-4000-8000-000000000013';
+END;
+$setup_order$;
 DO $proof$
 DECLARE
   v_admin uuid := '7e320000-0000-4000-8000-000000000001';

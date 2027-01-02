@@ -34,6 +34,31 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: need an active admin and an active sales rep';
   END IF;
 
+  -- A database rebuilt from the migrations had no products when 20261026140000 ran, so it holds no snapshot. There the
+  -- chain takes one with the migration's own statement, over a new product with no history (rolled back). A database
+  -- with products from before that migration must already have its snapshot.
+  IF NOT EXISTS (SELECT 1 FROM public.cost_history WHERE change_source = 'starting_snapshot')
+     AND NOT EXISTS (SELECT 1 FROM public.products WHERE created_at < timestamptz '2026-10-26 00:00-05') THEN
+    INSERT INTO public.products (product_name, is_active, product_form, inventory_unit)
+    VALUES ('[SMOKE] price history start', false, 'liquid', 'Gal');
+    INSERT INTO public.cost_history (
+      product_id, changed_by, change_source, change_reason, change_note, changed_at,
+      old_cost, new_cost,
+      old_tier1_price, new_tier1_price, old_tier2_price, new_tier2_price, old_tier3_price, new_tier3_price,
+      old_tier1_margin, new_tier1_margin, old_tier2_margin, new_tier2_margin, old_tier3_margin, new_tier3_margin,
+      old_pricing_version, new_pricing_version
+    )
+    SELECT p.id, NULL, 'starting_snapshot', 'Prices when price history started', 'smoke', now(),
+           p.current_cost, p.current_cost,
+           p.tier1_price, p.tier1_price, p.tier2_price, p.tier2_price, p.tier3_price, p.tier3_price,
+           p.tier1_margin, p.tier1_margin, p.tier2_margin, p.tier2_margin, p.tier3_margin, p.tier3_margin,
+           p.pricing_version, p.pricing_version
+      FROM public.products p
+     WHERE NOT EXISTS (SELECT 1 FROM public.cost_history h
+                        WHERE h.product_id = p.id
+                          AND (h.change_source = 'starting_snapshot' OR num_nonnulls(h.old_tier1_price, h.new_tier1_price, h.old_tier2_price, h.new_tier2_price, h.old_tier3_price, h.new_tier3_price) > 0));
+  END IF;
+
   SELECT min(changed_at) INTO v_snapshot_at FROM public.cost_history WHERE change_source = 'starting_snapshot';
   IF v_snapshot_at IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL 1: no starting snapshot rows'; END IF;
 

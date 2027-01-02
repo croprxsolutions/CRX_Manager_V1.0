@@ -20,12 +20,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, USERS, ROOT, NAME, docker, scalar } from './undo-paths/harness.mjs';
+import { earlierChain } from './earlier-chain.mjs';
 
 const CANDIDATE = '20270226213000_refuse_impossible_quantities_and_dates.sql';
 const lf = (f) => readFileSync(f, 'utf8').replaceAll('\r\n', '\n');
 const candidate = lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE));
 const reverse = lf(path.join(ROOT, 'scripts', 'smoke', 'refuse-impossible-quantities-and-dates-reverse.sql'));
-const smoke = lf(path.join(ROOT, 'scripts', 'smoke', 'smoke-purchasing-plan-reservations.sql'));
+const smoke = earlierChain('smoke-purchasing-plan-reservations.sql'); // #4500: today's chain needs a later schema
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 const run = (sql, flags = []) => docker([...PSQL, ...flags, '-f', '-'], { input: sql, allowFailure: true });
 const out = (r) => `${r.stdout}${r.stderr}`;

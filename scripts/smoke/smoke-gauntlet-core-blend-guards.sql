@@ -2,6 +2,7 @@
 -- Run as postgres after the three 20260714230xxx migrations are present.
 -- The OCR queue fixture needs a role allowed to set session_replication_role once OCR enqueue is disabled.
 -- Every fixture and business write is rolled back by SMOKE_PASS_ROLLBACK.
+-- Throwaway database only: it switches commission payouts on inside its own rolled-back transaction.
 
 DO $smoke$
 DECLARE
@@ -83,23 +84,13 @@ BEGIN
   -- The rollback-only Storage cross-user probe temporarily promotes this
   -- second real account after all applicator-denial probes have completed.
   v_sales2 := v_applicator;
-  SELECT id INTO v_customer
-    FROM public.customers
-   WHERE is_active = true
-     AND EXISTS (SELECT 1 FROM public.fields f WHERE f.customer_id = customers.id)
-   ORDER BY created_at
-   LIMIT 1;
-  SELECT id INTO v_customer2
-    FROM public.customers
-   WHERE is_active = true
-     AND id <> v_customer
-   ORDER BY created_at
-   LIMIT 1;
-  SELECT id INTO v_field
-    FROM public.fields
-   WHERE customer_id = v_customer
-   ORDER BY created_at
-   LIMIT 1;
+  -- The chain's own two customers, the first with a field (rolled back with everything else).
+  INSERT INTO public.customers (farm_name, assigned_tier)
+  VALUES ('[E2E] gauntlet farm ' || v_key_prefix, 1) RETURNING id INTO v_customer;
+  INSERT INTO public.customers (farm_name, assigned_tier)
+  VALUES ('[E2E] gauntlet other farm ' || v_key_prefix, 1) RETURNING id INTO v_customer2;
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_customer, '[E2E] gauntlet field', 'corn', 10) RETURNING id INTO v_field;
   SELECT id, product_name, inventory_unit
     INTO v_product, v_product_name, v_inventory_unit
     FROM public.products
@@ -113,17 +104,16 @@ BEGIN
          ) IS NOT NULL
    ORDER BY created_at
    LIMIT 1;
-  SELECT c.id, c.commission_amount INTO v_commission, v_commission_amount
-    FROM public.commissions c
-   WHERE c.status = 'pending'
-     AND c.deleted_at IS NULL
-     AND c.commission_amount > 0
-     AND NOT EXISTS (
-       SELECT 1 FROM public.commission_payment_items cpi
-        WHERE cpi.commission_id = c.id
-     )
-   ORDER BY c.created_at
-   LIMIT 1;
+  -- The chain's own pending, unbatched commission (rolled back with everything else).
+  WITH o AS (
+    INSERT INTO public.orders (order_number, customer_id, status, booking_draw)
+    VALUES ('[E2E]-GAUNTLET-' || v_key_prefix, v_customer, 'confirmed', false) RETURNING id
+  )
+  INSERT INTO public.commissions (order_id, customer_id, recipient, recipient_user_id, split_percentage,
+    commission_amount, order_profit, order_date, status)
+  SELECT o.id, v_customer, '[E2E] gauntlet rep', v_sales, 100, 45.50, 45.50,
+    (now() AT TIME ZONE 'America/Chicago')::date, 'pending' FROM o
+  RETURNING id, commission_amount INTO v_commission, v_commission_amount;
   -- The batch is paid to the commission's current earned recipient, as the settlement guard requires.
   SELECT s.recipient_id INTO v_commission_recipient
     FROM public.commission_earned_state_ledger s
@@ -233,6 +223,9 @@ BEGIN
   END IF;
 
   -- Empty and header/item-mismatched commission batches must remain unposted.
+  -- Payouts are off until M16 (20270309010000); on for this rolled-back run only, so posting stays covered.
+  EXECUTE $switch$ CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp' AS 'SELECT true' $switch$;
   INSERT INTO public.commission_payments (
     id, payment_number, recipient_id, total_amount, status,
     payment_date, created_by, notes
@@ -1108,8 +1101,21 @@ BEGIN
   );
   v_replay := public.create_blend_ticket(
     v_ticket,
-    '{}'::jsonb,
-    '[]'::jsonb,
+    jsonb_build_object(
+      'customer_id', v_customer,
+      'ticket_date', current_date,
+      'total_acres', 10,
+      'notes', '[E2E] rollback-only gauntlet'
+    ),
+    jsonb_build_array(jsonb_build_object(
+      'product_id', NULL,
+      'product_name', v_product_name,
+      'quantity', 1,
+      'unit', v_inventory_unit,
+      'rate_per_acre', 0.1,
+      'rate_per_acre_unit', v_inventory_unit || '/ac',
+      'sequence_order', 1
+    )),
     '[]'::jsonb,
     false,
     v_admin,
@@ -1118,6 +1124,17 @@ BEGIN
   IF v_replay IS DISTINCT FROM v_result THEN
     RAISE EXCEPTION 'SMOKE_FAIL(blend): create replay did not return the cached result';
   END IF;
+  -- A retry key is bound to the request that made it (20261114200000).
+  BEGIN
+    PERFORM public.create_blend_ticket(
+      v_ticket, '{}'::jsonb, '[]'::jsonb, '[]'::jsonb, false, v_admin, v_key_prefix || '-ticket-create');
+    RAISE EXCEPTION 'SMOKE_FAIL(blend): a reused create key took a different request';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL(blend)%' THEN RAISE; END IF;
+    IF SQLERRM IS DISTINCT FROM 'IDEMPOTENCY_INTENT_MISMATCH' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(blend): wrong reused-key error: %', SQLERRM;
+    END IF;
+  END;
   SELECT count(*) INTO v_count FROM public.blend_tickets WHERE id = v_ticket;
   IF v_count <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL(blend): atomic create produced % ticket rows', v_count;
@@ -1161,11 +1178,46 @@ BEGIN
   );
   v_replay := public.save_blend_ticket(
     v_ticket,
-    jsonb_build_object('_expected_updated_at', '2000-01-01T00:00:00Z', 'notes', 'stale replay'),
-    '[]'::jsonb,
+    jsonb_build_object(
+      '_expected_updated_at', v_updated_at,
+      'notes', '[E2E] versioned save'
+    ),
+    jsonb_build_array(
+      jsonb_build_object(
+        'id', v_blend_product_id,
+        'product_id', v_product,
+        'product_name', v_product_name,
+        'quantity', 1,
+        'unit', v_inventory_unit,
+        'rate_per_acre', 0.1,
+        'rate_per_acre_unit', v_inventory_unit || '/ac'
+      ),
+      jsonb_build_object(
+        'id', v_new_save_product_id,
+        'product_id', v_product,
+        'product_name', v_product_name,
+        'quantity', 0.25,
+        'unit', v_inventory_unit,
+        'rate_per_acre', 0.025,
+        'rate_per_acre_unit', v_inventory_unit || '/ac',
+        'lot_number', '[E2E] local add'
+      )
+    ),
     v_admin,
     v_key_prefix || '-ticket-save-versioned'
   );
+  BEGIN
+    PERFORM public.save_blend_ticket(
+      v_ticket,
+      jsonb_build_object('_expected_updated_at', '2000-01-01T00:00:00Z', 'notes', 'stale replay'),
+      '[]'::jsonb, v_admin, v_key_prefix || '-ticket-save-versioned');
+    RAISE EXCEPTION 'SMOKE_FAIL(save): a reused save key took a different request';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL(save)%' THEN RAISE; END IF;
+    IF SQLERRM IS DISTINCT FROM 'IDEMPOTENCY_INTENT_MISMATCH' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(save): wrong reused-key error: %', SQLERRM;
+    END IF;
+  END;
   IF COALESCE((v_result->>'success')::boolean, false) IS NOT TRUE
      OR v_replay IS DISTINCT FROM v_result
      OR (SELECT notes FROM public.blend_tickets WHERE id = v_ticket) <> '[E2E] versioned save'
@@ -2172,22 +2224,20 @@ BEGIN
   -- Real RLS probes. Insert only metadata rows; no Storage bytes are created,
   -- and the terminal exception rolls the rows back with every other fixture.
   INSERT INTO storage.objects (
-    id, bucket_id, name, owner, owner_id, metadata
+    id, bucket_id, name, owner_id, metadata
   ) VALUES (
     v_storage_object,
     'blend-ticket-images',
     v_storage_ticket::text || '/1.jpg',
-    v_admin,
     v_admin::text,
     '{"mimetype":"image/jpeg","size":1}'::jsonb
   );
   INSERT INTO storage.objects (
-    id, bucket_id, name, owner, owner_id, metadata
+    id, bucket_id, name, owner_id, metadata
   ) VALUES (
     v_storage_legacy_applicator_object,
     'blend-ticket-images',
     'legacy/' || v_key_prefix || '/applicator-owned.jpg',
-    v_applicator,
     v_applicator::text,
     '{"mimetype":"image/jpeg","size":1}'::jsonb
   );
@@ -2210,11 +2260,11 @@ BEGIN
   GET DIAGNOSTICS v_count = ROW_COUNT;
   IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): legacy applicator owner updated office object'; END IF;
   BEGIN
-    INSERT INTO storage.objects (id, bucket_id, name, owner, owner_id, metadata)
+    INSERT INTO storage.objects (id, bucket_id, name, owner_id, metadata)
     VALUES (
       gen_random_uuid(), 'blend-ticket-images',
       'smoke/' || v_key_prefix || '/applicator-denied.jpg',
-      v_applicator, v_applicator::text,
+      v_applicator::text,
       '{"mimetype":"image/jpeg","size":1}'::jsonb
     );
     RAISE EXCEPTION 'SMOKE_FAIL(storage): applicator inserted office object';
@@ -2265,52 +2315,48 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL(rls): wrong application INSERT denial: %', SQLERRM;
     END IF;
   END;
-  UPDATE public.application_records SET notes = notes
-   WHERE source_type = 'blend_ticket' AND source_id = v_duplicate_ticket;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(rls): sales directly updated legal application snapshot'; END IF;
+  -- Signed-in users have no UPDATE on the legal snapshot at all, so the table grant refuses it outright.
+  BEGIN
+    UPDATE public.application_records SET notes = notes
+     WHERE source_type = 'blend_ticket' AND source_id = v_duplicate_ticket;
+    RAISE EXCEPTION 'SMOKE_FAIL(rls): sales directly updated legal application snapshot';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM IS DISTINCT FROM 'permission denied for table application_records' THEN
+      RESET role;
+      RAISE EXCEPTION 'SMOKE_FAIL(rls): wrong application UPDATE denial: %', SQLERRM;
+    END IF;
+  WHEN OTHERS THEN
+    RESET role; RAISE;
+  END;
   DELETE FROM public.blend_tickets WHERE id = v_wrong_customer_ticket;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(rls): sales deleted blend ticket'; END IF;
   SELECT count(*) INTO v_count FROM storage.objects WHERE id = v_storage_object;
   IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): sales could not read office object'; END IF;
+  -- Only an admin adds, replaces or deletes stored photos (20270501220000).
   UPDATE storage.objects SET metadata = metadata WHERE id = v_storage_object;
   GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): sales could not update office object'; END IF;
-  INSERT INTO storage.objects (id, bucket_id, name, owner, owner_id, metadata)
-  VALUES (
-    v_storage_sales_object, 'blend-ticket-images',
-    'smoke/' || v_key_prefix || '/sales-write-proof.jpg',
-    v_sales, v_sales::text,
-    '{"mimetype":"image/jpeg","size":1}'::jsonb
-  );
-  SELECT count(*) INTO v_count FROM storage.objects WHERE id = v_storage_sales_object;
-  IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): sales could not insert office object'; END IF;
-  UPDATE storage.objects SET metadata = metadata WHERE id = v_storage_sales_object;
+  IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): sales updated office object'; END IF;
+  BEGIN
+    INSERT INTO storage.objects (id, bucket_id, name, owner_id, metadata)
+    VALUES (
+      v_storage_sales_object, 'blend-ticket-images',
+      'smoke/' || v_key_prefix || '/sales-write-proof.jpg',
+      v_sales::text,
+      '{"mimetype":"image/jpeg","size":1}'::jsonb
+    );
+    RAISE EXCEPTION 'SMOKE_FAIL(storage): sales inserted office object';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM NOT LIKE '%row-level security%' THEN
+      RESET role;
+      RAISE EXCEPTION 'SMOKE_FAIL(storage): wrong sales insert error: %', SQLERRM;
+    END IF;
+  WHEN OTHERS THEN
+    RESET role; RAISE;
+  END;
+  DELETE FROM storage.objects WHERE id = v_storage_object;
   GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): object owner could not update object'; END IF;
-  -- A permitted DELETE reaches Storage's protect_delete trigger in direct SQL;
-  -- an RLS-denied delete below affects zero rows and never reaches that trigger.
-  BEGIN
-    DELETE FROM storage.objects WHERE id = v_storage_object;
-    RAISE EXCEPTION 'SMOKE_FAIL(storage): uploader direct delete unexpectedly bypassed Storage API guard';
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL(storage)%' THEN RESET role; RAISE; END IF;
-    IF SQLERRM LIKE '%row-level security%' OR SQLERRM LIKE '%permission denied%' THEN
-      RESET role;
-      RAISE EXCEPTION 'SMOKE_FAIL(storage): ticket uploader did not satisfy DELETE policy: %', SQLERRM;
-    END IF;
-  END;
-  BEGIN
-    DELETE FROM storage.objects WHERE id = v_storage_sales_object;
-    RAISE EXCEPTION 'SMOKE_FAIL(storage): owner direct delete unexpectedly bypassed Storage API guard';
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'SMOKE_FAIL(storage)%' THEN RESET role; RAISE; END IF;
-    IF SQLERRM LIKE '%row-level security%' OR SQLERRM LIKE '%permission denied%' THEN
-      RESET role;
-      RAISE EXCEPTION 'SMOKE_FAIL(storage): object owner did not satisfy DELETE policy: %', SQLERRM;
-    END IF;
-  END;
+  IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): sales deleted office object'; END IF;
   RESET role;
 
   PERFORM set_config(
@@ -2319,14 +2365,9 @@ BEGIN
     true
   );
   PERFORM set_config('role', 'authenticated', true);
-  UPDATE storage.objects SET metadata = metadata
-   WHERE id IN (v_storage_object, v_storage_sales_object);
+  UPDATE storage.objects SET metadata = metadata WHERE id = v_storage_object;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): cross-sales user updated another user''s object'; END IF;
-  -- storage.protect_delete is a direct-SQL guard that fires even when a DELETE
-  -- would affect no rows. Cross-user DELETE denial is therefore proven by the
-  -- exact DELETE catalog predicate above; the identical UPDATE identity
-  -- boundary is exercised here with a zero-row result.
   RESET role;
 
   PERFORM set_config(
@@ -2339,6 +2380,19 @@ BEGIN
   IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(rls): admin could not read blend ticket'; END IF;
   SELECT count(*) INTO v_count FROM storage.objects WHERE id = v_storage_object;
   IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): admin could not read office object'; END IF;
+  INSERT INTO storage.objects (id, bucket_id, name, owner_id, metadata)
+  VALUES (
+    v_storage_sales_object, 'blend-ticket-images',
+    'smoke/' || v_key_prefix || '/admin-write-proof.jpg',
+    v_admin::text,
+    '{"mimetype":"image/jpeg","size":1}'::jsonb
+  );
+  UPDATE storage.objects SET metadata = metadata WHERE id = v_storage_sales_object;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): admin could not update office object'; END IF;
+  DELETE FROM storage.objects WHERE id = v_storage_sales_object;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 1 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(storage): admin could not delete office object'; END IF;
   DELETE FROM public.blend_tickets WHERE id = v_wrong_customer_ticket;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   IF v_count <> 0 THEN RESET role; RAISE EXCEPTION 'SMOKE_FAIL(rls): admin hard-deleted blend ticket'; END IF;
@@ -2361,7 +2415,7 @@ BEGIN
        'EXECUTE'
      ) OR NOT has_function_privilege(
        'authenticated',
-       'public.reverse_application_record(uuid,text)',
+       'public.reverse_application_record(uuid,text,uuid)',
        'EXECUTE'
      ) OR has_function_privilege(
        'authenticated',

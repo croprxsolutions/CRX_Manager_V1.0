@@ -220,8 +220,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: invoice head wrong (type %, status %, cust %, job %)',
       v_inv.invoice_type, v_inv.status, v_inv.customer_id, v_inv.job_id;
   END IF;
-  IF v_inv.application_date IS DISTINCT FROM v_job_date THEN
-    RAISE EXCEPTION 'FAIL: application_date % (expected job_date %)', v_inv.application_date, v_job_date;
+  -- 20270504120000: the invoice carries the day sprayed from the job's spray record, not the planned day. This completion
+  -- sends no day, so the record is filed under the day the job was started: today, two days after the planned day.
+  IF v_ar.application_date IS DISTINCT FROM (now() AT TIME ZONE 'America/Chicago')::date
+     OR v_inv.application_date IS DISTINCT FROM v_ar.application_date THEN
+    RAISE EXCEPTION 'FAIL: application_date % (expected the day sprayed; record %, planned %)',
+      v_inv.application_date, v_ar.application_date, v_job_date;
   END IF;
   IF v_inv.total_amount_cents <> 35000 OR v_inv.total_cost_cents <> 14000 THEN
     RAISE EXCEPTION 'FAIL: invoice totals %/% (expected 35000/14000)',

@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NAME = `crx-quote-sentver-${process.pid}-${Date.now().toString(36)}`;
@@ -35,6 +36,8 @@ const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
+// This database stops in November 2026: the chains as they stood when this proof was written (#1398).
+const CHAINS_AT = 'ef922c9bfbdd469f3631e70cbe6c9caf50e82da6';
 const PREDICATE = path.join(ROOT, 'scripts', 'db-invariant-sweeps', 'predicates', 'quote-price-lock-boundary.sql');
 const CANDIDATE = path.join(MIGRATIONS, '20261105160000_quote_sent_requires_version.sql');
 const PARKED = new Set([
@@ -248,7 +251,6 @@ const REGRESSION = [
   'smoke-backfill-refuse-split-billing.sql',
   'smoke-blend-invoice-approval-binding.sql',
   'smoke-blend-invoice-binding-lows.sql',
-  'smoke-blend-ticket-pricing-guards.sql',
   'smoke-stock-replay-binding-batch2.sql',
   'smoke-govern-invoice-order-money-lifecycle.sql',
 ];
@@ -337,7 +339,7 @@ function sweep(setup = '') {
 // never-committed transaction. Returns the first error line psql printed.
 function runChain(file, prefix = '') {
   const name = `chain-${path.basename(file)}`;
-  stageText(name, `${prefix}${lf(path.join(SMOKE, file))}`);
+  stageText(name, `${prefix}${earlierChain(file, CHAINS_AT)}`);
   const r = docker([...psqlArgs(), '-f', `/tmp/${name}`], { allowFailure: true });
   const output = `${r.stdout}\n${r.stderr}`;
   return output.split(/\r?\n/).find((line) => /ERROR:/.test(line)) ?? `NO ERROR (exit ${r.status}):\n${output.trim()}`;

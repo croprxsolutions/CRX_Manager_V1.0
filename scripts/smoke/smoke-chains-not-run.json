@@ -1,0 +1,25 @@
+{
+  "_meta": {
+    "purpose": "Chains prove-smoke-chains-real-schema.mjs leaves out because they cannot run on its database: they stop before their check (issue #4500), or need their own starter data and run in their own prover. When you repair one, delete its line. Never loosen a chain to get it off this list."
+  },
+  "chains": {
+    "fixtures/save-job-field-acres-tests.sql": "stops at: A1 FAIL  refused=t msg=INSUFFICIENT_ROLE jobs 0->0 fields 0->0 chemicals 0->0",
+    "smoke-allocated-line-cents.sql": "stops at: function mk_order(numeric, numeric, numeric, unknown) does not exist",
+    "smoke-commission-follows-returns.sql": "needs its own starter data; runs in prove-commission-follows-credited-returns-real-schema.mjs",
+    "smoke-commission-payout-intent-binding.sql": "stops at: Admin access required to create a commission payment",
+    "smoke-commission-report-snapshot-contract.sql": "stops at: syntax error at or near \":\"",
+    "smoke-field-job-invoices.sql": "needs the field work switch on; runs in prove-field-job-invoices-real-schema.mjs",
+    "smoke-return-tax-change.sql": "written before the 2026-11-26 return rules",
+    "smoke-staging-fixture-stock-split.sql": "stops at: function public.preview_staging_fixture_stock_split(unknown) does not exist",
+    "smoke-supplier-cost-basis-phase2-xlsx.sql": "stops at: permission denied for function pg_read_file",
+    "smoke-supplier-cost-basis-phase2.sql": "stops at: base and Wells fixture costs were not baselined exactly once",
+    "smoke-supplier-pricing-phase1a-bootstrap-compat.sql": "stops at: insert or update on table \"profiles\" violates foreign key constraint \"profiles_id_fkey\"",
+    "smoke-supplier-pricing-phase1a-forward-correction.sql": "stops at: permission denied for table products",
+    "smoke-supplier-pricing-phase1a-xlsx.sql": "stops at: permission denied for function pg_read_file",
+    "smoke-supplier-pricing-phase1a.sql": "stops at: permission denied for table products",
+    "smoke-wells-cost-basis-rollout-flag-missing.sql": "stops at: /tmp/wells-rollout.sql: No such file or directory",
+    "smoke-wells-cost-basis-rollout-flag-true.sql": "stops at: /tmp/wells-rollout.sql: No such file or directory",
+    "smoke-wells-cost-basis-rollout-nonreusable.sql": "stops at: /tmp/wells-rollout.sql: No such file or directory",
+    "smoke-wells-cost-basis-rollout-observation-link.sql": "stops at: /tmp/wells-rollout.sql: No such file or directory"
+  }
+}

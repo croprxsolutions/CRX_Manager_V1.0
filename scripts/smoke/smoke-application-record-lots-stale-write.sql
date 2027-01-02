@@ -5,7 +5,11 @@ DECLARE
   v_rep uuid := '7c7a0000-0000-4000-8000-0000000000a2';
   v_driver uuid := '7c7a0000-0000-4000-8000-0000000000a3';
   v_applicator uuid := '7c7a0000-0000-4000-8000-0000000000a4';
-  v_versioned boolean := to_regprocedure('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)') IS NOT NULL;
+  -- 20270417025000 added the expected lots; 20270502010000 added the record version. The prover starts before the first.
+  v_record_versioned boolean := to_regprocedure('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)') IS NOT NULL;
+  v_versioned boolean := v_record_versioned OR to_regprocedure('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)') IS NOT NULL;
+  v_save text := 'SELECT public.set_application_record_lots($1, $2, $3, $4, $5' || CASE WHEN v_record_versioned THEN ', $6)' ELSE ')' END;
+  v_record_version text;
   v_customer uuid;
   v_record uuid;
   v_product uuid;
@@ -30,6 +34,9 @@ BEGIN
   VALUES ('[SMOKE]-LOT-2951', 'blend_ticket', gen_random_uuid(), v_customer, current_date,
           jsonb_build_array(jsonb_build_object('product_id', v_product)), v_admin)
   RETURNING id INTO v_record;
+  IF v_record_versioned THEN
+    EXECUTE 'SELECT public._application_record_lots_version($1)' INTO STRICT v_record_version USING v_record;
+  END IF;
 
   v_lot_a := jsonb_build_object('product_id', v_product, 'lot_number', 'A');
   v_lot_b := jsonb_build_object('product_id', v_product, 'lot_number', 'B');
@@ -38,8 +45,8 @@ BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   IF v_versioned THEN
-    v_initial_result := public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a), v_admin,
-      '{}'::jsonb, 'lot-2951-first');
+    EXECUTE v_save INTO v_initial_result USING v_record, jsonb_build_array(v_lot_a), v_admin,
+      '{}'::jsonb, 'lot-2951-first', v_record_version;
   ELSE
     v_initial_result := public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a), v_admin, 'lot-2951-first'::text);
   END IF;
@@ -52,7 +59,7 @@ BEGIN
 
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   IF v_versioned THEN
-    PERFORM public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a, v_lot_b), v_rep, v_old_version, 'lot-2951-add-b');
+    EXECUTE v_save USING v_record, jsonb_build_array(v_lot_a, v_lot_b), v_rep, v_old_version, 'lot-2951-add-b', v_record_version;
   ELSE
     PERFORM public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a, v_lot_b), v_rep, 'lot-2951-add-b'::text);
   END IF;
@@ -77,19 +84,19 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: old signature still exists';
   END IF;
   BEGIN
-    PERFORM public.set_application_record_lots(v_record, jsonb_build_array(v_fix_a), v_admin, v_old_version, 'lot-2951-fix-a');
+    EXECUTE v_save USING v_record, jsonb_build_array(v_fix_a), v_admin, v_old_version, 'lot-2951-fix-a', v_record_version;
     RAISE EXCEPTION 'SMOKE_FAIL: stale save succeeded';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'APPLICATION_RECORD_LOTS_STALE' THEN RAISE; END IF;
   END;
-  v_replay := public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a), v_admin, '{}'::jsonb, 'lot-2951-first');
+  EXECUTE v_save INTO v_replay USING v_record, jsonb_build_array(v_lot_a), v_admin, '{}'::jsonb, 'lot-2951-first', v_record_version;
   IF v_replay IS DISTINCT FROM v_initial_result
      OR (SELECT jsonb_object_agg(id, source_receiving_record_id) FROM public.application_record_lots WHERE application_record_id = v_record)
         IS DISTINCT FROM v_new_version THEN
     RAISE EXCEPTION 'SMOKE_FAIL: stale save or replay changed newer lots, or replay result changed';
   END IF;
   BEGIN
-    PERFORM public.set_application_record_lots(v_record, jsonb_build_array(v_lot_a), v_admin, v_new_version, 'lot-2951-first');
+    EXECUTE v_save USING v_record, jsonb_build_array(v_lot_a), v_admin, v_new_version, 'lot-2951-first', v_record_version;
     RAISE EXCEPTION 'SMOKE_FAIL: original key accepted a different version';
   EXCEPTION WHEN invalid_parameter_value THEN
     IF SQLERRM <> 'IDEMPOTENCY_INTENT_MISMATCH' THEN RAISE; END IF;
@@ -98,15 +105,15 @@ BEGIN
   FOREACH v_role IN ARRAY ARRAY[v_driver, v_applicator] LOOP
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_role, 'role', 'authenticated')::text, true);
     BEGIN
-      PERFORM public.set_application_record_lots(v_record, '[]'::jsonb, v_role, v_new_version, 'lot-2951-denied');
+      EXECUTE v_save USING v_record, '[]'::jsonb, v_role, v_new_version, 'lot-2951-denied', v_record_version;
       RAISE EXCEPTION 'SMOKE_FAIL: non-office role could save';
     EXCEPTION WHEN raise_exception THEN
       IF SQLERRM NOT LIKE 'INSUFFICIENT_ROLE:%' THEN RAISE; END IF;
     END;
   END LOOP;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
-  v_replay := public.set_application_record_lots(v_record, jsonb_build_array(v_fix_a, v_lot_b), v_admin,
-    v_new_version, 'lot-2951-fix-a');
+  EXECUTE v_save INTO v_replay USING v_record, jsonb_build_array(v_fix_a, v_lot_b), v_admin,
+    v_new_version, 'lot-2951-fix-a', v_record_version;
   IF v_replay IS DISTINCT FROM '{"success":true,"count":2}'::jsonb
      OR (SELECT array_agg(lot_number ORDER BY lot_number) FROM public.application_record_lots WHERE application_record_id = v_record)
        IS DISTINCT FROM ARRAY['A-fixed','B'] THEN
@@ -133,9 +140,9 @@ BEGIN
 
   SELECT jsonb_object_agg(id, source_receiving_record_id) INTO v_new_version
     FROM public.application_record_lots WHERE application_record_id = v_record;
-  PERFORM public.set_application_record_lots(v_record,
+  EXECUTE v_save USING v_record,
     jsonb_build_array(v_fix_a, v_lot_b || jsonb_build_object('source_receiving_record_id', v_receipt)),
-    v_admin, v_new_version, 'lot-2951-link');
+    v_admin, v_new_version, 'lot-2951-link', v_record_version;
   SELECT jsonb_object_agg(id, source_receiving_record_id) INTO v_receipt_version
     FROM public.application_record_lots WHERE application_record_id = v_record;
   SELECT id INTO STRICT v_linked_lot FROM public.application_record_lots
@@ -145,8 +152,8 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: reversal did not keep the lot ID and clear the link';
   END IF;
   BEGIN
-    PERFORM public.set_application_record_lots(v_record, jsonb_build_array(v_fix_a, v_lot_b), v_admin,
-      v_receipt_version, 'lot-2951-after-reversal');
+    EXECUTE v_save USING v_record, jsonb_build_array(v_fix_a, v_lot_b), v_admin,
+      v_receipt_version, 'lot-2951-after-reversal', v_record_version;
     RAISE EXCEPTION 'SMOKE_FAIL: stale receipt version accepted';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'APPLICATION_RECORD_LOTS_STALE' THEN RAISE; END IF;

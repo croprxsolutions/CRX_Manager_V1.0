@@ -316,8 +316,9 @@ BEGIN
     IF SQLERRM NOT LIKE '%IDEMPOTENCY_INTENT_MISMATCH%' THEN RAISE; END IF;
   END;
 
-  INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at)
-  VALUES ('smoke-hold-key-xop', 'adjust_inventory', '{"ok":true}'::jsonb, now() + interval '1 hour');
+  -- 20260911120000: an adjust_inventory receipt must name its actor and request.
+  INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at, request_actor_id, request_fingerprint)
+  VALUES ('smoke-hold-key-xop', 'adjust_inventory', '{"ok":true}'::jsonb, now() + interval '1 hour', v_rep, repeat('a', 64));
   BEGIN
     PERFORM public.create_inventory_hold(
       v_product, v_customer, 1, 'manual', NULL, NULL, v_rep, false, NULL, 'smoke-hold-key-xop'

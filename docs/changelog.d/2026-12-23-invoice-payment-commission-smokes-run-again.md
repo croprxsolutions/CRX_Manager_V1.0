@@ -1,0 +1,3 @@
+## 2026-12-23 - Twenty-one payment, commission and invoice smoke chains reach their check again
+
+They stopped early because later migrations changed what they set up or call: products need a cost, orders are billed only for delivered goods, a month closes from reviewed figures, and commission payouts are off until M16 (the chains switch them on inside their own rolled-back run). Three expectations changed because the rule did: voiding a payment reverses only the credit linked to it, the gross sales report uses the cost at the time of sale, and a reused key is refused by name. Each was seen to fail when its real rule was broken in a throwaway database. Tests only: no app or database change. Part of #4500.

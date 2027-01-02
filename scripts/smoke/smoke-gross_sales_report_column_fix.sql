@@ -12,16 +12,18 @@
 --   * the DELTA-2 label: a second fixture order with salesman_id NULL comes
 --     back as 'Unassigned' (not a blank/NULL group_name);
 --   * the untouched 'product' and 'customer' branches still aggregate the
---     same fixtures correctly (regression guard on the verbatim sections).
+--     same fixtures correctly (regression guard on the verbatim sections);
+--   * cost is the cost at the time of sale (order_items.cost_at_time_cents,
+--     filled from the product's cost), not the line's cost_per_unit
+--     (20260812115235_snapshot_cost_reporting): order 1's line says 10.00 but
+--     was sold while the product cost 1.50, so it reports 150.00.
 --
 -- The DO block ALWAYS ends in RAISE EXCEPTION — on success it raises
 -- 'SMOKE_PASS_ROLLBACK' — so nothing here ever commits. Any other error = FAIL.
 --
--- Auth: the function is invoker-rights (NOT SECDEF) with no in-body role gate;
--- RLS of the caller is the data gate. The smoke still sets
+-- Auth: the report is admin only (20261019010000), so the smoke sets
 -- request.jwt.claims to a REAL active admin profile id (is_local => true, at
--- the top level of the DO body per the smoke template) so auth.uid() resolves
--- and the call mirrors the production caller context.
+-- the top level of the DO body per the smoke template).
 --
 -- Fixtures: all [SMOKE]-prefixed, isolated in Jan 1999 (no live orders exist
 -- in that window; assertions additionally pin exact totals). Sequence-backed
@@ -67,6 +69,7 @@ DECLARE
   v_order1_id   uuid;
   v_order2_id   uuid;
   v_rows        int;
+  v_pricing     jsonb;
 BEGIN
   -- --------------------------------------------------------------------
   -- 0. Real active admin profile (for jwt claims + salesman attribution)
@@ -94,6 +97,23 @@ BEGIN
   INSERT INTO public.products (product_name, product_form, inventory_unit)
   VALUES ('[SMOKE] GSR Product', 'liquid', 'Gal')
   RETURNING id INTO v_product_id;
+
+  -- A line needs the product to have a cost (COST_BASIS_REQUIRED); set it the governed way. This
+  -- 1.50 is what each line below snapshots as its cost at the time of sale.
+  v_pricing := public.preview_product_pricing_changes(
+    'product_page', NULL,
+    jsonb_build_array(jsonb_build_object(
+      'product_id', v_product_id,
+      'row_version', (SELECT pricing_version FROM public.products WHERE id = v_product_id),
+      'pricing_mode', 'price_driven', 'new_cost', '1.50',
+      'tier1_price', '2.00', 'tier2_price', '2.00', 'tier3_price', '2.00'
+    )), v_admin_id, '[SMOKE]-gsr-cost-preview-' || v_product_id);
+  IF (v_pricing->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: governed cost preview refused: %', v_pricing;
+  END IF;
+  PERFORM public.apply_product_pricing_change_set(
+    (v_pricing->>'change_set_id')::uuid, v_pricing->>'request_fingerprint', v_admin_id,
+    '[SMOKE]-gsr-cost-apply-' || v_product_id);
 
   -- Order 1: attributed to the admin rep (exercises the corrected column).
   INSERT INTO public.orders (order_number, customer_id, order_date, salesman_id)
@@ -136,11 +156,11 @@ BEGIN
     FROM public.get_gross_sales_report(DATE '1999-01-01', DATE '1999-01-31', 'salesman') r
     WHERE r.group_name   = v_admin_name
       AND r.total_revenue = 1500.00
-      AND r.total_cost    = 1000.00
-      AND r.gross_profit  = 500.00
+      AND r.total_cost    = 150.00
+      AND r.gross_profit  = 1350.00
       AND r.order_count   = 1
   ) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: rep attribution row for "%" (1500/1000/500, 1 order) not found', v_admin_name;
+    RAISE EXCEPTION 'SMOKE_FAIL: rep attribution row for "%" (1500/150/1350, 1 order) not found', v_admin_name;
   END IF;
 
   -- A2: NULL-rep order is labelled 'Unassigned' (DELTA-2), not NULL/blank.
@@ -170,12 +190,12 @@ BEGIN
     FROM public.get_gross_sales_report(DATE '1999-01-01', DATE '1999-01-31', 'product') r
     WHERE r.group_name    = '[SMOKE] GSR Product'
       AND r.total_revenue = 1700.00
-      AND r.total_cost    = 1150.00
-      AND r.gross_profit  = 550.00
+      AND r.total_cost    = 300.00
+      AND r.gross_profit  = 1400.00
       AND r.units_sold    = 200.00
       AND r.order_count   = 2
   ) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: product branch row for [SMOKE] GSR Product (1700/1150/550, 200 units, 2 orders) not found';
+    RAISE EXCEPTION 'SMOKE_FAIL: product branch row for [SMOKE] GSR Product (1700/300/1400, 200 units, 2 orders) not found';
   END IF;
 
   -- --------------------------------------------------------------------
@@ -186,11 +206,11 @@ BEGIN
     FROM public.get_gross_sales_report(DATE '1999-01-01', DATE '1999-01-31', 'customer') r
     WHERE r.group_name    = '[SMOKE] GSR Farm'
       AND r.total_revenue = 1700.00
-      AND r.total_cost    = 1150.00
-      AND r.gross_profit  = 550.00
+      AND r.total_cost    = 300.00
+      AND r.gross_profit  = 1400.00
       AND r.order_count   = 2
   ) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: customer branch row for [SMOKE] GSR Farm (1700/1150/550, 2 orders) not found';
+    RAISE EXCEPTION 'SMOKE_FAIL: customer branch row for [SMOKE] GSR Farm (1700/300/1400, 2 orders) not found';
   END IF;
 
   -- --------------------------------------------------------------------

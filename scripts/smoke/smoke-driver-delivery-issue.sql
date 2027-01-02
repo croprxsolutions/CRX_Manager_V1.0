@@ -27,7 +27,14 @@ DECLARE
   v_issue_label text;
   v_delivered numeric;
   v_failed boolean;
+  v_call text;
+  v_lines jsonb;
 BEGIN
+  -- 20270315083100: a signature is proof only with the lines the screen showed. The prover's older schema has no
+  -- such argument, so the call is built to match.
+  v_call := 'SELECT public.complete_delivery($1,''[SMOKE] Signer'',$2,$3,$4,$5,$6,NULL,''signature'',$7'
+    || CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+         AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN ',p_lines_seen => $8' ELSE '' END || ')';
   INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
     (v_admin,v_admin || '@example.invalid',jsonb_build_object('full_name','[SMOKE] Office ' || v_admin,'role','admin')),
     (v_inactive,v_inactive || '@example.invalid',jsonb_build_object('full_name','[SMOKE] Inactive Office ' || v_inactive,'role','admin')),
@@ -57,7 +64,20 @@ BEGIN
       VALUES('[SMOKE] REPORT-DEL-' || gen_random_uuid(),v_order,v_customer,v_driver,CURRENT_DATE,'scheduled',v_admin) RETURNING id INTO v_d;
     INSERT INTO public.delivery_items(delivery_id,order_item_id,product_id,quantity,quantity_delivered,unit_size)
       VALUES(v_d,v_oi,v_product,5,0,CASE WHEN v_i=3 THEN NULL ELSE 'Gal' END) RETURNING id INTO v_di;
+    IF v_i=3 THEN
+      -- 20270106100000: a new line saved blank is given its unit. Older rows stayed blank, and the notice must say
+      -- so rather than invent one, so make such a row with the line triggers off (rolled back).
+      IF position('p_lines_seen' in v_call) > 0
+        AND (SELECT unit_size FROM public.delivery_items WHERE id=v_di) IS DISTINCT FROM 'Gal' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: a delivery line saved blank was not given its unit';
+      END IF;
+      ALTER TABLE public.delivery_items DISABLE TRIGGER USER;
+      UPDATE public.delivery_items SET unit_size=NULL WHERE id=v_di;
+      ALTER TABLE public.delivery_items ENABLE TRIGGER USER;
+    END IF;
     UPDATE public.deliveries SET status='in_progress' WHERE id=v_d;
+    v_lines := jsonb_build_array(jsonb_build_object('order_item_id',v_oi,'product_id',v_product,'quantity',5,
+      'delivered',CASE WHEN v_i=1 THEN 3 ELSE 5 END));
     v_key := v_d || ':complete';
     v_path := 'signatures/' || v_d || '/' || left(encode(sha256(convert_to(v_key,'UTF8')),'hex'),32) || '.png';
     INSERT INTO storage.objects(bucket_id,name,owner_id,metadata)
@@ -82,8 +102,8 @@ BEGIN
     IF v_i=5 THEN
       v_failed := false;
       BEGIN
-        v_result := public.complete_delivery(v_d,'[SMOKE] Signer',v_driver,jsonb_build_object(v_di::text,v_delivered),
-          'other',v_notes,v_key,NULL,'signature',v_path);
+        EXECUTE v_call INTO v_result USING v_d,v_driver,jsonb_build_object(v_di::text,v_delivered),
+          'other'::text,v_notes,v_key,v_path,v_lines;
         SET CONSTRAINTS ALL IMMEDIATE;
       EXCEPTION WHEN check_violation THEN
         IF SQLERRM NOT LIKE '%smoke_reject_driver_notice%' THEN RAISE; END IF;
@@ -101,12 +121,12 @@ BEGIN
       SET LOCAL ROLE authenticated;
     END IF;
     SET CONSTRAINTS ALL DEFERRED;
-    v_result := public.complete_delivery(v_d,'[SMOKE] Signer',v_driver,jsonb_build_object(v_di::text,v_delivered),
-      v_issue_type,v_notes,v_key,NULL,'signature',v_path);
+    EXECUTE v_call INTO v_result USING v_d,v_driver,jsonb_build_object(v_di::text,v_delivered),
+      v_issue_type,v_notes,v_key,v_path,v_lines;
     SET CONSTRAINTS ALL IMMEDIATE;
     -- The committed-result retry takes the same key and returns the same receipt.
-    v_again := public.complete_delivery(v_d,'[SMOKE] Signer',v_driver,jsonb_build_object(v_di::text,v_delivered),
-      v_issue_type,v_notes,v_key,NULL,'signature',v_path);
+    EXECUTE v_call INTO v_again USING v_d,v_driver,jsonb_build_object(v_di::text,v_delivered),
+      v_issue_type,v_notes,v_key,v_path,v_lines;
     SET CONSTRAINTS ALL IMMEDIATE;
     IF v_again IS DISTINCT FROM v_result THEN RAISE EXCEPTION 'SMOKE_FAIL: replay changed result'; END IF;
     RESET ROLE;
@@ -126,7 +146,7 @@ BEGIN
     IF v_i=11 AND position(E'\nDriver explanation: ' || left(btrim(v_notes),2000) || E'\nDelivery lines (' in v_message)=0 THEN
       RAISE EXCEPTION 'SMOKE_FAIL: explanation must be trimmed to exactly 2000 characters';
     END IF;
-    IF v_i=1 AND (v_message NOT LIKE '%planned 5; delivered 3; units GL; short 2%') THEN
+    IF v_i=1 AND (v_message NOT LIKE '%planned 5; delivered 3; units Gal; short 2%') THEN
       RAISE EXCEPTION 'SMOKE_FAIL: shortage quantities: %',v_message;
     END IF;
     IF v_message NOT LIKE '%Order [SMOKE] REPORT-%' OR position('Reported issue: ' || v_issue_label in v_message)=0

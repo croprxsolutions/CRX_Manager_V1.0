@@ -4,8 +4,8 @@
  *
  * Tests today's behaviour; it applies no candidate migration. It was written for a "one lock order" change that was not
  * built (#2190 closed as not planned). Two of these actions at once can still make PostgreSQL cancel one of them. What
- * this proves is that nothing is damaged when it does: the cancelled one saves nothing, a retry finishes it, and stock
- * ends exactly right.
+ * this proves is that nothing is damaged when it does: the cancelled one saves nothing and stock ends exactly
+ * right. In cases 1 to 3 a retry finishes it; in case 4 only one of the two may ever go through.
  *
  * Builds the production baseline plus every migration on this checkout in a container with no network
  * (scripts/smoke/undo-paths/harness.mjs), seeds invented rows, and forces each order of events with concurrent sessions

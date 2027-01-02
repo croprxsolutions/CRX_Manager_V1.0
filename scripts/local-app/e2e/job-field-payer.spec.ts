@@ -90,7 +90,7 @@ const stored = (j: Job) => localSql(`SELECT coalesce(string_agg(split_part(c.far
 function complete(j: Job) {
   asUser(`UPDATE public.jobs SET status = 'in_progress' WHERE id = '${j.job}';
     SELECT public.complete_job('${j.job}', jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', (SELECT updated_at FROM public.jobs WHERE id = '${j.job}'),
-      'sprayed_on', current_date, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
+      'sprayed_on', (now() AT TIME ZONE 'America/Chicago')::date, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
 }
 /** payer | gallons | cents per gallon | chemical cents | fee cents | total cents, for every live invoice of the two farms */
 const bills = (j: Job) => localSql(`SELECT coalesce(string_agg(concat_ws('|', split_part(c.farm_name, ' ', 1),
@@ -317,17 +317,16 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
     await page.goto(`/jobs/${j.job}?tab=billing`);
     const panel = page.locator('#job-billing');
     await expect(panel).toHaveAttribute('aria-busy', 'false', { timeout: 30_000 });
-    // All Jones, but a tank job has one spray rate, the job customer's: 40 gal at Jones's $12.34 and 40 acres at Smith's
-    // $5.00, 49,360 + 20,000 cents.
-    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$693.60');
+    // All Jones, at Jones's own price and spray rate: 40 gal at $12.34 and 40 acres at $6.13, 49,360 + 24,520 cents.
+    await expect(panel.getByRole('listitem').filter({ hasText: `Jones ${j.tag}` }).first()).toContainText('$738.80');
     await expect(panel.getByRole('listitem').filter({ hasText: `Smith ${j.tag}` })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: `Use the job's split on ${j.field}` })).toBeVisible();
     await panel.getByRole('button', { name: 'Make invoice', exact: true }).click();
     const confirm = page.getByRole('dialog');
-    await expect(confirm.getByText('$693.60').first()).toBeVisible();
+    await expect(confirm.getByText('$738.80').first()).toBeVisible();
     await confirm.getByRole('button', { name: 'Make invoice', exact: true }).click();
     await expect(page.getByText(/^Invoice \S+ made\.$/)).toBeVisible();
-    expect(bills(j)).toBe('Jones|40|1234|49360|20000|69360');
+    expect(bills(j)).toBe('Jones|40|1234|49360|24520|73880');
   } finally {
     setRole(role);
     restoreSetting('field_batch_stock_enabled', batch);

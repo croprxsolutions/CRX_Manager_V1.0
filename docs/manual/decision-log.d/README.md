@@ -31,8 +31,8 @@ entry; reverse a decision with a new file that names the old one.
 ## Who reads this folder
 
 - **Sol stop from the fourth counted round** (`scripts/write-codex-push-proof.mjs`, `decisionLogAt`): an entry
-  dated today or later, with a `**Decision` line naming Mason and naming the PR as `#<n>`,
-  unlocks the round, whether it is in `DECISION_LOG.md` or in a file here. Each file is read
+  dated today or later, with a `**Decision` line naming Mason, naming the PR as `#<n>`, and with the exact line
+  `**Sol rerun approved by Mason:** yes`, unlocks the round, whether it is in `DECISION_LOG.md` or in a file here. Each file is read
   on its own, so text in one file never joins another file's entry. Before a PR exists, a file
   here may instead record Mason's own yes to another Sol review for the open issue and branch,
   with the exact line `**Sol rerun approved by Mason:** yes`; the format and checks are in

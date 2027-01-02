@@ -2332,10 +2332,21 @@ export function nextSolRound(ledgerText, branchCommits, headSha) {
   return countSolRounds(`${ledgerText || ""}\n${JSON.stringify({ head_sha: headSha })}`, [...(branchCommits || []), headSha]);
 }
 
+// True when Sol already blocked this exact commit. Running it again at the root-cause round would spend another review on
+// the code that round just refused, so the gate below sends it to Mason.
+export function solBlockedHead(ledgerText, headSha) {
+  return String(ledgerText || "").split(/\r?\n/).some((line) => {
+    try {
+      const entry = JSON.parse(line);
+      return entry?.verdict === "blockers" && String(entry.head_sha).toLowerCase() === String(headSha).toLowerCase();
+    } catch { return false; }
+  });
+}
+
 // round is the real number of the run; counted is where it stands against the stop below.
 export function solRoundLine({ round, counted, prNumber }) {
   const where = Number.isInteger(prNumber) ? `PR #${prNumber}` : "this branch (no PR yet)";
-  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROOT_CAUSE_ROUND} needs a root-cause step${Number.isInteger(prNumber) ? " or Mason" : ""}, counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
+  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROOT_CAUSE_ROUND} needs a root-cause step or Mason, counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
   return round >= 3
     ? `${line} If the same mechanism (lock, timer, guard, rounding rule) keeps coming back, stop and ask Mason the business trade-off that would delete it (AGENTS.md, Operating Contract).`
     : line;
@@ -2346,12 +2357,12 @@ export function solRoundLine({ round, counted, prNumber }) {
 // counted round 4 (Mason, 2027-01-02; round 6 from 2026-12-09, round 5 before; rounds that ended clean stopped
 // counting 2027-01-01) a full Sol run refuses, spending nothing, until the decision log on the
 // reviewed head (DECISION_LOG.md or a decision-log.d/ file) has an entry dated today
-// (Central) or later that names the PR.
+// (Central) or later that names the PR and has PREPR_APPROVAL_LINE.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
 export const SOL_ROUND_HARD_STOP = 4;
 // Two rounds that did not end clean mean patching is not working (Mason, 2027-01-02): 45 of 311 pull requests used 45%
 // of all Sol runs. The next run refuses, spending nothing, until Astra has named the root cause and the caller says so
-// with --after-root-cause "<root cause>". The tool takes the caller's word, like luna-review's --after-* flags.
+// with --after-root-cause <file>. The tool takes the caller's word, like luna-review's --after-* flags.
 export const SOL_ROOT_CAUSE_ROUND = 3;
 // The stop prints a fill-in template; pasted unfilled it must not unlock the round.
 const DECISION_PLACEHOLDER = "<what Mason decided>";
@@ -2360,8 +2371,14 @@ export function centralDate(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
 }
 
-// True when a "## <date> — …" entry dated `today` or later has a **Decision line naming Mason and mentions #<prNumber>.
-// A text check cannot prove he decided; it stops placeholders, and the entry is visible in the PR diff.
+// The exact line that records Mason's own yes to another Sol review. A decision to park, pause or split has no such line,
+// so it never unlocks a round, with a PR (since 2027-01-02, Sol MED) or before one.
+export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
+// Exact, case-sensitive whole line; splits on every line end a multiline regex sees, so CRLF still counts.
+const approved = (entry) => entry.split(/[\n\r\u2028\u2029]/).includes(PREPR_APPROVAL_LINE);
+
+// True when a "## <date> — …" entry dated `today` or later has a **Decision line naming Mason, mentions #<prNumber> and
+// has the approval line. A text check cannot prove he decided; it stops placeholders, and the entry is visible in the PR diff.
 // decisionLog is one text or a list (decisionLogAt); each file is split on its own, so text in one
 // fragment can never join an entry of another.
 const realDate = (date) => !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date);
@@ -2377,7 +2394,7 @@ function currentMasonDecisions(decisionLog, today) {
 export function decisionLogNamesPr(decisionLog, prNumber, today) {
   if (!Number.isInteger(prNumber)) return false;
   const names = new RegExp(`(?<![\\w&])#${prNumber}(?!\\w)`);
-  return currentMasonDecisions(decisionLog, today).some((entry) => names.test(entry));
+  return currentMasonDecisions(decisionLog, today).some((entry) => approved(entry) && names.test(entry));
 }
 
 // ── Pre-PR round unlock (Mason, 2026-12-11, #3330) ──────────────────────────
@@ -2392,12 +2409,9 @@ export function decisionLogNamesPr(decisionLog, prNumber, today) {
 // instead), or GitHub not confirming #<n> is an open issue (not a pull request). Once the PR opens, only the
 // PR path counts.
 const SAFE_BRANCH_RE = /^(?!-)[\w./-]{1,200}$/;
-export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
 
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
-  // Exact, case-sensitive whole line; splits on every line end a multiline regex sees, so CRLF still counts.
-  const approved = (entry) => entry.split(/[\n\r\u2028\u2029]/).includes(PREPR_APPROVAL_LINE);
   // A code fence, an HTML tag or comment, or a "<placeholder>" makes the file count for nothing (Sol r3, r4).
   const files = [decisionLog].flat().filter((text) => !/```|~~~|<[a-z!/]/i.test(String(text || "")));
   const numbers = currentMasonDecisions(files, today)
@@ -2411,7 +2425,7 @@ export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   return [...new Set(numbers)];
 }
 
-// The open issue that unlocks counted round 6+ on a branch with no PR, or null. `gh` takes an argument list and
+// The open issue that unlocks counted round 3+ on a branch with no PR, or null. `gh` takes an argument list and
 // returns stdout (throws on failure); any failure or unexpected answer returns null. The PR list is read
 // last, after the issue, so a PR that opens during the issue lookup is still seen (Sol MED).
 export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name, headSha }) {
@@ -2480,34 +2494,35 @@ export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef,
 // { refuse, message }: refuse is never true for a dry run; message is null when the round may run.
 // counted decides; round only names the run (left out, every round counts).
 // preprIssue (from verifiedPreprIssue) counts only while there is no PR, and only for the entry naming it with `branch`.
-export function solRoundGate({ round, counted = round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "", rootCause = null }) {
+export function solRoundGate({ round, counted = round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "", rootCause = null, headBlocked = false }) {
   const unlocked = Number.isInteger(prNumber)
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
   if (rootCause && counted < SOL_ROOT_CAUSE_ROUND) {
     return { refuse: !dryRun, message: `--after-root-cause is only accepted from counted round ${SOL_ROOT_CAUSE_ROUND}; this would be counted round ${counted}. Re-run without it. No Sol tokens were spent.` };
   }
-  if (counted < SOL_ROOT_CAUSE_ROUND || unlocked || (counted < SOL_ROUND_HARD_STOP && rootCause)) return { refuse: false, message: null };
-  if (counted < SOL_ROUND_HARD_STOP) {
+  if (counted < SOL_ROOT_CAUSE_ROUND || unlocked || (counted < SOL_ROUND_HARD_STOP && rootCause && !headBlocked)) return { refuse: false, message: null };
+  if (counted < SOL_ROUND_HARD_STOP && !headBlocked) {
     return {
       refuse: !dryRun,
       message:
         `SOL ROOT-CAUSE STOP: ${counted - 1} Sol rounds on this branch did not end clean, so no Sol tokens were spent. Stop patching. ` +
         "Have Astra name the root cause (codex-review Step 3C), fix that and everything else it breaks in one commit, then re-run with " +
-        `--after-root-cause "<the root cause in one line>". Never pass it without doing the step. If this round does not end clean either, counted round ${SOL_ROUND_HARD_STOP} needs Mason.`,
+        `--after-root-cause <file holding the root cause in one line>. Never pass it without doing the step. If this round does not end clean either, counted round ${SOL_ROUND_HARD_STOP} needs Mason.`,
     };
   }
   const pr = Number.isInteger(prNumber) ? `#${prNumber}` : null;
   const message =
     `SOL ROUND STOP: this would be Sol round ${round} on ${pr ? `PR ${pr}` : "this branch"} and counted round ${counted} (a round that ended clean does not count), so no Sol tokens were spent. ` +
+    (counted < SOL_ROUND_HARD_STOP ? "Sol already blocked this exact commit, so running it again is not a new try. " : "") +
     "Stop patching: ask Mason the business trade-off that would delete the mechanism that keeps coming back " +
     "(AGENTS.md, Operating Contract), " +
     (pr
       ? `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, that names ${pr}), commit it, then re-run this command.`
-      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. ` +
-        `Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} ` +
-        "(never for a pause, a park or anyone else's say-so; no code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file). " +
+      : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. No issue? Open one that says only what the branch is for (this repository is public: never the finding). ` +
+        "No code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file. " +
         "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit or at an earlier commit of it that this checkout has fetched; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
+    ` Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} (never for a pause, a park or anyone else's say-so); without it the round stays refused.` +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-${pr ? `pr${prNumber}` : "issue<issue>"}-sol-round${round}.md\n\n` +
@@ -2528,7 +2543,7 @@ export function solRoundStatusLine({ round, counted = round, prNumber, decisionL
   const found = hasPr
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROOT_CAUSE_ROUND - 1} run freely; counted round ${SOL_ROOT_CAUSE_ROUND} needs --after-root-cause${hasPr ? " or the entry below" : ""}; ` +
+  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROOT_CAUSE_ROUND - 1} run freely; counted round ${SOL_ROOT_CAUSE_ROUND} needs --after-root-cause or the entry below; ` +
     `from counted round ${SOL_ROUND_HARD_STOP} a decision-log entry dated ${today} or later must name ` +
     `${hasPr ? "this PR" : "this PR, or before it opens an open issue and this branch"}: ${found ? "found" : "none yet"}).`;
 }
@@ -2590,7 +2605,7 @@ function solRound(root, headSha, baseSha) {
   let text = "";
   try { text = readFileSync(ledger, "utf8"); } catch { /* no runs recorded yet */ }
   const commits = runGit(["rev-list", `${baseSha}..${headSha}`], { cwd: root }).split(/\s+/).filter(Boolean);
-  return { ledger, ...nextSolRound(text, commits, headSha) };
+  return { ledger, ...nextSolRound(text, commits, headSha), headBlocked: solBlockedHead(text, headSha) };
 }
 
 // Warn only (Mason, 2026-12-07): a staging catch-up can leave the branch's migration behind a landed one (#3150).
@@ -2636,9 +2651,9 @@ function solRoundPr(root, preflight, headSha, target) {
   }) ?? undefined;
 }
 
-// The pre-PR unlock's facts; GitHub is asked only at counted round 4+ with no PR at the head.
+// The pre-PR unlock's facts; GitHub is asked only at counted round 3+ with no PR at the head.
 function preprUnlockFacts(root, { counted, prNumber, decisionLog, today, headSha }) {
-  if (counted < SOL_ROUND_HARD_STOP || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
+  if (counted < SOL_ROOT_CAUSE_ROUND || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
   const branch = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: root });
   const slug = parseGithubSlug(runGit(["remote", "get-url", "origin"], { cwd: root }));
   const preprIssue = slug ? verifiedPreprIssue({ decisionLog, branch, today, headSha, gh: (args) => preflightGh(root, args), ...slug }) : null;
@@ -3769,6 +3784,20 @@ export function timeoutMessage(timeoutSec) {
   );
 }
 
+// The cause is written from a model's answer, so it comes from a file and never through a shell command line (Sol HIGH,
+// 2027-01-02). One plain line: no control, format or line-separator characters, so it prints as one line.
+export function readRootCause(file) {
+  let text = "";
+  try {
+    const { size } = statSync(String(file ?? ""));
+    if (size <= 2000) text = readFileSync(file, "utf8").trim();
+  } catch { /* unreadable: refused below */ }
+  if (!text || text.length > 500 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) {
+    throw new Error("--after-root-cause needs a file that holds the root cause in one plain line (at most 500 characters).");
+  }
+  return text;
+}
+
 export function parseArgs(argv) {
   // Deliberately NO --base flag: the review base is pinned to GUARDED_BASE so a
   // narrower/empty diff cannot be substituted to mint an unearned proof.
@@ -3786,9 +3815,7 @@ export function parseArgs(argv) {
       const n = Number(argv[++i]);
       if (Number.isFinite(n) && n > 0) parsed.timeoutSec = n;
     } else if (arg === "--after-root-cause") {
-      const reason = String(argv[++i] ?? "").trim();
-      if (!reason || reason.startsWith("--")) throw new Error("--after-root-cause needs the root cause in one line, in quotes.");
-      parsed.rootCause = reason;
+      parsed.rootCause = readRootCause(argv[++i]);
     } else if (arg === "--dry-run") {
       parsed.dryRun = true;
     } else if (arg === "--carry-forward") {
@@ -3825,7 +3852,7 @@ function usage() {
     `  --timeout <sec>  Max seconds for the Codex review (default ${DEFAULT_TIMEOUT_SEC}). A timeout writes no`,
     "                   proof; it means the review was cut off, not that it found problems.",
     "  --dry-run        Resolve the binary and print the command; do not run Codex.",
-    "  --after-root-cause \"<cause>\"  Required at the third round that is not clean: Astra has named the",
+    "  --after-root-cause <file>  Required at the third round that is not clean: Astra has named the",
     "                   root cause (codex-review Step 3C) and this head fixes it.",
     "  --carry-forward  hotfix/ and release/ only: after merging origin/main into an already-reviewed",
     "                   branch, keep that clean review instead of paying for a full one: carries with",
@@ -4082,7 +4109,7 @@ export function run(argv = process.argv.slice(2)) {
       `[dry-run] Sol pre-flight for ${head.slice(0, 12)}: ${preflight.ok ? "would run" : "would REFUSE"}\n` +
       `${preflightReport(preflight)}\n`,
     );
-    const { round, counted } = solRound(root, head, reviewBase);
+    const { round, counted, headBlocked } = solRound(root, head, reviewBase);
     const decisionLog = decisionLogAt(root, head);
     const today = centralDate();
     const prNumber = solRoundPr(root, preflight, head, target);
@@ -4092,7 +4119,7 @@ export function run(argv = process.argv.slice(2)) {
     process.stdout.write(`[dry-run] Would be: ${solRoundLine({ round, counted, prNumber })}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
     if (lateDates) process.stdout.write(`[dry-run] Would REFUSE: ${lateDates}\n`);
-    const gate = solRoundGate({ round, counted, prNumber, decisionLog, today, dryRun: true, rootCause: options.rootCause, ...prepr });
+    const gate = solRoundGate({ round, counted, prNumber, decisionLog, today, dryRun: true, rootCause: options.rootCause, headBlocked, ...prepr });
     if (gate.message) process.stdout.write(`[dry-run] Would REFUSE: ${gate.message}\n`);
     return 0;
   }
@@ -4119,7 +4146,7 @@ export function run(argv = process.argv.slice(2)) {
   // proof is left alone: this refusal says "not yet", not "the review failed".
   const preflight = solPreflight(root, headBefore, baseBefore, target);
   warnStaleStamp(root, preflight.facts?.pr?.number);
-  const { ledger, round, counted } = solRound(root, headBefore, baseBefore);
+  const { ledger, round, counted, headBlocked } = solRound(root, headBefore, baseBefore);
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();
   const roundPr = solRoundPr(root, preflight, headBefore, target);
@@ -4178,7 +4205,7 @@ export function run(argv = process.argv.slice(2)) {
   // closed meanwhile is seen (Sol MED).
   const gatePr = Number.isInteger(preflight.facts?.pr?.number) ? roundPr : solRoundPr(root, preflight, headBefore, target);
   const gatePrepr = prepr.preprIssue === null && gatePr === roundPr ? prepr : preprUnlockFacts(root, { counted, prNumber: gatePr, decisionLog, today, headSha: headBefore });
-  const roundGate = solRoundGate({ round, counted, prNumber: gatePr, decisionLog, today, rootCause: options.rootCause, ...gatePrepr });
+  const roundGate = solRoundGate({ round, counted, prNumber: gatePr, decisionLog, today, rootCause: options.rootCause, headBlocked, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);
     return 1;

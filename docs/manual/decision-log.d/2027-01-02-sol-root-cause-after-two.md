@@ -7,6 +7,6 @@
 - **Luna:** one round on a Sol-list change. A second only when the fixes changed how the business works or reached several parts of the app. The tool still stops a third.
 - **Sol:** unchanged as the only gate (`gpt-6.2-sol`, high). Each rerun reads the whole change, never only the fix.
 - **Two Sol rounds that did not end clean:** stop patching. Astra names the root cause from a small packet, the builder fixes that, and Sol gets one more round. The Sol tool refuses that round without `--after-root-cause`.
-- **A third that does not end clean:** Mason chooses in plain words: simplify, split, park or go on. The tool refuses a fourth without his entry.
+- **A third that does not end clean:** Mason chooses in plain words: simplify, split, park or go on. The tool refuses a fourth without his entry, and only an entry with the line `**Sol rerun approved by Mason:** yes` counts, so a decision to park never starts a review.
 - **Ordinary code:** one Terra review as before. If a second run still shows a serious finding, name the root cause before a third. This one is a written rule; no tool enforces it.
 - **Astra is not the gate.** It costs about 4 times Sol per token and has not been compared with Sol on the same code. Moving the gate needs that comparison and a new decision.

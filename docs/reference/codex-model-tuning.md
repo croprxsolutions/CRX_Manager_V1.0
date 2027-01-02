@@ -22,7 +22,7 @@ For a risky plan, follow `plan-contract` Step 3. Claude asks Astra for an indepe
 | Builder for a money, database, or complex unit | `gpt-6.2-sol` | `xhigh` (script default) | the mission doc passes `--model gpt-6.2-sol` |
 | Read-only bug hunter | `gpt-6-luna` | not pinned (CLI default) | `scripts/codex-hunt.mjs` |
 | On-demand second opinion when Mason asks ("have Astra review this"); advisory, never a round or a gate | `gpt-6.3-astra` | `high` | `scripts/luna-review.mjs` `ASTRA_MODEL` (`--astra`) |
-| Plan, spec, or architecture review; the root cause after two Sol rounds that did not end clean (`codex-review` Step 3C) | `gpt-6.3-astra` | `high`; `max` only for a foundation-wide or money-critical plan | run by hand (no script), e.g. `docs/plans/2026-09-11-open-pr-backlog-plan.md` |
+| Plan, spec, or architecture review; the root cause after two Sol rounds that did not end clean (`codex-review` Step 3C) | `gpt-6.3-astra` | `high`; `max` only for a foundation-wide or money-critical plan | root cause: `node scripts/luna-review.mjs --root-cause <packet file>`; the rest by hand (no script), e.g. `docs/plans/2026-09-11-open-pr-backlog-plan.md` |
 
 Never lower effort on a money, RLS, or migration path to save tokens. Never run a Luna round through `scripts/write-codex-push-proof.mjs`: it unlinks the existing proof for that HEAD when it starts.
 

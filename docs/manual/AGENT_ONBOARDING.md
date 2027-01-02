@@ -41,7 +41,7 @@ These failure classes come from the project's money and inventory audits. The cu
 *Check before claiming clean:* list every derived/sibling column that depends on the value you changed; confirm each is recomputed in the same transaction, not just the primary total.
 
 **6. LIFECYCLE / SEGREGATION** — a status string written by frontend or RPC that is NOT in the live CHECK constraint for that table (the `void` vs `voided` class); a documented lifecycle transition no trigger/RPC actually enforces; an invoice-type leak (e.g. field-application rows showing in chemical-sales lists); a route/edit-lock bypassable by direct URL or once status is past the editable point.
-*Check before claiming clean:* check the live constraint for every status string you write. Treat `.claude/schema-registry.json` as a snapshot that needs to be current.
+*Check before claiming clean:* check the current constraint for every status string you write: Dev's for Dev work, otherwise the live one. Treat the registry (Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json`) as a snapshot that needs to be current.
 
 **7. UNCHECKED-ERRORS / TYPE-GUARDS** — a Supabase `.update()`/`.delete()` not followed by `checkMutationResult()`; an RPC result used without `assertRpcResult()`; a Supabase `{ error }` ignored; an untyped cast or `select('*')` that silently tolerates a renamed column; a page that throws blank on a null.
 *Check before claiming clean:* grep your diff for every `.update(`, `.delete(`, and `.rpc(` call; confirm each has the matching check immediately after it.

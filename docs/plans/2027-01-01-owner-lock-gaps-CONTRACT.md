@@ -49,6 +49,7 @@ Page and database go in together. In the minutes between, either one without the
 - An invoiced job with a split of 99.996% is not touched. Sent back and billed again it bills what it billed the first time.
 - `save_job` still takes a completed ordinary job with another split from the office. No screen sends that.
 - A program linked to a farm that Field Setup's new split leaves out: a save in those same minutes is refused whole until the link is taken off, as for any farm taken off a job.
+- A field whose only payer is taken off is saved with none, as before. On a planned or started job that has always meant the default: Field Setup's split, or the owner. There is no "nobody pays".
 - Retyping the same percent counts as touched. Choosing the farm that is shown already does not.
 - The pick is also asked for a field with no acres sprayed, which the invoice leaves out.
 - Not part of this, still on Mason's private list: the proof of a tank job with a pass from before a split change; the notice window of a tank job whose payer changes before its day; the chemical report of a tank job sprayed after a split change, which goes by the split saved at the start.

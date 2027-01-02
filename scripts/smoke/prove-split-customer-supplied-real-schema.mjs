@@ -190,6 +190,7 @@ try {
   like('2d also of the customer\'s own', split(J, [chemical(A), chemical(OWN), chemical(OWN)]), /^SPLIT_DUPLICATE_PRODUCT/);
   like('2d the same id in capitals is the same product', split(M, [chemical(A, { source_quantity: 6 }), chemical(A.toUpperCase(), { source_quantity: 6 })]), /^SPLIT_DUPLICATE_PRODUCT/);
   like('2d one unit of the fourth decimal is rounding, two are not', split(M, [chemical(A, { source_quantity: 6.0002 })]), /^SPLIT_CUSTOMER_SUPPLIED/);
+  same('2d and that rounding is not charged', split(M, [chemical(A, { source_quantity: 6.0001 })]), 'Home 3.6 x 3000 = 10800, North 2.4 x 2400 = 5760');
   const M3 = job([{ product: A, qty: 6 }, { product: A, qty: 4, cs: true }, { product: A, qty: 2 }]);
   same('2d two lines of ours on the job count together', split(M3, [chemical(A, { source_quantity: 8 })]), 'Home 4.8 x 3000 = 14400, North 3.2 x 2400 = 7680');
   same('2e typed in quarts', split(M, [chemical(A, { source_quantity: 24, rate_unit: 'qt' })]), 'Home 3.6 x 3000 = 10800, North 2.4 x 2400 = 5760');

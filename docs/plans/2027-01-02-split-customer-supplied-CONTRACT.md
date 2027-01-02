@@ -68,7 +68,7 @@ One cold read by Astra (gpt-6.3-astra, high), 2027-01-02, with the contract, the
 | Finding | Change |
 |---|---|
 | 10 | The refusal of one product on two lines compared the ids as text, so another spelling of the same id passed, and each line was then held to our amount on its own. It now compares the ids. |
-| 11, 81 | The allowance above our amount was twice what rounding to four decimals can add. Halved, with a proof case at the limit. |
+| 11, 81 | The allowance above our amount was twice what rounding to four decimals can add. Halved, and after Luna's review the allowance itself is not charged: the line holds our amount at most. |
 | 53 | The proof now counts restricted-use sales and stock movements when both ways are posted. |
 
 **Not changed**

@@ -962,6 +962,8 @@ BEGIN
           RAISE EXCEPTION 'SPLIT_CUSTOMER_SUPPLIED: The customer supplied % of the % on this job, and % was ours. Enter no more than % on this split, then save again. The customer''s own is not billed.',
             v_supplied, (SELECT p.product_name FROM products p WHERE p.id = v_product_id), v_ours, v_ours
             USING ERRCODE = 'invalid_parameter_value';
+        ELSIF v_supplied IS NOT NULL THEN
+          v_src_qty := LEAST(v_src_qty, round(v_ours_qty, 4));   -- the allowance itself is not charged
         END IF;
         -- Quantity is now in the pricing (sold) unit; show that unit on the invoice line
         -- so the displayed quantity and its unit label agree.
@@ -1609,7 +1611,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '9dee2bc4cc0901f080576796a6ab1ef8')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '5fd3bb01cf2961db029c23fd41f36438')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

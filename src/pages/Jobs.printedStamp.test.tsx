@@ -64,7 +64,7 @@ describe('Chemical Application Report whose Printed update fails', () => {
     await printReport();
 
     const retry = await screen.findByRole('button', RETRY);
-    expect(toast).toHaveBeenCalledWith('warning', expect.stringMatching(/^Report downloaded, but job JOB-001 could not be marked Printed/));
+    expect(toast).toHaveBeenCalledWith('warning', expect.stringMatching(/^Downloaded, but job JOB-001 could not be marked Printed/));
     expect(toast).not.toHaveBeenCalledWith('success', expect.anything());
 
     // A retry that fails keeps the notice.
@@ -117,6 +117,19 @@ describe('Chemical Application Report whose Printed update fails', () => {
     fail(new Error('timeout'));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Chemical application report generated'));
     expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument();
+  });
+
+  it('says so when a loader worksheet could not be marked, and retries only the mark (#4329)', async () => {
+    stamp.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    render(<MemoryRouter initialEntries={['/jobs']}><Jobs /></MemoryRouter>);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Print loader worksheet for job JOB-001' }))[0]);
+    const retry = await screen.findByRole('button', RETRY);
+    expect(screen.getByText(/The loader worksheet for job JOB-001 downloaded/)).toBeInTheDocument();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('warning', expect.stringContaining('job JOB-001 could not be marked Printed')));
+    expect(toast).not.toHaveBeenCalledWith('success', expect.anything());
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument());
+    expect(stamp.mock.calls[1]).toEqual(stamp.mock.calls[0]);
   });
 
   it('prints the farm that was picked, and neither prints nor marks the job when the question was closed', async () => {

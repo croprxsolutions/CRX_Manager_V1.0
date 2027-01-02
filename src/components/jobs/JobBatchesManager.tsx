@@ -7,6 +7,8 @@ import { useToast } from '../ui/Toast';
 import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { Sentry } from '../../lib/sentry';
+import { useLatestRef } from '../../hooks/useLatestRef';
+import { withoutSavedDraft } from './savedDraft';
 import { useAuth } from '../../contexts/AuthContext';
 import type { JobBatch } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
@@ -18,7 +20,8 @@ interface JobBatchesManagerProps {
   /** jobId count per batch (for the "N job(s)" hint). */
   memberCounts: Record<string, number>;
   /** Called after any create / rename / delete so the parent can refetch. */
-  onChanged: () => void;
+  /** Loads the list again; a saved draft stays until it is back, so the boxes never show the old values. */
+  onChanged: () => Promise<void>;
 }
 
 /**
@@ -33,6 +36,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
   const { profile } = useAuth();
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const newBatchRef = useLatestRef({ newName, newDesc });
   const [creating, setCreating] = useState(false);
   // Per-batch in-flight edit state, keyed by batch id.
   const [edits, setEdits] = useState<Record<string, { name: string; description: string }>>({});
@@ -61,8 +65,11 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
         .select();
       checkMutationResult(result, 'Create job batch');
       toast('success', `Batch "${name}" created`);
-      setNewName('');
-      setNewDesc('');
+      // Anything typed while this saved stays for the next batch (#4390).
+      if (newBatchRef.current.newName === newName && newBatchRef.current.newDesc === newDesc) {
+        setNewName('');
+        setNewDesc('');
+      }
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -77,6 +84,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
   };
 
   const saveBatch = async (b: JobBatch) => {
+    const draft = edits[b.id];
     const next = editFor(b);
     const name = next.name.trim();
     if (!name) {
@@ -94,12 +102,8 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
         .select();
       checkMutationResult(result, 'Update job batch');
       toast('success', 'Batch updated');
-      setEdits((prev) => {
-        const copy = { ...prev };
-        delete copy[b.id];
-        return copy;
-      });
-      onChanged();
+      await onChanged();
+      setEdits((prev) => withoutSavedDraft(prev, b.id, draft));
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') {

@@ -7,6 +7,8 @@ import { useToast } from '../ui/Toast';
 import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { Sentry } from '../../lib/sentry';
+import { useLatestRef } from '../../hooks/useLatestRef';
+import { withoutSavedDraft } from './savedDraft';
 import { useAuth } from '../../contexts/AuthContext';
 import type { JobTag } from '../../types';
 import { JOB_TAG_COLORS, DEFAULT_JOB_TAG_COLOR } from './jobTagColors';
@@ -17,7 +19,8 @@ interface JobTagsManagerProps {
   onClose: () => void;
   tags: JobTag[];
   /** Called after any create / edit / delete so the parent can refetch. */
-  onChanged: () => void;
+  /** Loads the list again; a saved draft stays until it is back, so the boxes never show the old values. */
+  onChanged: () => Promise<void>;
 }
 
 /** Inline swatch picker shared by the add-row and each edit-row. */
@@ -54,6 +57,7 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
   const { profile } = useAuth();
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState(DEFAULT_JOB_TAG_COLOR);
+  const newTagRef = useLatestRef({ newName, newColor });
   const [creating, setCreating] = useState(false);
   // Per-tag in-flight edit state, keyed by tag id.
   const [edits, setEdits] = useState<Record<string, { name: string; color: string }>>({});
@@ -81,8 +85,11 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
         .select();
       checkMutationResult(result, 'Create job tag');
       toast('success', `Tag "${name}" created`);
-      setNewName('');
-      setNewColor(DEFAULT_JOB_TAG_COLOR);
+      // A name typed or a color picked while this saved stays for the next tag (#4390).
+      if (newTagRef.current.newName === newName && newTagRef.current.newColor === newColor) {
+        setNewName('');
+        setNewColor(DEFAULT_JOB_TAG_COLOR);
+      }
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -97,6 +104,7 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
   };
 
   const saveTag = async (tag: JobTag) => {
+    const draft = edits[tag.id];
     const next = editFor(tag);
     const name = next.name.trim();
     if (!name) {
@@ -113,12 +121,8 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
         .select();
       checkMutationResult(result, 'Update job tag');
       toast('success', 'Tag updated');
-      setEdits((prev) => {
-        const copy = { ...prev };
-        delete copy[tag.id];
-        return copy;
-      });
-      onChanged();
+      await onChanged();
+      setEdits((prev) => withoutSavedDraft(prev, tag.id, draft));
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') {

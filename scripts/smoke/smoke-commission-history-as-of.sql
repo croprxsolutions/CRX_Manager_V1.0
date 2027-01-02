@@ -1,6 +1,8 @@
 -- Real-path rollback proof for 20260903150100_ledger_backed_commission_history.
 -- Every fixture is [E2E]-tagged. The explicit transaction and terminal
 -- SMOKE_PASS_ROLLBACK exception guarantee that no fixture or catalog edit commits.
+-- CONTAINER / LOCAL ONLY: it turns the commission payout switch (off until M16,
+-- 20270309010000) on inside that transaction so a payout can be posted and voided.
 
 BEGIN;
 
@@ -28,6 +30,12 @@ DECLARE
   v_detail_amount numeric;
   v_failed boolean;
 BEGIN
+  -- Payouts on for this rolled-back run only.
+  IF to_regprocedure('public._commission_payouts_enabled()') IS NOT NULL THEN
+    EXECUTE $sw$CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+      SET search_path TO 'pg_catalog', 'pg_temp' AS $on$ SELECT true $on$$sw$;
+  END IF;
+
   INSERT INTO auth.users (id, email, raw_user_meta_data, created_at, updated_at)
   VALUES (
     v_admin,

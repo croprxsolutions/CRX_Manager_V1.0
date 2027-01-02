@@ -1,4 +1,34 @@
 -- Disposable prover fixture only; the candidate is installed before this runs.
+-- Fixture rows. prove-order-invoice-delivered-cap-real-schema.mjs seeds these ids itself; elsewhere the
+-- chain makes its own, priced through the app's preview and apply calls.
+-- One transaction, so a plain psql run leaves nothing behind either.
+BEGIN;
+DO $setup$
+DECLARE
+  v_admin uuid := '7e320000-0000-4000-8000-000000000001';
+  v_customer uuid := '7e320000-0000-4000-8000-000000000003';
+  v_product uuid := '7e320000-0000-4000-8000-000000000004';
+  v_change jsonb;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.products WHERE id=v_product) THEN RETURN; END IF;
+  INSERT INTO auth.users (id,email,raw_user_meta_data)
+    VALUES (v_admin,'order-cap-admin@example.invalid','{"full_name":"[PROVER] Admin","role":"admin"}');
+  UPDATE public.profiles SET role='admin',is_active=true WHERE id=v_admin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_admin,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+  INSERT INTO public.customers (id,farm_name,is_active) VALUES (v_customer,'[PROVER] Order Cap',true);
+  INSERT INTO public.products (id,product_name,unit_size,product_form,inventory_unit)
+    VALUES (v_product,'[PROVER] Cap Product','Gal','liquid','Gal');
+  v_change := public.preview_product_pricing_changes('product_page',NULL,jsonb_build_array(jsonb_build_object(
+    'product_id',v_product,'row_version',(SELECT pricing_version FROM public.products WHERE id=v_product),
+    'pricing_mode','margin_driven','new_cost','6.00','tier1_margin_percent','40','tier2_margin_percent','40',
+    'tier3_margin_percent','40','change_reason','smoke fixture')),v_admin,gen_random_uuid()::text);
+  PERFORM public.apply_product_pricing_change_set((v_change->>'change_set_id')::uuid,
+    v_change->>'request_fingerprint',v_admin,gen_random_uuid()::text);
+  INSERT INTO public.inventory (product_id,location,unit_size,quantity_available,quantity_prebooked,quantity_on_order)
+    VALUES (v_product,'Main Warehouse','Gal',1000,0,0);
+END;
+$setup$;
 DO $proof$
 DECLARE
   v_admin uuid := '7e320000-0000-4000-8000-000000000001';
@@ -20,6 +50,7 @@ DECLARE
   v_cost bigint;
   v_description text;
   v_key text := gen_random_uuid()::text;
+  v_schema text;
 BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub',v_admin,'role','authenticated')::text,true);
   PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
@@ -36,15 +67,36 @@ BEGIN
     SELECT id,order_item_id,unit_size,unit_price_cents,cost_cents,description
       INTO v_item,v_order_item,v_unit_size,v_unit_price,v_cost,v_description
       FROM public.invoice_items WHERE invoice_id=v_invoice;
+    -- 20270416180000: a save may no longer ADD a second line for a product already on the draft. A draft that
+    -- already held one stays as saved, so assert the refusal, then make that older shape directly.
+    IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+      SELECT max(left(name, 14)) INTO v_schema FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
+    END IF;
+    IF coalesce(v_schema,'99999999999999') >= '20270416180000' THEN  -- the older-schema proofs stop short of it
+      BEGIN
+        PERFORM public.save_invoice(
+          jsonb_build_object('id',v_invoice,'customer_id',v_customer,'order_id',v_order,
+            'delivery_id',v_delivery,'invoice_type','chemical_sale','invoice_date',CURRENT_DATE::text),
+          jsonb_build_array(
+            jsonb_build_object('id',v_item,'order_item_id',v_order_item,'product_id',v_product,
+              'description',v_description,'quantity',1,'unit_price_cents',v_unit_price,'extended_cents',v_unit_price,'cost_cents',v_cost,'unit_size',v_unit_size),
+            jsonb_build_object('product_id',v_product,'description','[PROVER] Unlinked','quantity',v_unlinked,
+              'unit_price_cents',v_unit_price,'extended_cents',v_unlinked*v_unit_price,'cost_cents',v_cost,'unit_size',v_unit_size)),
+          gen_random_uuid()::text);
+        RAISE EXCEPTION 'PROOF_FAIL: a save added a second line for a product already on the draft';
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'PRODUCT_ALREADY_ON_ORDER:%' THEN RAISE; END IF;
+      END;
+    END IF;
     PERFORM public.save_invoice(
       jsonb_build_object('id',v_invoice,'customer_id',v_customer,'order_id',v_order,
         'delivery_id',v_delivery,'invoice_type','chemical_sale','invoice_date',CURRENT_DATE::text),
       jsonb_build_array(
         jsonb_build_object('id',v_item,'order_item_id',v_order_item,'product_id',v_product,
-          'description',v_description,'quantity',1,'unit_price_cents',v_unit_price,'extended_cents',v_unit_price,'cost_cents',v_cost,'unit_size',v_unit_size),
-        jsonb_build_object('product_id',v_product,'description','[PROVER] Unlinked','quantity',v_unlinked,
-          'unit_price_cents',v_unit_price,'extended_cents',v_unlinked*v_unit_price,'cost_cents',v_cost,'unit_size',v_unit_size)),
+          'description',v_description,'quantity',1,'unit_price_cents',v_unit_price,'extended_cents',v_unit_price,'cost_cents',v_cost,'unit_size',v_unit_size)),
       gen_random_uuid()::text);
+    INSERT INTO public.invoice_items (invoice_id,product_id,description,quantity,unit_price_cents,extended_cents,cost_cents,unit_size)
+      VALUES (v_invoice,v_product,'[PROVER] Unlinked',v_unlinked,v_unit_price,v_unlinked*v_unit_price,v_cost,v_unit_size);
     IF v_unlinked=6 THEN
       INSERT INTO public.invoices (invoice_number,customer_id,order_id,delivery_id,invoice_date,invoice_type,status,total_amount_cents)
         VALUES ('PROVER-QUICK-SIBLING-'||gen_random_uuid(),v_customer,v_order,v_delivery,CURRENT_DATE,'chemical_sale','draft',v_unit_price)
@@ -135,3 +187,6 @@ BEGIN
   END LOOP;
 END;
 $proof$;
+-- The prover runs this file inside its own transaction and expects success; the smoke job reads this line.
+ROLLBACK;
+SELECT 'SMOKE_PASS_ROLLBACK' AS result;

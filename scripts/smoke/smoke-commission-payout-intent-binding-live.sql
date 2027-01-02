@@ -42,9 +42,13 @@
 --   9. a second active admin cannot consume the first admin's receipt —
 --      IDEMPOTENCY_ACTOR_MISMATCH.
 --
--- HOW TO RUN: execute this whole file as a SINGLE statement (Supabase MCP
--- execute_sql, or Management-API database/query) as postgres/service_role,
--- AFTER migration 20260811130000 is applied. The DO block ALWAYS ends with
+-- THROWAWAY DATABASE ONLY for now: payouts are switched off until M16
+-- (20270309010000), so this turns the switch on inside its rolled-back
+-- transaction. Do not run it against production while the switch is off.
+--
+-- HOW TO RUN: execute this whole file as a SINGLE statement as
+-- postgres/service_role, AFTER migration 20260811130000 is applied. The DO
+-- block ALWAYS ends with
 -- RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK' — every [SMOKE] row created here is
 -- rolled back; nothing persists. ANY other terminal error text = a real
 -- failure. If the database has only one active admin the chain ends at 8/8 and
@@ -60,23 +64,30 @@ DECLARE
   v_cust uuid; v_ord uuid; v_c1 uuid; v_c2 uuid; v_c3 uuid;
   v_p1 uuid; v_p2 uuid; v_replay uuid;
   v_bound uuid; v_fp text; v_err text; v_res jsonb;
+  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_admin2 FROM profiles WHERE role='admin' AND is_active=true AND id <> v_admin ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SETUP: no active admin'; END IF;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role','authenticated')::text, true);
 
+  -- Payouts on for this rolled-back run only.
+  IF to_regprocedure('public._commission_payouts_enabled()') IS NOT NULL THEN
+    EXECUTE $sw$CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+      SET search_path TO 'pg_catalog', 'pg_temp' AS $on$ SELECT true $on$$sw$;
+  END IF;
+
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] BIND Farm '||v_sfx) RETURNING id INTO v_cust;
   INSERT INTO orders (order_number, customer_id) VALUES ('[SMOKE]-BIND-'||v_sfx, v_cust) RETURNING id INTO v_ord;
-  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id)
-    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,10.00,20.00,'pending',v_admin) RETURNING id INTO v_c1;
-  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id)
-    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,20.00,40.00,'pending',v_admin) RETURNING id INTO v_c2;
-  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id)
-    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,30.00,60.00,'pending',v_admin) RETURNING id INTO v_c3;
+  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id,order_date)
+    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,10.00,20.00,'pending',v_admin,v_today) RETURNING id INTO v_c1;
+  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id,order_date)
+    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,20.00,40.00,'pending',v_admin,v_today) RETURNING id INTO v_c2;
+  INSERT INTO commissions (order_id,customer_id,recipient,split_percentage,commission_amount,order_profit,status,recipient_user_id,order_date)
+    VALUES (v_ord,v_cust,'[SMOKE] BIND',50,30.00,60.00,'pending',v_admin,v_today) RETURNING id INTO v_c3;
 
   -- 1. real payout through the wrapper
-  v_p1 := create_commission_payment(ARRAY[v_c1], 'check', 'REF-A', CURRENT_DATE, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
+  v_p1 := create_commission_payment(ARRAY[v_c1], 'check', 'REF-A', v_today, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
 
   -- 2. receipt is now bound to actor + fingerprint
   SELECT request_actor_id, request_fingerprint INTO v_bound, v_fp
@@ -86,13 +97,13 @@ BEGIN
   END IF;
 
   -- 3. identical intent replays: same id, whitespace-insensitive
-  v_replay := create_commission_payment(ARRAY[v_c1], 'check', '  REF-A ', CURRENT_DATE, ' note A  ', v_admin, '[SMOKE]-bind-'||v_sfx);
+  v_replay := create_commission_payment(ARRAY[v_c1], 'check', '  REF-A ', v_today, ' note A  ', v_admin, '[SMOKE]-bind-'||v_sfx);
   IF v_replay IS DISTINCT FROM v_p1 THEN RAISE EXCEPTION 'FAIL(2): replay returned % not %', v_replay, v_p1; END IF;
 
   -- 4. THE BUG: changed selection on the retained key must be refused
   v_err := NULL;
   BEGIN
-    PERFORM create_commission_payment(ARRAY[v_c2], 'check', 'REF-A', CURRENT_DATE, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
+    PERFORM create_commission_payment(ARRAY[v_c2], 'check', 'REF-A', v_today, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
   IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY_INTENT_MISMATCH%' THEN
     RAISE EXCEPTION 'FAIL(3): changed selection got: %', COALESCE(v_err,'ACCEPTED');
@@ -101,7 +112,7 @@ BEGIN
   -- 5. changed reference on the retained key must be refused
   v_err := NULL;
   BEGIN
-    PERFORM create_commission_payment(ARRAY[v_c1], 'check', 'REF-Z', CURRENT_DATE, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
+    PERFORM create_commission_payment(ARRAY[v_c1], 'check', 'REF-Z', v_today, 'note A', v_admin, '[SMOKE]-bind-'||v_sfx);
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
   IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY_INTENT_MISMATCH%' THEN
     RAISE EXCEPTION 'FAIL(4): changed reference got: %', COALESCE(v_err,'ACCEPTED');
@@ -110,7 +121,7 @@ BEGIN
   -- 6. NULL key is now refused outright, and pays nothing
   v_err := NULL;
   BEGIN
-    PERFORM create_commission_payment(ARRAY[v_c3], 'check', 'REF-N', CURRENT_DATE, NULL, v_admin, NULL);
+    PERFORM create_commission_payment(ARRAY[v_c3], 'check', 'REF-N', v_today, NULL, v_admin, NULL);
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
   IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY_KEY_REQUIRED%' THEN
     RAISE EXCEPTION 'FAIL(5): NULL key got: %', COALESCE(v_err,'ACCEPTED');
@@ -124,14 +135,14 @@ BEGIN
     VALUES ('[SMOKE]-legacy-'||v_sfx, 'create_commission_payment', to_jsonb(gen_random_uuid()::text));
   v_err := NULL;
   BEGIN
-    PERFORM create_commission_payment(ARRAY[v_c3], 'check', 'REF-L', CURRENT_DATE, NULL, v_admin, '[SMOKE]-legacy-'||v_sfx);
+    PERFORM create_commission_payment(ARRAY[v_c3], 'check', 'REF-L', v_today, NULL, v_admin, '[SMOKE]-legacy-'||v_sfx);
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
   IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY_INTENT_MISMATCH%' THEN
     RAISE EXCEPTION 'FAIL(6): legacy receipt got: %', COALESCE(v_err,'ACCEPTED');
   END IF;
 
   -- 8. post: retained key aimed at a DIFFERENT payment must be refused
-  v_p2 := create_commission_payment(ARRAY[v_c3], 'check', 'REF-B', CURRENT_DATE, 'note B', v_admin, '[SMOKE]-bind2-'||v_sfx);
+  v_p2 := create_commission_payment(ARRAY[v_c3], 'check', 'REF-B', v_today, 'note B', v_admin, '[SMOKE]-bind2-'||v_sfx);
   v_res := post_commission_payment(v_p1, v_admin, '[SMOKE]-post-'||v_sfx);
   IF v_res->>'payment_id' IS DISTINCT FROM v_p1::text THEN RAISE EXCEPTION 'FAIL(7): post returned %', v_res; END IF;
   v_err := NULL;
@@ -150,7 +161,7 @@ BEGIN
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin2, 'role','authenticated')::text, true);
     v_err := NULL;
     BEGIN
-      PERFORM create_commission_payment(ARRAY[v_c1], 'check', 'REF-A', CURRENT_DATE, 'note A', v_admin2, '[SMOKE]-bind-'||v_sfx);
+      PERFORM create_commission_payment(ARRAY[v_c1], 'check', 'REF-A', v_today, 'note A', v_admin2, '[SMOKE]-bind-'||v_sfx);
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
     IF v_err IS NULL OR v_err NOT LIKE '%IDEMPOTENCY_ACTOR_MISMATCH%' THEN
       RAISE EXCEPTION 'FAIL(9): second actor got: %', COALESCE(v_err,'ACCEPTED');

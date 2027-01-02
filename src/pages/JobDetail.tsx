@@ -5295,6 +5295,12 @@ export default function JobDetail() {
   const canPickPayer = canTransfer && billedFrom === 'job' && !endedUnsprayed;
   const asksWhoPays = (fieldId: string, shares: ShareRow[]) => canPickPayer
     && (shares.length === 0 || (shares.length === 1 && pickedFields.has(fieldId)));
+  const completedJobPayerPick = (fieldId: string, shares: ShareRow[], read: unknown) => (id && profile && !read && asksWhoPays(fieldId, shares) ? (
+    <CompletedJobPayerPick key={`${id}:${fieldId}:${shares[0]?.customer_id ?? ''}`} jobId={id} fieldId={fieldId} userId={profile.id}
+      fieldName={namedFields(fieldRows, (listedId) => listedId === fieldId)[0]} savedId={shares[0]?.customer_id ?? ''}
+      options={(customerId) => payerOptions(customerId)} disabled={transferring || transferReconciliationPending}
+      ask={(action) => otherRep.ask(action)} onSaved={fetchJob} />
+  ) : null);
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';
@@ -5901,12 +5907,7 @@ export default function JobDetail() {
                               </div>
                             ))}
                           </div>
-                          {id && profile && !payerRead && asksWhoPays(f.field_id, fieldShares) && (
-                            <CompletedJobPayerPick key={`${id}:${f.field_id}:${fieldShares[0]?.customer_id ?? ''}`} jobId={id} fieldId={f.field_id} userId={profile.id}
-                              fieldName={namedFields(fieldRows, (fieldId) => fieldId === f.field_id)[0]} savedId={fieldShares[0]?.customer_id ?? ''}
-                              options={(customerId) => payerOptions(customerId)} disabled={transferring || transferReconciliationPending}
-                              ask={(action) => otherRep.ask(action)} onSaved={fetchJob} />
-                          )}
+                          {completedJobPayerPick(f.field_id, fieldShares, payerRead)}
                           {canEdit && !payerRead && (
                             <button onClick={() => addShareRow(f.field_id)} className="mt-1.5 text-xs font-medium text-crx-green hover:underline inline-flex items-center gap-0.5">
                               <Plus className="w-3 h-3" /> Add customer share

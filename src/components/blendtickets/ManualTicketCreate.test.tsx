@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Customer } from '../../types';
 
 const TEST_PRODUCTS = [
@@ -239,7 +239,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
 
   it('starts a fresh paired UUID and idempotency key after a definite failure', async () => {
     mocks.rpc
-      .mockResolvedValueOnce({ data: null, error: { message: 'validation failed' } })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'validation failed' } })
       .mockImplementationOnce(async (_name: string, args: { p_ticket_id: string }) => ({
         data: { success: true, ticket_id: args.p_ticket_id, ticket_number: 'BT-MANUAL-2' },
         error: null,
@@ -366,7 +366,6 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
       userId: 'user-1',
       ticketId: 'x',
       idempotencyKey: 'manual-idem-persisted',
-      expiresAt: Date.now() + 60_000,
       ticketPayload: {
         customer_id: 'c1',
         ticket_date: '2026-07-15',
@@ -410,6 +409,96 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
     expect(mocks.resetKey).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('connection lost')).not.toBeInTheDocument();
+  });
+
+  const sentIdentities = () => mocks.rpc.mock.calls.map(([, args]) => [args.p_ticket_id, args.p_idempotency_key]);
+
+  it('keeps the same ticket after a lost reply even when the ticket is not there yet, so a slow save cannot double it', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } });
+
+    render(<ManualTicketCreate {...defaultProps} />);
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(await screen.findByText(/save outcome is uncertain/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /retry same ticket/i }));
+    await waitFor(() => expect(defaultProps.onComplete).toHaveBeenCalledTimes(1));
+    expect(sentIdentities()).toEqual([[UUIDS[0], 'manual-idem-1'], [UUIDS[0], 'manual-idem-1']]);
+  });
+
+  it('keeps the same ticket when its retry times out behind the first save, and unlocks on a real refusal', async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } })
+      .mockResolvedValueOnce({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'BLEND_TICKET_CUSTOMER_INVALID' } });
+
+    render(<ManualTicketCreate {...defaultProps} />);
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /retry same ticket/i }));
+    expect(await screen.findByText(/uncertain.*statement timeout/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /retry same ticket/i }));
+    expect(await screen.findByRole('button', { name: /create ticket/i })).toBeEnabled();
+    expect(sentIdentities()).toEqual(Array(3).fill([UUIDS[0], 'manual-idem-1']));
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('unlocks after a first save the database itself timed out', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } });
+    render(<ManualTicketCreate {...defaultProps} />);
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(await screen.findByText('Failed to create ticket')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /create ticket/i })).toBeEnabled();
+  });
+
+  const openAndSaveSlowly = async () => {
+    let answer: (value: unknown) => void = () => {};
+    mocks.rpc.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const view = render(<ManualTicketCreate {...defaultProps} />);
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    view.unmount();
+    return (value: unknown) => act(async () => { answer(value); });
+  };
+  const saved = { data: { success: true, ticket_id: UUIDS[0], ticket_number: 'BT-MANUAL-1' }, error: null };
+
+  it('a late save does not close a newer form or forget its unsettled ticket', async () => {
+    const answerFirst = await openAndSaveSlowly();
+
+    // Reopened: the same ticket is retried and finishes first.
+    const second = render(<ManualTicketCreate {...defaultProps} />);
+    fireEvent.click(await screen.findByRole('button', { name: /retry same ticket/i }));
+    await waitFor(() => expect(defaultProps.onComplete).toHaveBeenCalledTimes(1));
+    second.unmount();
+
+    // A newer ticket, itself waiting to be retried.
+    render(<ManualTicketCreate {...defaultProps} />);
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.change(screen.getByPlaceholderText('Enter driver name'), { target: { value: 'Newer Driver' } });
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' } });
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(await screen.findByText(/save outcome is uncertain/i)).toBeInTheDocument();
+    mocks.toast.mockClear();
+
+    await answerFirst(saved);
+    expect(defaultProps.onComplete).toHaveBeenCalledTimes(1);
+    expect(screen.getByPlaceholderText('Enter driver name')).toHaveValue('Newer Driver');
+    expect(window.sessionStorage.length).toBe(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['saved', saved, 'success', /was saved/],
+    ['refused', { data: null, error: { code: 'P0001', message: 'BLEND_TICKET_CUSTOMER_INVALID' } }, 'error', /was not saved/],
+  ])('says so when a ticket from a closed form is %s', async (_case, reply, kind, text) => {
+    const answerFirst = await openAndSaveSlowly();
+    await answerFirst(reply);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(kind, expect.stringMatching(text)));
+    expect(defaultProps.onComplete).not.toHaveBeenCalled();
+    expect(window.sessionStorage.length).toBe(0);
   });
 
   it('persists product_id when a product is selected without a stale-closure wipe', async () => {
@@ -603,7 +692,8 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
       userId: 'user-1',
       ticketId: UUIDS[3],
       idempotencyKey: 'manual-idem-persisted',
-      expiresAt: Date.now() + 60_000,
+      // Stored by the older form and long past its two hours: still offered, never dropped.
+      expiresAt: 1,
       ticketPayload: {
         customer_id: 'c1',
         ticket_date: '2026-07-15',
@@ -649,12 +739,10 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
 
     render(<ManualTicketCreate {...defaultProps} />);
     expect(await screen.findByText(/previous manual ticket save may have completed/i)).toBeInTheDocument();
-    if (failedTable === 'products') {
-      expect(await screen.findByText('Failed to load Products. Close this window and open it again to retry.')).toBeInTheDocument();
-    } else {
-      await waitFor(() => expect(mocks.captureException).toHaveBeenCalled());
-      expect(screen.getByText(/previous manual ticket save may have completed/i)).toBeInTheDocument();
-    }
+    await waitFor(() => expect(mocks.captureException).toHaveBeenCalled());
+    // The failed list never replaces the instruction to press Retry Same Ticket.
+    expect(screen.getByText(/previous manual ticket save may have completed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/failed to load/i)).not.toBeInTheDocument();
 
     const retry = screen.getByRole('button', { name: /retry same ticket/i });
     expect(retry).toBeEnabled();

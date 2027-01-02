@@ -9,6 +9,7 @@ import SearchableSelect from '../ui/SearchableSelect';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { validateBlendMath, type BlendMathWarning } from '../../lib/blendMathValidator';
 import { localToday } from '../../lib/dateUtils';
 import type { Customer, Product, BlendRecipe, BlendRecipeItem, UnitConversion } from '../../types';
@@ -80,12 +81,10 @@ interface PersistedUncertainManualTicket {
   userId: string;
   ticketId: string;
   idempotencyKey: string;
-  expiresAt: number;
   ticketPayload: ManualTicketPayload;
   products: ManualTicketProductPayload[];
 }
 
-const UNCERTAIN_MANUAL_TICKET_TTL_MS = 2 * 60 * 60 * 1000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const uncertainManualTicketStorageKey = (userId: string) =>
   `crx:blend-ticket-manual:uncertain:v1:${userId}`;
@@ -109,6 +108,20 @@ const initialManualFormData = () => ({
   notes: '',
 });
 
+// A retry can wait behind its own first send and be cancelled: lock timeout, statement timeout, deadlock,
+// serialization. The retry did nothing, but the first send may still finish.
+const RETRY_WAIT_CODES = new Set(['55P03', '57014', '40P01', '40001']);
+
+/**
+ * True when no send of this ticket can still finish. Only asked once the ticket was looked up and not found.
+ * A lost or slow reply is never settled: the first send may save the ticket after the lookup.
+ */
+function isSettledRefusal(error: { code?: string }, isRetry: boolean): boolean {
+  if (getIdempotencyBindingRejection(error)) return true;
+  if (isRetry && RETRY_WAIT_CODES.has(error.code ?? '')) return false;
+  return isDefinitiveRpcRejection(error);
+}
+
 function isNullableBoundedString(value: unknown, maxLength: number): boolean {
   return value === null || (typeof value === 'string' && value.length <= maxLength);
 }
@@ -117,6 +130,8 @@ function isNullableFiniteNumber(value: unknown): boolean {
   return value === null || (typeof value === 'number' && Number.isFinite(value));
 }
 
+// Kept until the ticket is settled, however long that takes: the retry sends the same ticket id, so it can
+// never make a second ticket, while dropping an unsettled one invites the operator to enter it again.
 function readPersistedUncertainManualTicket(userId: string): PersistedUncertainManualTicket | null {
   const key = uncertainManualTicketStorageKey(userId);
   try {
@@ -166,8 +181,6 @@ function readPersistedUncertainManualTicket(userId: string): PersistedUncertainM
       && typeof value.idempotencyKey === 'string'
       && value.idempotencyKey.length > 0
       && value.idempotencyKey.length <= 256
-      && typeof value.expiresAt === 'number'
-      && value.expiresAt > Date.now()
       && validPayload
       && validProducts;
     if (!valid) {
@@ -213,13 +226,22 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     customerPickerRef.current?.querySelector<HTMLInputElement>('input[role="combobox"]')?.focus();
   }, []);
 
-  const clearPersistedAttempt = () => {
-    persistedAttemptRef.current = null;
-    if (!profile?.id) return;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  /** Forgets this attempt only. Returns false when it was already settled, or another ticket took its place. */
+  const clearPersistedAttempt = (attempt: PersistedUncertainManualTicket): boolean => {
+    if (persistedAttemptRef.current?.ticketId === attempt.ticketId) persistedAttemptRef.current = null;
     try {
-      window.sessionStorage.removeItem(uncertainManualTicketStorageKey(profile.id));
+      if (readPersistedUncertainManualTicket(attempt.userId)?.ticketId !== attempt.ticketId) return false;
+      window.sessionStorage.removeItem(uncertainManualTicketStorageKey(attempt.userId));
+      return true;
     } catch {
       // Storage is a best-effort reload guard; the current mount is still safe.
+      return false;
     }
   };
 
@@ -319,7 +341,8 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         .range(from, to));
       if (prodError) {
         Sentry.captureException(toSentryError(prodError), { extra: { context: 'Failed to load products' } });
-        setError('Failed to load Products. Close this window and open it again to retry.');
+        // A recovered uncertain attempt does not need the catalog; keep its own instruction on screen.
+        setError((current) => (persistedAttemptRef.current ? current : 'Failed to load Products. Close this window and open it again to retry.'));
         // Never keep a previous or partial catalog; products and saving stay blocked.
         setAllProducts([]);
         setCatalogLoadFailed(true);
@@ -478,6 +501,10 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     }
 
     setSaving(true);
+    let sent: PersistedUncertainManualTicket | null = null;
+    // The form was closed, or another user signed in, while this save was out. Its late answer must not
+    // touch whatever form is open now.
+    const isLate = () => !mountedRef.current || loadedUserIdRef.current !== profile.id;
 
     try {
       const ticketPayload: ManualTicketPayload = {
@@ -508,17 +535,13 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         lot_number: product.lot_number || null,
         sequence_order: index + 1,
       }));
-      const attempt = attemptUncertain && persistedAttemptRef.current
-        ? {
-            ...persistedAttemptRef.current,
-            expiresAt: Date.now() + UNCERTAIN_MANUAL_TICKET_TTL_MS,
-          }
+      const attempt: PersistedUncertainManualTicket = attemptUncertain && persistedAttemptRef.current
+        ? persistedAttemptRef.current
         : {
-            version: 1 as const,
+            version: 1,
             userId: profile.id,
             ticketId: ticketAttemptId,
             idempotencyKey: getCreateKey(),
-            expiresAt: Date.now() + UNCERTAIN_MANUAL_TICKET_TTL_MS,
             ticketPayload,
             products: productPayload,
           };
@@ -526,6 +549,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       // Persist before the request so a reload while the RPC is in flight still
       // recovers the exact identity and payload instead of creating a duplicate.
       persistAttempt(attempt);
+      sent = attempt;
       const { data, error: createError } = await supabase.rpc('create_blend_ticket', {
         p_ticket_id: attempt.ticketId,
         p_ticket_payload: attempt.ticketPayload,
@@ -542,12 +566,17 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
           .select('id')
           .eq('id', attempt.ticketId)
           .maybeSingle();
-        if (lookup.error) {
-          setAttemptUncertain(true);
+        if (lookup.error || (!lookup.data && !isSettledRefusal(createError, attemptUncertain))) {
           throw new Error(`Save outcome is uncertain. Retry this same ticket without editing: ${createError.message}`);
         }
         if (!lookup.data) {
-          clearPersistedAttempt();
+          const wasOpen = clearPersistedAttempt(attempt);
+          if (isLate()) {
+            if (wasOpen && loadedUserIdRef.current === attempt.userId) {
+              toast('error', 'The blend ticket from the form you closed was not saved. Enter it again.');
+            }
+            return;
+          }
           resetCreateKey();
           setTicketAttemptId(crypto.randomUUID());
           setAttemptUncertain(false);
@@ -564,7 +593,13 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         }
       }
 
-      clearPersistedAttempt();
+      const wasOpen = clearPersistedAttempt(attempt);
+      if (isLate()) {
+        if (wasOpen && loadedUserIdRef.current === attempt.userId) {
+          toast('success', 'The blend ticket from the form you closed was saved. Refresh the page to see it in the list.');
+        }
+        return;
+      }
       resetCreateKey();
       setTicketAttemptId(crypto.randomUUID());
       setAttemptUncertain(false);
@@ -577,6 +612,8 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         toSentryError(err),
         { extra: { context: 'Error creating manual ticket' } },
       );
+      // Still unsettled: its record stays, and the form offers the retry when it is opened again.
+      if (sent && isLate()) return;
       const message = err instanceof Error ? err.message : 'Failed to create ticket';
       if (persistedAttemptRef.current) {
         setAttemptUncertain(true);

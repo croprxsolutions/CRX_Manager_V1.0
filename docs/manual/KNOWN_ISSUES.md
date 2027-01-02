@@ -40,8 +40,8 @@ archive. Do not re-fix something listed here as ACCEPTED without a new decision 
 
 | Status (counted 2026-12-02) | Count |
 |---|---|
-| Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 36 MED, 25 LOW) | 70 |
-| Numbered entries whose fix is released and live, not yet closed (KI-187, KI-189, KI-191; re-read 2027-01-02) | 3 |
+| Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 35 MED, 25 LOW; KI-193 moved to the next row 2027-01-02) | 69 |
+| Numbered entries whose fix is released and live, not yet closed (KI-187, KI-189, KI-191, KI-193; re-read 2027-01-02) | 4 |
 | Numbered entries released and live, waiting only on a deployed-screen retest (KI-199, KI-200, KI-203) | 3 |
 | Accepted numbered entries in the area sections (KI-02, KI-26, KI-36, KI-50, KI-120, KI-176, KI-177, KI-179, KI-180, KI-181; the full accepted list is the "Accepted risks" table) | 10 |
 | Backlog or roadmap entries, not defects (KI-204) | 1 |
@@ -887,7 +887,7 @@ click, correct focus and Escape, exactly one approval, Approved after reload.
 | #2073 | LOW | Check first | Invoice header may show the earlier customer. Live-unchanged per the issue; not traced. | Taha (to 2026-12-15) | W3-52 |
 | #2072 | LOW | Check first | During a staged apply a draft could briefly carry sales tax. Release-time concern, checkable only by a live post-apply query. | Taha (to 2026-12-15) | W3-53 |
 | #2069 | LOW | Partly open | A line could be priced in a different unit than the quote. The grower-share cost read now locks the product row (FOR SHARE); other reads in the save not checked. | Taha (to 2026-12-15) | W3-22 |
-| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. Re-checked 2026-12-02: the return tax-change migration `20270409100000_return_tax_change_credit` (PR #2719, same family as KI-189) is live since 2026-12-03 (ledger `20261203141734`) and GitHub #2066 is closed; whether it closes this report was not traced. | Taha (to 2026-12-15) | W2-47 |
+| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. Re-checked 2026-12-02: the return tax-change migration `20270409100000_return_tax_change_credit` (PR #2719, same family as KI-189) is live since 2026-12-03 (ledger `20261203141734`) and GitHub #2066 was closed as fixed by it on 2026-11-30. | Taha (to 2026-12-15) | W2-47 |
 | #2105 | MED | Check first | A posting could use a product with no sold unit. The save path already refuses it (FIELD_APP_UNIT_UNCONVERTIBLE); posting itself not checked. | Mason (field-app billing) | W2-48 |
 | #2104 | LOW | Partly open | Mostly done for the grower-share cost read; other product reads in the save not confirmed locked. | Taha (to 2026-12-15) | W3-23 |
 
@@ -1231,7 +1231,7 @@ single-to-group edit, soft-deleted group members.
 |---|---|---|---|---|---|
 | #2145 | LOW | Open | Two people editing jobs on the same booking at once can have one save refused (retry works); user deactivation can lag a moment. | Mason (field-app billing) | W3-31 |
 | #2141 | LOW | Open | A job-made group draft could be cancelled leaving the job pointing at a cancelled invoice. Live has none today. | Mason (field-app billing) | W3-33 |
-| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. Re-checked 2026-12-02: part 1 (a soft-deleted blend ticket with a live invoice) is blocked in main and live (`20270226150000_job_transfer_below_cost_whole_line.sql:340-343`, ledger `20261128191614`; `20270303100000_job_invoice_kept_epa`, ledger `20261128192844`). Part 2 (the snapshot isolation case) was not traced. PR #2785 (`20270409190000_invoiced_job_keeps_its_tickets`) is live since 2026-12-03 (ledger `20261203142200`); GitHub #2061 was closed 2026-12-25. | Mason (field-app billing) | W1-05 |
+| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. Re-checked 2026-12-02: part 1 (a soft-deleted blend ticket with a live invoice) is blocked in main and live (`20270226150000_job_transfer_below_cost_whole_line.sql:340-343`, ledger `20261128191614`; `20270303100000_job_invoice_kept_epa`, ledger `20261128192844`). Part 2 (the snapshot isolation case) was not traced. PR #2785 (`20270409190000_invoiced_job_keeps_its_tickets`) is live since 2026-12-03 (ledger `20261203142200`); GitHub #2061 was closed 2026-12-25: main case fixed, the small remainder not planned. | Mason (field-app billing) | W1-05 |
 | #1933 | MED | Check first | Some units cannot convert, so an application line may refuse or misprice. | Mason (field-app billing) | W2-50 |
 | #1926 | LOW | Check first | A very small application could bill as zero. | Mason (field-app billing) | W3-54 |
 

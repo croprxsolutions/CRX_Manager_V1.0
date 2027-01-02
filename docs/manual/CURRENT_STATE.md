@@ -1,6 +1,6 @@
 # CRX Manager — Current State
 
-**Last verified:** 2026-12-14 (America/Chicago), for the live ledger (latest live row `20261214092124`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
+**Last verified:** 2027-01-02 (America/Chicago), for the live ledger (latest live row `20261219164456`); Edge Function versions 2027-01-02; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
 Evidence for each re-check is in the changelog note (`docs/changelog.d/`) of the PR that set the date; live ledger reads are the timestamped captures in `docs/reference/migration-history.md`; the notes kept here until 2026-10-29 are in [`archive/verification-notes-2026-10.md`](archive/verification-notes-2026-10.md).
 Every other section keeps its own date; nothing below was re-certified by that read.
 **Update triggers:** re-read the ledger after any live apply; refresh the rest when a major feature
@@ -39,12 +39,27 @@ The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) an
 
 ## Recent production deployments
 
+- **Live read, 2027-01-02 14:57 UTC (8:57 AM Central):** the ledger holds 1,495 rows, the newest `20261219164456`. Every migration file on
+  `main` (`8c214d102`, v0.5.4) is applied live; the 23 on `staging` only, `20270429160000` to `20270502230000`, are not.
+- **Live Edge Function versions, read 2027-01-02, all ACTIVE:** `create-user` v29, `setup-blend-tickets-storage` v22,
+  `process-blend-ticket` v32, `process-document` v24, `send-email` v32, `reset-user-password` v19, `epa-lookup` v10,
+  `customer-document-files` v6, `send-delivery-receipts` v4.
+  - **Three are behind `main`** and need a redeploy, which waits on Mason (each function's live files were downloaded and compared):
+    - `send-email` (last updated 2026-12-03): `_shared/pdf/invoicePdf.ts` and `_shared/pdf/quoteStyle.ts`, so emailed invoice
+      PDFs miss the early-pay discount lines (M5) and the M10 layout (PR #3384).
+    - `send-delivery-receipts` (2026-11-12): `_shared/brandNotes.ts` and `_shared/deliveryReceiptHtml.ts` (receipt wording).
+    - `reset-user-password` (2026-11-06): the KI-122 change.
+  - The other six match `main` file for file, apart from line endings.
+- **2026-12-17 to 2026-12-27, v0.4.5 to v0.5.4:** the quoting release went out first as hotfixes v0.4.5 to v0.4.8 (2026-12-17 UTC;
+  ledger `20261217052258` and `20261217064158`). Release v0.5.0 (#4049, `5c2e4a0de`) merged 2026-12-19 09:11 UTC after its 24
+  migrations were applied (ledger `20261219090816` to `20261219090839`). Hotfix v0.5.2 (#4125, `c460236e8`) added one
+  (ledger `20261219164456`). v0.4.9, v0.5.1, v0.5.3 and v0.5.4 (`8c214d102`, the newest tag) carried no migration.
 - **2026-12-14 UTC (early morning 2026-12-14 Central), release v0.4.0 (#3453, merged to `main` as `55cbd8111`, tag `v0.4.0`):**
   its 33 migrations were applied live from 08:27 to 09:21 UTC, one file per call through `tools/crx-release-apply` (ledger
   `20261214082705` to `20261214092124`; each call returned `ledger_sha_ok`; read-back: 33 rows, names equal the release files in
   stamp order, M4 billing switch still OFF; records in `docs/reference/migrations.d/`). Rolled-back live smoke chains passed for
   `record_opening_balance`, `get_detailed_statement_data` and `get_invoice_early_pay` (residue 0). Vercel production deploy of
-  `55cbd8111` succeeded 13:37 UTC. Edge Functions `send-email` and `send-delivery-receipts` are not redeployed yet (waiting on Mason).
+  `55cbd8111` succeeded 13:37 UTC. Edge Functions `send-email` and `send-delivery-receipts` were not redeployed (still true 2027-01-02, above).
 - **2026-12-10 UTC (evening of 2026-12-09 Central), release v0.3.0 (#3314, merged to `main` as `49a2e5f1f`, tag `v0.3.0`):**
   its 49 migrations were applied live from 04:54 to 05:26 UTC (ledger `20261210045436` to `20261210052620`; read-back: 49 rows,
   names equal the release files in stamp order, M4 billing switch still OFF; records in `docs/reference/migrations.d/`). Row 23
@@ -52,7 +67,7 @@ The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) an
   `process-blend-ticket` was then deployed v31 → v32 from `main` `49a2e5f1f` (#3170 code, `verify_jwt` kept on); a live call returns
   `410 BLEND_TICKET_OCR_DISABLED`, matching row 38 (`20270419140000_disable_blend_ticket_ocr_enqueue`). Back-merge #3377 merged to
   `staging` as `aab51883b`.
-- **Live Edge Function versions, read 2026-11-13 Central (unchanged 2026-11-14):** `create-user` v28, `setup-blend-tickets-storage` v22,
+- **Earlier Edge Function versions (superseded by the 2027-01-02 read above), read 2026-11-13 Central (unchanged 2026-11-14):** `create-user` v28, `setup-blend-tickets-storage` v22,
   `process-blend-ticket` v31, `process-document` v24, `send-email` v31, `reset-user-password` v19, `epa-lookup` v10,
   `customer-document-files` v6, `send-delivery-receipts` v4, all ACTIVE. Since the 2026-11-10 read, three moved:
   `epa-lookup` v9 → v10 (last updated 2026-11-12 11:21 AM Central, the day DM-4 part 2, PR #1836, merged), and
@@ -211,6 +226,10 @@ below.
 
 ## 2. Live operational snapshot
 
+> **Out of date: do not use the transaction counts below.** The live test-data reset of 2026-11-24 (ledger `20261124070916`, [record](../changelog.d/2026-11-24-live-test-data-reset-applied.md))
+> cleared quotes, orders, deliveries, invoices, payments, commissions, purchasing, the field side and backup snapshots, and set
+> stock to 0. The counts were not re-read on 2027-01-02. This table is kept as the August 2026 record.
+
 Read-only counts against the live database (project `rhyzpcqhnizqbxphqdkr`),
 **re-read 2026-08-19 UTC** by direct read-only query (the previous stamp was
 2026-08-09). This is August data and has not been re-read since; these counts age
@@ -319,7 +338,7 @@ PR #875) and was verified on the live site 2026-10-04.
   non-destructive migration (its grants routine, none widening access) is applied through the proof
   gate under the same conditions; one that deletes or overwrites data or widens
   access waits for Mason (`AGENTS.md` › Safety and Protected Delivery).
-- **Supabase plan:** FREE — no point-in-time recovery (PITR). The weekly
+- **Supabase plan:** Pro since 2026-10-30, with point-in-time recovery (PITR) deliberately left off (To-Do 13.1; plan not re-read 2027-01-02). The weekly
   in-database backup plus the off-site weekly GitHub Action dump are the
   only database recovery mechanisms. (The nightly Personal DR task backs up
   workstation and agent state, not the database.)

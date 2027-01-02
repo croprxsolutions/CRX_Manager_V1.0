@@ -1371,13 +1371,14 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     );
     const save = (await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 }))[0];
     await clickSave(save);
-    // Let every mocked read finish, then look at what Save decides.
+    // Let every mocked read finish. That click saved only if the product's details were read by then.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    fireEvent.click(save);
+    const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_job').length;
+    if (saves() === 0) fireEvent.click(save);
     if (refused) expect(await screen.findByText(/Over label rate — override required/)).toBeInTheDocument();
     else expect(screen.queryByText(/Over label rate/)).toBeNull();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(!refused);
+    expect(saves()).toBe(refused ? 0 : 1);
   }, 30000);
 
   it('does NOT block a job whose product has since been DISCONTINUED', async () => {
